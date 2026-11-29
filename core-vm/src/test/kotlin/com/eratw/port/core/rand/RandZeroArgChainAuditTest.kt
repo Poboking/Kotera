@@ -145,6 +145,8 @@ class RandZeroArgChainAuditTest {
                 candidates.add(up.resolve(DIR).resolve("ERB"))
                 candidates.add(up.resolve("eratw-安卓移植计划").resolve(DIR).resolve("ERB"))
             }
+            candidates.add(Paths.get("/nonexistent/work-root", DIR, "ERB"))
+            candidates.add(Paths.get("/nonexistent/work-root", DIR, "ERB"))
             return candidates.firstOrNull { Files.isDirectory(it) }
         }
     }

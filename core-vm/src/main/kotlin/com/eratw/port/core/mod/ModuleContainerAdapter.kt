@@ -10,6 +10,7 @@ import com.eratw.port.core.patch.BaseSignatureCatalog
 import com.eratw.port.core.patch.ContainerRole
 import com.eratw.port.core.patch.ManifestCodec
 import com.eratw.port.core.patch.ManifestSource
+import com.eratw.port.core.patch.ModuleDescriptor
 import com.eratw.port.core.patch.ModuleContainer
 import com.eratw.port.core.patch.ZeroBasePools
 import com.eratw.port.core.proc.FuncMeta
@@ -91,11 +92,26 @@ object ModuleContainerAdapter {
 
     /** 适配产物：装配器五步链的两个输入件（source 与 compiled 按 packageId 配对）。 */
     class AdaptedModule(
-        /** 内存内 ManifestSource（[ManifestCodec.encode] 产物；不落盘）。 */
-        val source: ManifestSource,
-        /** 链接器输入形态的编译模块（descriptor 从 source 解码，program/functions 由本适配器还原）。 */
+        /** 描述符首要真值：装配链的装载相位直接消费它，不经字节流往返。 */
+        val descriptor: ModuleDescriptor,
+        /** 载体来源名（进冲突报告与 FuncMeta.position）。 */
+        val sourceName: String,
+        /** 链接器输入形态的编译模块（program/functions 由本适配器还原）。 */
         val compiled: CompiledModule,
-    )
+    ) {
+        private val lazySource = lazy(LazyThreadSafetyMode.NONE) {
+            ManifestSource(sourceName, ManifestCodec.encode(descriptor))
+        }
+
+        /**
+         * 内存内 ManifestSource：只在消费方真的要字节流时才 encode（懒构造）。
+         * 装配链已改为直传 [descriptor]，正常装配路径下这里零 encode 开销。
+         */
+        val source: ManifestSource get() = lazySource.value
+
+        /** 测试缝：本实例是否真的执行过 encode（即 [source] 是否被读过）。 */
+        internal fun sourceWasEncoded(): Boolean = lazySource.isInitialized()
+    }
 
     /**
      * 把一个已 decode 的四池容器（MODULE 态）适配成装配器输入。
@@ -139,16 +155,15 @@ object ModuleContainerAdapter {
                 e,
             )
         }
-        // 内存内 ManifestSource：喂五步链「descriptor 只从 Manifest 装载产物来」的单一入口。
+        // descriptor 为唯一真值；字节载体只在消费方读 source 时懒 encode 一次。
         // 不落盘；磁盘真源仍只有容器件本身（裁定 1 免 manifest）。
-        val source = ManifestSource(sourceName, ManifestCodec.encode(descriptor))
         val compiled = CompiledModule(
             packageId = descriptor.packageId,
             program = program,
             functions = metas,
             signatures = signatureTable.mapValues { it.value.fingerprint },
         )
-        return AdaptedModule(source, compiled)
+        return AdaptedModule(descriptor, sourceName, compiled)
     }
 
     /**

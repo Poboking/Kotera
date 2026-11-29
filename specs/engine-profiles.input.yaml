@@ -213,4 +213,4 @@ dialect:
 # specs/verify-notes.md §4 记了这条差异），不存在「换档要重抄」的硬编码；把它变成可配置项
 # 等于新增一条尚未接线就能被翻的开关。接它的前置是补三棵 reference 树 EraStreamReader /
 # EncodingHandler 的编码分支 C# 锚，并把策略作为装载相位显式参数穿过六个装载函数。
-# 详见内部契约 ENGCPL §3.1 E5（已裁）与 §9 续报池第 7 条（内部文档不随公开仓发布）。
+# 详见 docs/agent/archive-20261128/CONTRACT-ENGCPL.md §3.1 E5（已裁）与 §9 续报池第 7 条。

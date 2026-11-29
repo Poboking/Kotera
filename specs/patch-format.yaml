@@ -1,9 +1,9 @@
 # patch-format.yaml — 补丁产物（patch.erbc）格式规约 v1
 #
-# 状态：v1 定稿（R7 波 B）。字段表与 <internal-workdir>/CONTRACT-R7-B.md §2/L3 逐字段一致 ——
+# 状态：v1 定稿（R7 波 B）。字段表与 docs/agent/archive-20261128/CONTRACT-R7-B.md §2/L3 逐字段一致 ——
 #   字段名、顺序、类型、必填性**不许两边各自演化**；任何一侧改动都必须同时改另一侧。
 # 上位决策：eratw-架构决策记录.md ADR-011（补丁通道边界：编译只在导入路径、装载只读产物、失败整体回退）。
-# 容器侧权威：specs/erbc-format.md。补丁体是**内嵌一份完整合法的 .erbc**，
+# 容器侧权威：eratw-android/specs/erbc-format.md。补丁体是**内嵌一份完整合法的 .erbc**，
 #   本规约**不新造容器**，也**不升** `ErbcFormat.VERSION_1`（core/code/ErbcFormat.kt:42）。
 # 代码侧：core-vm/src/main/kotlin/com/eratw/port/core/patch/PatchHeader.kt、PatchArtifacts.kt。
 #
@@ -13,14 +13,14 @@
 #   计数       = Program 的六个读数：instructionCount / functionCount / statementCount /
 #                stringCount / longCount / exprCount
 #
-# 证据口径：source 一律为「相对仓库根的路径:行号」或「仓库根相对路径:行号」。
+# 证据口径：source 一律为「相对 eratw-android/ 的路径:行号」或「仓库根相对路径:行号」。
 
 schema: 1
 
 meta:
-  contract: <internal-workdir>/CONTRACT-R7-B.md:83-100
+  contract: docs/agent/archive-20261128/CONTRACT-R7-B.md:83-100
   decision: eratw-架构决策记录.md ADR-011
-  container_spec: specs/erbc-format.md
+  container_spec: eratw-android/specs/erbc-format.md
   implementation: core-vm/src/main/kotlin/com/eratw/port/core/patch/PatchHeader.kt、PatchArtifacts.kt
   version: 1
   status: 定稿
@@ -45,7 +45,7 @@ container:
   body_must_not: '不新造容器、不定义新 magic、不定义新段表、不升 ErbcFormat.VERSION_1'
   body_version_evidence: core-vm/src/main/kotlin/com/eratw/port/core/code/ErbcFormat.kt:42
   body_version_policy: '容器版本只表达容器（见 erbc-format.md:527-528）；补丁格式版本由头部 erbc-patch 表达，两者解耦'
-  container_untouched_evidence: <internal-workdir>/CONTRACT-R7-B.md:111
+  container_untouched_evidence: docs/agent/archive-20261128/CONTRACT-R7-B.md:111
 
 # ---------------------------------------------------------------------------
 # 二、文本头字段表（顺序固定；缺一即拒、多一即拒、乱序即拒）
@@ -62,7 +62,7 @@ fields:
     version_history:
       v1: '15 必需字段 + 可选段 private-dims（记录无浮点原子）—— R7-E1 定形'
       v2: '同 15 字段与 ---；private-dims 记录在 isPrivate 后插 isFloat、行尾追加 defaultsFloat，承载 4.981 的 #DIMF（必需位插入 ⇒ 升版本号）'
-    source: <internal-workdir>/CONTRACT-R7-B.md:85
+    source: docs/agent/archive-20261128/CONTRACT-R7-B.md:85
 
   - name: base-instructions
     index: 1
@@ -71,7 +71,7 @@ fields:
     meaning: 'base 的 instructionCount（base 指令条数）'
     value_of: 'Program.instructionCount'
     check: '>= 0；必须与装载侧 base 的 Program.instructionCount 逐字相等，否则拒绝装载'
-    source: <internal-workdir>/CONTRACT-R7-B.md:86
+    source: docs/agent/archive-20261128/CONTRACT-R7-B.md:86
     program_source: core-vm/src/main/kotlin/com/eratw/port/core/code/Program.kt:734
 
   - name: base-functions
@@ -81,7 +81,7 @@ fields:
     meaning: 'base 的函数条数（契约字段表称 functionCount）'
     value_of: 'Program.functions.size（Program 无 functionCount 访问器，取列表长度）'
     check: '>= 0；必须与装载侧 base 的函数表长度逐字相等，否则拒绝装载'
-    source: <internal-workdir>/CONTRACT-R7-B.md:87
+    source: docs/agent/archive-20261128/CONTRACT-R7-B.md:87
     program_source: core-vm/src/main/kotlin/com/eratw/port/core/code/Program.kt:567
 
   - name: base-statements
@@ -91,7 +91,7 @@ fields:
     meaning: 'base 的 statementCount（base 语句池条数）'
     value_of: 'Program.statementCount'
     check: '>= 0；必须与装载侧 base 的 Program.statementCount 逐字相等，否则拒绝装载'
-    source: <internal-workdir>/CONTRACT-R7-B.md:88
+    source: docs/agent/archive-20261128/CONTRACT-R7-B.md:88
     program_source: core-vm/src/main/kotlin/com/eratw/port/core/code/Program.kt:538
 
   - name: base-strings
@@ -101,7 +101,7 @@ fields:
     meaning: 'base 的 stringCount（base 驻留字符串池条数）'
     value_of: 'Program.stringCount'
     check: '>= 0；必须与装载侧 base 的 Program.stringCount 逐字相等，否则拒绝装载'
-    source: <internal-workdir>/CONTRACT-R7-B.md:89
+    source: docs/agent/archive-20261128/CONTRACT-R7-B.md:89
     program_source: core-vm/src/main/kotlin/com/eratw/port/core/code/Program.kt:534
 
   - name: base-longs
@@ -111,7 +111,7 @@ fields:
     meaning: 'base 的 longCount（base i64 常量池条数）'
     value_of: 'Program.longCount'
     check: '>= 0；必须与装载侧 base 的 Program.longCount 逐字相等，否则拒绝装载'
-    source: <internal-workdir>/CONTRACT-R7-B.md:90
+    source: docs/agent/archive-20261128/CONTRACT-R7-B.md:90
     program_source: core-vm/src/main/kotlin/com/eratw/port/core/code/Program.kt:533
 
   - name: base-exprs
@@ -121,7 +121,7 @@ fields:
     meaning: 'base 的 exprCount（base 表达式池根条数）'
     value_of: 'Program.exprCount'
     check: '>= 0；必须与装载侧 base 的 Program.exprCount 逐字相等，否则拒绝装载'
-    source: <internal-workdir>/CONTRACT-R7-B.md:91
+    source: docs/agent/archive-20261128/CONTRACT-R7-B.md:91
     program_source: core-vm/src/main/kotlin/com/eratw/port/core/code/Program.kt:535
 
   - name: base-sha256
@@ -131,7 +131,7 @@ fields:
     meaning: 'base program.erbc 的 SHA-256 摘要'
     check: '去引号后必须是 64 个字符的小写十六进制（[0-9a-f]）；大写、长度不符、含非十六进制字符一律拒绝（不做大小写归一）'
     check_extra: '必须与装载侧实际 base 产物的 SHA-256 逐字相等，否则拒绝装载（I3）'
-    source: <internal-workdir>/CONTRACT-R7-B.md:92
+    source: docs/agent/archive-20261128/CONTRACT-R7-B.md:92
 
   - name: compiler
     index: 8
@@ -139,7 +139,7 @@ fields:
     required: true
     meaning: '写侧编译器摘要；写侧口径 = Version.NAME + 单个空格 + Version.VERSION'
     check: '去引号后必须非空；与装载侧编译器摘要不等时拒绝装载（不做前缀/包含匹配）'
-    source: <internal-workdir>/CONTRACT-R7-B.md:93
+    source: docs/agent/archive-20261128/CONTRACT-R7-B.md:93
     program_source: core-vm/src/main/kotlin/com/eratw/port/core/Version.kt:5-6
 
   - name: patch-functions
@@ -148,7 +148,7 @@ fields:
     required: true
     meaning: '本补丁新增的函数条数'
     check: '>= 0；必须等于补丁体 .erbc 的 functions.size，否则拒绝装载'
-    source: <internal-workdir>/CONTRACT-R7-B.md:94
+    source: docs/agent/archive-20261128/CONTRACT-R7-B.md:94
 
   - name: patch-statements
     index: 10
@@ -156,7 +156,7 @@ fields:
     required: true
     meaning: '本补丁新增的语句条数'
     check: '>= 0；必须等于补丁体 .erbc 的 statementCount，否则拒绝装载'
-    source: <internal-workdir>/CONTRACT-R7-B.md:95
+    source: docs/agent/archive-20261128/CONTRACT-R7-B.md:95
 
   - name: patch-strings
     index: 11
@@ -164,7 +164,7 @@ fields:
     required: true
     meaning: '本补丁新增的字符串条数'
     check: '>= 0；必须等于补丁体 .erbc 的 stringCount，否则拒绝装载'
-    source: <internal-workdir>/CONTRACT-R7-B.md:96
+    source: docs/agent/archive-20261128/CONTRACT-R7-B.md:96
 
   - name: patch-longs
     index: 12
@@ -172,7 +172,7 @@ fields:
     required: true
     meaning: '本补丁新增的常量条数'
     check: '>= 0；必须等于补丁体 .erbc 的 longCount，否则拒绝装载'
-    source: <internal-workdir>/CONTRACT-R7-B.md:97
+    source: docs/agent/archive-20261128/CONTRACT-R7-B.md:97
 
   - name: patch-exprs
     index: 13
@@ -180,7 +180,7 @@ fields:
     required: true
     meaning: '本补丁新增的表达式节点条数'
     check: '>= 0；必须等于补丁体 .erbc 的 exprCount，否则拒绝装载'
-    source: <internal-workdir>/CONTRACT-R7-B.md:98
+    source: docs/agent/archive-20261128/CONTRACT-R7-B.md:98
 
   - name: entry-function
     index: 14
@@ -188,8 +188,8 @@ fields:
     required: true
     meaning: '补丁入口函数名；写侧大写归一后落盘'
     check: '去引号后必须非空；必须是大写归一形态（与 CodeBuilder.declareFunction 的 uppercase 同口径）；必须能在补丁体函数表里命中，否则拒绝装载'
-    source: <internal-workdir>/CONTRACT-R7-B.md:99
-    normalize_evidence: specs/erbc-format.md:280
+    source: docs/agent/archive-20261128/CONTRACT-R7-B.md:99
+    normalize_evidence: eratw-android/specs/erbc-format.md:280
 
   - name: '---'
     index: 15
@@ -197,7 +197,7 @@ fields:
     required: true
     meaning: '头结束标记；其后是 .erbc 原始字节'
     check: '必须出现在 entry-function 之后、且必须存在；缺失即拒绝；其后必须至少有一个字节'
-    source: <internal-workdir>/CONTRACT-R7-B.md:100
+    source: docs/agent/archive-20261128/CONTRACT-R7-B.md:100
 
 # ---------------------------------------------------------------------------
 # 三、校验口径（读侧）
@@ -235,23 +235,23 @@ negative_forms:
   - id: N1
     form: '字段缺失（16 项里少任意一项）'
     expected: '拒绝；消息点名缺失的字段名'
-    source: <internal-workdir>/CONTRACT-R7-B.md:107
+    source: docs/agent/archive-20261128/CONTRACT-R7-B.md:107
   - id: N2
     form: '字段重复（同一 name 出现两次）'
     expected: '拒绝；消息点名重复的字段名'
-    source: <internal-workdir>/CONTRACT-R7-B.md:107
+    source: docs/agent/archive-20261128/CONTRACT-R7-B.md:107
   - id: N3
     form: '顺序错乱（任意两项互换）'
     expected: '拒绝；消息给出期望字段名 vs 实际字段名'
-    source: <internal-workdir>/CONTRACT-R7-B.md:107
+    source: docs/agent/archive-20261128/CONTRACT-R7-B.md:107
   - id: N4
     form: '未知字段（fields 之外的任何键）'
     expected: '拒绝；消息点名该未知键'
-    source: <internal-workdir>/CONTRACT-R7-B.md:107
+    source: docs/agent/archive-20261128/CONTRACT-R7-B.md:107
   - id: N5
     form: '版本高于 2（erbc-patch 3 及以上）'
     expected: '拒绝；不猜、不按 v2 解释'
-    source: <internal-workdir>/CONTRACT-R7-B.md:85、:107
+    source: docs/agent/archive-20261128/CONTRACT-R7-B.md:85、:107
   - id: N5b
     form: '版本 1 的旧产物（`mods/` 里的 .patch 跨 app 版本存活）'
     expected: '照常装载；private-dims 记录按 v1 形（无 isFloat / 无浮点初值）解析，其余字段照旧'
@@ -259,27 +259,27 @@ negative_forms:
   - id: N6
     form: '`---` 缺失（头部直接接到补丁体字节，或头在文件尾结束）'
     expected: '拒绝；消息说明缺少终止行'
-    source: <internal-workdir>/CONTRACT-R7-B.md:107
+    source: docs/agent/archive-20261128/CONTRACT-R7-B.md:107
   - id: N7
     form: '负计数（任意 int 字段为负数）'
     expected: '拒绝；消息点名该字段与值'
-    source: <internal-workdir>/CONTRACT-R7-B.md:107
+    source: docs/agent/archive-20261128/CONTRACT-R7-B.md:107
   - id: N8
     form: 'base-sha256 形态不合法（大写、长度非 64、含非十六进制字符）'
     expected: '拒绝；不做大小写归一'
-    source: <internal-workdir>/CONTRACT-R7-B.md:92
+    source: docs/agent/archive-20261128/CONTRACT-R7-B.md:92
   - id: N9
     form: '身份不符（任一 base-* / sha / compiler / 版本项与装载侧 base 不一致）'
     expected: '拒绝装载并提示重编；消息点名不符项 + 期望 vs 实际'
-    source: <internal-workdir>/CONTRACT-R7-B.md:105
+    source: docs/agent/archive-20261128/CONTRACT-R7-B.md:105
   - id: N10
     form: '补丁体字节缺失或截断（`---` 后无字节 / .erbc 装载抛错）'
     expected: '拒绝；不返回半成品对象'
-    source: <internal-workdir>/CONTRACT-R7-B.md:106
+    source: docs/agent/archive-20261128/CONTRACT-R7-B.md:106
   - id: N11
     form: '计数与补丁体不符（patch-* 与补丁体 .erbc 的实际读数不等）'
     expected: '拒绝；消息点名不符的 patch-* 字段'
-    source: <internal-workdir>/CONTRACT-R7-B.md:105
+    source: docs/agent/archive-20261128/CONTRACT-R7-B.md:105
 
 # ---------------------------------------------------------------------------
 # 五、与 CONTRACT-R7 §1.6 不变量的对应
@@ -288,26 +288,26 @@ invariants:
   - id: I3
     name: 补丁身份绑定
     how: '本规约的七项 base-* + base-sha256 + compiler + erbc-patch 即 I3 的「补丁头字段」全集；任一不符即拒绝装载'
-    source: <internal-workdir>/CONTRACT-R7.md:119
-    local: <internal-workdir>/CONTRACT-R7-B.md:105
+    source: docs/agent/archive-20261128/CONTRACT-R7.md:119
+    local: docs/agent/archive-20261128/CONTRACT-R7-B.md:105
   - id: I5
     name: 全或无
     how: '头部解析与补丁体装载都不得返回半成品对象；失败整体回退到无补丁模式，禁止半装载'
-    source: <internal-workdir>/CONTRACT-R7.md:121
-    local: <internal-workdir>/CONTRACT-R7-B.md:106
+    source: docs/agent/archive-20261128/CONTRACT-R7.md:121
+    local: docs/agent/archive-20261128/CONTRACT-R7-B.md:106
   - id: I8
     name: 写读往返
     how: 'write 之后立刻 read 再 write，两次字节完全相同（不是「字段相等」）；同一模型两次 write 亦逐字节相同'
-    source: <internal-workdir>/CONTRACT-R7.md:124
-    local: <internal-workdir>/CONTRACT-R7-B.md:104、:108
+    source: docs/agent/archive-20261128/CONTRACT-R7.md:124
+    local: docs/agent/archive-20261128/CONTRACT-R7-B.md:104、:108
   - id: I1
     name: 零补丁路径逐位等价
     how: '无 mods/ 时不构造任何 PatchHeader；本规约只描述「有补丁」的形态，零补丁路径不经过它'
-    source: <internal-workdir>/CONTRACT-R7.md:117
+    source: docs/agent/archive-20261128/CONTRACT-R7.md:117
   - id: I4
     name: base 读数零漂移
     how: '七项 base-* 是**只读快照**：本规约禁止读侧回写 base 的任何计数（拼接前后逐项不变）'
-    source: <internal-workdir>/CONTRACT-R7.md:120
+    source: docs/agent/archive-20261128/CONTRACT-R7.md:120
 
 # ---------------------------------------------------------------------------
 # 六、与容器规约的边界（不越界）
@@ -319,7 +319,7 @@ container_boundary:
     - core-vm/src/main/kotlin/com/eratw/port/core/code/ErbcWriter.kt
     - core-vm/src/main/kotlin/com/eratw/port/core/loader/BootMetadata.kt
   reason: '补丁体 = 内嵌完整合法 .erbc，不是新容器；容器侧一个字节都不改'
-  source: <internal-workdir>/CONTRACT-R7-B.md:111
+  source: docs/agent/archive-20261128/CONTRACT-R7-B.md:111
 
 # ---------------------------------------------------------------------------
 # 七、未定项（如实登记，不假装已定）

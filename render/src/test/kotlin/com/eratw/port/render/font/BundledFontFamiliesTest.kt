@@ -24,7 +24,7 @@ class BundledFontFamiliesTest {
     fun `默认族是 Sarasa Mono SC 且进选择列表`() {
         // 原版 PC 的正文是 `FONT NAME:黑体`（SimHei，微软专有），不可随包分发；
         // Sarasa Mono SC 是它的合法替身（思源黑体同源、OFL-1.1、严格 1:2），
-        // 且八族里字数覆盖最高（99.999%，缺 1056 次），因此是默认正文族。
+        // 且九族里字数覆盖最高（99.999%，缺 1056 次），因此是默认正文族。
         assertEquals("Sarasa Mono SC", BundledFontFamilies.default.family)
         assertSame(BundledFontFamilies.SARASA, BundledFontFamilies.default)
         assertTrue(BundledFontFamilies.default.selectable, "默认族必须能出现在设置页里")
@@ -79,6 +79,11 @@ class BundledFontFamiliesTest {
         assertSame(BundledFontFamilies.LXGW_WENKAI, BundledFontFamilies.resolve("LXGW WenKai Mono"))
         assertSame(BundledFontFamilies.MAPLE_MONO, BundledFontFamilies.resolve("Maple Mono CN"))
         assertSame(BundledFontFamilies.MAPLE_MONO, BundledFontFamilies.resolve("maple-mono"))
+        assertSame(BundledFontFamilies.XIAOLAI_MONO, BundledFontFamilies.resolve("Eratw Xiaolai Mono"))
+        assertSame(BundledFontFamilies.XIAOLAI_MONO, BundledFontFamilies.resolve("Xiaolai Mono"))
+        assertSame(BundledFontFamilies.XIAOLAI_MONO, BundledFontFamilies.resolve("小赖字体等宽"))
+        assertEquals("Eratw Xiaolai Mono", BundledFontFamilies.XIAOLAI_MONO.family)
+        assertTrue(BundledFontFamilies.XIAOLAI_MONO.displayName.contains("Xiaolai"))
         // 霞鹜文楷的机器键是改名后的 `Eratw WenKai Mono`（OFL RFN），原名仍可达
         assertEquals("Eratw WenKai Mono", BundledFontFamilies.LXGW_WENKAI.family)
         assertTrue(BundledFontFamilies.LXGW_WENKAI.displayName.contains("LXGW"))
@@ -153,7 +158,7 @@ class BundledFontFamiliesTest {
         assertEquals(
             BundledFontFamilies.ALL.size,
             BundledFontFamilies.SELECTABLE.size,
-            "当前八族全部可选（Saitamaar 也提供选项）",
+            "当前九族全部可选（Saitamaar 也提供选项）",
         )
     }
 
@@ -167,6 +172,7 @@ class BundledFontFamiliesTest {
             "sarasa" to (7880 to 1056),
             "lxgw" to (7651 to 42354),
             "maple" to (7213 to 887528),
+            "xiaolai" to (7637 to 6554),
             "fusion" to (7136 to 89992),
             "ark" to (7146 to 526038),
             "unifont" to (7909 to 495),

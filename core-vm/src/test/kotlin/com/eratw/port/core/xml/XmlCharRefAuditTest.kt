@@ -89,7 +89,7 @@ class XmlCharRefAuditTest {
      * 源文本含字面 <0x20 控制符（**非字符引用形态**）：dotnet 8.0.425 `LoadXml` 与
      * `InnerXml` 片段赋值都抛 XmlException
      * "'<char>', hexadecimal value 0x01, is an invalid character. Line 1, position N."
-     * （探针 `<work-root>/residue-probe/probe-output.txt`：R1a 文本 / R1b 属性值 / R1c 注释 /
+     * （探针 `/nonexistent/work-root/residue-probe/probe-output.txt`：R1a 文本 / R1b 属性值 / R1c 注释 /
      * R1d CDATA / R1e PI 数据 / R1t 散位领先 / R1u 落根后 / R1w 片段赋值；zh-CN culture
      * 下报文不变——net8 的 System.Xml 无本地化卫星资源）。XML-FIVE 收口时移植层不拦、
      * 已按台账 §27.4② 登记相邻分歧，RESIDUE-BX2 落地同口径拦截（判据与布点见

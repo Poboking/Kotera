@@ -111,14 +111,15 @@ class VarWriteMethodsTest {
     }
 
     @Test
-    fun `SETVAR 类型错误文案照抄原版的反向消息`() {
+    fun `SETVAR 类型错误文案按目标类型取真确语义`() {
         val (ctx, store) = vwEnv()
-        // spec: FunctionMethodCreator.cs:766-777 —— 字符串变量收到整数 → IsNotInt（"不是整型"）
+        // spec: FunctionMethodCreator.cs:766-777 官方把两枚键用反；B10 直修（ADR-005，2026-11-28）后：
+        // 字符串变量收到整数 → IsNotStr（"不是字符串型"）
         val e1 = assertFailsWith<CodeEE> { vwRefCall(ctx, "SETVAR", "STR:0", 5L) }
-        assertTrue(e1.message!!.contains("不是整型"), "实际：${e1.message}")
-        // 整数变量收到字符串 → IsNotStr（"不是字符串型"）
+        assertTrue(e1.message!!.contains("不是字符串型"), "实际：${e1.message}")
+        // 整数变量收到字符串 → IsNotInt（"不是整型"）
         val e2 = assertFailsWith<CodeEE> { vwRefCall(ctx, "SETVAR", "FLAG:0", "x") }
-        assertTrue(e2.message!!.contains("不是字符串型"), "实际：${e2.message}")
+        assertTrue(e2.message!!.contains("不是整型"), "实际：${e2.message}")
         // 非常量 / 非法表达式一律 IsNotVar
         assertFailsWith<CodeEE> { vwRefCall(ctx, "SETVAR", "1+1", 1L) }
         assertFailsWith<CodeEE> { vwRefCall(ctx, "SETVAR", "GAMEBASE_TITLE", "x") }
@@ -248,7 +249,10 @@ class VarWriteMethodsTest {
         val e = assertFailsWith<CodeEE> {
             ctx.callFunctionRef("VARSETEX", listOf(StrLiteral("D5")))
         }
-        assertTrue(e.message!!.contains("参数个数"), "实际：${e.message}")
+        // minArgs=2 由个数闸（error-texts.yaml 的 ArgsCountNotMatches，
+        // LangKey.ArgsCountNotMatches「需要{1}个参数，但传入了{2}个」）拦下；
+        // needle 逐字对齐现网，判据（抛 CodeEE）与「值位不被折成空位文案」不变。
+        assertTrue(e.message!!.contains("需要2个参数，但传入了1个"), "实际：${e.message}")
         assertEquals(listOf(1L, 2L, 3L, 4L, 5L), store.vwInt1("D5", 5))
     }
 

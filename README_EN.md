@@ -41,8 +41,7 @@ builds and runs standalone on desktop, server, and CI.
   no game data whatsoever.
 
 `specs/` is the semantic authority of this project, covering the ISA, built-ins,
-variables, loading, save format, RNG, patch container, and error texts. See
-[specs/README.md](specs/README.md) for how the files fit together.
+variables, loading, save format, RNG, patch container, and error texts.
 
 ## Repository Layout
 
@@ -114,8 +113,6 @@ cargo build --release --manifest-path tools/erbcc-rs/Cargo.toml
 ./gradlew :tools:erbcc:rsParity -Pcorpus=<ERB dir>
 ./gradlew :tools:erbcc:regenRsBaselines -Plane=all
 ```
-
-See [tools/erbcc-rs/README.md](tools/erbcc-rs/README.md) for details.
 
 ## Repository Relationship
 

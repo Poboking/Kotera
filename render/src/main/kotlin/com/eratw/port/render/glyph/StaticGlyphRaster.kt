@@ -1,5 +1,7 @@
 package com.eratw.port.render.glyph
 
+import com.eratw.port.render.memory.PixelPreflight
+
 /**
  * 一个字体在本波假光栅化器里的覆盖范围。
  *
@@ -122,7 +124,7 @@ class StaticGlyphRaster(
             descentPixels = bitmapHeight - converter.fontPixelSize,
             bitmapWidth = bitmapWidth,
             bitmapHeight = bitmapHeight,
-            bitmap = IntArray(bitmapWidth * bitmapHeight) { pixel },
+            bitmap = IntArray(PixelPreflight.pixelCount(bitmapWidth, bitmapHeight)) { pixel },
             lsbPixels = metrics.lsbPixels(codePoint, fontName, sizePx),
         )
     }

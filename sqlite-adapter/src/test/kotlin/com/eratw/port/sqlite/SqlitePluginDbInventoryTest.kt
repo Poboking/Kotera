@@ -298,12 +298,14 @@ class SqlitePluginDbInventoryTest {
         }
 
     /**
-     * 共享根：`ERATW_ROOT` 显式指定（公开仓不带主机路径）；只认含
+     * 共享根按 AGENTS §1：`ERATW_ROOT` 显式优先，其次两台主机的已知共享根；只认含
      * 261111 随包 `plugins/img_index.db` 的候选。找不到即 skip，不猜、不造假。
      */
     private fun gameRootOrSkip(): Path {
         val candidates = listOfNotNull(
             System.getenv("ERATW_ROOT")?.trim()?.takeIf { it.isNotEmpty() }?.let { Path.of(it) },
+            Path.of("/nonexistent/work-root"),
+            Path.of("/nonexistent/work-root"),
         )
         val root = candidates
             .map { it.resolve(GAME_DIR) }

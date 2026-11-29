@@ -41,8 +41,7 @@ EraTW をネイティブに遊びたい。[eratw-pocket](https://github.com/Pobo
 - **自己完結。** ゲームデータがなくても、ビルド・テスト・再現がすべて可能です。
 
 `specs/` は本プロジェクトの意味論的な権威で、ISA・組み込み関数・変数・ロード・
-セーブ形式・RNG・パッチコンテナ・エラーメッセージを扱います。各ファイルの関係は
-[specs/README.md](specs/README.md) を参照してください。
+セーブ形式・RNG・パッチコンテナ・エラーメッセージを扱います。
 
 ## リポジトリ構成
 
@@ -113,8 +112,6 @@ cargo build --release --manifest-path tools/erbcc-rs/Cargo.toml
 ./gradlew :tools:erbcc:rsParity -Pcorpus=<ERBディレクトリ>
 ./gradlew :tools/erbcc:regenRsBaselines -Plane=all
 ```
-
-詳細は [tools/erbcc-rs/README.md](tools/erbcc-rs/README.md) を参照してください。
 
 ## リポジトリ関係
 

@@ -27,7 +27,7 @@ import com.eratw.port.core.host.GraphicsPool
  *    分母不随 [com.eratw.port.core.host.MemoryTier] 放开档抬：这一档量的是 Dalvik 堆里的
  *    `IntArray`，位图改道 native 那条前提对它不成立（2026-11-04 撤回 ÷3 的那一笔，见
  *    `MemoryTier` 类 KDoc「放开档管哪几道闸」）。
- *    **为什么不再是无条件否决**（2026-11-05 误伤普查，产物 `<work-root>/.tmp/report-20261104/`）：
+ *    **为什么不再是无条件否决**（2026-11-05 误伤普查，产物 `/nonexistent/work-root/.tmp/report-20261104/`）：
  *    绝对否决把「这张图任何时候都不许解」当成了 OOM 防护，而它防不住 OOM、只防住画面 ——
  *    4.981 语料里唯一越 128 MiB 档的一张是 `resources/汎用モブ子dairi版/汎用モブ子dairi版.webp`
  *    （6964x6191 = 164.5 MiB ARGB；装载期 CSV 必经登记，画到才落地 ——
@@ -87,6 +87,20 @@ object PixelPreflight {
      */
     fun pixelBytes(width: Int, height: Int): Long =
         if (width <= 0 || height <= 0) 0L else width.toLong() * height.toLong() * BYTES_PER_PIXEL
+
+    /**
+     * 一张 [width]x[height] 的像素阵列的**元素个数**（`IntArray` 的下标空间上限）。
+     *
+     * 与 [pixelBytes] 同一纪律：乘积全程 Long，超出 `Int.MAX_VALUE` 当场抛错，
+     * 绝不回绕成小正数或负数（审查 R1：`Raster(65536, 65536)` 曾回绕成 0 并分配成功，
+     * 随后 `pixelAt` 的显式判界通过却越界读）。
+     */
+    fun pixelCount(width: Int, height: Int): Int {
+        require(width >= 0 && height >= 0) { "像素尺寸不能为负：${width}x$height" }
+        val count = width.toLong() * height.toLong()
+        require(count <= Int.MAX_VALUE) { "像素数超出 Int 下标空间：${width}x$height" }
+        return count.toInt()
+    }
 
     /** 本进程现取的已用堆（字节）；同 `LoadTrace.usedBytes()` 的读数式。 */
     fun usedBytes(): Long = Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() }

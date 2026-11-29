@@ -21,6 +21,7 @@ import com.eratw.port.core.proc.FuncMeta
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -94,6 +95,28 @@ class ModuleContainerAdapterTest {
         val host = RecordingHost()
         val vm = VirtualMachine(program, host, functionDispatch = dispatch)
         return vm.run(entryFunctionIndex) to host.lines
+    }
+
+    // ------------------------------------------------------------------
+    // 容器回环闸：descriptor 是首要真值，source 懒构造
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `适配器不立即encode_source懒构造且descriptor为首要真值`() {
+        val bytes = ModuleContainerProgramFixture.containerBytes(
+            "mod.lazy",
+            ModuleContainerProgramFixture.additiveProgram(),
+        )
+        val adapted = adapt(bytes)
+        // 首要真值来自容器自描述，不靠「encode 成子集 manifest 再 decode 回来」。
+        assertEquals("mod.lazy", adapted.descriptor.packageId)
+        assertFalse(adapted.sourceWasEncoded(), "adapt 阶段不得触到 encode（懒构造，未读 source 前零开销）")
+        val source = adapted.source
+        assertTrue(adapted.sourceWasEncoded(), "读 source 时才 encode（既有消费面不变）")
+        val decoded = ManifestCodec.decode(source.bytes)
+        assertEquals(adapted.descriptor.packageId, decoded.packageId)
+        assertEquals(adapted.descriptor.externalCalls, decoded.externalCalls, "往返后描述符等价")
+        assertEquals("mods/patch.patch", source.name)
     }
 
     // ------------------------------------------------------------------

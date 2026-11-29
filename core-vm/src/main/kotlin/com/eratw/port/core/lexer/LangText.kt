@@ -664,8 +664,11 @@ enum class LangKey(
     /**
      * `Lang.cs:3818` / reference 表 :908（语料根表 :411 同文）；
      * 调用点 `FunctionMethodCreator.cs:399/:768/:8569`。
-     * 照抄纪律：SETVAR 官方把文案**用反了** —— 字符串变量收到非字符串值报本条（IsNotInt）、
-     * 整数变量收到非整数报 [IsNotStr]（`:766-777`）；移植侧连这个缺陷一起复刻（ADR-005）。
+     *
+     * 官方缺陷（B10）：SETVAR 在 `FunctionMethodCreator.cs:766-777` 把两枚键**用反了** ——
+     * 字符串变量收到非字符串值报本条、整数变量收到非整数报 [IsNotStr]。本仓按 ADR-005
+     * 引擎侧直修为真确语义（2026-11-28）：**整数目标**收非整数才报本条，字符串目标报 [IsNotStr]
+     * （落点 `fn/VarWriteMethods.kt` SETVAR）。模板本体与官方两表逐字一致，只交换取用位。
      */
     IsNotInt(
         "\"{0}\"が整数型ではありません",
@@ -906,10 +909,16 @@ enum class LangKey(
         0, 3058, 719, 722,
     ),
 
-    /** `Lang.cs:3062` / zhs 表 :720（根表 :641）；SETCOLOR 分量大于 255 —— zhs 表原文就误写成「超过0的值」，照抄（ADR-005）。 */
+    /**
+     * `Lang.cs:3062` / zhs 表 :720（根表 :641）；SETCOLOR 分量大于 255。
+     *
+     * 官方两表同文笔误（B13）：zhs 把「超过255」写成「超过0」，与同一支的「小于0」自相矛盾。
+     * 本仓按 ADR-005 引擎侧直修（2026-11-28）：模板取真确语义「超过255」；官方表原文的偏离
+     * 在 `LangKeySourceTableTest` 的 `officialTextDeviations` 显式登记（仅本键），不是静默漂移。
+     */
     SetcolorArgOver255(
         "SETCOLORの引数に255を超える値が指定されました",
-        "SETCOLOR的参数指定了超过0的值",
+        "SETCOLOR的参数指定了超过255的值",
         "SETCOLOR was given an argument greater than 255",
         0, 3062, 720, 723,
     ),
@@ -1058,6 +1067,66 @@ enum class LangKey(
         "调用了一个加载时解析失败的函数",
         "A function that failed parsing at loading was called",
         0, 2450, 567, 570,
+    ),
+
+    // -----------------------------------------------------------------------
+    // 十二、函数实参个数族（CheckArgumentType / CheckArgumentTypeEx 的个数分支 + 成对变参组）
+    //
+    // 两版**同一个键、同一个触发支**，只有行号不同（键名与语义全同 ⇒ 收哪版都不改变屏上分支）：
+    //   TooManyFuncArgs     1.824 `FunctionMethod.cs:279` / 4.981 `:263`
+    //   NotEnoughArgs       1.824 `:283` / 4.981 `:269`
+    //   ArgsCountNotMatches 1.824 非 Ex 形参表 `:314`、Ex `:270` / 4.981 `:254`
+    //   ArgsNotNeeded       1.824 非 Ex `:316`、Ex `:274` / 4.981 `:256`
+    //   ArgsNotFitExpr      1.824 `:191`（成对变参组 `(count - 前缀) % 组长 != 0`）/ 4.981 `:157`
+    //
+    // **两表不同文**（与类头点名的 `ArgIsNot*` / `NotVarFunc` 几族同判据，按组长裁定「只收 reference 形」）：
+    // zhs 把函数名放在冒号前还是冒号后 —— reference 内嵌表 `{0}函数: 参数过多`，
+    // 语料根表（4.981 `lang/emuera-zhs.xml` :946/:947/:948/:949/:989）写作 `函数{0}: 参数过多`。
+    // 日文（两版 `Lang.cs` 逐字同文）与英文（两版 eng 表逐字同文）都无差异。
+    // 不收根表形的第二条理由：移植侧本族的现网屏上串就是 reference 形
+    // （`GET_MONTH函数: 参数过多`，`fn/Builtins.kt` 与 `fn/FindElementOmitTest` 读数），
+    // 换形会让这条与相邻的 `ArgIsNot*` 族（同为 reference 形）在同一个弹窗里两种词序并存。
+    // 因此本族同样只记 `zhs_xml`、不记 `zhs_root_xml`（记了就进根表逐字对账，必因位序判红）。
+    // -----------------------------------------------------------------------
+
+    /** 实参多于槽位（`omitted` 形与变参组的上界支）。 */
+    TooManyFuncArgs(
+        "{0}関数: 引数が多すぎます",
+        "{0}函数: 参数过多",
+        "{0}: Too many arguments",
+        1, 3790, 901, 904,
+    ),
+
+    /** 实参少于下界（`OmitStart`，无省略位时取形参表长度）。 */
+    NotEnoughArgs(
+        "{0}関数: 少なくとも{1}つの引数が必要です",
+        "{0}函数: 至少需要{1}个参数",
+        "{0}: Required {1} arguments",
+        2, 3794, 902, 905,
+    ),
+
+    /** 定长形参表个数不匹配（{1}=需要的个数，{2}=传入的个数）。 */
+    ArgsCountNotMatches(
+        "{0}関数: {1}つの引数が必要ですが，{2}つが与えられています",
+        "{0}函数: 需要{1}个参数，但传入了{2}个",
+        "{0}: Required {1} arguments but passed {2}",
+        3, 3798, 903, 906,
+    ),
+
+    /** 形参表长度为 0 却传了实参 —— 与 [ArgsCountNotMatches] 是两条独立分支，不合并。 */
+    ArgsNotNeeded(
+        "{0}関数: 引数の必要がありません",
+        "{0}函数: 不需要参数",
+        "{0}: Not required arguments",
+        1, 3802, 904, 907,
+    ),
+
+    /** 成对变参组（`{2}+{3}n`）的个数不成对：{1}=传入个数，{2}=固定前缀，{3}=组长。 */
+    ArgsNotFitExpr(
+        "{0}関数: 引数の数({1})が{2}+{3}nではありません",
+        "{0}函数: 参数数量({1})不满足{2}+{3}n",
+        "{0}: The count of the arguments ({1}) is not matching {2}+{3}n",
+        4, 3958, 943, 946,
     ),
     ;
 

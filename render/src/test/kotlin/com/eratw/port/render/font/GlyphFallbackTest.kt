@@ -20,9 +20,9 @@ import kotlin.test.assertSame
 class GlyphFallbackTest {
 
     @Test
-    fun `八个登记族的全链成员与顺序（按 id 去重、请求族在首位）`() {
+    fun `九个登记族的全链成员与顺序（按 id 去重、请求族在首位）`() {
         // 登记表基数变了就必须同批重定标本用例（设置页展示顺序也在这张表里）。
-        assertEquals(8, BundledFontFamilies.ALL.size, "登记族数量与用例假设不符")
+        assertEquals(9, BundledFontFamilies.ALL.size, "登记族数量与用例假设不符")
         // 两族互为兜底的那一对：链长 2。
         val pairChains = mapOf(
             BundledFontFamilies.SARASA to

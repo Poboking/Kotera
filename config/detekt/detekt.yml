@@ -1,0 +1,33 @@
+# eratw-android detekt 配置（A-6 质量闸）
+# buildUponDefaultConfig=true：本文件只写相对 detekt 官方默认配置的增量，未提及的规则走默认档。
+# 规则集从默认起（potential-bugs / complexity / style / empty-blocks 等照官方默认激活面）；
+# 存量违例不进任何静态抑制文件：2026-11-28 起闸门口径改为「只对本 lane 的 git diff 报红」，
+# 存量只登记进 build/reports/detekt/diff-gate.md 台账（buildSrc 的 DetektDiffGate.kt）。
+exceptions:
+  active: true
+
+# 空 catch 抓手：EmptyCatchBlock 语义上属于 empty-blocks 规则集，这里显式写明激活口径。
+empty-blocks:
+  active: true
+  EmptyCatchBlock:
+    active: true
+
+naming:
+  active: true
+  FunctionNaming:
+    active: true
+    # 宽配：Composable 按惯例 PascalCase；测试函数允许 JUnit 风格命名叙事
+    ignoreAnnotated:
+      - Composable
+      - Test
+  VariableNaming:
+    active: true
+  # 保守档：只保留最无争议的命名规则，易开重命名风暴的几条显式关掉
+  ForbiddenClassName:
+    active: false
+  FunctionMaxLength:
+    active: false
+  MatchingDeclarationName:
+    active: false
+  MemberNameEqualsClassName:
+    active: false

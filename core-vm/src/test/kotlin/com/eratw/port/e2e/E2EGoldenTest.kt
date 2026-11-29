@@ -207,8 +207,6 @@ class E2EGoldenTest {
         // 4.980 列定值（换前核对基准仍是 4.981 原文），**其余 607 行照旧逐字严格对拍**；§5 标准闸
         // 的 ERATW_GAMEDIR 就是 4.980，故 610 行硬对拍在本闸下真跑。任何第四行漂移、基准被重钉
         // 而两列表没跟上，仍然照常判红。无游戏根的裸跑（CI）按基准原文逐行严格。
-        // 公开仓适配：语料缺失时本用例按缺省跳过（不在公开仓分发语料）。
-        GoldenPipeline.requireGameCsvDir()
         val m = model
         val console = GoldenPipeline.newConsole()
         val rt = GoldenPipeline.newRuntime(m, console, stepCap = 20_000_000)

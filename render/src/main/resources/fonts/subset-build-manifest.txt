@@ -1,5 +1,5 @@
 # 由 build_subset.py 生成，禁手改（复现凭据，审计时三样齐才算可复现）
-source-font        : <work-root>/eratw-安卓移植计划/eratw-画蛇添足版eratw4.980/font/Saitamaar.ttf
+source-font        : /nonexistent/work-root/eratw-画蛇添足版eratw4.980/font/Saitamaar.ttf
 source-sha256      : 19570b8605954669772f533e1a5f04b0f560c371114e33be179ea91ea9085cc9
 source-size        : 2015340
 required-manifest  : required-codepoints.txt

@@ -21,7 +21,7 @@ import kotlin.test.assertTrue
  * | ZeroDVarHasArg | :1566 | :774 | :346 | VariableParser.cs:178 |
  * | EmptyRefVar | :1642 | :272 | :365 | ReferenceToken.cs:36/49/62/120、VariableData.cs:2329 起 |
  *
- * 上报取证（`<work-root>/.tmp/report-20261104/raw-500`）：
+ * 上报取证（`/nonexistent/work-root/.tmp/report-20261104/raw-500`）：
  * `变量 ITEMNAME 的第 1 维下标 1000 越界（长度 1000）` 2 份（0.2.39）、
  * `变量 EXPLV 的第 1 维下标 5002 越界（长度 200）` 与 `变量 EXPNAME 的第 1 维下标 666 越界（长度 200）`
  * 各 1 份（0.2.35）、`引用类型变量"BOARD"缺少引用对象` 3 份（0.2.0，这一条本来就是官方串，

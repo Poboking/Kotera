@@ -4,6 +4,7 @@ import com.eratw.port.core.code.Assembler
 import com.eratw.port.core.code.StmtEnv
 import com.eratw.port.core.code.VmConfig
 import com.eratw.port.core.err.CodeEE
+import com.eratw.port.core.lexer.LangKey
 import com.eratw.port.core.expr.Binary
 import com.eratw.port.core.expr.FormConversion
 import com.eratw.port.core.expr.FormPart
@@ -22,6 +23,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
@@ -95,5 +97,60 @@ class ExprErrorStampTest {
         assertEquals(0, sink.pendingCount, "跳过意图不占队列位（原版文本被丢弃）")
         assertTrue(sink.consumeMesSkip(), "下一次等待消费时读到跳过意图（MesSkip = keySkip 先行）")
         assertFalse(sink.consumeMesSkip(), "读一次即清")
+    }
+
+    // ------------------------------------------------------------------
+    // 盖章重建的元数据搬运（2026-11-27 上报端点扫荡 · wave/rptstamp）
+    //
+    // 现场读数（端点 2026-11-25~27 窗口 253 份报告正文）：带「--- 第1 层：」因果链的 0 份、
+    // 带「根因：」行的 0 份、带「算术现场：」行的 0 份 —— 三族取证与诊断面在盖章重建时
+    // 被整批丢掉。根因 = 重建只搬 message 与位置；修复 = 搬运收敛到
+    // [rebuildCodeEEWithPosition] 一处。下面四条分别钉住搬迁的四族字段。
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `盖章重建保留三语文案键与实参`() {
+        val src = CodeEE.keyed(LangKey.TooManyFuncArgs, "GET_MONTH")
+        val rebuilt = rebuildCodeEEWithPosition(src, "UPDATE_MAIN", 12, 34, "TITLE.ERB")
+        assertEquals(src.message, rebuilt.message, "定型 zhs 串逐字不变（取证面不进 i18n）")
+        assertSame(src.langKey, rebuilt.langKey, "语言键必须跟着走，否则 EN/JA 上屏退回中文")
+        assertEquals(src.langArgs, rebuilt.langArgs, "键的实参表必须跟着走（个数 = argCount）")
+        assertEquals("UPDATE_MAIN", rebuilt.funcName)
+        assertEquals(12, rebuilt.line)
+        assertEquals(34, rebuilt.pc)
+    }
+
+    @Test
+    fun `盖章重建保留因果链`() {
+        val root = IllegalStateException("journal 半截字节")
+        val inner = RuntimeException("目标文件已双替换", root)
+        val src = CodeEE("读取文件时发生意料之外的错误").apply { initCause(inner) }
+        val rebuilt = rebuildCodeEEWithPosition(src, "HANDLE_SAVE_SLOT_ACTION", 294, 5097492, "qol/隨時操作存檔.ERB")
+        assertSame(inner, rebuilt.cause, "第一层根因必须跟着走（报告的 [异常栈（含因果链）] 只走 Throwable.cause）")
+        assertSame(root, rebuilt.cause?.cause, "更深一层同样要在链上（报告取最深层判根因）")
+        assertEquals("读取文件时发生意料之外的错误", rebuilt.message)
+    }
+
+    @Test
+    fun `盖章重建保留算术取证字段`() {
+        val src = CodeEE(
+            "除数为0的除法运算",
+            operandA = 7L,
+            operandB = 0L,
+            exprText = "MAXBASE:情緒 / 0",
+        )
+        val rebuilt = rebuildCodeEEWithPosition(src, "催眠発動", 764, 901, "CMN.ERB")
+        assertEquals(7L, rebuilt.operandA, "被除数（报告「算术现场」行左项）")
+        assertEquals(0L, rebuilt.operandB, "除数")
+        assertEquals("MAXBASE:情緒 / 0", rebuilt.exprText, "抛点表达式形态重建")
+    }
+
+    @Test
+    fun `已带位置的错误原样返回不重建`() {
+        val root = IllegalArgumentException("根因")
+        val src = CodeEE("参数过多", "GET_MONTH", 0, 5).apply { initCause(root) }
+        val same = rebuildCodeEEWithPosition(src, "OUTER", 99, 100, "OUTER.ERB")
+        // 重建函数本身只负责「搬家」；「首写为准」的守卫在 stampPosition，这里钉的是搬家不丢链。
+        assertSame(root, same.cause, "搬运语义恒定：cause 不因重建而丢")
     }
 }

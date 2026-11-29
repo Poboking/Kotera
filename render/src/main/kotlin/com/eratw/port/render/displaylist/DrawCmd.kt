@@ -305,7 +305,11 @@ sealed class InlineGraphic {
             if (localX <= 0 || localX >= destWidth) return null
             if (localY <= 0 || localY >= destHeight) return null
             if (destWidth <= 0 || destHeight <= 0) return null
-            return Pair(localX * maskBaseWidth / destWidth, localY * maskBaseHeight / destHeight)
+            // Long 中间量（审查 R1）：遮罩基图宽高来自 sprite 尺寸，Int 乘法在极大图上会回绕。
+            return Pair(
+                (localX.toLong() * maskBaseWidth / destWidth).toInt(),
+                (localY.toLong() * maskBaseHeight / destHeight).toInt(),
+            )
         }
     }
 }

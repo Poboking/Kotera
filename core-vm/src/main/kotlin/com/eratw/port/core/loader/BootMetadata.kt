@@ -197,7 +197,7 @@ class BootMetadata(
      * 消费点 ParserMediator.cs:148），且原版每次启动从源码重新装载、不存在「编译产物侧车」，
      * 因此没有任何持久化告警可对照。本段的三字段内容 = erbcc save-15a 的
      * `LoadWarning(file, line, message)`（1 基行号，口径同
-     * `<internal-workdir>/golden-pc-loadwarnings.txt` 前两列），保序直存、不去重不排序。
+     * `docs/agent/golden-pc-loadwarnings.txt` 前两列），保序直存、不去重不排序。
      *
      * **null 与空清单严格区分**（CMP-82/83/84 教训：严格往返、禁静默容错）：
      * - null = 写出方没有告警通道（旧调用点 / 手构元数据）⇒ 编码**省略整段**，
@@ -526,7 +526,7 @@ private const val MAX_FUNCTION_INDEX = 1 shl 20
  * 写出侧 [BootMetaCodec.flagsOf] 只置 7 位（`isEvent`=1 … `returnsStr`=64），所以合法值恒在
  * `0..127`。读侧此前对 flags 不判界：`flags and 128` 这类高位既不报错也不进 [FuncMeta]
  * （`isEvent = flags and 1 != 0` 等只有低 7 位的消费者），存储位腐/手改产物就此**静默丢标志**
- * —— 事件分桶（`FunctionTable.eventBucket`）与返回类型会跟着错，却没有一条装载期判据。
+ * —— 事件分桶（`FunctionTable.eventDispatchOrder`）与返回类型会跟着错，却没有一条装载期判据。
  *
  * 负数同理：`atomInt` 收 `-1` 时 `and 1`/`and 64` 全为真，一份坏档能把普通函数变成
  * 「事件 + 方法 + 返回字符串」。故读侧严卡 `0..127`，与表达式侧的 0/1 位口径对齐。

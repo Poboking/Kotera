@@ -5,7 +5,7 @@ package com.eratw.port.render.view
  *
  * ## 为什么单独一层
  *
- * 绘制侧在 Android 模块（`:render-canvas`），Haruki 无 Android SDK ⇒ `CanvasConsoleView`
+ * 绘制侧在 Android 模块（`:render-canvas`），开发机 A 无 Android SDK ⇒ `CanvasConsoleView`
  * 的单测跑不了；而「图层落哪、衬底什么色」正是这两条语句上屏的全部判据。把算式放成纯函数后，
  * `:render` 的 JVM 用例可以直接钉数值，`CanvasConsoleView` 只负责把结果塞进
  * `Rect`/`RectF` 再 `drawBitmap` / `drawRect`（OD3：可测逻辑全部下沉 `:render`）。

@@ -59,4 +59,35 @@ class LogicalLineReaderSkipClampTest {
         assertEquals(listOf("@AFTER"), emitted)
         assertEquals(1, warnings)
     }
+
+    /**
+     * F1 回归（2026-11-29 审查）：重复 `[ELSE]` 在非空栈上**不得消费**栈顶匹配项。
+     *
+     * 原版 `ppMatch.Pop() != "ELSEIF"`（`ErbLoader.cs:322`）是判错前弹栈：第二个 ELSE 会把
+     * 第一个 ELSE 压入的 `ENDIF` 吃掉，于是收尾 `[ENDIF]` 面对空栈再报一次错、`disabled`
+     * 停在 true，`@TAIL` 被静默禁用。先判后弹后只报一次错，块正常收尾。
+     */
+    @Test
+    fun duplicateElseDoesNotConsumeMatchSlot() {
+        val (emitted, warnings) = collect(
+            "[IF_NDEBUG]", "@IFBRANCH", "[ELSE]", "@ELSEBRANCH",
+            "[ELSE]", "@AFTER_SECOND_ELSE", "[ENDIF]", "@TAIL",
+        )
+        assertEquals(listOf("@IFBRANCH", "@TAIL"), emitted)
+        assertEquals(1, warnings, "只报第二个 [ELSE] 不匹配")
+    }
+
+    /**
+     * F1 回归：未闭合 `[IF 未定义宏]` 之后出现 `[SKIPEND]`（畸形交叉），`[SKIPEND]` 的匹配失败
+     * 不得弹掉 IF 的 `ELSEIF` 槽位 —— 否则收尾 `[ENDIF]` 也失配，`disabled` 永久为 true。
+     */
+    @Test
+    fun orphanSkipendKeepsIfMatchSlot() {
+        val (emitted, warnings) = collect(
+            "[IF UNDEF_MACRO]", "@IN_DISABLED", "[SKIPEND]", "@STILL_DISABLED",
+            "[ENDIF]", "@TAIL",
+        )
+        assertEquals(listOf("@TAIL"), emitted)
+        assertEquals(1, warnings, "只报孤立 [SKIPEND]")
+    }
 }

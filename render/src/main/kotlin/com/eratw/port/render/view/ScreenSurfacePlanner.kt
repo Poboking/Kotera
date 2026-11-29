@@ -159,6 +159,9 @@ class ScreenSurfacePlanner {
         backgroundArgb: Int,
         forced: Boolean,
     ): BooleanArray {
+        // 审查 R4：`sigs` 是调用方给的复用缓冲，长度契约（≥ rowCount）原先只有 KDoc。
+        // 增量帧（行数不变、不扩容）会直接 `sigs[i]` 越界，这里显式拦。
+        require(sigs.size >= rowCount) { "sigs 长度 ${sigs.size} < 可见行数 $rowCount" }
         if (raster.size < rowCount) raster = BooleanArray(rowCount.coerceAtLeast(16))
         if (prevSigs.size < rowCount) prevSigs = IntArray(rowCount.coerceAtLeast(16))
         // 窗口（起点行号 / 行数）变了就不能拿上一帧的签名比：同一个「第 i 行」已经换了位置。

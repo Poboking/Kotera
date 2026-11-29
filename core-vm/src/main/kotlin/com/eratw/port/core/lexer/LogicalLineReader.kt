@@ -87,37 +87,49 @@ class PreprocessorState(
             }
             "ELSEIF" -> {
                 if (token2.isEmpty()) { warn("\"$token\"に引数がありません"); return }
-                if (ppMatch.isEmpty() || ppMatch.removeLast() != "ELSEIF") {
+                // 先判后弹（2026-11-29 审查 F1）：原版 `ppMatch.Count == 0 || ppMatch.Pop() != "ELSEIF"`
+                // （1.824 `ErbLoader.cs:103` / 4.981 `:307`）在判错之前已经把栈顶弹掉，畸形输入会让
+                // 另一个未闭合 IF 的匹配项丢失、`disabledStack` 却不同步回退 —— 后续有效行被静默禁用。
+                // 这里改为「匹配才消费」，畸形指令不改任何状态（同 CMP-39/41 口径）。
+                if (ppMatch.isEmpty() || ppMatch.last() != "ELSEIF") {
                     warn("不適切な[ELSEIF]です"); return
                 }
+                ppMatch.removeLast()
                 ppMatch.addLast("ELSEIF")
                 disabled = done || !isMacroDefined(token2)
                 done = done || !disabled
             }
             "ELSE" -> {
                 if (token2.isNotEmpty()) { warn("\"$token\"に余分な引数があります"); return }
-                if (ppMatch.isEmpty() || ppMatch.removeLast() != "ELSEIF") {
+                // 先判后弹，理由同 [ELSEIF] 分支（F1；1.824 `ErbLoader.cs:118` / 4.981 `:322`）。
+                if (ppMatch.isEmpty() || ppMatch.last() != "ELSEIF") {
                     warn("不適切な[ELSE]です"); return
                 }
+                ppMatch.removeLast()
                 ppMatch.addLast("ENDIF")
                 disabled = done
                 done = true
             }
             "SKIPEND" -> {
                 if (token2.isNotEmpty()) { warn("\"$token\"に余分な引数があります"); return }
-                if ((if (ppMatch.isEmpty()) "" else ppMatch.removeLast()) != "SKIPEND") {
+                // 先判后弹（F1）：原版 1.824 `ErbLoader.cs:133-137` / 4.981 `:339-344` 判错前已
+                // Pop 掉栈顶，交叉嵌套时会把外层未闭合 IF 的匹配项吃掉，且 skip/disabled 停在半截。
+                if (ppMatch.isEmpty() || ppMatch.last() != "SKIPEND") {
                     warn("[SKIPSTART]と対応しない[SKIPEND]です"); return
                 }
+                ppMatch.removeLast()
                 skip = false
                 disabled = disabledStack.removeLast()
                 done = doneStack.removeLast()
             }
             "ENDIF" -> {
                 if (token2.isNotEmpty()) { warn("\"$token\"に余分な引数があります"); return }
-                val text = if (ppMatch.isEmpty()) "" else ppMatch.removeLast()
+                // 先判后弹（F1）：原版 1.824 `ErbLoader.cs:142-157` / 4.981 `:350-365` 同形，判错前弹掉栈顶。
+                val text = if (ppMatch.isEmpty()) "" else ppMatch.last()
                 if (text != "ENDIF" && text != "ELSEIF") {
                     warn("対応する[IF]のない[ENDIF]です"); return
                 }
+                ppMatch.removeLast()
                 disabled = disabledStack.removeLast()
                 done = doneStack.removeLast()
             }

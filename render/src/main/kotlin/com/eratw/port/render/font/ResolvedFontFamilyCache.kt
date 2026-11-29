@@ -6,7 +6,7 @@ package com.eratw.port.render.font
  * ## 为什么要有这一层
  *
  * [BundledFontFamilies.resolve] 每次调用都要两轮归一：先 `normalize(requested)` 建一个新
- * 字符串，未命中再对八个登记族的族名各 `normalize` 一遍。
+ * 字符串，未命中再对九个登记族的族名各 `normalize` 一遍。
  * 绘制热路径是**每字形每帧两次**调用（选 Typeface 一次、算基线一次），全屏两千字形 × 60 帧
  * 就是每秒数十万个临时字符串；高频小对象分配会喂出周期性 GC，玩家侧表现为「隔一会儿整屏
  * 抖一下」（同类问题的实测读数见 `CanvasConsoleView.drawRun` 的 KDoc）。

@@ -1106,14 +1106,6 @@ class SaveBinaryRoundTripAudit3Test {
 
     /** 语料 `sav/` 优先，回落仓内只读样本目录（与 [com.eratw.port.core.save.SaveFormatAuditTest] 同两处）。 */
     private fun sampleFiles(): List<File> {
-        System.getenv("ERATW_SAVE_SAMPLES")?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
-            val dir = File(raw)
-            if (dir.isDirectory) {
-                val found = (dir.listFiles { f: File -> f.isFile && f.name.endsWith(".sav") }?.toList() ?: emptyList())
-                    .sortedBy { it.name }
-                if (found.isNotEmpty()) return found
-            }
-        }
         gameDir()?.resolve("sav")?.let { dir ->
             if (Files.isDirectory(dir)) {
                 val found = (dir.toFile().listFiles { f: File -> f.isFile && f.name.endsWith(".sav") }?.toList() ?: emptyList())
@@ -1121,8 +1113,12 @@ class SaveBinaryRoundTripAudit3Test {
                 if (found.isNotEmpty()) return found
             }
         }
-        // 公开仓不内置内部存档备份：无语料 sav/ 也无显式 ERATW_SAVE_SAMPLES ⇒ 空样本，按 assumption 跳过。
-        return emptyList()
+        val repo = sequenceOf(
+            File("../../docs/agent/<sample-backup>/sav-20261018-110513"),
+            File("../docs/agent/<sample-backup>/sav-20261018-110513"),
+            File("docs/agent/<sample-backup>/sav-20261018-110513"),
+        ).firstOrNull { it.isDirectory } ?: return emptyList()
+        return (repo.listFiles { f: File -> f.isFile && f.name.endsWith(".sav") }?.toList() ?: emptyList()).sortedBy { it.name }
     }
 
     /**
@@ -1136,7 +1132,7 @@ class SaveBinaryRoundTripAudit3Test {
     @Test
     fun `真档正文与 C# 转写逐字节一致并统计标记族`() {
         val files = sampleFiles()
-        Assumptions.assumeTrue(files.isNotEmpty(), "既无 ERATW_GAMEDIR/sav 也无显式 ERATW_SAVE_SAMPLES 样本，跳过真档判据")
+        Assumptions.assumeTrue(files.isNotEmpty(), "既无 ERATW_GAMEDIR/sav 也无仓内 <sample-backup> 样本，跳过真档判据")
 
         val rows = ArrayList<String>()
         val diffs = ArrayList<String>()

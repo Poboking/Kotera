@@ -726,27 +726,54 @@ class SaveFormatMutatedWriteTest {
     // ==================================================================
 
     /**
-     * 真存档样本目录：公开仓**只认显式来源** —— `-PsaveSamples=<目录>`（由
-     * `core-vm/build.gradle.kts` 的 `wireRealSaveSamples` 导出成 `ERATW_SAVE_SAMPLES`）
-     * 或环境变量 `ERATW_SAVE_SAMPLES`。公开仓不携带任何内部存档备份路径；没有显式来源
-     * 时按公开适配口径跳过（上游是硬判红）。
+     * 真存档样本目录（与 `core-vm/build.gradle.kts` 的 `resolveRealSaveSamples()`、
+     * `core/save/RealSaveSamplesProbeTest.samplesRootOrFail` 三处同源同顺序；savepin 波 2026-11-05）：
      *
-     * 「在位」= 目录存在**且至少有一份 `.sav`**（空目录按不在位）；显式指了但目录不可用
-     * 仍判红 —— 闸指了样本目录就必须能用，不退回落、不跳过。
+     * 1. `ERATW_SAVE_SAMPLES` —— 闸接好的目录，**给了就只认它**（指错当场红，不悄悄换目录，
+     *    否则「改的是哪份真档」会随机器漂移）；
+     * 2. `$ERATW_GAMEDIR/sav` —— AGENTS.md §5 已导出的语料游戏根下的实机档
+     *    （2026-11-05 实读：4.980 根 6 份 .sav；4.981 根的 `sav/` 是**空目录**）；
+     * 3. 仓内 git 跟踪的只读备份 `docs/agent/<sample-backup>/sav-20261018-110513`
+     *    （与 `SaveRoundTripAuditTest.BACKUP_DIRS` 同一批字节；相对路径按测试工作目录 = `core-vm` 解析）。
+     *
+     * 「在位」= 目录存在**且至少有一份 `.sav`**（空目录按不在位继续回落）。三档全落空
+     * ⇒ [AssertionError] 判红，逐候选打印已认到的目录内容。
      */
     private fun saveSamplesRootOrFail(): Path {
         val fromEnv = System.getenv("ERATW_SAVE_SAMPLES")?.trim()?.takeIf { it.isNotEmpty() }
-            ?: run {
-                // 公开仓不含内部存档样本：按公开适配口径跳过。
-                org.junit.jupiter.api.Assumptions.assumeTrue(false, "公开仓无 ERATW_SAVE_SAMPLES：跳过真存档样本判据")
-                throw AssertionError("unreachable")
-            }
-        val p = Path.of(fromEnv)
-        if (savFiles(p).isNotEmpty()) return p
+        if (fromEnv != null) {
+            val p = Path.of(fromEnv)
+            if (savFiles(p).isNotEmpty()) return p
+            throw AssertionError(
+                "ERATW_SAVE_SAMPLES=$fromEnv 已设但不是「有 .sav 的目录」（规整后 ${p.toAbsolutePath().normalize()}：" +
+                    dirVerdict(p) + "）。闸指了样本目录就必须能用，不退回落、不跳过。",
+            )
+        }
+        val candidates = saveSampleCandidates()
+        candidates.firstOrNull { (dir, _) -> savFiles(dir).isNotEmpty() }?.let { return it.first }
         throw AssertionError(
-            "ERATW_SAVE_SAMPLES=$fromEnv 已设但不是「有 .sav 的目录」（规整后 ${p.toAbsolutePath().normalize()}：" +
-                dirVerdict(p) + "）。闸指了样本目录就必须能用，不退回落、不跳过。",
+            "拿不到真存档样本：ERATW_SAVE_SAMPLES 未设置（§5 闸口径下 build.gradle.kts 的 wireRealSaveSamples " +
+                "应已导出它），且下面这些候选都不在位/没有 .sav ——\n" +
+                candidates.joinToString("\n") { (dir, why) ->
+                    "  - ${dir.toAbsolutePath().normalize()} [$why] 即 ${dirVerdict(dir)}"
+                } +
+                "\n补法：export ERATW_GAMEDIR=<游戏根>（其 sav/ 需有 .sav），或 -PsaveSamples=<目录>，" +
+                "或恢复仓内备份 docs/agent/<sample-backup>/sav-20261018-110513",
         )
+    }
+
+    /** 候选 2/3（候选 1 是 `ERATW_SAVE_SAMPLES`，见 [saveSamplesRootOrFail] 的只认它分支）。 */
+    private fun saveSampleCandidates(): List<Pair<Path, String>> = buildList {
+        System.getenv("ERATW_GAMEDIR")?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+            add(Path.of(raw).resolve("sav") to "§5 语料游戏根 ERATW_GAMEDIR=$raw 下的实机档")
+        }
+        // 三种相对起点：测试工作目录随启动方式变（gradle = core-vm，IDE 可能是仓根）。
+        listOf("../../", "", "../").forEach { prefix ->
+            add(
+                Path.of("${prefix}docs/agent/<sample-backup>/sav-20261018-110513") to
+                    "仓内 git 跟踪的只读备份（相对工作目录起点 '$prefix'）",
+            )
+        }
     }
 
     /** 目录里的 `.sav` 清单（不是目录 / 列不出来 ⇒ 空表，交给判红文案去说缺什么）。 */

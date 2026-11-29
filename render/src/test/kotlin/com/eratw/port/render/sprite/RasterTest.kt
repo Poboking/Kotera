@@ -2,6 +2,7 @@ package com.eratw.port.render.sprite
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 
 /**
  * [Raster] 软件合成层单测。
@@ -81,6 +82,16 @@ class RasterTest {
         r.blit(1, 0, r, 0, 0, 1, 1)
         assertEquals(opaqueRed, r.pixelAt(1, 0))
         assertEquals(opaqueRed, r.pixelAt(0, 0))
+    }
+
+    /**
+     * 审查 R1：`width * height` 在 Int 上回绕（65536×65536 = 0）时，旧实现 `IntArray(0)`
+     * 构造成功、`pixelAt` 的显式判界也通过 ⇒ 静默越界读。现在构造期直接拒绝。
+     */
+    @Test
+    fun `像素乘积回绕时构造即抛`() {
+        assertFailsWith<IllegalArgumentException> { Raster(65536, 65536) }
+        assertFailsWith<IllegalArgumentException> { Raster(1_000_000, 1_000_000) }
     }
 
     @Test

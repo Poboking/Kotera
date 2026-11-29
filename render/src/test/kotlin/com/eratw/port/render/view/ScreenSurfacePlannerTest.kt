@@ -2,6 +2,7 @@ package com.eratw.port.render.view
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -35,6 +36,16 @@ class ScreenSurfacePlannerTest {
         forced: Boolean = false,
         minRow: Int = 100,
     ) = p.plan(minRow, s, s.size, fingerprint, graphic, background, bgArgb, forced)
+
+    @Test
+    fun `sigs 长度不足可见行数时当场拒绝`() {
+        // 审查 R4：KDoc 契约（sigs.size >= rowCount）原先无运行时校验；增量帧不扩容时
+        // 会直接 sigs[i] 越界。短缓冲现在进 plan 就红，而不是抛无上下文的 AIOOBE。
+        val p = ScreenSurfacePlanner()
+        assertFailsWith<IllegalArgumentException> {
+            p.plan(100, intArrayOf(1, 2), 3, fp, false, false, ScreenScene.DEFAULT_BACKGROUND, false)
+        }
+    }
 
     @Test
     fun `换整屏底色必然整幅（SETBGCOLOR 活值）`() {

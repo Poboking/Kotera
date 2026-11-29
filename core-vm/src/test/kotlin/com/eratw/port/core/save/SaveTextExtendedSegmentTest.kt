@@ -412,7 +412,7 @@ class SaveTextExtendedSegmentTest {
      * 顺带钉住「读侧文化必须与写侧一致」这件事的实际后果，且它是 **PC 同行为**：
      * de 写的 `1,5` 用 US 读 ⇒ 逗号被当分组符吃掉 ⇒ **15**（dotnet 8.0.425 实测
      * `double.TryParse("1,5")` 在 en-US 下 ok=true、值 15，因为该重载默认带
-     * `NumberStyles.AllowThousands`；`<work-root>/_g8_evidence/probe-g8.txt`）。
+     * `NumberStyles.AllowThousands`；`/nonexistent/work-root/_g8_evidence/probe-g8.txt`）。
      */
     @Test
     fun `de 文化写 1,5 且文化错读会顶到分组符口径`() {

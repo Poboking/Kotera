@@ -380,7 +380,7 @@ class MappedCodeSourceTest {
         println(
             "[erbc-codemap] 再编码：映射装载 ${mib(Files.size(mappedOut))} / 全读装载 ${mib(Files.size(fullOut))}，逐字节相同",
         )
-        // 容器级 identity 取决于产物的产出构建（本机 artifact 由 `<work-root>/eratw-build` 的旧 core 产出），
+        // 容器级 identity 取决于产物的产出构建（本机 artifact 由 `/nonexistent/work-root\eratw-build` 的旧 core 产出），
         // 这里如实报出差异位置，不作为本波判据。
         println("[erbc-codemap] 再编码 vs 原容器：${firstDiff(file, mappedOut) ?: "逐字节相同"}")
     }

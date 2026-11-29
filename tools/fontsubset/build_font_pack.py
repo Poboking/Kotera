@@ -16,6 +16,7 @@
 | **Sarasa Mono SC**（默认族） | `@be5invis/sarasa-gothic-sc` 0.36.0 | OFL-1.1 | 更纱黑体，Source Han Sans 字形 + 等宽拉丁，upem 1000，半角 500 |
 | **LXGW WenKai Mono** | `lxgw/LxgwWenKai` 1.530 | OFL-1.1 | 霞鹜文楷等宽（楷体观感），upem 1000，半角 500 |
 | **Maple Mono CN** | `subframe7536/maple-font` 7.0.0 | OFL-1.1 | 圆角编程字体，upem 1000，半角 600 |
+| **Xiaolai Mono** | `lxgw/kose-font` v3.126 | OFL-1.1 | 小赖字体等宽，upem 1000，严格 1:2；子集改名 |
 | Fusion Pixel 12px | `@fontpkg/fusion-pixel` 20220405 | OFL-1.1 | 缝合像素字体，upem 1200，半角 600 |
 | Ark Pixel 12px | 仓内 `app/src/main/res/font/ark_pixel.ttf` | OFL-1.1 | 12px 点阵，upem 1200，半角 600 |
 | Unifont 15.0.01 | `@fontpkg/unifont` 15.0.1 | OFL-1.1 / GPLv2+FE | 16px 点阵，upem 1024，半角 512 |
@@ -105,6 +106,17 @@ CANDIDATES = [
         "source": os.environ.get("ERATW_FONT_MAPLE", ""),
         "source_note": "npm maple-mono-cn 7.0.0 → package/MapleMono-CN-Regular.ttf（OFL-1.1）",
         "license": "LICENSE-MapleMono.txt",
+    },
+    {
+        "id": "xiaolai",
+        # 源字体声明了 Reserved Font Name（小赖 / Xiaolai / Kose …），子集必须改名。
+        "family": "Eratw Xiaolai Mono",
+        "rename": "Eratw Xiaolai Mono",
+        "slug": "xiaolai-mono",
+        "size": 18,
+        "source": os.environ.get("ERATW_FONT_XIAOLAI", ""),
+        "source_note": "github lxgw/kose-font v3.126 XiaolaiMono-Regular.ttf（OFL-1.1，有 RFN ⇒ 子集改名）",
+        "license": "LICENSE-XiaolaiMono.txt",
     },
     {
         "id": "fusion",
@@ -342,6 +354,53 @@ def build_one(cand: dict, required: list[int], check_only: bool, freq: dict[int,
     return row
 
 
+def render_manifest_section(row: dict) -> str:
+    """把一条实测读数渲染成 manifest 段；局部重出时复用同一格式。"""
+    lines = [
+        "[%s]" % row["id"],
+        "family = %s" % row["family"],
+        "source = %s" % row["source_note"],
+        "source-sha256 = %s" % row["source_sha256"],
+        "unitsPerEm = %d" % row["upem"],
+        "coverage = %d/%d (%.2f%%), miss %d"
+        % (row["hit"], row["required"], row["hit"] * 100.0 / row["required"], row["miss"]),
+        "subset = %s-subset.ttf" % row["slug"],
+        "subset-sha256 = %s" % row["ttf_sha256"],
+        "subset-bytes = %d" % row["ttf_bytes"],
+        "sidecar = %s-advance.txt" % row["slug"],
+        "sidecar-sha256 = %s" % row["sidecar_sha256"],
+    ]
+    if "occ_coverage" in row:
+        lines.append(
+            "occurrence-coverage = %.3f%% (%d/%d 次), miss %d"
+            % (row["occ_coverage"], row["occ_total"] - row["occ_missing"], row["occ_total"], row["occ_missing"])
+        )
+    lines.append("advance-top = %s" % row["advance_hist"])
+    return "\n".join(lines)
+
+
+def read_manifest_sections(path: str) -> dict[str, str]:
+    """读回既有 manifest 段，供 `--only` 保留未重出族的复现凭据。"""
+    if not os.path.exists(path):
+        return {}
+    sections: dict[str, str] = {}
+    current: str | None = None
+    lines: list[str] = []
+    with open(path, "r", encoding="utf-8") as fh:
+        for raw in fh:
+            line = raw.rstrip("\n")
+            if line.startswith("[") and line.endswith("]"):
+                if current is not None:
+                    sections[current] = "\n".join(lines).strip("\n")
+                current = line[1:-1]
+                lines = [line]
+            elif current is not None:
+                lines.append(line)
+    if current is not None:
+        sections[current] = "\n".join(lines).strip("\n")
+    return sections
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", default=None, help="只处理某一族（id）")
@@ -371,35 +430,23 @@ def main() -> int:
     if args.check:
         return 0
 
+    out = os.path.join(REPO_FONTS_DIR, "font-pack-manifest.txt")
+    # 全量重出按候选表顺序；局部重出保留其他族的既有段，且沿用它们在候选表里的顺序。
+    sections = read_manifest_sections(out) if args.only else {}
+    for row in rows:
+        sections[row["id"]] = render_manifest_section(row)
+    order = [cand["id"] for cand in CANDIDATES]
+    order += sorted(set(sections) - set(order))  # 兼容未来从外部加入的段
     manifest = [
         "# 随包像素字体包 —— 复现凭据（build_font_pack.py 生成，勿手改）",
         "# fonttools %s" % fontTools.version,
         "# required-codepoints.txt sha256 %s" % sha256(REQUIRED),
         "",
     ]
-    for row in rows:
-        manifest.append("[%s]" % row["id"])
-        manifest.append("family = %s" % row["family"])
-        manifest.append("source = %s" % row["source_note"])
-        manifest.append("source-sha256 = %s" % row["source_sha256"])
-        manifest.append("unitsPerEm = %d" % row["upem"])
-        manifest.append(
-            "coverage = %d/%d (%.2f%%), miss %d"
-            % (row["hit"], row["required"], row["hit"] * 100.0 / row["required"], row["miss"])
-        )
-        manifest.append("subset = %s-subset.ttf" % row["slug"])
-        manifest.append("subset-sha256 = %s" % row["ttf_sha256"])
-        manifest.append("subset-bytes = %d" % row["ttf_bytes"])
-        manifest.append("sidecar = %s-advance.txt" % row["slug"])
-        manifest.append("sidecar-sha256 = %s" % row["sidecar_sha256"])
-        if "occ_coverage" in row:
-            manifest.append(
-                "occurrence-coverage = %.3f%% (%d/%d 次), miss %d"
-                % (row["occ_coverage"], row["occ_total"] - row["occ_missing"], row["occ_total"], row["occ_missing"])
-            )
-        manifest.append("advance-top = %s" % row["advance_hist"])
-        manifest.append("")
-    out = os.path.join(REPO_FONTS_DIR, "font-pack-manifest.txt")
+    for font_id in order:
+        section = sections.get(font_id)
+        if section is not None:
+            manifest.extend([section, ""])
     with open(out, "w", encoding="utf-8", newline="\n") as fh:
         fh.write("\n".join(manifest))
     print("写出 %s" % out)

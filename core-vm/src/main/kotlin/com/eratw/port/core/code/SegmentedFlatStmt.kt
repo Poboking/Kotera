@@ -11,7 +11,7 @@ import com.eratw.port.core.stmt.Statement
  *
  * 整池压扁（`ensureFlatStmtSource` 的整池形态）实测常驻 ≈396 MiB：int 流 67 MB +
  * ops/heads/lines 各 6.9 MB + **807k 个表达式根结点（含子结点约 200 万节点）**。
- * 512 MiB 堆挡位装不下（`<internal-workdir>/CONTRACT-T2-64.md` §10.6）。而设备的惰性树基线
+ * 512 MiB 堆挡位装不下（`docs/agent/CONTRACT-T2-64.md` §10.6）。而设备的惰性树基线
  * 只有 64 MiB 量级 —— 差距全在「把没跑到的语句也压了」。
  *
  * 分片把这件事变成按需：语句池按 [segmentSize] 条切段，首次访问某段时才

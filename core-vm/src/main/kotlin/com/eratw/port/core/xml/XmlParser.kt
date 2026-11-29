@@ -337,7 +337,7 @@ private fun isWhitespace(ch: Char): Boolean =
 
 /**
  * 源文本「裸」非法字符判据（RESIDUE-BX2 R1，dotnet 8.0.425 探针
- * `<work-root>/residue-probe/probe-output.txt`，API 与原版同型
+ * `/nonexistent/work-root/residue-probe/probe-output.txt`，API 与原版同型
  * `XmlDocument.LoadXml`，FunctionMethodCreator.cs:179/:3058）：
  *
  * - **拦**：`0x00`..`0x1F` 除 `\t`/`\n`/`\r`（探针 R1a 文本 / R1b 属性值 / R1c 注释 /

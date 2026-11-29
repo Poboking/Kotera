@@ -30,7 +30,6 @@ import com.eratw.port.core.vars.VariableStore
 import kotlin.test.Test
 import kotlin.test.assertFailsWith
 import kotlin.test.assertEquals
-import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -333,52 +332,39 @@ class StmtFamilyAuditTest {
     }
 
     /**
-     * **DELCHARA 的越界文案分歧 + 一条官方 bug**（本路唯一「须复刻但没复刻」的实质分歧）：
-     * 原版按实参个数走两个重载（`FunctionIdentifier.cs:1384-1393`：`array.Length == 1` →
-     * `DelCharacter(long)`，否则 → `DelCharacter(long[])`），两处的报错串**不同**：
-     * - 单参：`VariableEvaluator.cs:1241-1249` —— `charaNo < 0 || charaNo >= Count` →
-     *   `CodeEE(format(OoRDelChara, charaNo.ToString()))`（编号正常入串）；
-     * - 多参：`VariableEvaluator.cs:1251-1261` —— 同样判越界，但格式化传的是
-     *   **`charaNoList.ToString()`（数组对象本身）** ⇒ CLR 上屏 =
-     *   `试图删除不存在的注册角色(System.Int64[])`，**编号丢失**。
-     *   这是官方 bug，按 ADR-005 须原样复刻。
-     * 移植侧原先把两个重载合成一条 `VariableStore.deleteCharacters(LongArray)`
-     * （`core/sem/StatementExecutor.kt:599-602` → `core/vars/VariableStore.kt`），
-     * 越界用自造串 `DELCHARA 失败：角色位置 $p 越界（角色数 N）`，
-     * 既不是 Lang 原文（zhs 表形 `lang.emuera-zhs.xml:314` =
-     * `试图删除不存在的注册角色({0})`）、也不区分单参/多参。
-     * 重复检测两侧都有，但**判重依据不同**：原版多参路径边收集边按**对象**判重
-     * （`VariableEvaluator.cs:1262-1265` 的 `list.Contains(characterData)`，串 =
-     * `DuplicateDelChara` 带编号，zhs 表形 `lang.emuera-zhs.xml:315`），移植侧按**位置**判重
-     * （`VariableStore.kt`）。两侧在「同一位置写两次」这一常见形态上读数一致；
-     * 差异只在原版的对象级判重能识别「不同位置指向同一角色」——移植侧的角色表不存在这种别名
-     * （CharacterList 每个元素都由 `new CharacterData(...)` 产生、`CharacterData` 未覆写 Equals），
-     * 故列为**登记不修正**。
+     * **DELCHARA 两条重载的越界文案（ADR-005 引擎侧直修后的真确语义）**：
+     * 原版按实参个数走两个重载（`FunctionIdentifier.cs:1387-1394`：`array.Length == 1` →
+     * `DelCharacter(long)`，否则 → `DelCharacter(long[])`）。单参在
+     * `VariableEvaluator.cs:1245` 传 `charaNo.ToString()`（编号正常入串）；数组参在 `:1259`
+     * 把 `charaNoList.ToString()`（数组对象本身）塞进 format ⇒ CLR 上屏 `System.Int64[]`、
+     * 编号丢失（B2 = 官方 bug）。本侧按 ADR-005 直修：两条重载逐字一致，都上屏 zhs 表形
+     * `lang.emuera-zhs.xml:314` 的具体编号。
      *
-     * **接线后重钉（M4-M `m-delchara` 合流，组长落表）**：本用例原来钉的是「移植侧不区分
-     * 单参/多参」的现状，现已复刻分岔与官方 bug ⇒ 分流点按原版放在**语句层**
-     * （`core/sem/StatementExecutor.kt:747-763` 的 DELCHARA 分支按 `ps.size == 1` 二选一，
-     * 对应 `FunctionIdentifier.cs:1387-1394`）；`VariableStore.deleteCharacter` 只承载单参
-     * 语义（报编号）、`deleteCharacters` 只承载数组参语义（报 `System.Int64[]`）。
-     * `VariableEvaluator.cs:1266` 之后的次序亦已读完：原版是「边校验边 Dispose、校验全过后
-     * 才 Remove」（`:1269-1272`），失败路径会留下「已 Dispose 仍在表内」的半死态；该状态在
-     * 原版无可观测出口（CodeEE 穿出 `DoInstruction` 后会话进 Error 态、不再执行语句，
-     * Process.cs:462-476 / EmueraConsole.cs:757-768 / :1090-1100），故取处置 B（不可观测），
-     * SoA 侧校验期零副作用即等价。
+     * 数组参同时改为两阶段（B3 = 官方 bug）：`:1259` 越界与 `:1264` 重复全部校验通过后
+     * 才 `:1269-1272` 摘除 ⇒ 抛错时表零损坏；原版「边校验边 Dispose、全过才 Remove」留下的
+     * 半死态在本侧不可达（半死机制已整体删除）。判重依据：原版 `:1262-1265` 按**对象**
+     * （CharacterData 未覆写 Equals ⇒ 引用相等），本侧按**位置**；可达状态下同解
+     * （列表元素都是 `new CharacterData(...)`，无别名实例），口径见 `DelCharaOverloadTest`。
+     *
+     * 分流点仍在语句层：`StatementExecutor` 的 DELCHARA 分支按 `ps.size == 1` 二选一
+     * （对应 `FunctionIdentifier.cs:1387-1394`），`VariableStore` 两个入口各自单一语义。
      */
     @Test
-    fun `DELCHARA 越界 单参报编号多参照原版复刻 System_Int64_串`() {
+    fun `DELCHARA 越界 两条重载都报具体编号`() {
         val env = AuditEnv()
         env.store.registerTemplate(CharacterTemplate(no = 10, name = "甲", csvNo = 10))
         env.run(instr(FunctionCode.ADDCHARA, charaArg(10)))
         // 单参越界（原版 :1241-1249 报编号 → zhs 表形 :314）
         val single = assertFailsWith<CodeEE> { env.run(instr(FunctionCode.DELCHARA, charaArg(5))) }
         assertEquals("试图删除不存在的注册角色(5)", single.message)
-        // 多参越界（原版 :1259 把数组对象塞进 format ⇒ 上屏 System.Int64[]、编号丢失）
+        // 多参越界（ADR-005 直修：与单参同串，不再复刻 System.Int64[]）
         val multi = assertFailsWith<CodeEE> { env.run(instr(FunctionCode.DELCHARA, charaArg(0, 5))) }
-        assertEquals("试图删除不存在的注册角色(System.Int64[])", multi.message)
-        assertNotEquals(single.message, multi.message, "两条重载的串必须不同（原版就是不同）")
+        assertEquals("试图删除不存在的注册角色(5)", multi.message)
+        assertEquals(single.message, multi.message, "两条重载逐字一致")
         assertEquals(1, env.store.characters.count, "两次越界都不改变角色表")
+        // 零损坏：失败批次没有留下任何不可读的行（原版此处是半死态）
+        env.store.writeInt("BASE", longArrayOf(0, 0), 3)
+        assertEquals(3L, env.store.readInt("BASE", longArrayOf(0, 0)))
     }
 
     /**

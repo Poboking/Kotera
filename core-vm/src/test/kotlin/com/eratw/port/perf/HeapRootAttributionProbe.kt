@@ -172,7 +172,7 @@ internal class HeapRootAttributionProbe {
 
     private fun slotNonNull(v: Any?): Int = when (v) {
         null -> 0
-        is BlockRefs<*> -> v.nonNullEntries()
+        is BlockRefs<*> -> v.countActiveEntries()
         else -> nonNullCount(v)
     }
 
@@ -903,7 +903,7 @@ internal class HeapRootAttributionProbe {
         line("## 6. 复现")
         line()
         line("```")
-        line("ERATW_ROOT=<work-root>; source \$ERATW_ROOT/.tooling/env.sh")
+        line("ERATW_ROOT=/nonexistent/work-root; source \$ERATW_ROOT/.tooling/env.sh")
         line("export ERATW_GAMEDIR=\"\$ERATW_ROOT/eratw-画蛇添足版eratw4.980\"")
         line("ERATW_ERBC_DIR=<erbc.v1 目录> ./gradlew --configure-on-demand :core-vm:heapRootAttribution -Pprobe.xmx=3g")
         line("旋钮：-Pprobe.xmx=512m + ERATW_PROBE_WALK=0（设备挡位只出 live）；ERATW_PROBE_FLAT=1（开扁平池对照）；")

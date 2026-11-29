@@ -25,3 +25,7 @@ fixtures/golden/baseline/self-*.txt
 
 # 语料 bug 上游 PR 导出产物（devtools/export_corpus_pr.py）
 out/
+
+# Python 字节码缓存（devtools 本地 py_compile 产物）
+__pycache__/
+*.pyc

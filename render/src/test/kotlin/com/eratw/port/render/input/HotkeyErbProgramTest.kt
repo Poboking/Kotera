@@ -29,11 +29,12 @@ import kotlin.test.assertTrue
  *   `fixtures/golden/GOLDEN_09_MISC.ERB:66-67` 的 `HOTKEY_STATE_INIT(2)` 与 `HOTKEY_STATE(1, 0)`
  *   ⇒ 顺序必须是「先 INIT 再 SET」，且写形态的第 1 格值 0 落在容量 2 的表里。
  *
- * ## 钉住的两个官方怪癖（ADR-005，不修）
- * 1. **失败解析不回收字节码**（怪癖 1）：`Parse` 只追加，重试在半截之上继续。
+ * ## 原版缺陷（2026-11-29 新口径：已直修并登记 B26/B27）
+ * 1. **失败解析不回收字节码**（B27）：原版 `Parse` 只追加，重试在半截之上继续；本层改为每次
+ *    解析开头清空，见 `失败解析的半截在下一次解析开头清掉`。
  * 2. **跳转界的夹取比循环条件更严**（:259-262）：`IF … ENDIF` 后面若不跟一条兜底语句，
- *    条件不成立时跳到的正是表尾，`i + 1 > Count` 立刻成立 ⇒ 抛 `something is wrong`，
- *    而不是安静地返回 -1。见 `表尾跳转按原样抛`。
+ *    条件不成立时跳到的正是表尾，原版 `i + 1 > Count` 立刻成立 ⇒ 抛 `something is wrong`。
+ *    本层把「跳到表尾」当正常结束，安静返回 -1，见 `表尾跳转安静返回未命中`。
  */
 class HotkeyErbProgramTest {
 
@@ -41,7 +42,7 @@ class HotkeyErbProgramTest {
 
     private fun lines(vararg body: String) = listOf(header) + body.toList()
 
-    /** 装载 + 启用（只走 `Toggle` 一次，避免怪癖 1 把字节码写两遍）。 */
+    /** 装载 + 启用（一次 `Toggle`；字节码每次解析开头清空，B27）。 */
     private fun ready(body: List<String>, states: HotkeyStates = HotkeyStates().apply { init(4L) }): Pair<HotkeyErbProgram, HotkeyStates> {
         val program = HotkeyErbProgram(states)
         val result = program.toggle(fileExists = true, lines = body)
@@ -104,13 +105,13 @@ class HotkeyErbProgramTest {
     }
 
     @Test
-    fun `表尾跳转按原样抛`() {
-        // 去掉兜底 RETURN 的同一种写法：条件不成立时跳到 Count 处，:259-262 的夹判定为越界
+    fun `表尾跳转安静返回未命中`() {
+        // 去掉兜底 RETURN 的同一种写法：条件不成立时跳到 Count（程序末尾），
+        // B26 真确语义 = 程序正常结束 ⇒ 返回 -1，不再是 "something is wrong"。
         val body = lines("IF KEY == KEYS:F1", "RETURN 7", "ENDIF")
         val (running, _) = ready(body)
         assertEquals(7, running.keyToNumber(112))
-        val e = assertFailsWith<IllegalStateException> { running.keyToNumber(113) }
-        assertEquals("something is wrong", e.message, "官方陷阱 2，原样复刻（:261）")
+        assertEquals(HotkeyErbProgram.NO_MATCH, running.keyToNumber(113), "表尾 = 结束 = 未命中")
     }
 
     @Test
@@ -147,14 +148,15 @@ class HotkeyErbProgramTest {
     }
 
     @Test
-    fun `失败解析的半截留在表里`() {
+    fun `失败解析的半截在下一次解析开头清掉`() {
         val program = HotkeyErbProgram()
-        // IF 先落 GOTOIFNOT + 占位，再解析求值串 ⇒ 失败时那两格已经写进去了（怪癖 1）
+        // IF 先落 GOTOIFNOT + 占位，再解析求值串 ⇒ 失败时那两格仍在（失败返回值本身不负责回滚）
         assertEquals(1, program.parse(lines("IF KEY == KEYS:NoSuchKey5566", "ENDIF")))
         assertEquals(listOf(1, HotkeyErbProgram.PLACEHOLDER), program.bytecodeSnapshot())
         assertFalse(program.availableHotkeyFile, "失败 ⇒ availableHotkeyFile 保持 false（:192 走不到）")
+        // B27：下一次解析从干净字节码开始，不再叠在旧半截上
         assertEquals(0, program.parse(lines("RETURN 5")))
-        assertEquals(listOf(1, 777, 0, 0, 5), program.bytecodeSnapshot(), "重试是在半截之上继续追加")
+        assertEquals(listOf(0, 0, 5), program.bytecodeSnapshot(), "重试是整份重写，不是追加")
     }
 
     @Test
@@ -301,9 +303,10 @@ class HotkeyErbProgramTest {
         val program = HotkeyErbProgram()
         assertEquals(0, program.parse(lines("RETURN 5")))
         val view = program.bytecodeSnapshot()
-        assertEquals(0, program.parse(lines("RETURN 6")), "怪癖 1：再解析只追加")
-        assertEquals(3, view.size, "先前取到的快照不被后续追加改写")
-        assertEquals(6, program.bytecodeSnapshot().size)
+        assertEquals(0, program.parse(lines("RETURN 6")), "B27：再解析整份重写")
+        assertEquals(3, view.size, "先前取到的快照不被后续重写改写")
+        assertEquals(listOf(0, 0, 5), view, "旧快照内容保持解析当时的读数")
+        assertEquals(listOf(0, 0, 6), program.bytecodeSnapshot(), "新解析只有自己的三格")
     }
 
     @Test

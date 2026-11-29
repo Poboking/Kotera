@@ -1,4 +1,4 @@
-﻿package com.eratw.port.core.save
+package com.eratw.port.core.save
 
 import com.eratw.port.core.data.save.SaveData
 import com.eratw.port.core.data.save.SaveEntry
@@ -150,7 +150,7 @@ import java.util.Locale
  * `VariableData.SaveToStreamExtended`，:3556-3626），无法直接确认 1700/1708 实际写了几段。
  * 本层按 reader 的消费口径落地（只消费该档存在的段，写了但不该读的尾段不消费也不报错），
  * 与「原版会怎么读」逐行一致；若旧 writer 真写满 8 段，尾部多出的分隔符只是不被读，
- * 不构成错误。卡点：语料 `sav/` 与 `<internal-workdir>/<sample-backup>/` 全是 1808 二进制档，无旧文本档实测。
+ * 不构成错误。卡点：语料 `sav/` 与 `docs/agent/<sample-backup>/` 全是 1808 二进制档，无旧文本档实测。
  * 同一组门槛也落在**用户扩展段**上：`LoadGlobalFromStream1808`（`VariableData.cs:3850-3855`）
  * 用的就是这批共用 reader，而全局档只要 `SeekEmuStart` 命中任意标记就会调它
  * （`VariableEvaluator.cs:2563-2566`，**不看档位**）⇒ 1700 / 1708 档的全局文本档里
@@ -1122,7 +1122,7 @@ object SaveTextFormat {
          *
          * 原版这里是 `string.Format("{0}:{1}", key, value)` 而**不是** `ToString("G")`，
          * 两者在 .NET 8 对同一文化的取值逐字相同（12 个代表值 × en-US / de-DE / ja-JP /
-         * invariant 全等，探针 `<work-root>/_g8_evidence/probe-g8.txt`），故与 [double] 共用换算。
+         * invariant 全等，探针 `/nonexistent/work-root/_g8_evidence/probe-g8.txt`），故与 [double] 共用换算。
          */
         fun extDoubleScalar(key: String, v: Double) {
             if (v == 0.0) return
@@ -1623,11 +1623,20 @@ private fun groupingSeparatorOf(locale: Locale): Char =
  * `99999999999999984`（两者都 17 位、都往返到同一 double），`5E-324` 亦有同类差异。
  * 存档里的浮点来自游戏数值，不涉及这些边界；要逐字节对齐 PC 文本档需移植 Ryu 的
  * tie-break 规则（TODO(verify)）。
+ *
+ * 2026-11-20：可见性由 private 放到 internal —— `StatementExecutor` 的 TIMES 溢出告警
+ * （4.981 `Instraction.Child.cs:1447` 的 `$"TIMES整数溢出: {d}"`，d 是 double）要复刻
+ * .NET `double.ToString()` 的数字形态；本函数已是该格式的**唯一真源**（有 dotnet 探针
+ * 钉在 `SaveTextFloatTailTest`），不再在 sem 侧抄第二份。
  */
-private fun formatDoubleG(v: Double, decimalSeparator: Char): String {
-    if (v.isNaN()) return "NaN"
-    if (v.isInfinite()) return if (v > 0) "Infinity" else "-Infinity"
-    if (v == 0.0) return if (java.lang.Double.doubleToRawLongBits(v) != 0L) "-0" else "0"
+internal fun formatDoubleG(v: Double, decimalSeparator: Char): String {
+    val special = when {
+        v.isNaN() -> "NaN"
+        v.isInfinite() -> if (v > 0) "Infinity" else "-Infinity"
+        v == 0.0 -> if (java.lang.Double.doubleToRawLongBits(v) != 0L) "-0" else "0"
+        else -> null
+    }
+    if (special != null) return special
     val negative = v < 0
     val bd = BigDecimal.valueOf(if (negative) -v else v).stripTrailingZeros()
     val digits = bd.unscaledValue().abs().toString()

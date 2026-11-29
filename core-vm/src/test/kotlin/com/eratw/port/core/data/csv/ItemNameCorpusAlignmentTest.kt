@@ -65,6 +65,8 @@ class ItemNameCorpusAlignmentTest {
         val name = "eratw-画蛇添足版eratw4.980"
         val candidates = listOf(
             gameRoot?.parent?.resolve(name),
+            Paths.get("/nonexistent/work-root", name),
+            Paths.get("/nonexistent/work-root", name),
         )
         return candidates.filterNotNull().firstOrNull { Files.isRegularFile(it.resolve("CSV/VariableSize.csv")) }
     }

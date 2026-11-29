@@ -36,8 +36,8 @@ import org.junit.jupiter.api.Assumptions.assumeTrue
  *
  * 复现：
  * ```
- * export ERATW_ERBC_DIR=<work-root>/erbc-4980-recheck/erbc.v1
- * export ERATW_GAMEDIR=<work-root>/eratw-安卓移植计划/eratw-画蛇添足版eratw4.980
+ * export ERATW_ERBC_DIR=/nonexistent/work-root/erbc-4980-recheck/erbc.v1
+ * export ERATW_GAMEDIR=/nonexistent/work-root/eratw-画蛇添足版eratw4.980
  * ./gradlew --configure-on-demand :core-vm:cleanTest :core-vm:test --tests "*GraphicsPoolBudgetProbe*" -i
  * ```
  * 注意 test worker 堆为 3g（core-vm/build.gradle.kts:113），churn 峰值 ≈ 2×122 MiB，挡位安全。

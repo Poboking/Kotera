@@ -25,7 +25,9 @@ package com.eratw.port.render.font
  *   **0 是一个实测断言（「一次都没缺过」），不是「没测过」的空白** —— 未登记的族一律先测
  *   再登记；`occurrenceCoverage < 1.0` 而本值为 0 是自相矛盾（缺字次数与字数覆盖率必须
  *   同源于同一次测量），由 `font/BundledFontOccurrenceLedgerTest` 拦。
- * @property selectable 是否进设置页的「正文字体」选择列表。当前八族全部可选。
+ * @property occurrenceTotal 本次字数测量的语料总出现次数。历史族来自 261017 快照
+ *   （108,464,789 次）；快照换代后新增的族可用新分母，但必须逐族登记，不能混算。
+ * @property selectable 是否进设置页的「正文字体」选择列表。当前九族全部可选。
  * @property note 一行说明（来源/许可/宽度口径），进设置页副标题与日志。
  * @property displayName 设置页展示名（可带中文习惯名）；默认等于 [family]。
  *   与 [family] 分开是因为 `family` 是 Typeface / sidecar 的机器键（改名会同时打断
@@ -43,6 +45,7 @@ data class BundledFontFamily(
     val selectable: Boolean,
     val note: String,
     val displayName: String = family,
+    val occurrenceTotal: Long = 108_464_789L,
 ) {
 
     /** 码点种类覆盖率（0..1）。 */
@@ -85,6 +88,7 @@ data class BundledFontFamily(
  * | **Sarasa Mono SC** | OFL-1.1 | 1000 | 7880/7956 = 99.04% | **99.999%** | 500 : 1000 | **默认**（原版黑体替身） |
  * | **霞鹜文楷等宽** | OFL-1.1（RFN，子集已改名） | 1000 | 7651/7956 = 96.17% | 99.961% | 500 : 1000 | 备选（楷体观感） |
  * | **Maple Mono CN** | OFL-1.1 | 1000 | 7213/7956 = 90.66% | 99.182% | 600 : 1200 | 备选（圆润等宽） |
+ * | **小赖字体等宽** | OFL-1.1（RFN，子集已改名） | 1000 | 7637/7956 = 95.99% | 99.994% | 500 : 1000 | 备选（手写圆润） |
  * | **Unifont 15.0.01** | OFL-1.1 / GPLv2+FE | 1024 | 7909/7956 = 99.41% | **100.000%** | 512 : 1024 | **兜底族**（只差 47 个码点） |
  * | **Fusion Pixel 12px** | OFL-1.1 | 1200 | 7136/7956 = 89.69% | 99.917% | 600 : 1200 | 备选（像素） |
  * | Ark Pixel 12px | OFL-1.1 | 1200 | 7146/7956 = 89.82% | 99.515% | 600 : 1200 | 备选（像素，点字更全） |
@@ -141,7 +145,7 @@ object BundledFontFamilies {
      * 半角 500 / 全角 1000（upem 1000），严格 1:2，与布局侧 `Grid` 的格数口径一致。
      *
      * 读数：种类覆盖 7880/7956 = 99.04%，按出现次数加权 99.999%（108,463,733 / 108,464,789 次），
-     * 只缺 1056 次 —— 八族里字数覆盖最高、缺字最少的一档，且缺的码点由 [UNIFONT] 兜。
+     * 只缺 1056 次 —— 九族里字数覆盖最高、缺字最少的一档，且缺的码点由 [UNIFONT] 兜。
      * 原版 18px 正文在这里按 [designPx] 登记为 18（轮廓族无点阵档）。
      */
     val SARASA: BundledFontFamily = BundledFontFamily(
@@ -203,6 +207,32 @@ object BundledFontFamilies {
         selectable = true,
         note = "Maple Mono CN · OFL-1.1 · 圆润等宽 · 严格 1:2",
         displayName = "Maple Mono CN（圆润等宽）",
+    )
+
+    /**
+     * 小赖字体等宽（Xiaolai Mono）：手写圆润观感档。
+     *
+     * 来源：`lxgw/kose-font` v3.126 的 `XiaolaiMono-Regular.ttf`（OFL-1.1）。
+     * 源字体声明 Reserved Font Name，子集在 `build_font_pack.py` 里改名为
+     * `Eratw Xiaolai Mono` 后分发；半角 500 / 全角 1000（upem 1000），严格 1:2。
+     *
+     * 读数：种类覆盖 7637/7956 = 95.99%，字数覆盖 99.994%（缺 6,554 次）。
+     * 本次测量使用 261111 快照（109,702,765 次），因此 [BundledFontFamily.occurrenceTotal]
+     * 单独登记为新分母，不冒充历史族的 261017 测量口径。
+     */
+    val XIAOLAI_MONO: BundledFontFamily = BundledFontFamily(
+        id = "xiaolai",
+        family = "Eratw Xiaolai Mono",
+        asset = "fonts/xiaolai-mono-subset.ttf",
+        designPx = 18,
+        coverageHit = 7637,
+        coverageTotal = REQUIRED_CODEPOINTS,
+        occurrenceCoverage = 0.9999402567,
+        occurrenceMissing = 6554,
+        selectable = true,
+        note = "小赖字体等宽 · OFL-1.1 · 手写圆润 · 严格 1:2",
+        displayName = "小赖字体等宽（Xiaolai Mono）",
+        occurrenceTotal = 109_702_765L,
     )
 
     /**
@@ -302,7 +332,7 @@ object BundledFontFamilies {
 
     /** 全部登记族（顺序即设置页展示顺序：默认族在最前）。 */
     val ALL: List<BundledFontFamily> = listOf(
-        SARASA, LXGW_WENKAI, MAPLE_MONO, SAITAMAAR, MISAKI, FUSION_PIXEL, ARK_PIXEL, UNIFONT,
+        SARASA, LXGW_WENKAI, MAPLE_MONO, XIAOLAI_MONO, SAITAMAAR, MISAKI, FUSION_PIXEL, ARK_PIXEL, UNIFONT,
     )
 
     /** 可进设置页「正文字体」列表的族。 */
@@ -353,6 +383,9 @@ object BundledFontFamilies {
         for (name in listOf("maple mono cn", "maple-mono-cn", "maple mono", "maple-mono")) {
             put(normalize(name), MAPLE_MONO.id)
         }
+        for (name in listOf("xiaolai mono", "xiaolai-mono", "小赖字体等宽", "小頼フォント等幅")) {
+            put(normalize(name), XIAOLAI_MONO.id)
+        }
         for (name in listOf("saitamaar", "saitama ar")) {
             put(normalize(name), SAITAMAAR.id)
         }
@@ -367,24 +400,44 @@ object BundledFontFamilies {
             }
         }
 
-    /** 按 id 查（`sarasa` / `lxgw` / `maple` / `saitamaar` / `misaki` / `fusion` / `ark` / `unifont`）。 */
+    /**
+     * 登记族名的**预归一键**（启动期算一次）。
+     *
+     * 为什么要有它：热路径此前每次 [byFamily] 都对九个登记族名各建一遍 `StringBuilder`
+     * 再 `toString` —— 2026-11-20 vivo ANR 的冻结栈顶
+     * （`StringBuilder.toString ← normalize ← byFamily ← resolve ← FontWidthRuler.advanceCells`）
+     * 正是它；折行一整屏几千码位 × 9 次归一就是秒级。预归一后 [byFamily]/[resolve]
+     * 对请求名只归一一次、其余全是短串比较，**零分配**。
+     * （调用侧真正的去分配靠 `ResolvedFontFamilyCache`；本表把缓存未命中的残路也变便宜。）
+     */
+    private val NORMALIZED_FAMILIES: List<Pair<String, BundledFontFamily>> =
+        ALL.map { normalize(it.family) to it }
+
+    /** 归一键 → 族实例；不命中返回 null（调用方按既有优先级落到别名表或默认族）。 */
+    private fun byNormalizedKey(key: String): BundledFontFamily? {
+        for ((normalized, entry) in NORMALIZED_FAMILIES) {
+            if (normalized == key) return entry
+        }
+        return null
+    }
+
+    /** 按 id 查（`sarasa` / `lxgw` / `maple` / `xiaolai` / `saitamaar` / `misaki` / `fusion` / `ark` / `unifont`）。 */
     fun byId(id: String): BundledFontFamily? = ALL.firstOrNull { it.id == id }
 
     /** 按族名精确查（大小写不敏感，空白已归一）。 */
-    fun byFamily(family: String): BundledFontFamily? {
-        val key = normalize(family)
-        return ALL.firstOrNull { normalize(it.family) == key }
-    }
+    fun byFamily(family: String): BundledFontFamily? = byNormalizedKey(normalize(family))
 
     /**
      * 配置里的字体名 → 实际使用的族。**永不返回 null、永不抛。**
      *
      * 优先级：登记族名 > 别名表 > 默认族。
+     * 请求名只归一一次（旧实现 `byFamily` 与别名表各归一一遍，白做一次）。
      */
     fun resolve(requested: String?): BundledFontFamily {
         if (requested.isNullOrBlank()) return default
-        byFamily(requested)?.let { return it }
-        ALIASES[normalize(requested)]?.let { return byId(it) ?: default }
+        val key = normalize(requested)
+        byNormalizedKey(key)?.let { return it }
+        ALIASES[key]?.let { return byId(it) ?: default }
         return default
     }
 }

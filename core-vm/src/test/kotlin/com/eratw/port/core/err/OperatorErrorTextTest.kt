@@ -26,7 +26,7 @@ import kotlin.test.assertTrue
  * | MultiplyNegativeToStr | :1318 | :486 | :284 | OperatorMethodManager.cs:99（MultStrInt） |
  * | Multiply10kToStr | :1322 | :485 | :285 | OperatorMethodManager.cs:103（MultStrInt） |
  *
- * 上报取证（`<work-root>/.tmp/report-20261104/raw-500`，`信息：` 行）：
+ * 上报取证（`/nonexistent/work-root/.tmp/report-20261104/raw-500`，`信息：` 行）：
  * 「除数为 0」4 份（0.2.0×1 / 0.2.34×1 / 0.2.35×2）、
  * 「重复次数(10005)不能大于等于 10000」2 份（0.2.37）。
  */

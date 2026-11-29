@@ -1,6 +1,6 @@
 # 随包像素字体包 —— 复现凭据（build_font_pack.py 生成，勿手改）
 # fonttools 4.67.0
-# required-codepoints.txt sha256 0e43b8600be0ec168c70d6192b7d1ae997fdf43342537d24b40b932b0040c8d9
+# required-codepoints.txt sha256 7d3783e55ad804fe8519e192bdf54f1a1bd2787cda6e22f744062ba25dbd3bc1
 
 [sarasa]
 family = Sarasa Mono SC
@@ -43,6 +43,20 @@ sidecar = maple-mono-cn-advance.txt
 sidecar-sha256 = cd5801d3e06e59ea672f4acdb8156af01a99673e896e552591e869328e4fba30
 occurrence-coverage = 99.182% (107577261/108464789 次), miss 887528
 advance-top = [(1200, 6856), (600, 357)]
+
+[xiaolai]
+family = Eratw Xiaolai Mono
+source = github lxgw/kose-font v3.126 XiaolaiMono-Regular.ttf（OFL-1.1，有 RFN ⇒ 子集改名）
+source-sha256 = 802b658db492e02ae5b659f5b56d7d4ef8f77609515bdcc82f462ae912888c33
+unitsPerEm = 1000
+coverage = 7637/7956 (95.99%), miss 319
+subset = xiaolai-mono-subset.ttf
+subset-sha256 = f639f8c603e1b2adbce925ffcd31193179786edfca8db4b39ad8873338060b04
+subset-bytes = 3265744
+sidecar = xiaolai-mono-advance.txt
+sidecar-sha256 = b8bee2973ccf5c8b1fd7d4295ba3e5621d1122aaad829826f598be6e9d4438ce
+occurrence-coverage = 99.994% (109696211/109702765 次), miss 6554
+advance-top = [(1000, 7303), (500, 314), (0, 25)]
 
 [fusion]
 family = Fusion Pixel 12px

@@ -84,7 +84,7 @@ object ManifestSignature {
      * k1 的公钥（X.509 `SubjectPublicKeyInfo` DER 的 Base64，单行无换行）。
      *
      * **正式发布键**（组长 2026-11-05 收口时用 `openssl genpkey -algorithm RSA` 生成，
-     * RSA-2048）：配对私钥在共享根 `<work-root>/eratw-安卓移植计划/local.update-signing/k1-private.pk8.pem`
+     * RSA-2048）：配对私钥在共享根 `/nonexistent/work-root/local.update-signing/k1-private.pk8.pem`
      * （已 gitignore，**不入库**）；出清单时 `python devtools/emit_update.py --sign-key <该路径>`。
      * 跨语言闭环钉在 `ManifestSignatureTest` 的 golden 常量里 —— 换键必须同步换那份签名，
      * 用例会以 VERIFIED 变 INVALID 的方式吵起来。

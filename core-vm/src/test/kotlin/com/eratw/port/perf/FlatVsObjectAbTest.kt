@@ -56,7 +56,8 @@ import kotlin.test.Test
  *
  * 环境变量（缺一个就 `assumeTrue` 跳过）：
  * - `ERATW_GAMEDIR`：游戏根（CSV/#DIM 来源）；
- * - `ERATW_FLAT_AB_DIR`：产物目录（无缺省；公开仓不带本机产物路径）；目录下若有
+ * - `ERATW_FLAT_AB_DIR`：产物目录，缺省
+ *   `/nonexistent/work-root/eratw-wt-perf-stk/.tmp/erbc-on-247-a`（PERF-LOOP 缺省开产物）；目录下若有
  *   `erbc.v1/` 自动下钻。**产物必须由当前编译器重编**：`_LT_JZ/_GT_JZ` 已编号为 247/248，
  *   旧 251/252 产物会在装载期被 `ErbcDecodeException` 显式拒载（不会静默错读）；
  * - `fixtures/saves/save03.sav`（仓内已跟踪）。
@@ -108,7 +109,8 @@ class FlatVsObjectAbTest {
     // ------------------------------------------------------------------
 
     private fun artifactDir(): Path? {
-        val raw = System.getenv("ERATW_FLAT_AB_DIR")?.takeIf { it.isNotBlank() } ?: return null
+        val raw = System.getenv("ERATW_FLAT_AB_DIR")?.takeIf { it.isNotBlank() }
+            ?: "/nonexistent/work-root/eratw-wt-perf-stk/.tmp/erbc-on-247-a"
         val root = Path.of(raw)
         val nested = root.resolve("erbc.v1")
         return when {

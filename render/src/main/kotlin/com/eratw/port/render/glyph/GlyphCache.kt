@@ -4,6 +4,7 @@ import com.eratw.port.render.Grid
 import com.eratw.port.render.GlyphKey
 import com.eratw.port.render.font.BundledFontFamilies
 import com.eratw.port.render.font.GlyphFallback
+import com.eratw.port.render.memory.PixelPreflight
 
 /**
  * 缓存桶：归一化后的 (字体名, 样式位, 字号, 码位)。
@@ -395,7 +396,7 @@ class GlyphCache(
         val advancePixels = converter.cellsToPixels(cells)
         val width = if (advancePixels > 0) advancePixels else 1
         val height = converter.lineHeight
-        val pixels = IntArray(width * height) { index ->
+        val pixels = IntArray(PixelPreflight.pixelCount(width, height)) { index ->
             val row = index / width
             val column = index % width
             val onFrame = row == 0 || row == height - 1 || column == 0 || column == width - 1

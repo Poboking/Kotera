@@ -29,6 +29,28 @@ class PhaseRegistry private constructor(
     packageOrder: List<String>,
     private val diagnostics: RuntimeDiagnostics? = null,
 ) {
+    /**
+     * 相位派发的深度守卫（[DispatchDepthGuard.DEFAULT_MAX_DEPTH] 层）：处理器里的 ERB 再次触发
+     * 相位派发时数层数，越界先记一条 DEPTH_EXCEEDED 诊断再抛 [DispatchDepthExceededException]；
+     * 派发的失败隔离原样放行它（不当「处理器抛错」记 [PhaseFailure]）。
+     *
+     * 计数器挂在实例上（不是静态全局），ADR-003 单线程口径下无需加锁。
+     */
+    private val depthGuard = DispatchDepthGuard(DispatchDepthGuard.DEFAULT_MAX_DEPTH, "phase")
+
+    /**
+     * 会话级单次耗时预算（阈值诊断）：装配侧装上后每个相位处理器按 `phase.<相位名>` 计时，越
+     * [ModHandlerBudget.thresholdNanos] 记一条诊断；不中断、不改派发序与返回值。为 null（缺省）
+     * 时零开销直调 —— 与既有派发逐位不变。
+     */
+    internal var handlerBudget: ModHandlerBudget? = null
+
+    /**
+     * 会话级耗时账本（§18.5 耗时归因）：装上后每次处理器调用记一笔，scope 为
+     * `phase.<相位名>`；为 null（缺省）时不记账。
+     */
+    internal var timing: ModTimingLedger? = null
+
     private data class BindingKey(val phase: String, val packageId: String)
 
     private val packageRank: Map<String, Int> = buildMap {
@@ -65,11 +87,34 @@ class PhaseRegistry private constructor(
     }
 
     /**
+     * 已绑定处理器的相位名（大写归一，空绑定的键不算）。
+     *
+     * 供回合边界读数区分两种 fired 同为 0 的情形：「本拍没到点的相位」
+     * （宿主记 SKIPPED / PHASE_NOT_DUE）与「到点但没有处理器」（派发记 SKIPPED / NO_HANDLERS）。
+     */
+    fun boundPhases(): Set<String> =
+        handlers.filterValues { it.isNotEmpty() }.keys.mapTo(LinkedHashSet()) { key -> key.phase }
+
+    /**
      * 派发一个相位。[time.phase] 为空 = 无相位，不派发。
      *
      * 顺序 = 包链接序（[packageRank]）+ 包内注册序；本轮处理器列表是派发时的快照。
      */
-    fun dispatch(time: GameTime): PhaseDispatchReport {
+    fun dispatch(time: GameTime): PhaseDispatchReport = depthGuard.enter(
+        onExceeded = {
+            diagnostics?.record(
+                day = time.day,
+                phase = time.phase.ifBlank { null },
+                domain = DiagnosticDomain.PHASE,
+                packageId = null,
+                key = time.phase,
+                outcome = DiagnosticOutcome.FAILED,
+                reasonCode = DispatchDepthGuard.REASON_DEPTH_EXCEEDED,
+                detail = { "depth=" + depthGuard.depth + " maxDepth=" + depthGuard.maxDepth },
+            )
+            throw depthGuard.exceeded()
+        },
+    ) {
         val phaseKey = canonical(time.phase)
         if (phaseKey.isEmpty()) return PhaseDispatchReport(fired = 0, failures = emptyList())
         val keys = handlers.keys
@@ -82,7 +127,14 @@ class PhaseRegistry private constructor(
             for (handler in snapshot) {
                 fired++
                 try {
-                    handler.onPhase(PhaseContext(key.packageId, phaseKey, time))
+                    ModDispatchRunner.runMeasured(
+                        packageId = key.packageId,
+                        domain = DiagnosticDomain.PHASE,
+                        operation = phaseKey,
+                        metrics = ModDispatchRunner.metrics(handlerBudget, timing),
+                    ) { handler.onPhase(PhaseContext(key.packageId, phaseKey, time)) }
+                } catch (t: DispatchDepthExceededException) {
+                    throw t
                 } catch (t: Throwable) {
                     failures += PhaseFailure(key.packageId, phaseKey, t)
                     recordPhaseFailure(time, phaseKey, key.packageId, t)
@@ -198,6 +250,28 @@ class JobScheduler private constructor(
     private val nextSeq: MutableMap<String, Long>,
     private val diagnostics: RuntimeDiagnostics? = null,
 ) {
+    /**
+     * 作业派发的深度守卫（[DispatchDepthGuard.DEFAULT_MAX_DEPTH] 层）：处理器里的 ERB 再次触发
+     * 作业派发时数层数，越界先记一条 DEPTH_EXCEEDED 诊断再抛 [DispatchDepthExceededException]；
+     * 静态槽/动态实例的失败隔离原样放行它（不当「处理器抛错」记 [JobRunFailure]）。
+     *
+     * 计数器挂在实例上（不是静态全局），ADR-003 单线程口径下无需加锁。
+     */
+    private val depthGuard = DispatchDepthGuard(DispatchDepthGuard.DEFAULT_MAX_DEPTH, "job")
+
+    /**
+     * 会话级单次耗时预算（阈值诊断）：装配侧装上后每个作业处理器按 `job.<jobId>`（动态实例取
+     * `templateKey`）计时，越 [ModHandlerBudget.thresholdNanos] 记一条诊断；不中断、不改推进语义。
+     * 为 null（缺省）时零开销直调 —— 与既有派发逐位不变。
+     */
+    internal var handlerBudget: ModHandlerBudget? = null
+
+    /**
+     * 会话级耗时账本（§18.5 耗时归因）：装上后每次处理器调用记一笔，scope 为 `job.<jobId>`；
+     * 为 null（缺省）时不记账。
+     */
+    internal var timing: ModTimingLedger? = null
+
     private val handlers = HashMap<String, JobHandler>()
     private val templateHandlers = HashMap<String, JobHandler>()
     private val templateByScope: Map<String, JobTemplateSlot> = templates.associateBy { it.scopeKey }
@@ -217,7 +291,9 @@ class JobScheduler private constructor(
         handlers[key] = handler
         return object : Registration {
             override fun unregister() {
-                handlers.remove(key)
+                // 身份判据：只有当前映射仍是自己绑的处理器才移除。旧代 Registration 晚到
+                // （重装后又触发一次 unregister）不得删掉新一代处理器。
+                if (handlers[key] === handler) handlers.remove(key)
             }
         }
     }
@@ -236,7 +312,7 @@ class JobScheduler private constructor(
         templateHandlers[scope] = handler
         return object : Registration {
             override fun unregister() {
-                templateHandlers.remove(scope)
+                if (templateHandlers[scope] === handler) templateHandlers.remove(scope)
             }
         }
     }
@@ -295,12 +371,13 @@ class JobScheduler private constructor(
     fun instances(): List<JobInstance> =
         instanceById.values.sortedWith(compareBy({ it.atDay }, { it.instanceKey }))
 
-    /** 当前应触发的静态任务槽（确定性序；不推进任务态）。 */
-    fun dueJobs(now: GameTime): List<JobSlot> {
+    /** 当前应触发的静态任务槽（确定性序；不推进任务态）。[activePackages] 非 null 时只取活包。 */
+    fun dueJobs(now: GameTime, activePackages: Set<String>? = null): List<JobSlot> {
         if (slots.isEmpty()) return emptyList()
         val phaseKey = canonical(now.phase)
         val due = ArrayList<JobSlot>()
         for (slot in slots) {
+            if (activePackages != null && slot.packageId !in activePackages) continue
             val next = nextFire[slot.key] ?: continue
             if (next == DONE || next > now.day) continue
             if (phaseKey.isNotEmpty() && slot.phase != phaseKey) continue
@@ -311,13 +388,29 @@ class JobScheduler private constructor(
     }
 
     /**
-     * 触发全部到期任务（静态槽在前、动态实例在后，同一报告）：先推进任务态，再调用已绑定
-     * 处理器（失败隔离）。未绑定处理器的到期任务照常推进（不积压），但不计入 fired。
+     * 本拍到期的静态槽与动态实例统一推进（ABI-10：[activePackages] 非 null 时只推进活跃包）。
+     *
+     * 拆成 [runSlotHandler] / [runInstanceCatchUp] / [dueInstances] 三个私有步骤只为把本函数留在
+     * detekt 阈值内，行为逐位不变：槽先按 priority 序推进，实例再按模板 priority 序补跑。
      */
-    fun runDue(now: GameTime): JobRunReport {
-        val due = dueJobs(now)
-        val dueInstances = dueInstances(now)
-        if (due.isEmpty() && dueInstances.isEmpty()) {
+    fun runDue(now: GameTime, activePackages: Set<String>? = null): JobRunReport = depthGuard.enter(
+        onExceeded = {
+            diagnostics?.record(
+                day = now.day,
+                phase = now.phase.ifBlank { null },
+                domain = DiagnosticDomain.JOB,
+                packageId = null,
+                key = "runDue",
+                outcome = DiagnosticOutcome.FAILED,
+                reasonCode = DispatchDepthGuard.REASON_DEPTH_EXCEEDED,
+                detail = { "depth=" + depthGuard.depth + " maxDepth=" + depthGuard.maxDepth },
+            )
+            throw depthGuard.exceeded()
+        },
+    ) {
+        val due = dueJobs(now, activePackages)
+        val instances = dueInstances(now, activePackages)
+        if (due.isEmpty() && instances.isEmpty()) {
             return JobRunReport(fired = emptyList(), failures = emptyList())
         }
         val failures = ArrayList<JobRunFailure>()
@@ -327,82 +420,126 @@ class JobScheduler private constructor(
             nextFire[slot.key] = advance(slot, nextFire.getValue(slot.key), now.day)
             val handler = handlerSnapshot[slot.key] ?: continue
             fired += slot
-            try {
-                handler.run(JobContext(slot.packageId, slot.jobId, now))
-                recordJob(now, slot.packageId, slot.key, DiagnosticOutcome.OK, "OK", null)
-            } catch (t: Throwable) {
-                failures += JobRunFailure(slot.packageId, slot.jobId, t)
-                recordJob(now, slot.packageId, slot.key, DiagnosticOutcome.FAILED, "HANDLER_THREW", t)
-            }
+            runSlotHandler(handler, slot, now, failures)
         }
-
-        val firedInstances = ArrayList<JobInstance>()
-        val skipped = ArrayList<String>()
-        val truncations = ArrayList<CatchUpTruncation>()
+        val tally = InstanceCatchUpTally()
         val templateHandlerSnapshot = templateHandlers.toMap()
-        for (instance in dueInstances) {
+        for (instance in instances) {
             val template = templateByScope[scopeOf(instance.packageId, instance.templateKey)] ?: continue
-            val handler = templateHandlerSnapshot[template.scopeKey]
-            when (template.catchUp) {
-                JobCatchUp.MISS_ONCE -> {
-                    if (handler != null) {
-                        firedInstances += instance
-                        runInstance(handler, instance, GameTime(now.day, now.phase), failures)
-                    }
-                    instanceById[instance.instanceKey] = instance.copy(state = JobState.DONE)
-                }
-                JobCatchUp.MISS_SKIP -> {
-                    if (instance.atDay < now.day) {
-                        skipped += instance.instanceKey
-                    } else if (handler != null) {
-                        firedInstances += instance
-                        runInstance(handler, instance, GameTime(now.day, now.phase), failures)
-                    }
-                    instanceById[instance.instanceKey] = instance.copy(state = JobState.DONE)
-                }
-                JobCatchUp.REPLAY -> {
-                    val diff = now.day - instance.atDay
-                    val requested = if (diff == Long.MAX_VALUE) Long.MAX_VALUE else diff + 1L
-                    val limit = template.maxCatchUp ?: 0L
-                    val applied = if (requested > limit) limit else requested
-                    if (requested > limit) {
-                        truncations += CatchUpTruncation(instance.instanceKey, requested, applied)
-                    }
-                    if (handler != null) {
-                        firedInstances += instance
-                        var i = 0L
-                        while (i < applied) {
-                            runInstance(handler, instance, GameTime(instance.atDay + i, now.phase), failures)
-                            i++
-                        }
-                    }
-                    instanceById[instance.instanceKey] = instance.copy(state = JobState.DONE)
-                }
-            }
+            runInstanceCatchUp(template, instance, templateHandlerSnapshot[template.scopeKey], now, tally)
         }
-        return JobRunReport(fired, failures, firedInstances, skipped, truncations)
+        return JobRunReport(
+            fired,
+            failures + tally.failures,
+            tally.firedInstances,
+            tally.skipped,
+            tally.truncations,
+        )
     }
 
-    private fun dueInstances(now: GameTime): List<JobInstance> {
+    /** 单静态槽执行：成功与失败都记 JOB 诊断，异常只进 [failures]，不中断同拍其余槽。 */
+    private fun runSlotHandler(
+        handler: JobHandler,
+        slot: JobSlot,
+        now: GameTime,
+        failures: MutableList<JobRunFailure>,
+    ) {
+        try {
+            ModDispatchRunner.runMeasured(
+                packageId = slot.packageId,
+                domain = DiagnosticDomain.JOB,
+                operation = slot.jobId,
+                metrics = ModDispatchRunner.metrics(handlerBudget, timing),
+            ) { handler.run(JobContext(slot.packageId, slot.jobId, now)) }
+            recordJob(now, slot.packageId, slot.key, DiagnosticOutcome.OK, "OK", null)
+        } catch (t: DispatchDepthExceededException) {
+            throw t
+        } catch (t: Throwable) {
+            failures += JobRunFailure(slot.packageId, slot.jobId, t)
+            recordJob(now, slot.packageId, slot.key, DiagnosticOutcome.FAILED, "HANDLER_THREW", t)
+        }
+    }
+
+    /** 动态实例补跑的累计槽（把 4 个累计容器收成一个参数，避开 detekt LongParameterList）。 */
+    private class InstanceCatchUpTally {
+        val firedInstances: MutableList<JobInstance> = ArrayList()
+        val skipped: MutableList<String> = ArrayList()
+        val truncations: MutableList<CatchUpTruncation> = ArrayList()
+        val failures: MutableList<JobRunFailure> = ArrayList()
+    }
+
+    /** 单动态实例按 catchUp 策略补跑（MISS_ONCE / MISS_SKIP / REPLAY），末态统一置 DONE。 */
+    private fun runInstanceCatchUp(
+        template: JobTemplateSlot,
+        instance: JobInstance,
+        handler: JobHandler?,
+        now: GameTime,
+        tally: InstanceCatchUpTally,
+    ) {
+        when (template.catchUp) {
+            JobCatchUp.MISS_ONCE -> {
+                if (handler != null) {
+                    tally.firedInstances += instance
+                    runInstance(handler, instance, GameTime(now.day, now.phase), tally.failures)
+                }
+            }
+            JobCatchUp.MISS_SKIP -> {
+                if (instance.atDay < now.day) {
+                    tally.skipped += instance.instanceKey
+                } else if (handler != null) {
+                    tally.firedInstances += instance
+                    runInstance(handler, instance, GameTime(now.day, now.phase), tally.failures)
+                }
+            }
+            JobCatchUp.REPLAY -> {
+                val diff = now.day - instance.atDay
+                val requested = if (diff == Long.MAX_VALUE) Long.MAX_VALUE else diff + 1L
+                val limit = template.maxCatchUp ?: 0L
+                val applied = if (requested > limit) limit else requested
+                if (requested > limit) {
+                    tally.truncations += CatchUpTruncation(instance.instanceKey, requested, applied)
+                }
+                if (handler != null) {
+                    tally.firedInstances += instance
+                    var i = 0L
+                    while (i < applied) {
+                        runInstance(handler, instance, GameTime(instance.atDay + i, now.phase), tally.failures)
+                        i++
+                    }
+                }
+            }
+        }
+        instanceById[instance.instanceKey] = instance.copy(state = JobState.DONE)
+    }
+
+    private fun dueInstances(now: GameTime, activePackages: Set<String>?): List<JobInstance> {
         if (instanceById.isEmpty()) return emptyList()
         val phaseKey = canonical(now.phase)
-        val due = ArrayList<JobInstance>()
-        for (instance in instanceById.values) {
-            if (instance.state != JobState.PENDING) continue
-            if (instance.atDay > now.day) continue
-            val template = templateByScope[scopeOf(instance.packageId, instance.templateKey)] ?: continue
-            if (phaseKey.isNotEmpty() && template.phase != phaseKey) continue
-            due += instance
-        }
-        due.sortWith(
-            compareBy(
-                { templateOrder[scopeOf(it.packageId, it.templateKey)] ?: Int.MAX_VALUE },
-                { it.atDay },
-                { it.instanceKey },
-            ),
-        )
-        return due
+        return instanceById.values
+            .filter { isInstanceDue(it, now.day, phaseKey, activePackages) }
+            .sortedWith(instanceOrder)
     }
+
+    /** 单实例到期判据：[activePackages] 为 null 表示不筛包（golden 口径）。 */
+    private fun isInstanceDue(
+        instance: JobInstance,
+        day: Long,
+        phaseKey: String,
+        activePackages: Set<String>?,
+    ): Boolean =
+        (activePackages == null || instance.packageId in activePackages) &&
+            instance.state == JobState.PENDING &&
+            instance.atDay <= day &&
+            templateByScope[scopeOf(instance.packageId, instance.templateKey)]
+                ?.let { phaseKey.isEmpty() || it.phase == phaseKey } == true
+
+    /** 实例排序：模板 priority 前置键 - 模板声明序 - 到期日 - 实例键。 */
+    private val instanceOrder: Comparator<JobInstance> = compareBy(
+        { templateByScope[scopeOf(it.packageId, it.templateKey)]?.priority ?: Int.MAX_VALUE },
+        { templateOrder[scopeOf(it.packageId, it.templateKey)] ?: Int.MAX_VALUE },
+        { it.atDay },
+        { it.instanceKey },
+    )
 
     private fun runInstance(
         handler: JobHandler,
@@ -411,17 +548,26 @@ class JobScheduler private constructor(
         failures: MutableList<JobRunFailure>,
     ) {
         try {
-            handler.run(
-                JobContext(
-                    packageId = instance.packageId,
-                    jobId = instance.templateKey,
-                    time = time,
-                    templateKey = instance.templateKey,
-                    instanceKey = instance.instanceKey,
-                    payloadRef = instance.payloadRef,
-                ),
-            )
+            ModDispatchRunner.runMeasured(
+                packageId = instance.packageId,
+                domain = DiagnosticDomain.JOB,
+                operation = instance.templateKey,
+                metrics = ModDispatchRunner.metrics(handlerBudget, timing),
+            ) {
+                handler.run(
+                    JobContext(
+                        packageId = instance.packageId,
+                        jobId = instance.templateKey,
+                        time = time,
+                        templateKey = instance.templateKey,
+                        instanceKey = instance.instanceKey,
+                        payloadRef = instance.payloadRef,
+                    ),
+                )
+            }
             recordJob(time, instance.packageId, instance.instanceKey, DiagnosticOutcome.OK, "OK", null)
+        } catch (t: DispatchDepthExceededException) {
+            throw t
         } catch (t: Throwable) {
             failures += JobRunFailure(
                 instance.packageId,
@@ -501,7 +647,36 @@ class JobScheduler private constructor(
      *
      * @throws IllegalArgumentException 快照内容对本调度器的声明面非法（fail-closed，不返回半恢复态）
      */
+    /** SaveService prepare 专用：完整校验任务态但不写调度器。 */
+    fun validateRestore(snapshot: JobSchedulerSnapshot) {
+        prepareRestore(snapshot)
+    }
+
     fun restore(snapshot: JobSchedulerSnapshot) {
+        val prepared = prepareRestore(snapshot)
+        nextFire.clear()
+        nextFire.putAll(prepared.nextFire)
+        instanceById.clear()
+        instanceById.putAll(prepared.instances)
+        nextSeq.clear()
+        nextSeq.putAll(prepared.nextSeq)
+    }
+
+    /** 装载失败回滚：只恢复本包动态任务态，静态槽与其它包不受影响。 */
+    internal fun restorePackageState(packageId: String, snapshot: JobSchedulerSnapshot) {
+        instanceById.keys.removeAll { it.startsWith("$packageId::") }
+        snapshot.instances.forEach { instanceById[it.instanceKey] = it }
+        nextSeq.keys.removeAll { it.startsWith("$packageId::") }
+        nextSeq.putAll(snapshot.nextSeqByTemplate)
+    }
+
+    private data class PreparedJobRestore(
+        val nextFire: Map<String, Long>,
+        val instances: Map<String, JobInstance>,
+        val nextSeq: Map<String, Long>,
+    )
+
+    private fun prepareRestore(snapshot: JobSchedulerSnapshot): PreparedJobRestore {
         val restoredNextFire = HashMap<String, Long>(slots.size * 2)
         for (slot in slots) {
             val next = snapshot.nextFireDays[slot.key]
@@ -531,12 +706,7 @@ class JobScheduler private constructor(
             val floor = instance.seq + 1L
             if ((restoredSeq[scope] ?: 0L) < floor) restoredSeq[scope] = floor
         }
-        nextFire.clear()
-        nextFire.putAll(restoredNextFire)
-        instanceById.clear()
-        instanceById.putAll(restoredInstances)
-        nextSeq.clear()
-        nextSeq.putAll(restoredSeq)
+        return PreparedJobRestore(restoredNextFire, restoredInstances, restoredSeq)
     }
 
     /** 一次调度运行报告（静态槽 fired/failures 语义与波 E 逐字一致）。 */

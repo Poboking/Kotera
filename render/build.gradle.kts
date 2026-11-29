@@ -15,10 +15,16 @@ dependencies {
     testImplementation(kotlin("test"))
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)
+    // J6 逐字段对拍（HYBRID-UI-1 W3）：真语料开局驱动装置放在 :core-vm 的 testFixtures
+    // 源集（同一实现同时服务 :core-vm:test 与本模块），这里只消费，不复制任何 Java/Kotlin 源。
+    testImplementation(testFixtures(project(":core-vm")))
 }
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
-    maxHeapSize = "1g"
+    // 缺省 6g：纯片段用例几百兆就够，但 J6 对拍要在同一 JVM 里留住全量编译产物（4,370 文件）
+    // 再跑两路真语料驱动、各留一份逐字段快照。实测 1g 直接 OOM 降级成 400 文件切片、3g/4g
+    // 仍在路 B 爆堆，6g 才稳（本机 64 GB）；需要更紧的口径用 `-PtestXmx=…` 覆盖。
+    maxHeapSize = providers.gradleProperty("testXmx").orNull ?: "6g"
     System.getenv().filterKeys { it.startsWith("ERATW_") }.forEach { (k, v) -> environment(k, v) }
 }

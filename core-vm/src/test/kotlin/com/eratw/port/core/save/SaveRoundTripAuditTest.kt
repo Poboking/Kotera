@@ -96,8 +96,8 @@ import org.junit.jupiter.api.io.TempDir
  * 现在的样本分两级，都是 **git 跟踪的固定字节**：
  * - **全局档夹具**（classpath `/save-fixtures/`，仓内
  *   `core-vm/src/test/resources/save-fixtures/`）：
- *   - `global-4.980-backup.sav`：**544 B / 25 条**，来源 = 上游仓的存档备份样本
- *     `global.sav`（2026-10-18 快照，
+ *   - `global-4.980-backup.sav`：**544 B / 25 条**，来源 = 仓内备份
+ *     `docs/agent/<sample-backup>/sav-20261018-110513/global.sav`（2026-10-18 快照，
  *     sha256 `af8e331093c5d2285f506dadfbc0725d62efcf37531404dcb9e78ec80f1faf21`）；
  *   - `global-4.981-runtime.sav`：**514 B / 27 条**，来源 = 4.981 语料根 `sav/global.sav`
  *     （mtime 2026-11-11 02:27:10，
@@ -105,10 +105,10 @@ import org.junit.jupiter.api.io.TempDir
  *     27 = 25 + `KOJO_PRESET` / `KOJO_PRESET_NAME`（4.981 `DLC/实用设置补丁/实用设置.ERH:30-31`
  *     的两个 `#DIM/#DIMS GLOBAL SAVEDATA`），不是语料升版带来的漂移。
  *   两档的期望值按**样本名**钉死（见 [全局档没有角色块且扩展段为空]），与语料根无关。
- * - **`save00.sav` 整档**（60151 字节）：上游仓的存档备份样本（与 `SaveFormatTest` /
- *   `SaveRoundTripTest` 同一批字节）。4.980 语料 `sav/` 里同名文件与备份逐字节相同、
- *   4.981 语料 `sav/` 没有它 ⇒ 只读备份就能让两根读到同一份字节，不必再碰语料写盘目录。
- *   公开仓适配：备份样本不随公开仓分发，改由 `ERATW_SAVE_SAMPLES` 指目录；没指就 assume-skip。
+ * - **`save00.sav` 整档**（60151 字节）：继续用仓内 git 跟踪备份
+ *   `docs/agent/<sample-backup>/sav-20261018-110513/`（与 `SaveFormatTest` / `SaveRoundTripTest`
+ *   同一批字节）。4.980 语料 `sav/` 里同名文件与备份逐字节相同、4.981 语料 `sav/` 没有它
+ *   ⇒ 只读备份就能让两根读到同一份字节，不必再碰语料写盘目录。
  *
  * 期望读数里凡**随语料根变**的一律 `when (CorpusProfile)` 两列（4.980 | 4.981）：
  * `CSV/VarExtGameData.csv` 的段数/非空行数/生效 `SAVE_DTS`，以及样本描述里的版本行。
@@ -116,10 +116,9 @@ import org.junit.jupiter.api.io.TempDir
  * 15626 条角色条目、payload 571185）两根解析到同一份 git 跟踪字节 ⇒ 两根同值，实读。
  * 旧版把这些写死成 4.981 一列，闸口径（AGENTS.md §5）指向 4.980 时恒红。
  *
- * 样本缺失不再 assume-skip（上游口径）：夹具缺失 ⇒ **AssertionError 判红**。
- * 公开仓适配：存档备份样本与语料根都不随公开仓分发 —— 备份样本改读
- * `ERATW_SAVE_SAMPLES` 指的目录（没指就 assume-skip）；`ERATW_GAMEDIR` 没设也 assume-skip
- * （显式设了但目录不完整仍判红，与上游一致）。
+ * 样本缺失不再 assume-skip：`ERATW_GAMEDIR` 没设 / 判不出语料版本 / 夹具与仓内备份都找不到
+ * 这份样本 ⇒ **AssertionError 判红**并打印找过的路径（旧实现是 5 处 `assumeTrue(false, …)`，
+ * 样本一缺整族用例就不跑，闸看着仍绿）。
  *
  * ## 与 `n-stmtreset` 的接口约定
  *
@@ -153,28 +152,19 @@ class SaveRoundTripAuditTest {
     }
 
     /**
-     * `save00.sav` 一族整档样本：上游仓的存档备份样本（与 `SaveFormatTest` 同一批字节）。
+     * `save00.sav` 一族整档样本：仓内 git 跟踪的只读备份
+     * `docs/agent/<sample-backup>/sav-20261018-110513`（与 `SaveFormatTest` 同一批字节）。
      *
      * 4.980 语料 `sav/` 里的同名文件与备份逐字节相同（sha256 前缀 27883f1663969468 实测）、
      * 4.981 语料 `sav/` 没有它 ⇒ 只读备份就能让两根读到同一份字节。
      *
-     * 公开仓适配：样本目录由 `ERATW_SAVE_SAMPLES` 指定；没设或样本缺失 ⇒ assume-skip
-     * （公开仓不分发真实存档，跳过不算闸失效；显式指了目录但文件缺 ⇒ 判红）。
+     * 不在位 ⇒ **AssertionError 判红**并打印找过的路径（旧版 `assumeTrue(false, …)`
+     * 静默跳过：样本一旦缺失，整族审计用例就不跑了）。
      */
     private fun backupBytes(name: String): ByteArray {
         val searched = BACKUP_DIRS.map { it.resolve(name).toAbsolutePath().normalize() }
         val file = searched.firstOrNull { Files.isRegularFile(it) }
-        if (file == null) {
-            val envDir = System.getenv("ERATW_SAVE_SAMPLES")
-            org.junit.jupiter.api.Assumptions.assumeTrue(
-                envDir != null,
-                "公开仓无存档备份样本（ERATW_SAVE_SAMPLES 未设置）：跳过整档审计用例",
-            )
-            throw AssertionError(
-                "ERATW_SAVE_SAMPLES=$envDir 下找不到存档样本 $name：下列路径都不存在\n" +
-                    searched.joinToString("\n"),
-            )
-        }
+            ?: throw AssertionError("找不到存档样本 $name：下列路径都不存在\n" + searched.joinToString("\n"))
         return Files.readAllBytes(file)
     }
 
@@ -190,14 +180,10 @@ class SaveRoundTripAuditTest {
      */
     private fun corpusRoot(): Pair<Path, CorpusProfile> {
         val env = System.getenv("ERATW_GAMEDIR")
-            ?: run {
-                // 公开仓适配：CI / 克隆环境不带语料根 ⇒ assume-skip（上游为硬判红）。
-                org.junit.jupiter.api.Assumptions.assumeTrue(
-                    false,
-                    "公开仓无 ERATW_GAMEDIR：跳过按语料根取列的用例",
-                )
-                @Suppress("UNREACHABLE_CODE") throw AssertionError("unreachable")
-            }
+            ?: throw AssertionError(
+                "ERATW_GAMEDIR 未设置：存档审计判据没有可对的语料根。闸口径（AGENTS.md §5）要求 " +
+                    "ERATW_GAMEDIR 与 ERATW_CORPUS 一起导出；这里不退成跳过，因为跳过会让这道闸失效。",
+            )
         val dir = Path.of(env)
         if (!Files.isDirectory(dir)) throw AssertionError("ERATW_GAMEDIR=$env 不是目录：语料根不完整")
         return dir to CorpusProfile.detect(dir)
@@ -676,17 +662,19 @@ class SaveRoundTripAuditTest {
     // ------------------------------------------------------------------
 
     /**
-     * 语料 `CSV/VarExtGameData.csv` 的读数**按根取列**（两根逐行实读，2026-11-06）：
+     * 语料 `CSV/VarExtGameData.csv` 的读数**按根取列**：
      * - **4.980**：38 段（37 个 LF、末尾无换行）/ 34 非空 / 4 空 / 32 注释，生效行 2 条
      *   （`:37 SAVE_DTS, DT_UFUFU_LOG`、`:38 SAVE_DTS, DT_UFUFU_M_LOG`）；
-     * - **4.981**：39 段（38 个 CRLF、末尾无换行）/ 35 非空 / 4 空 / 32 注释，生效行 3 条
-     *   （多 `:39 SAVE_DTS, QOL_FISH_INSTANCE`——生活系统大修 DLC 的钓鱼实例表，
-     *   `ERB/DLC/生活系统大修/0_生活系统_变量.ERH:139` 注明「随存档，见 VarExtGameData.csv」）。
+     * - **4.981（261111 出货根，2026-11-17 逐行重采）**：42 段 / 38 非空 / 4 空 / 32 注释，生效行 6 条
+     *   （`:37/:38` 两条 UFUFU 日志 + `:39 SAVE_DTS, QOL_FISH_INSTANCE`——生活系统大修 DLC 的钓鱼
+     *   实例表，`ERB/DLC/生活系统大修/0_生活系统_变量.ERH:139` 注明「随存档，见 VarExtGameData.csv」；
+     *   `:40-42 QOL_CARD_OWN / QOL_CARD_EQUIP / QOL_CARD_CHARA` 三张卡片表）。
+     *   该列此前钉的是已退役的 261017 读数（39 段 / 3 条），261017→261111 换代后过期，本次按出货根重采。
      * 两根的注释行布局逐字相同：`SAVE_XMLS`（`:12`）、`SAVE_MAPS`（`:13`）、`GLOBAL_DTS`（`:28`）、
      * `STATIC_DTS`（`:35`）全是 `;` 注释行 ⇒ `GLOBAL_*`/`STATIC_*` 六张名单在两根下都是**空集**。
      *
      * ⇒ 闸门安全证据：本路新增的 `staticSets` 与大小写口径**不会**改变真语料上的任何读数
-     * （扩展段仍是那两张 DT，`loadAccept` 不变，回环与 RESETGLOBAL 读数不变）。
+     * （扩展段仍是那几张 DT，`loadAccept` 不变，回环与 RESETGLOBAL 读数不变）。
      *
      * 语料根不在位 / 判不出 ⇒ `corpusRoot`/`corpusCsvDir` 直接判红（旧版两枚 `assumeTrue` 跳过）。
      */
@@ -698,24 +686,28 @@ class SaveRoundTripAuditTest {
         val profile = profile()
         // 落一行到 build/save-round-trip-audit.txt：本轮实际取的是哪一列（闸复盘时对着看，免得「两根都绿」分不清）
         report("VarExt 语料根：$dir（NOW_VERSION=${profile.nowVersion}）⇒ 取 $profile 列")
-        // 两列读数（上表；4.980 列为本路实读，4.981 列为合流头实测的原钉值）
+        // 两列读数（上表；4.980 列为 2026-11-06 实读，4.981 列为 2026-11-17 在 261111 出货根上重采）
         val segments = when (profile) {
             CorpusProfile.V4_980 -> 38
-            CorpusProfile.V4_981 -> 39
+            CorpusProfile.V4_981 -> 42
         }
         val nonEmpty = when (profile) {
             CorpusProfile.V4_980 -> 34
-            CorpusProfile.V4_981 -> 35
+            CorpusProfile.V4_981 -> 38
         }
         val enabledLines = when (profile) {
             CorpusProfile.V4_980 -> listOf("SAVE_DTS, DT_UFUFU_LOG", "SAVE_DTS, DT_UFUFU_M_LOG")
             CorpusProfile.V4_981 -> listOf(
                 "SAVE_DTS, DT_UFUFU_LOG", "SAVE_DTS, DT_UFUFU_M_LOG", "SAVE_DTS, QOL_FISH_INSTANCE",
+                "SAVE_DTS, QOL_CARD_OWN", "SAVE_DTS, QOL_CARD_EQUIP", "SAVE_DTS, QOL_CARD_CHARA",
             )
         }
         val dts = when (profile) {
             CorpusProfile.V4_980 -> listOf("DT_UFUFU_LOG", "DT_UFUFU_M_LOG")
-            CorpusProfile.V4_981 -> listOf("DT_UFUFU_LOG", "DT_UFUFU_M_LOG", "QOL_FISH_INSTANCE")
+            CorpusProfile.V4_981 -> listOf(
+                "DT_UFUFU_LOG", "DT_UFUFU_M_LOG", "QOL_FISH_INSTANCE",
+                "QOL_CARD_OWN", "QOL_CARD_EQUIP", "QOL_CARD_CHARA",
+            )
         }
 
         // 该文件是 UTF-8 BOM、末尾无换行（4.980 用 LF、4.981 用 CRLF，故按 LF 切段后削 CR）
@@ -961,10 +953,13 @@ class SaveRoundTripAuditTest {
 
     private companion object {
         /**
-         * 存档备份样本目录：公开仓不随仓分发，由 `ERATW_SAVE_SAMPLES` 显式指定。
-         * 上游仓口径是仓内 git 跟踪备份、gradle test 的 cwd 在 `core-vm/`。
+         * 仓内只读备份（git 跟踪的 6 个 `.sav`，`SaveFormatTest` 同一批样本）：
+         * gradle test 的 cwd 是模块目录 `core-vm/`，故上溯两级即仓库根。
          */
-        val BACKUP_DIRS: List<Path> =
-            System.getenv("ERATW_SAVE_SAMPLES")?.let { listOf(Path.of(it)) } ?: emptyList()
+        val BACKUP_DIRS = listOf(
+            Path.of("../../docs/agent/<sample-backup>/sav-20261018-110513"),
+            Path.of("docs/agent/<sample-backup>/sav-20261018-110513"),
+            Path.of("../docs/agent/<sample-backup>/sav-20261018-110513"),
+        )
     }
 }

@@ -29,6 +29,16 @@ import org.junit.jupiter.api.Assumptions
  */
 class LangKeySourceTableTest {
 
+    /**
+     * 官方表笔误的**显式偏离名单**（键名 → 理由）：这些键的 `templateZhs` 有意不等于官方 zhs 表原文，
+     * 两处 zhs 逐字钉对它们只核 `tr id`、不核译文。名单只收「官方两表同文笔误、已按 ADR-005
+     * 在引擎侧修为真确语义」的键；普通漂移不许走这里（那会把这套真源回读闸变成摆设）。
+     * 首枚 = B13 的 SETCOLOR「超过255」被官方两表写成「超过0」。
+     */
+    private val officialTextDeviations: Map<String, String> = mapOf(
+        "SetcolorArgOver255" to "官方两表把「超过255」误写成「超过0」（B13，ADR-005 引擎侧直修 2026-11-28）",
+    )
+
     private val langCs: File by lazy {
         File(repoRoot(), "reference/emuera-cs/MinorShift.Emuera.Runtime.Utils.EvilMask/Lang.cs")
     }
@@ -46,11 +56,7 @@ class LangKeySourceTableTest {
     private fun repoRoot(): File {
         val candidates = listOf(File(".."), File("."), File("../.."))
         return candidates.firstOrNull { File(it, "reference/emuera-cs").isDirectory }
-            ?: run {
-                // 公开仓不含 reference/emuera-cs（内部参考源码）：按公开适配口径跳过。
-                org.junit.jupiter.api.Assumptions.assumeTrue(false, "公开仓无 reference/emuera-cs：跳过文案真源回读闸")
-                error("unreachable")
-            }
+            ?: error("找不到 reference/emuera-cs（工作目录 ${File(".").absolutePath}）")
     }
 
     private fun File.linesUtf8(): List<String> = readText().removePrefix("").split("\n")
@@ -85,6 +91,7 @@ class LangKeySourceTableTest {
                 "reference 内嵌表 :${key.zhsXmlLine} 的 tr id 不是 Error.${key.name}" +
                     "（⇒ zhsXmlLine 索引的必须是 reference 表，不是语料根表）",
             )
+            if (key.name in officialTextDeviations) continue // 官方笔误偏离，见 officialTextDeviations
             assertEquals(
                 key.templateZhs,
                 cdata(line),
@@ -192,6 +199,7 @@ class LangKeySourceTableTest {
             val rootLine = row["zhs_root_xml"]?.toIntOrNull() ?: continue
             val line = lines[rootLine - 1]
             assertEquals("Error.$id", trId(line), "语料根表 :$rootLine 不是 Error.$id（$id.zhs_root_xml 抄错）")
+            if (id in officialTextDeviations) continue // 官方笔误偏离，见 officialTextDeviations
             assertEquals(row["zhs"], cdata(line), "语料根表 :$rootLine 的译文与表记不同字（$id 两表可能不同文）")
         }
     }

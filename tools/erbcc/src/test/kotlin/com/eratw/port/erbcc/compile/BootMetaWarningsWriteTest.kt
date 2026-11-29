@@ -21,7 +21,7 @@ import org.junit.jupiter.api.io.TempDir
  * 另锁两条不回归：`program-sha256` 配对（判据⑤）与侧车字节确定性。
  *
  * 告警文案/行号口径与 `LoadWarningsGoldenTest`（基准
- * `<internal-workdir>/golden-pc-loadwarnings.txt`）同源：合成语料刻意复刻基准的两类触发点 ——
+ * `docs/agent/golden-pc-loadwarnings.txt`）同源：合成语料刻意复刻基准的两类触发点 ——
  * 非事件 `@` 重名（spec: ErbLoader.cs:441-451）与 INPUTS 参数过多
  * （spec: ArgumentBuilder.cs:30-40，触发点 ArgumentParser.cs:1157）。
  *

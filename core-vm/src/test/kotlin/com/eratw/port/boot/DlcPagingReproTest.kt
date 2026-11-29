@@ -82,6 +82,8 @@ class DlcPagingReproTest {
             ?.let { return Path.of(it) }
         val roots = listOfNotNull(
             System.getenv("ERATW_ROOT")?.trim()?.takeIf { it.isNotEmpty() }?.let { Path.of(it) },
+            Path.of("/nonexistent/work-root"),
+            Path.of("/nonexistent/work-root"),
         )
         return roots
             .map { it.resolve(".tooling/erbc/dlc-erbc.v1") }

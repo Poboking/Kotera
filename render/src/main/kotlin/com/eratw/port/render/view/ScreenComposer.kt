@@ -447,17 +447,24 @@ class ScreenComposer(
         if (x0 >= x1 || y0 >= y1) return
         var ty = y0
         while (ty < y1) {
-            val sy = (ty - destY) * src.height / destH
+            val sy = nearestIndex(ty - destY, src.height, destH)
             val row = sy * src.width
             var tx = x0
             while (tx < x1) {
-                val sx = (tx - destX) * src.width / destW
+                val sx = nearestIndex(tx - destX, src.width, destW)
                 canvas.blend(tx, ty, src.pixels[row + sx])
                 tx++
             }
             ty++
         }
     }
+
+    /**
+     * 最近邻采样的源下标：`offset * srcSize / destSize` 的 Long 中间量（审查 R1）。
+     * Int 乘法在「极大位图 × 非 1:1 目标框」时会回绕成负下标并越界读 `pixels`。
+     */
+    private fun nearestIndex(offset: Int, srcSize: Int, destSize: Int): Int =
+        (offset.toLong() * srcSize / destSize).toInt()
 
     /**
      * 一颗覆盖块：背景 → 四边框条带 → 内容盒内逐子行（块内几何的全部出处见
@@ -837,11 +844,11 @@ class ScreenComposer(
         }
         var ty = y0
         while (ty < y1) {
-            val sy = (ty - destY) * src.height / destH
+            val sy = nearestIndex(ty - destY, src.height, destH)
             val row = sy * src.width
             var tx = x0
             while (tx < x1) {
-                val sx = (tx - destX) * src.width / destW
+                val sx = nearestIndex(tx - destX, src.width, destW)
                 canvas.blend(tx, ty, src.pixels[row + sx])
                 tx++
             }

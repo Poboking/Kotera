@@ -1,4 +1,6 @@
+import com.eratw.port.buildlogic.CORPUS_PATCHES_DIGEST_LINE
 import com.eratw.port.buildlogic.CORPUS_PATCHES_MARKER
+import com.eratw.port.buildlogic.corpusPatchesDigest
 import com.eratw.port.buildlogic.CorpusPatchPlan
 import com.eratw.port.buildlogic.corpus
 import com.eratw.port.buildlogic.corpusStagingDir
@@ -45,6 +47,16 @@ tasks.register<JavaExec>("compileCorpus") {
     mainClass.set("com.eratw.port.erbcc.MainKt")
     classpath = sourceSets["main"].runtimeClasspath
     maxHeapSize = "6g"
+
+    // P0 诊断（CONTRACT-RUSTFULL §6.4）：`-Peratw.erbcc.jfr=1` 时给这个编译 JVM 挂一份 JFR，
+    // 退出时落盘到 build/reports/jfr/compile.jfr。默认关 ⇒ 不加任何 jvmArgs，生产行为零改动。
+    // 目的：不写业务打点就把「全量 ~360 s」拆成方法级热点（ExecutionSample 聚合），
+    // 先判断谁是大头（解析 / 逐函数编译 / 序列化落盘），再决定要不要上八步打点。
+    if (providers.gradleProperty("eratw.erbcc.jfr").orNull == "1") {
+        val jfrDir = layout.buildDirectory.dir("reports/jfr").get().asFile
+        jfrDir.mkdirs()
+        jvmArgs("-XX:StartFlightRecording=filename=${jfrDir.resolve("compile.jfr")},settings=profile,dumponexit=true")
+    }
 
     // 第 3 层并行预取的调参/逃逸开关。JavaExec 会 fork 一个新 JVM，GRADLE_OPTS 里的
     // -D 只进 Gradle daemon、到不了这个子 JVM，所以必须显式走 jvmArgs。
@@ -223,6 +235,25 @@ tasks.register<JavaExec>("compileCorpus") {
         // UP-TO-DATE 命中时 doFirst/doLast 都不跑，manifest 保持上一轮的追记原样。
         val corpus = corpusProvider.get()
         if (corpus.isBlank()) return@doLast
+        // erbcc 的产物目录 = <out>/erbc.v1（manifest 与 program.erbc 同层，stageGameAssets 的
+        // erbcDir 也指到这一层）；manifest 在那里，不在 out 根。
+        val manifest = File(outProvider.get(), "erbc.v1/manifest.txt")
+        if (!manifest.isFile) {
+            logger.warn("[corpus-patches] 产物 manifest 缺席（${manifest}）：补丁留痕与资产指纹都没落")
+            return@doLast
+        }
+        val existing = manifest.readText(Charsets.UTF_8)
+        // ① 补丁资产指纹：erbc 的第三个输入面（编译器源码 + 语料 + 补丁）。erbcc 每次重写
+        // manifest 之后这里才追记，所以正常只有一份；万一已在（手工拼接/上一轮残留）就不重复写，
+        // 免得新旧两行打架 —— 判据读到最后一行，重复行会让 CMP-66 与探针各取一份。
+        val patchesDigest = corpusPatchesDigest(rootProject.projectDir)
+        if (patchesDigest != null && !existing.contains("${CORPUS_PATCHES_DIGEST_LINE} ")) {
+            manifest.appendText("${CORPUS_PATCHES_DIGEST_LINE} ${patchesDigest.first}\n")
+            logger.lifecycle(
+                "[corpus-patches] manifest 追记补丁资产指纹 ${patchesDigest.first}（${patchesDigest.second} 个文件）",
+            )
+        }
+        // ② 已应用补丁的留痕行
         val marker = File(
             corpusStagingDir(
                 File(corpus).absoluteFile,
@@ -231,13 +262,6 @@ tasks.register<JavaExec>("compileCorpus") {
             CORPUS_PATCHES_MARKER,
         )
         if (!marker.isFile) return@doLast
-        // erbcc 的产物目录 = <out>/erbc.v1（manifest 与 program.erbc 同层，stageGameAssets 的
-        // erbcDir 也指到这一层）；manifest 在那里，不在 out 根。
-        val manifest = File(outProvider.get(), "erbc.v1/manifest.txt")
-        if (!manifest.isFile) {
-            logger.warn("[corpus-patches] marker 在（${marker}）而产物 manifest 缺席（${manifest}）：补丁留痕落空")
-            return@doLast
-        }
         val trace = marker.readText(Charsets.UTF_8)
         manifest.appendText(trace)
         logger.lifecycle(
@@ -365,8 +389,8 @@ fun corpus981MarkerHit(dir: File): Boolean =
  * 2. `ERATW_ROOT` 环境变量下的 4.981 打包根（AGENTS §1 的共享根约定）；
  * 3. 仓库检出根（`rootDir.parentFile`）直挂的 4.981 根；
  * 4. worktree 根上级的 `eratw-安卓移植计划/eraTW4.981-261017-EAGLOV3`（两台主机的共享根形状）；
- * 5. worktree 根上级直挂的 4.981 根（根直接放在共享盘根下的摆放）。
- * 公开仓不内置任何主机绝对路径兜底；需要时用 `-Pcorpus981` / `ERATW_ROOT` 显式指定。
+ * 5. worktree 根上级直挂的 4.981 根（根直接放 `/nonexistent/work-root` 或 `/nonexistent/work-root` 下的摆放）；
+ * 6. 两台主机已知共享根的绝对路径（兜底）。
  *
  * 外部 `ERATW_GAMEDIR` / `ERATW_CORPUS` **故意不进**候选链：§5 闸给的是 4.980，
  * 本闸的判定力必须不依赖外口径给对根。
@@ -383,6 +407,8 @@ fun corpus981Candidates(): List<Pair<File, String>> = buildList {
         add(up.resolve("eratw-安卓移植计划").resolve(CORPUS_981_DIR) to "共享根（worktree 上级）eratw-安卓移植计划 下的 4.981 打包根")
         add(up.resolve(CORPUS_981_DIR) to "worktree 根上级直挂的 4.981 打包根")
     }
+    add(File("/nonexistent/work-root", CORPUS_981_DIR) to "开发机 B 已知共享根（AGENTS §1 主机表）")
+    add(File("/nonexistent/work-root", CORPUS_981_DIR) to "开发机 A 已知共享根（AGENTS §1 主机表）")
 }
 
 /** 逐候选的实读判定；既进构建日志也进判红文案。 */

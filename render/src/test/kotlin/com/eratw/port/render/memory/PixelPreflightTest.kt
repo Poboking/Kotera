@@ -12,7 +12,7 @@ import kotlin.test.assertTrue
  * 端点真机上报的原样读数**（0.2.39 / 512 MiB 挡贴顶现场），断言的是
  * 「这笔分配当时要不起 ⇒ 预检判不足 ⇒ 调用方走降级而不是整局 OOM」。
  *
- * 报告出处（`<work-root>/.tmp/report-20261104/raw-500/`，逐份的调用点见交付报告）：
+ * 报告出处（`/nonexistent/work-root/.tmp/report-20261104/raw-500/`，逐份的调用点见交付报告）：
  *
  * | 需要的字节 | 报的 free | used = 上限 - free | 抛在哪 |
  * |---|---|---|---|

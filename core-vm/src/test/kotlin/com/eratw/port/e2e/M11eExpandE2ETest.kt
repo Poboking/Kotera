@@ -240,8 +240,9 @@ class M11eExpandE2ETest {
 
         // 单参重载：:1245 传 charaNo.ToString() => 带越界编号
         assertEquals("试图删除不存在的注册角色(99)", failureOf("M11E_DELCHARA_SINGLE_OOR").message)
-        // 数组参重载：:1259 传 charaNoList.ToString() => 官方 bug，CLR 上只有类型名
-        assertEquals("试图删除不存在的注册角色(System.Int64[])", failureOf("M11E_DELCHARA_MULTI_OOR").message)
+        // 数组参重载：原版 :1258 传 charaNoList.ToString()（CLR 上只剩 System.Int64[]，编号丢失）⇒
+        // ADR-005 引擎侧直修后按实参报具体编号，与单参同串（UPSTREAM-BUG-PR.md §B B2/B3）。
+        assertEquals("试图删除不存在的注册角色(99)", failureOf("M11E_DELCHARA_MULTI_OOR").message)
     }
 
     private fun assertHas(lines: List<String>, expected: String) {

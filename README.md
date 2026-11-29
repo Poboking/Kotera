@@ -36,7 +36,7 @@ Kotera 起源于一个朴素的需求：想在 Android 上原生地玩 EraTW，�
 - **自足。** 不需要任何游戏数据即可构建、跑测试、复现问题。
 
 `specs/` 是本项目的语义权威，覆盖 ISA、内建函数、变量、装载、存档格式、RNG、
-补丁容器与错误文案。各文件之间的关系见 [specs/README.md](specs/README.md)。
+补丁容器与错误文案。
 
 ## 仓库结构
 
@@ -47,6 +47,8 @@ Kotera 起源于一个朴素的需求：想在 Android 上原生地玩 EraTW，�
 | `sqlite-adapter` | `SqlDriver` 端口的 AndroidX SQLite 适配器：随包 seed 库落成可写副本、原子刷新（SQLite 真实引擎的平台接线） |
 | `mod-api` | RT2 Mod SDK 的 API 面：实体 / 事件 / 函数 / Hook 等声明与宿主上下文 |
 | `mod-family` / `mod-memory` / `mod-livingworld` | 内置官方 Mod：家族谱系、记忆、生界（随包 manifest 的真源） |
+| `mod-registry` | 内置载体注册表：扫各 `mod-*` 模块的 `@ModCarrier` 声明生成唯一名单（取代构建期/设备侧双登记） |
+| `mod-template` / `mod-testing` | Mod 作者工具链：可直接抄改的最小载体模板，与不开引擎就能验业务逻辑的单测台架 |
 | `tools/erbcc` | ERB / ERH → `erbc.v1` 字节码容器编译器；含语料编译、符号审计与 Rust 对拍接线 |
 | `tools/erbcc-rs` | erbcc 的 Rust 侧实现（Cargo 工程），用于与 Kotlin 编译器做逐字节对拍 |
 | `tools/modgen` | RT2 模块 / manifest 生成器（内置 mod 与 demo 模块的构建入口） |
@@ -71,12 +73,13 @@ Kotera 起源于一个朴素的需求：想在 Android 上原生地玩 EraTW，�
 ./gradlew :tools:vmdbg:installDist  # 调试 CLI
 ```
 
-CI 等价命令（十二个模块一起跑）：
+CI 等价命令（十五个模块一起跑）：
 
 ```bash
 ./gradlew --no-daemon \
   :core-vm:test :render:test :sqlite-adapter:test \
   :mod-api:test :mod-family:test :mod-memory:test :mod-livingworld:test \
+  :mod-registry:test :mod-template:test :mod-testing:test \
   :tools:erbcc:test :tools:modgen:test :tools:modgen-accessors:test \
   :tools:vmdbg:test :tools:uipreview:test
 ```
@@ -108,7 +111,7 @@ cargo build --release --manifest-path tools/erbcc-rs/Cargo.toml
 ./gradlew :tools:erbcc:regenRsBaselines -Plane=all
 ```
 
-细节见 [tools/erbcc-rs/README.md](tools/erbcc-rs/README.md)。
+
 
 ## 仓库关系
 

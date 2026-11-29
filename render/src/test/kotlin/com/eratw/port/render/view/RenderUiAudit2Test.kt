@@ -57,7 +57,8 @@ import kotlin.test.assertTrue
  * - 17 `ConsoleImagePart.cs:66-70` 高缺省 `FontSize` 且宽按 `DestBaseSize` 等比反推、`:83-92` 负值取绝对值 ⇒ [GraphicGeometry.inlineBox]（**本轮新增**；[GraphicGeometry.inlineSize] 不等比，两口径并存并互指）。
  * - 18 `ASpriteSingle.cs:57-63` 取色显式夹、`:74,86,98` 绘制走 GDI+ 静默裁 ⇒ [GraphicGeometry.sourceRectClipped]（**本轮新增**：安卓 `Canvas.drawBitmap` 对越界源矩形抛异常，不夹 = 真机崩）。
  * - 19 `EmueraConsole.cs:947-952` `BakeBackground` 的 `flag ? num2 : num` ⇒ [GraphicGeometry.coverBox]（一致，本轮钉住溢出形态）。
- * - 20 `HotkeyState.cs:235-246` 三道前置、`:259-261` 末尾 `ENDIF` 的落点 ⇒ [HotkeyErbProgram.keyToNumber]（一致，含官方 bug 照抛，见 `HotkeyErbProgram` 类文档怪癖 3）。
+ * - 20 `HotkeyState.cs:235-246` 三道前置、`:259-261` 末尾 `ENDIF` 的落点 ⇒
+ *   [HotkeyErbProgram.keyToNumber]（B26 按新口径直修：表尾 = 结束 = 未命中，不再照抛）。
  *
  * 基准 `fixtures/golden/baseline/pc-golden-root.txt` 不含输入框 / 按钮命中 / 帧统计读数
  * （只有 `:525-527` 的 HOTKEY 状态段与窗口几何），所以本文件的期望值一律钉在上面这些 C# 行号上；
@@ -861,19 +862,16 @@ class RenderUiAudit2Test {
     }
 
     @Test
-    fun `末尾ENDIF 的落点在原版必然抛而本层照抛`() {
+    fun `末尾ENDIF 的落点按表尾等于结束返回未命中`() {
+        // 审查 R5 / B26：原版把「跳到 bytecode.Count」当越界抛 something is wrong，
+        // 常规写法（最后一块以 ENDIF 收尾、无兜底语句）按下普通键就炸；本层修成未命中。
         val program = hotkeyProgram("IF KEY == KEYS:F1", "RETURN 5", "ENDIF")
         assertEquals(5, program.keyToNumber(0x70), "命中那一路不受影响")
-        val e = assertFailsWith<IllegalStateException> { program.keyToNumber(0x71) }
-        assertEquals(
-            "something is wrong",
-            e.message,
-            ":259-261 —— ENDIF 把跳转落点写成 bytecode.Count，而那条夹正好判它越界（ADR-005 照抛，见类文档怪癖 3）",
-        )
+        assertEquals(HotkeyErbProgram.NO_MATCH, program.keyToNumber(0x71), "表尾 = 程序结束 = 未命中")
 
         val twoBlocks = hotkeyProgram("IF KEY == KEYS:F1", "RETURN 5", "ENDIF", "IF KEY == KEYS:F2", "RETURN 6", "ENDIF")
         assertEquals(6, twoBlocks.keyToNumber(0x71), "第二块命中：第一块的落点 7 在数组内，正常接住")
-        assertFailsWith<IllegalStateException> { twoBlocks.keyToNumber(0x72) }
+        assertEquals(HotkeyErbProgram.NO_MATCH, twoBlocks.keyToNumber(0x72), "第二块落点 = 表尾")
     }
 
     @Test
@@ -904,11 +902,20 @@ class RenderUiAudit2Test {
         assertEquals(
             listOf(HotkeyErbProgram.CMD_GOTOIFNOT, HotkeyErbProgram.PLACEHOLDER),
             program.bytecodeSnapshot().take(2),
-            "怪癖 1：失败那次已经写进去的半截字节码不回收（:59-60 起就是追加式的）",
+            "B27：失败那次的半截仍在（失败返回不负责回滚），但下一次 parse 开头会清空",
         )
         assertFailsWith<NumberFormatException> {
             program.parse(listOf(HotkeyErbProgram.HEADER, "IF STATE:abc", "RETURN 1", "ENDIF"))
         }
+        assertEquals(
+            listOf(
+                HotkeyErbProgram.CMD_GOTOIFNOT,
+                HotkeyErbProgram.PLACEHOLDER,
+                HotkeyErbProgram.EVAL_STATEGET,
+            ),
+            program.bytecodeSnapshot(),
+            "B27：第二次解析先清空旧半截，只留本次自己的三格（求值操作码先落、数字再抛）",
+        )
     }
 
     @Test

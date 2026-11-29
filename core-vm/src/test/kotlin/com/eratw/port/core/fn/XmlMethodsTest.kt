@@ -336,7 +336,7 @@ class XmlMethodsTest {
 
     /**
      * RESIDUE-BX2 R2（销账不改码）：给 `#whitespace` 节点赋**空串**的 .NET 读数已探
-     * （dotnet 8.0.425 探针 `<work-root>/residue-probe/probe-output.txt` R2b/R2c/R2e/R2f）：
+     * （dotnet 8.0.425 探针 `/nonexistent/work-root/residue-probe/probe-output.txt` R2b/R2c/R2e/R2f）：
      * Value/InnerText setter 都放行——节点保持 XmlWhitespace（Name = #whitespace、
      * text() 照选、元素 OuterXml 写出空文本段 `<r></r>`，非 `<r />`）；
      * `InnerXml=""`（打在元素上）把含空白在内的全部子节点整段清空。

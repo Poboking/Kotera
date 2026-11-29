@@ -87,6 +87,26 @@ class VirtualCharaNoRegistry(
     /** 持久化快照（.rt2 注册表段的载荷；二进制形态见 [encode]/[decode]）。 */
     fun snapshot(): Snapshot = Snapshot(virtualNoToEntity.toMap(), nextCandidate)
 
+    /**
+     * 世界重置：丢弃全部身份登记（整张角色表被世界级重置丢弃时用）。
+     *
+     * **续发游标不回退** —— 号一旦发出去就永久作废，理由与 [retire] 的不变量同一口径：
+     * 被 vanilla 变量捕获的虚拟 NO 会随 `.sav` 长期存在，若重置把池子回退到
+     * [VIRTUAL_NO_BASE]，新世界里的另一个实体就可能拿到旧号，读回老档按号解析会
+     * **冒名**命中原实体。另两条否决「回退」的理由：
+     * - [restore] 的判据是「续发游标 > 已用最大值」（会复用已退休号即拒绝），回退后
+     *   再并入老 `.rt2` 快照会直接撞上这条 fail-closed 闸，读档变成硬失败；
+     * - 号域是 Int 上界（约 2^31，[allocate] 已对耗尽 fail-closed），单局投射量级远用不完，
+     *   回退没有任何容量收益。
+     *
+     * 只清登记、不动游标：与 [retire] 的差别是「一次性全退」而不是「一个实体退」。
+     * 幂等（重复调用仍是空表、游标不动）。
+     */
+    fun resetIdentities() {
+        entityToVirtualNo.clear()
+        virtualNoToEntity.clear()
+    }
+
     /** 注册表持久化形状：虚拟 NO → EntityId，外加续发游标。 */
     data class Snapshot(
         val entries: Map<Int, Long>,
@@ -147,6 +167,41 @@ class VirtualCharaNoRegistry(
     /** 解码 [encode] 产物并 [merge] 并入（.rt2 恢复面；结构损坏由 [decode] 拒绝）。 */
     fun mergeSnapshot(bytes: ByteArray) {
         merge(decode(bytes, isNativeCsvNo))
+    }
+
+    /** 用当前宿主原生 CSV 判定校验一个快照，返回待提交副本。 */
+    fun prepareSnapshot(snapshot: Snapshot): VirtualCharaNoRegistry = restore(snapshot, isNativeCsvNo)
+
+    /** 用当前宿主原生 CSV 判定校验并编码一个重映射后的快照。 */
+    fun encodeSnapshot(snapshot: Snapshot): ByteArray = restore(snapshot, isNativeCsvNo).encode()
+
+    /** prepare：两遍校验并构造合并结果，活注册表零写入。 */
+    fun prepareMergeSnapshot(bytes: ByteArray): VirtualCharaNoRegistry {
+        val other = decode(bytes, isNativeCsvNo)
+        for ((no, entityId) in other.virtualNoToEntity) {
+            val mine = virtualNoToEntity[no]
+            require(mine == null || mine == entityId) { "虚拟 NO $no 分裂：本地 $mine vs 快照 $entityId" }
+            val myNo = entityToVirtualNo[entityId]
+            require(myNo == null || myNo == no) { "实体 $entityId 分裂：本地 $myNo vs 快照 $no" }
+        }
+        val entries = LinkedHashMap<Int, Long>(virtualNoToEntity)
+        entries.putAll(other.virtualNoToEntity)
+        return restore(
+            Snapshot(entries, maxOf(nextCandidate, other.nextCandidate)),
+            isNativeCsvNo,
+        )
+    }
+
+    /** 槽档身份替换：空段清登记并保留续发游标，已发号不因旧槽无该段而复用。 */
+    fun prepareEmptySnapshot(): VirtualCharaNoRegistry = restore(Snapshot(emptyMap(), nextCandidate), isNativeCsvNo)
+
+    /** commit：只接收本实例 prepare 出的已验证槽档身份。 */
+    internal fun adoptSnapshot(prepared: VirtualCharaNoRegistry) {
+        entityToVirtualNo.clear()
+        virtualNoToEntity.clear()
+        entityToVirtualNo.putAll(prepared.entityToVirtualNo)
+        virtualNoToEntity.putAll(prepared.virtualNoToEntity)
+        nextCandidate = prepared.nextCandidate
     }
 
     companion object {

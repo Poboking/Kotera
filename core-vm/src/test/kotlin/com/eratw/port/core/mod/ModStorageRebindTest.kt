@@ -194,9 +194,10 @@ class ModStorageRebindTest {
         assertEquals("v1", context.storage.get("k"))
         assertTrue(context.storage.remove("k"))
         assertNull(context.storage.get("k"))
-        assertEquals(emptySet(), context.storage.keys())
+        // 宿主记账键（包指纹，Wave 2G）在安装成功那一刻就落了一格：作者面条目为空，段不空。
+        assertEquals(setOf(MOD_STORAGE_PACKAGE_FINGERPRINT_KEY), context.storage.keys())
         // 没有任何 adoptStorage / rebindStorage 参与：读写全程落在构造期绑定的那一份容器。
         assertSame(host.storage, host.storage)
-        assertEquals(0, host.storage.sizeOf("mod.a"), "remove 后段内无条目（初值口径）")
+        assertEquals(1, host.storage.sizeOf("mod.a"), "remove 后作者面条目为 0，只剩安装期落的那条宿主记账键")
     }
 }

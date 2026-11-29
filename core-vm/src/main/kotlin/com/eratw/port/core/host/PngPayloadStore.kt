@@ -205,7 +205,7 @@ class MappedPngPayloadStore(
             val m = mapping ?: return null
             return try {
                 // duplicate：位置游标各自独立，多次 decode / 并发读互不串位。
-                val dup = (m as ByteBuffer).duplicate()
+                val dup = m.duplicate()
                 val bytes = ByteArray(size)
                 dup.get(bytes)
                 PngDecoder.decode(bytes).pixels
@@ -219,7 +219,7 @@ class MappedPngPayloadStore(
             return try {
                 // 与 decode 同一条 duplicate 纪律；这份拷贝只在调用栈里活一瞬，
                 // 渲染侧解完 native 位图就丢，不能拿它当缓存键（见接口 KDoc）。
-                val dup = (m as ByteBuffer).duplicate()
+                val dup = m.duplicate()
                 ByteArray(size).also { dup.get(it) }
             } catch (_: Throwable) {
                 null

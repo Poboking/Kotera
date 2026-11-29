@@ -139,21 +139,10 @@ object GoldenPipeline {
         val repoRoot = Path.of("").toAbsolutePath().normalize().parent?.parent
         val candidates = buildList {
             if (repoRoot != null) add(repoRoot.resolve(GAME_DIR_NAME))
+            add(Path.of("/nonexistent/work-root", GAME_DIR_NAME))
         }
         return (candidates.firstOrNull { Files.isDirectory(it.resolve("CSV")) } ?: candidates.first()).resolve("CSV")
     }
-
-    /**
-     * 金标执行类用例的语料硬门控：`ADDCHARA NO 0` 等语句要求角色 CSV 定义了对应 NO，
-     * 无语料环境（CI / 公开仓检出）必然报 `ADDCHARA 失败：未定义的角色 NO 0`。
-     * 这是**数据依赖**，不是回归——用 [org.opentest4j.TestAbortedException] 判跳过，
-     * 而不是把 CI 染红。要启用这批用例，设 `ERATW_GAMEDIR` 指向游戏根即可。
-     */
-    fun requireGameCsvDir(): Path =
-        gameCsvDir().takeIf { Files.isDirectory(it) }
-            ?: throw org.opentest4j.TestAbortedException(
-                "跳过：金标执行类用例需要角色 CSV（设 ERATW_GAMEDIR 指向游戏根可启用）",
-            )
 
     /**
      * 开机历史行文本 = `Config.LoadLabel`：读 `CSV/_Replace.csv` 的 `起動時簡略表示`

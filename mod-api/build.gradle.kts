@@ -1,5 +1,10 @@
 plugins {
     alias(libs.plugins.kotlin.jvm)
+    // 任务 1（Wave 3A）：本地 Maven 发布面。mod 作者要能只写
+    // `implementation("com.eratw.port:mod-api:1.0.0-api24")` 就把 SDK 拉进自己的工程，
+    // 而不是把本仓当源码依赖；发布物只进 ~/.m2（publishToMavenLocal），不推任何远端仓。
+    // Kotlin JVM 插件自带 java 插件，故这里直接用 id(...)，不需要额外的插件坐标。
+    id("maven-publish")
 }
 
 // RT2 Kotlin Mod SDK 的 facade 契约层（路 A，era-arch-v61u.md §18.2/§18.3）。
@@ -18,6 +23,33 @@ kotlin {
     jvmToolchain(libs.versions.jvmTarget.get().toInt())
 }
 
+// 任务 1：Sources JAR 让作者在 IDE 里能跳进 KDoc 与接口定义（发布面必须比 classes 多这一件，
+// 否则 SDK 只有字节码，作者读不到 `RosterProjectionApi` 的世代口径这类关键契约说明）。
+java {
+    withSourcesJar()
+}
+
+/**
+ * 本地发布坐标：`com.eratw.port:mod-api:<version>`。
+ *
+ * 版本号 = `1.0.0-api<N>`，其中 `N` 必须等于 [com.eratw.port.modapi.ModApi.VERSION]
+ * （当前 24）。bump `ModApi.VERSION` 时同步改这里的 N：作者工程用 `1.0.0-api24` 依赖，
+ * 引擎侧装载期再按 `ModApi.VERSION` 做 ABI 闸，两侧靠这串版本号对齐。
+ *
+ * 只发布到本地 Maven 仓（`./gradlew :mod-api:publishToMavenLocal`），不接任何远端仓库：
+ * SDK 与引擎同版本发布，远端仓属出包链（eratw-pack SKILL）的事，不在构建期模块里。
+ */
+publishing {
+    publications {
+        create<MavenPublication>("modApi") {
+            from(components["java"])
+            groupId = "com.eratw.port"
+            artifactId = "mod-api"
+            version = "1.0.0-api24"
+        }
+    }
+}
+
 dependencies {
     testImplementation(kotlin("test"))
     testImplementation(libs.junit.jupiter)
@@ -27,4 +59,8 @@ dependencies {
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
     maxHeapSize = "1g"
+    // 作者面快照自刷新旋钮：命令行 -D 只进 Gradle 进程，fork 出去的 test worker 读不到，
+    // 必须显式转发（与 :tools:modgen 的 eratw.refreshPackFixture 同一形态）。
+    // 未置位时转发 "false"，测试行为与只读模式完全一致。
+    systemProperty("eratw.refreshApiSurface", System.getProperty("eratw.refreshApiSurface") ?: "false")
 }

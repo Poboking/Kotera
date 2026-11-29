@@ -21,16 +21,12 @@ import kotlin.test.assertTrue
 class BundledFontOccurrenceLedgerTest {
 
     /**
-     * 语料总出现次数（分母）：`render/src/main/resources/fonts/font-pack-manifest.txt`
-     * 每一族 `occurrence-coverage` 行括号里的第二个数（如 sarasa `108463733/108464789`）。
+     * 历史族的分母来自 261017 快照；新增族可登记自己的 [BundledFontFamily.occurrenceTotal]。
      * 2026-11-05 在 4.981 出货语料（`ERATW_GAMEDIR/ERB`）上用 `load_corpus_freq` 重扫得
-     * 108,464,789 次 / 7,953 种，与 manifest 逐字一致；自洽判式仍留 1e-4 的余量，
-     * 因为登记表只存 5~7 位小数，反推缺字数必有舍入误差。
+     * 108,464,789 次 / 7,953 种，与旧 manifest 逐字一致。261111 快照换代后为
+     * 109,702,765 次，小赖字体等宽使用新分母；自洽判式逐族取其登记分母，余量 1e-4。
      */
-    private val corpusTotal: Long = 108_464_789L
-
-    /** 自洽余量：登记表只存 5~7 位小数的覆盖率，反推缺字数必然有舍入误差。 */
-    private val tolerance: Long = (corpusTotal * 1e-4).toLong() // ≈ 9,584 次
+    private val legacyCorpusTotal: Long = 108_464_789L
 
     @Test
     fun `字数覆盖不满的族缺字数读数不得为 0`() {
@@ -46,6 +42,8 @@ class BundledFontOccurrenceLedgerTest {
     @Test
     fun `缺字数与字数覆盖率必须同源于同一次测量`() {
         for (family in BundledFontFamilies.ALL) {
+            val corpusTotal = family.occurrenceTotal
+            val tolerance = (corpusTotal * 1e-4).toLong()
             val implied = ((1.0 - family.occurrenceCoverage) * corpusTotal).toLong()
             val delta = kotlin.math.abs(implied - family.occurrenceMissing.toLong())
             assertTrue(
@@ -59,7 +57,7 @@ class BundledFontOccurrenceLedgerTest {
 
     /**
      * 反「把种类比抄进字数栏」：两个口径必然各测一次。
-     * 现役八族的最小间距是 Unifont 的 0.59 个百分点（种类 99.41% vs 字数 99.99954%），
+     * 现役九族的最小间距是 Unifont 的 0.59 个百分点（种类 99.41% vs 字数 99.99954%），
      * 判式取 1e-3（0.1 个百分点）—— 若哪天某个族真的两口径贴到 0.1pp 以内，
      * 那要改的是这条判式的余量并把实测数写进 KDoc，不是把账面抹平成相等。
      */
@@ -73,6 +71,13 @@ class BundledFontOccurrenceLedgerTest {
                     "occurrenceCoverage 的形态，两个口径必须分别实测",
             )
         }
+    }
+
+    @Test
+    fun `历史族与新族各自使用实测语料分母`() {
+        assertEquals(legacyCorpusTotal, BundledFontFamilies.SARASA.occurrenceTotal)
+        assertEquals(109_702_765L, BundledFontFamilies.XIAOLAI_MONO.occurrenceTotal)
+        assertEquals(6_554, BundledFontFamilies.XIAOLAI_MONO.occurrenceMissing)
     }
 
     /** 美咲那一条的实测账面本身（2026-11-05，源 = 随包 `fonts/misaki-gothic.ttf`）。 */

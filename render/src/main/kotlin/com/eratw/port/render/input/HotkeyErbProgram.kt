@@ -33,25 +33,18 @@ package com.eratw.port.render.input
  *   多一个 `ENDIF` 会对空栈 `Pop()` ⇒ C# 抛 `InvalidOperationException`（:153），
  *   本层同样让它抛（不静默）。
  *
- * ## 两个官方怪癖（原样复刻，ADR-005）
- * 1. **解析失败不回收字节码**：`Parse` 是往 `bytecode` 里**追加**的（:59-60、:114-116 等），
- *    失败那次已经写进去的半截留在表里（`availableHotkeyFile` 保持 false，所以此时不会执行；
- *    但下次 `Toggle` 重试是在半截之上继续追加）。本类照抄这个「累加」语义。
- * 2. **`KEY ==` 用 TryParse、`STATE:` 与裸数用 int.Parse**（:55-58 对 :72-77、:81）：
- *    前者解析失败返回错误码 1（弹「HOTKEY.ERB parsing failed.」），
- *    后者解析失败直接抛 `FormatException`（崩溃路径），两支待遇不同。
- * 3. **末尾 `ENDIF` 的落点必然抛**（2026-10-21 审计登记，语料无 HOTKEY.ERB 可比）：
- *    `ENDIF` 把占位格写成 `bytecode.Count`（:153-154）= 程序末尾，而跳转后的夹是
- *    `i < 0 || i + 1 > bytecode.Count`（:259-261），`i == Count` 恰好命中 ⇒
- *    `throw new Exception("something is wrong")`（:261）。于是**只要一个键没被任何
- *    `IF` 块接住、且最后一个块以 `ENDIF` 收尾（= 所有常规写法），解释器就抛**，
- *    而调用点在输入框的 KeyDown 里（`MainWindow.cs:1362`，`Program.cs:193` 的
- *    `Application.Run` 之前没有注册任何 `ThreadException` 处理器）⇒ PC 上是
- *    WinForms 自带的未处理异常对话框（可「继续」），命中那一路不受影响。
- *    本层照抛（ADR-005），**不夹、不吞、不改返回 -1**。
- *    TODO(verify)：安卓侧没有等价对话框，一次抛 = 输入路径炸给宿主；
- *    卡点＝没有 PC 截图能证明「按任意非热键键都会弹一次错误框」，需要真机复核后
- *    由组长决定是否按 ADR-005 的「官方 bug」通道在绑定层兜住。
+ * ## 原版缺陷（2026-11-29 按新口径直修，登记见 `UPSTREAM-BUG-PR.md` B26/B27）
+ * 1. **解析失败不回收字节码**（B27）：原版 `Parse` 只追加（1.824 `:33`/`:85`，4.981 `:46`/`:174`），
+ *    失败那次已写进去的半截留在表里；`availableHotkeyFile` 保持 false 所以当时不执行，但下次
+ *    `Toggle` 重试会在半截之上继续追加。真确语义 = 每次解析从干净字节码开始 ⇒ 本层 `parse` 开头清空。
+ * 2. **末尾 `ENDIF` 的落点必然抛**（B26）：`ENDIF` 把占位改成 `bytecode.Count`（1.824 `:153-154`，
+ *    4.981 `:229-230`）= 程序末尾，而夹是 `i < 0 || i + 1 > Count`（1.824 `:259-261`，4.981 `:331`），
+ *    `i == Count` 恰好命中 ⇒ `something is wrong`。于是「最后一块以 ENDIF 收尾、没有兜底语句」这种
+ *    常规写法，只要按下一个不被任何 IF 接住的键就抛（PC 靠 WinForms 未处理异常框「继续」掩盖，
+ *    安卓没有对话框 ⇒ 直接炸输入路径）。真确语义 = 跳到表尾就是程序正常结束 = 未命中 ⇒
+ *    夹允许 `i == Count`，循环退出返回 -1（见 [keyToNumber]）。
+ * 3. **`KEY ==` 用 TryParse、`STATE:` 与裸数用 int.Parse**（:55-58 对 :72-77、:81）：
+ *    畸形文件在数字处显式抛（与 `invalid line` 同为原版显式异常设计），本层保持照抛。
  *
  * ## 键名解析（唯一需要外部知识的一步）
  * 原版 `Enum.TryParse<Keys>(line, out var result)`（:55，该重载默认**区分大小写**）吃的是
@@ -90,10 +83,14 @@ class HotkeyErbProgram(
     fun bytecodeSnapshot(): List<Int> = bytecode.toList()
 
     /**
-     * `Parse`（:85-164）。返回 0 = 成功，非 0 = 错误码（原版只有 1 这一种返回值，
-     * `Toggle` 只判 `!= 0`，:187-191）。**不**清空既有字节码（怪癖 1）。
+     * `Parse`（1.824 `:85-164` / 4.981 `:174`）。返回 0 = 成功，非 0 = 错误码（原版只有 1
+     * 这一种返回值，`Toggle` 只判 `!= 0`，:187-191）。
+     *
+     * 与 B27 真确语义：每次解析从**干净**字节码开始。原版只追加，失败后的半截会带到下一次
+     * 重试（`Toggle` 再试时叠在旧半截之上），解析结果取决于失败历史而不是文件本身。
      */
     fun parse(lines: List<String>, keys: KeysNames = KeysNames.DEFAULT): Int {
+        bytecode.clear()
         if (lines.size < 2) {
             return 1
         }
@@ -208,13 +205,12 @@ class HotkeyErbProgram(
                     i = evaluated.next
                     if (evaluated.value == 0) {
                         i = target
-                        // :259-262 逐字照抄。这条夹的准确读法是「跳到的下标必须仍在数组内」
-                        // （`i + 1 > Count` 即 `i >= Count`），而 `ENDIF` 写回的补丁值正是
-                        // `bytecode.Count`（:154），所以**跳到程序末尾必然越界抛异常** ——
-                        // 见类文档的官方怪癖 3。原先这里注成「只剩一字节也算越界」是误读：
-                        // `i == Count - 1` 时条件是假的（不抛），只是那一格是操作数不是命令，
-                        // 下一轮照样在取指令时炸。
-                        if (i < 0 || i + 1 > bytecode.size) {
+                        // B26：原版夹是 `i + 1 > Count`（1.824 `:259-261` / 4.981 `:331`），
+                        // 而 `ENDIF` 写回的补丁正是 `bytecode.Count`（跳到程序末尾）⇒ 常规
+                        // 写法的「未命中」必然被误判越界。真确语义是「表尾 = 程序结束」：
+                        // 允许 `i == Count`，外层 while 自然退出并返回 NO_MATCH。
+                        // 仍拦负数与真正越界（`i > size`）。
+                        if (i < 0 || i > bytecode.size) {
                             throw IllegalStateException("something is wrong")
                         }
                     }

@@ -14,9 +14,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * 装载期告警通道对拍 PC 基准 `<internal-workdir>/golden-pc-loadwarnings.txt`（5 行）。
+ * 装载期告警通道对拍 PC 基准 `docs/agent/golden-pc-loadwarnings.txt`（5 行）。
  *
- * 基准的采集口径（`<internal-workdir>/tools/golden_check.py:13,50`）：从原版 `emuera.log` 里抓
+ * 基准的采集口径（`docs/agent/tools/golden_check.py:13,50`）：从原版 `emuera.log` 里抓
  * `警告Lv{level}:{file}:第{line}行:{message}`（`EmueraConsole.PrintWarning` 的 Warning1 模板，
  * Lang.cs / zhs 表 `Error.Warning1`），再拼上夹具该行的原文成
  * `文件:行 | 文案 | SRC: 原文`。前两列才是移植侧的判据（`SRC` 是采集脚本从夹具补的）。

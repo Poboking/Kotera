@@ -6,7 +6,7 @@
 - `saitamaar-advance.txt`（契约 §3 sidecar，由 `tools/fontsubset/build_subset.py` 生成，禁手改）
 - `subset-build-manifest.txt`（复现凭据）
 
-原始文件与工具证据：`tools/fontsubset/name-table-audit.txt`（各字体 name 表 dump）。
+原始文件与工具证据：`eratw-android/tools/fontsubset/name-table-audit.txt`（各字体 name 表 dump）。
 
 ## 1 逐条核授权
 
@@ -41,7 +41,7 @@
   RFN 只能来自版权声明之后逐个列出的名字，故该授权文本未保留任何字体名。
   → 子集属「可自由改作并再分发」，**族名保持 `Saitamaar`，不必改名重发**（契约 §3「#family 原样」不变）。
 - **口径修正（重要）**：本仓多处把该字体写成「OFL」（`tools/fontsubset/build_subset.py:15-16`、
-  `<internal-workdir>/CONTRACT-M4-C.md:73`、c-glyphmetrics 路 `core/.../font/PortFonts.kt:19,46`）。
+  `docs/agent/CONTRACT-M4-C.md:73`、c-glyphmetrics 路 `core/.../font/PortFonts.kt:19,46`）。
   准确标签是 **public domain**；OFL 只出现在那个下游重建仓对其自身产物的授权里，
   且 Saitamaar 并未进 Google Fonts（`google/fonts` 无 `ofl/saitamaar`，HTTP 404）。
   这三处不属本路文件面，未改，已写进交付报告「需组长接线」。

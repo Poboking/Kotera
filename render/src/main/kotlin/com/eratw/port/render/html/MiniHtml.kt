@@ -596,6 +596,9 @@ class MiniHtml(
     }
 
     companion object {
+        /** 十六进制字母段的偏移（`a`/`A` 记 10）。 */
+        private const val HEX_LETTER_OFFSET: Int = 10
+
         /**
          * 自封闭裸 `/` 的属性位哨兵（R-F4，见 Parser.readAttributes 的文档）：
          * 空名在 `name = 'literal'` 真语法里不可达，故可安全充当「属性集非空但含
@@ -700,7 +703,15 @@ class MiniHtml(
             }
             var value = 0L
             for (ch in s) {
-                val digit = Character.digit(ch, 16)
+                // .NET `Convert.ToInt32(digits, 16)` 只认 ASCII 十六进制（审查 R3）：
+                // `Character.digit` 会吃全角 Ａ、阿拉伯-印度数字等 Unicode 数字，导致
+                // `&#xＡ;` 被解析成 10 而不是判 ENTITY_INVALID_REF。这里显式限定 ASCII 区段。
+                val digit = when (ch) {
+                    in '0'..'9' -> ch - '0'
+                    in 'a'..'f' -> ch - 'a' + HEX_LETTER_OFFSET
+                    in 'A'..'F' -> ch - 'A' + HEX_LETTER_OFFSET
+                    else -> -1
+                }
                 if (digit < 0) {
                     return null
                 }

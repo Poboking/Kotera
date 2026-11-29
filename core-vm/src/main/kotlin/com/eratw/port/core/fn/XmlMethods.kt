@@ -436,7 +436,7 @@ private fun setXmlNode(node: XmlNode, text: String, style: Long, fn: String) {
  * contains an invalid character.」，Emuera 只 catch XmlException ⇒ 原版未捕获崩溃；
  * 本实现按 ADR-005 折化成 [CodeEE]（中止等价）。
  *
- * 空串读数（RESIDUE-BX2 R2，dotnet 8.0.425 探针 `<work-root>/residue-probe/probe-output.txt`
+ * 空串读数（RESIDUE-BX2 R2，dotnet 8.0.425 探针 `/nonexistent/work-root/residue-probe/probe-output.txt`
  * R2b/R2c/R2e/R2f）：Value/InnerText 赋**空串**都放行——节点保持 `XmlWhitespace`
  * 类型与 `#whitespace` 名、`text()` 照选、元素 OuterXml 写出空文本段（`<r></r>`）；
  * `InnerXml=""`（对**元素**）把含空白在内的全部子节点清空。与本实现现状逐项一致

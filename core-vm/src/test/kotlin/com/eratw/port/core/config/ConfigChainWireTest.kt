@@ -313,11 +313,10 @@ class ConfigChainWireTest {
      */
     private fun corpusGameDir(): Path {
         val env = System.getenv("ERATW_GAMEDIR")
-            ?: run {
-                // 公开仓无外部语料/样本：按公开适配口径跳过（上游为硬判红）。
-                org.junit.jupiter.api.Assumptions.assumeTrue(false, "公开仓无 ERATW_GAMEDIR：跳过三层链接线判据")
-                throw AssertionError("unreachable")
-            }
+            ?: throw AssertionError(
+                "ERATW_GAMEDIR 未设置：三层链接线判据没有可对的语料根。闸口径（AGENTS.md §5）要求 " +
+                    "ERATW_GAMEDIR 与 ERATW_CORPUS 一起导出；这里不退成跳过，因为跳过会让这道闸失效。",
+            )
         val dir = Paths.get(env)
         val csv = EmueraConfigParser.resolveCsvDir(dir)
         assertTrue(

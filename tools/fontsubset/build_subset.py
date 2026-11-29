@@ -65,7 +65,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ANDROID_ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 REPO_FONTS_DIR = os.path.join(ANDROID_ROOT, "render", "src", "main", "resources", "fonts")
-CORPUS_SOURCE = os.environ.get("ERATW_FONT_SOURCE")
+CORPUS_SOURCE = r"/nonexistent/work-root/eratw-画蛇添足版eratw4.980/font/Saitamaar.ttf"
 
 # 允许入库再分发的源字体文件名关键字（判据①）
 ALLOWED_SOURCE_HINTS = ("saitamaar",)

@@ -28,6 +28,24 @@ class RuntimeAuxCloseTest {
     }
 
     @Test
+    fun `同名槽换类型取用时当场抛带槽名的 ClassCastException`() {
+        // 审查 F3：泛型擦除下 `as T` 不检查，取槽处必须自己比对（reified）。
+        val aux = RuntimeAux()
+        aux.slot("sprite") { StringBuilder("first") }
+
+        val fromSlot = assertFailsWith<ClassCastException> {
+            aux.slot("sprite") { ArrayList<String>() }
+        }
+        assertTrue(fromSlot.message!!.contains("sprite"), "错误信息要点名槽：${fromSlot.message}")
+
+        val fromPeek = assertFailsWith<ClassCastException> { aux.peek<Spy>("sprite") }
+        assertTrue(fromPeek.message!!.contains("sprite"), "peek 同样要点名槽：${fromPeek.message}")
+
+        // 同类型取用不受影响，且不重建（create 的副作用只能发生一次）。
+        assertEquals("first", aux.slot("sprite") { StringBuilder("second") }.toString())
+    }
+
+    @Test
     fun `clear 关闭 AutoCloseable 槽并清空全部槽`() {
         val aux = RuntimeAux()
         val closeable = Spy()

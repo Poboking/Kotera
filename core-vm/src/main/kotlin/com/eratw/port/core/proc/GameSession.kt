@@ -13,6 +13,7 @@ import com.eratw.port.core.config.ConfigValue
 import com.eratw.port.core.config.EffectiveConfig
 import com.eratw.port.core.config.JsonSetting
 import com.eratw.port.core.config.parseBoolLiteral
+import com.eratw.port.core.data.csv.CharaCsvLoader
 import com.eratw.port.core.data.csv.GameData
 import com.eratw.port.core.data.csv.GameDataLoader
 import com.eratw.port.core.data.csv.UserKeywordTables
@@ -24,6 +25,7 @@ import com.eratw.port.core.fn.EngineSurface
 import com.eratw.port.core.fn.IdleInputState
 import com.eratw.port.core.fn.InputState
 import com.eratw.port.core.fn.TextMeasureRequest
+import com.eratw.port.core.fn.skipStateSlot
 import com.eratw.port.core.host.FontDisplayWidth
 import com.eratw.port.core.host.GlyphMaskHost
 import com.eratw.port.core.host.InputSink
@@ -415,6 +417,15 @@ class GameSession(
      */
     val echoInputMode: EchoInputMode = EchoInputMode.REPLICA,
     /**
+     * 指令链收尾的按键等待总闸（`Process.cs:2413-2422` 置位、`:2449-2455` 消费）：
+     * 缺省 true = 原版口径，每条返回非 0 的指令回菜单前等一次回车；false = 不等待。
+     *
+     * 玩家侧缺省开着（设置页「指令后等一次按键」），会话装配期定死，改完重开一局生效
+     * （与 [echoInputMode] / [reflowConsole] 同款口径）。桌面装置与全部既有定向用例
+     * 走缺省值，逐字不变。
+     */
+    val waitAfterCommand: Boolean = true,
+    /**
      * RT2 G 车 / P1-5：Mod 链接产物的 dispatch 表（`LinkedProgram.catalog.dispatch`，
      * `SymbolCatalog.build` 内建分派幂等自检）。缺省 null = 无 Mod 链产物 ⇒
      * [ProcessRuntime.functionDispatch] 缺省 null ⇒ `VirtualMachine.resolveDispatch`
@@ -475,6 +486,19 @@ class GameSession(
      * 的会话不得共存（两套替换源会漂移）。两条都由本类构造期 `require` 整包拒绝。
      */
     modChain: ModChainRuntimePlan? = null,
+    /**
+     * 随包角色模板的**链接序 packageIds**（ERA-W1，A2 挂账收账）：宿主从 Mod 链接产物提取的
+     * 真链接序（生产源 = `ModChainRuntimePlan.catalog.candidates` 的 ownerPackageId 首现序，
+     * 候选列表序即链接序，见 SymbolCatalog 类 KDoc），喂给 [registerModCharacterTemplates]。
+     *
+     * 空表（缺省）= 无声明，`mods/rt2/` 下 `.chara` 目录维持既有**目录名序**，逐位不变
+     * （fail-closed：关态 modRuntime / 旁路装配 / 未接线宿主全走此形态）；
+     * 非空 = 声明序在前的包先注册（同 NO 先到先得的胜者随声明改变），声明外的目录排在
+     * 所有已声明目录之后、彼此按目录名序（与 LinkOrder「未显式指定的模块排在所有已指定
+     * 模块之后」的冻结语义同形）。声明含重复 ID 时判非法：整体降级目录名序并留 WARN，
+     * 不抛（见 [charaTemplateWarnings]）。
+     */
+    val modLinkOrderIds: List<String> = emptyList(),
     /**
      * M1-4 阶段二：装载相位产出的 Mod CSV 注入上下文（CONTRACT-RT2-M14B-IMPL §1 裁定 1/3/7）。
      *
@@ -709,6 +733,16 @@ class GameSession(
     val privateDimDeclared: Int
 
     /**
+     * Mod 链侧全局 `#DIM` 注册失败清单（`变量名` → 消息，KI-GLOBAL-DIM 波）；
+     * 成功条数见 [modGlobalDimDeclared]。基线与 [privateDimFailures] 同：「失败进清单
+     * 不打断」，运行到使用点才暴露（明确的重复定义错误，非静默错值）。
+     */
+    val modGlobalDimFailures: List<String>
+
+    /** Mod 链侧全局 `#DIM` 注册成功条数（第三方口上变量表）。 */
+    val modGlobalDimDeclared: Int
+
+    /**
      * R7-C4：mods 补丁装载的原始结果（装配期一次；公开读数经 [loadedPatches] 等投影）。
      * null = [modsDirectory] 未启用（与今天一致）。
      */
@@ -780,6 +814,17 @@ class GameSession(
 
     /** [sharpLoadWarnings] 的后备缓冲（宿主装配段经 [recordSharpLoadWarnings] 回填）。 */
     private val sharpWarnBuffer = ArrayList<String>()
+
+    /**
+     * 随包角色模板装配期的告警清单（ERA-W1）。目前唯一来源 = [modLinkOrderIds] 声明非法
+     * （含重复 ID）触发整体降级目录名序时的 WARN（fail-closed，不抛）；模板 CSV 解析告警
+     * 沿用 A2 的忽略口径（`ignoredWarnings` 落地即弃，不进本清单）。
+     * 呈现面 = 宿主装配段既有日志通道（同 [sharpLoadWarnings] 的形状）。
+     */
+    val charaTemplateWarnings: List<String> get() = charaWarnBuffer
+
+    /** [charaTemplateWarnings] 的后备缓冲（装配期 [registerModCharacterTemplates] 写入）。 */
+    private val charaWarnBuffer = ArrayList<String>()
 
     /** 宿主装配段把 `prefillSharpLinks`（core/fn）的返回值交进来（C3 的会话读数面）。 */
     fun recordSharpLoadWarnings(warnings: List<String>) {
@@ -1145,6 +1190,12 @@ class GameSession(
             store.loadItemPrice(data.itemPrices)
             store.reloadStrNames()
         }
+        // ERA-A2 随包角色模板注入（收录面方案）：base 模板注册之后，按 rt2 下
+        // `<packageId>.chara/` 目录序逐包 registerTemplate。序的真源 = [modLinkOrderIds]
+        // 声明序（ERA-W1 升格：宿主从链接产物 candidates 提取的真链接序）；空表 = 既有目录
+        // 名序逐位不变。同 NO 先到先得由 VariableStore.registerTemplate 的 putIfAbsent
+        // 保证（VariableStore.kt:2225-2227）：base 已有 NO 不被 mod 覆盖，mod 新 NO 落位。
+        registerModCharacterTemplates(gameRoot, store, gameData?.registry, modLinkOrderIds, charaWarnBuffer)
         // 引擎基础状态：CSV 有角色模板 0 时种真实角色，否则 4 个裸角色（同 GoldenPipeline）
         if (gameData != null && store.template(0L) != null) store.addCharacter(0L)
         else repeat(BARE_CHARACTERS) { store.characters.addBare() }
@@ -1253,6 +1304,27 @@ class GameSession(
                 ),
         )
         stageMark?.invoke("session.dims")
+
+        // 4c) Mod 链侧全局 #DIM（KI-GLOBAL-DIM，2026-11-26）：第三方口上包把角色口上变量表
+        //     声明在 ERB/ERH 函数外（如因幡帝 `#DIMS SAVEDATA K53_CHILD_PERSONALITY,MAXCHILD`），
+        //     编译期已解析成 DimSpec（尺寸常量折叠实值、CONST 已进 ParamConsts），随 manifest
+        //     → ModChainRuntimePlan.globalDims 到达这里。逐条 declare 进 VariableStore：
+        //     GLOBAL/SAVEDATA/CHARADATA 位由 declareUserVar 自己消费（globalUserVars /
+        //     savedUserVars / CharacterTable 列），存档按变量名 key 写出天然兼容，不改存档格式。
+        //     CONST 项在编译期折叠成字面量、运行期无需变量列，跳过；与 base 已有同名变量
+        //     （modChain.globalDims 来自补丁，base 侧车全局声明已于步骤 4 注册）冲突的，
+        //     按「失败进清单不打断」降级（明确的重复定义错误，非静默错值）。
+        val patchGlobalDims = modChain?.globalDims ?: emptyList()
+        var modGdDeclared = 0
+        val modGdFailures = ArrayList<String>()
+        for (spec in patchGlobalDims) {
+            if (spec.isConst || spec.isPrivate) continue
+            runCatching { store.declareUserVar(spec) }
+                .onSuccess { modGdDeclared++ }
+                .onFailure { modGdFailures.add("${spec.name}: ${it.message}") }
+        }
+        modGlobalDimDeclared = modGdDeclared
+        modGlobalDimFailures = modGdFailures
 
         // 5) 私有 #DIM：逐条注册，失败不打断（与装置同口径：失败进清单，运行到使用点才暴露）
         //    R7-C4：补丁侧声明追加在同一条注册链（ModPatchLoader 结果的 privateDims；
@@ -1408,6 +1480,8 @@ class GameSession(
             gamebase = gameData?.gameBase ?: GameBaseData(),
             titleMenuString0 = effective.string(ConfigKey.TitleMenuString0),
             titleMenuString1 = effective.string(ConfigKey.TitleMenuString1),
+            // COMEND-WAIT（2026-11-22）：指令收尾按键等待的会话级总闸，原版口径缺省开。
+            waitAfterCommand = waitAfterCommand,
         )
         // 键入回显（ECHO-INPUT，2026-11-04）：交付消费点的生效文本 → console 的正常打印路径。
         // 原版 = doInputToEmueraProgram 末尾 Print(str) + PrintFlush（EmueraConsole.cs:1280-1282）：
@@ -1484,6 +1558,7 @@ class GameSession(
             // M2-6：四桶表随三视图同源进运行期，是 executeEvent 在 Mod 链在场时的唯一派发源。
             // 旁路态（modChain == null）传 null ⇒ 走原 FunctionTable.eventCallOrder，逐位不变。
             eventRegistry = modChain?.eventRegistry,
+            symbolCatalog = modChain?.catalog,
             // 语句层缺省吃生效配置的 `PRINTCを並べる数`（spec: `Config.cs:326` 静态字段、
             // `ConfigData.cs:63` 注册缺省 3）；显式传入的 semConfig 优先（装置对拍固定传语料值）。
             // `saveDataNos` 无论哪条路都取生效值（Config.cs:338 + :441-450）。
@@ -1539,10 +1614,21 @@ class GameSession(
             engineSurface = engineSurface,
             // ENGC-4：字符串 `>=`/`<=` 方言直接取档案（缺省 FIXED = 4.981 实跑口径）。
             stringCompareDialect = compatProfile.stringCompare,
+            // 形参默认值表（侧车 `param-defaults` 段）：被调侧 `Def[i]`，运行期在
+            // `bindOmittedArgDefault` 消费。编译期 `padOmittedArgs` 补不了 `CALLFORM`
+            // 族（被调名是运行期表达式），PC 实测这类调用同样按 `Def[i]` 顶替
+            // （`CalledFunction.cs:167`，探针 `dynDefaultInt=7`）⇒ 表必须留到运行期。
+            // 这是 [metadata] 唯一的长期消费者（其余段在下面的 SidecarTables 收口后回收）。
+            callDefaults = metadata.paramDefaults,
         )
         // 暂停开关的就绪发布（见 [setBackgroundPaused]）：先发布 runtime，再在**同一把锁**
         // 下消费装配期间收到的意图 —— 两个方向都走 [backgroundPauseLock]，意图不会丢。
         runtimeRef = runtime
+        // 系统输入边界的跳过态接线（2026-11-26 玩家反馈「双击快进后一直跳过」）：
+        // BEGIN 的四类系统等待与指令收尾 ReadAnyKey 都不经过 sem 层，跳过态必须由
+        // ConsoleBeginHost 在入口按原版 NeedValue 边界清零/放行（见 skipStateSlot 的 KDoc）。
+        // 与 sem 层共用同一口 aux 槽（`skipStateSlot(store.aux)`），不新造第二份跳过态。
+        beginHost.skipStateSlot = skipStateSlot(runtime.execContext.variables.aux)
         synchronized(backgroundPauseLock) {
             pendingBackgroundPause?.let { runtime.setBackgroundPaused(it) }
             pendingBackgroundPause = null
@@ -1562,6 +1648,8 @@ class GameSession(
         // 8) 编译期元数据 → 运行期索引。**这里之后不再引用 [metadata]**：标签表剪枝成
         //    有标签函数的紧凑表、数据节按语句池下标直查（见 [SidecarTables]），
         //    其余段（#DIM 原文 / 宏表 / fileByKey）随 metadata 一起可回收。
+        //    唯一例外 = `paramDefaults`：已在构造 `ProcessRuntime` 时整表交出去
+        //    （运行期 `CALLFORM` 族补位要它，见上方 `callDefaults` 注释），此后本类不再持有。
         //    标签查找的键由 ProcessRuntime.tryResolveLabel 前置大写（ProcessRuntime.kt 的
         //    `labelPc(functionKey.uppercase(), label.uppercase())`），投影层不再重复归一。
         //    R7-C4：补丁侧标签/数据节在此合并 —— 键域与 base 不相交（标签键 = 函数键，
@@ -1872,7 +1960,7 @@ class GameSession(
          * 而不是把生产阈值压回合法链以下 —— 那正是本报告的发生方式。
          *
          * ENGFIX-3（2026-11-05）重定位：官方死循环保护从不按指令数中止（墙钟 + 弹框问玩家，
-         * `Process.cs:470-489`），core 侧已复刻该语义（VmConfig.infiniteLoopAlertTimeMs +
+         * 1.824 `Process.cs:493-512`、skia `Process.cs:481-515`），core 侧已复刻该语义（VmConfig.infiniteLoopAlertTimeMs +
          * VmHost.askInfiniteLoop）。本常量随之**降级为移植层极端兜底**（LoopGuardCause.DeviceBudget）：
          * 量级取「正常游戏永不触及」（`EVENTTRAIN` 起床链实测 2.90 亿条仍有两个数量级余量），
          * 不是官方语义 —— ADR-005 例外登记项（随 app 弹框接线波次一并落账）。
@@ -1990,11 +2078,16 @@ internal class SidecarTables(
      * 只收 [sections] 登记过的下标（全量 3,874 条），**不**扫整个语句池（1.7M 条，
      * 且会把懒装载的语句树整棵物化）；越界键跳过。见
      * `ProcessRuntime.installDataSectionStatementIndex` 的 KDoc。
+     *
+     * 建表之前先把这批下标**钉住**（`Program.pinStatementIdentities`，2026-11-17）：本表以
+     * 语句实例做 IdentityHashMap 键，而惰性池的运行期条目缓存已上界化 ⇒ 不钉住的话，一次
+     * 块级逐出就会让同一下标解出第二个实例，查表静默 miss（数据节退化成 no-op 分支）。
      */
     fun dataSectionStatementIndex(program: Program): IdentityHashMap<Statement, Int> {
+        val inRange = sections.keys.filter { it >= 0 && it < program.statementCount }.toIntArray()
+        program.pinStatementIdentities(inRange)
         val out = IdentityHashMap<Statement, Int>(sections.size * 2)
-        for (idx in sections.keys) {
-            if (idx < 0 || idx >= program.statementCount) continue
+        for (idx in inRange) {
             out[program.statement(idx)] = idx
         }
         return out
@@ -2082,3 +2175,64 @@ internal fun relationFoldTables(
     }
     return routed + extra
 }
+
+/**
+ * ERA-A2 随包角色模板注入（收录面方案）。扫描 `mods/rt2/` 下所有 `<packageId>.chara/`
+ * 目录，按 [linkOrderIds] 声明序（ERA-W1 升格）逐包消费，每包走 [CharaCsvLoader] 解析后
+ * 逐个 [VariableStore.registerTemplate]。
+ *
+ * 排序语义（fail-closed，无声明零行为差）：
+ * - [linkOrderIds] 空（关态 / 旁路 / 未接线宿主）⇒ 维持既有**目录名序**（`sortedBy`），逐位不变；
+ * - 非空且合法（无重复 ID）⇒ 声明里出现的目录按声明位置先注册，声明外的目录排其后、
+ *   彼此按目录名序（与 LinkOrder「未显式指定的模块排在所有已指定模块之后」的冻结语义同形）；
+ * - 声明非法（重复 ID）⇒ 整体降级回目录名序 + WARN 进 [GameSession.charaTemplateWarnings]，
+ *   不许抛。
+ *
+ * 同 NO 先到先得由 registerTemplate 的 putIfAbsent 保证（VariableStore.kt:2225-2227）：
+ * 本函数调用点在 base 模板注册之后 ⇒ base 已有 NO 不被 mod 覆盖，mod 新 NO 落位。
+ *
+ * 路径口径：app 侧 `ModRuntimeAssembly.RT2_MANIFEST_DIR_NAME = "rt2"`
+ * （ModRuntimeAssembly.kt:278）；core 层不反向依赖 app，故这里以字面量对齐，
+ * 测试 `EraA2*` / `EraW1*` 钉一致性。
+ */
+private fun registerModCharacterTemplates(
+    gameRoot: Path,
+    store: VariableStore,
+    registry: VariableRegistry?,
+    linkOrderIds: List<String>,
+    warnings: MutableList<String>,
+) {
+    val rt2 = gameRoot.resolve(MOD_DIR_NAME).resolve(RT2_DIR_NAME).toFile()
+    val dirs = rt2
+        .listFiles { f -> f.isDirectory && f.name.endsWith(MOD_TEMPLATE_SUFFIX, ignoreCase = true) }
+        ?: return
+    val declared = linkOrderIds.distinct()
+    val declarationUsable = declared.size == linkOrderIds.size
+    val ordered = if (declarationUsable && declared.isNotEmpty()) {
+        dirs.sortedWith(
+            compareBy(
+                { dir ->
+                    val rank = declared.indexOf(dir.name.removeSuffix(MOD_TEMPLATE_SUFFIX))
+                    if (rank < 0) Int.MAX_VALUE else rank
+                },
+                { it.name },
+            ),
+        )
+    } else {
+        if (!declarationUsable) {
+            warnings += "随包角色模板排序声明非法（重复 ID），整体降级目录名序：$linkOrderIds"
+        }
+        dirs.sortedBy { it.name }
+    }
+    val activeRegistry = registry ?: VariableRegistry()
+    val ignoredWarnings = ArrayList<String>()
+    for (dir in ordered) {
+        for (template in CharaCsvLoader.load(dir.toPath(), activeRegistry, ignoredWarnings)) {
+            store.registerTemplate(template)
+        }
+    }
+}
+
+private const val MOD_DIR_NAME = "mods"
+private const val RT2_DIR_NAME = "rt2"
+private const val MOD_TEMPLATE_SUFFIX = ".chara"

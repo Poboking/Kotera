@@ -270,6 +270,30 @@ class DecisionPipeline private constructor(
     private val arbitrationOrdinal: (() -> Int)?,
     private val diagnostics: RuntimeDiagnostics? = null,
 ) {
+    /**
+     * 决策仲裁的派发深度守卫（[DEFAULT_DECISION_MAX_DEPTH] 层）：处理器（或 provider / 约束）
+     * 里的 ERB 再次触发同一仲裁时数层数，越界记一条 [REASON_DEPTH_EXCEEDED] 诊断后抛出
+     * [DispatchDepthExceededException]；三处失败隔离都原样放行它（不当成「回调抛错」）。
+     *
+     * 计数器挂在实例上（不是静态全局），ADR-003 单线程口径下无需加锁。
+     */
+    private val depthGuard = DispatchDepthGuard(DEFAULT_DECISION_MAX_DEPTH, "decision")
+
+    /**
+     * 会话级单次耗时预算（阈值诊断）：装配侧装上后，provider / 约束 / 处理器三处回调按
+     * `provider.<domain>`、`constraint.<键>`、`handler.<handlerKey>` 计时，越过
+     * [ModHandlerBudget.thresholdNanos] 记一条诊断；不中断、不改返回值与调用序。
+     * 为 null（缺省）时零开销直调 —— 与既有仲裁逐位不变。
+     */
+    internal var handlerBudget: ModHandlerBudget? = null
+
+    /**
+     * 会话级耗时账本（§18.5 耗时归因）：装上后同一批回调各记一笔，scope 为
+     * `decision.provider.<domain>` / `decision.constraint.<键>` / `decision.handler.<handlerKey>`；
+     * 为 null（缺省）时不记账。
+     */
+    internal var timing: ModTimingLedger? = null
+
     /** 一条 provider 注册（[seq] = 包内注册序，决定收集序）。 */
     private class ProviderEntry(
         val packageId: String,
@@ -399,12 +423,7 @@ class DecisionPipeline private constructor(
      * @throws IllegalArgumentException 已采纳过 / 状态已消费
      */
     fun supplySeed(seed: Long) {
-        require(!seedSupplied) {
-            "决策种子已随档采纳过（一次性），拒绝再供给：现=$decisionSeed 请求=$seed（fail-closed）"
-        }
-        require(decisionStateUnconsumed()) {
-            "决策态已消费（抽取序号/计数/冷却/预留非空），拒绝改种子：现=$decisionSeed 请求=$seed（fail-closed）"
-        }
+        validateSeedSupply(seed)
         decisionSeed = seed
         seedSupplied = true
     }
@@ -450,10 +469,50 @@ class DecisionPipeline private constructor(
      *
      * @throws IllegalArgumentException 种子不符、nextOrdinal 为负、计数为负、键为空或重复
      */
+    /** SaveService prepare 专用：校验决策态但不改管线。 */
+    fun validateRestoreState(state: DecisionState) {
+        prepareRestoreState(state) { true }
+    }
+
+    /** 换种子的纯预检；通过后 [supplySeed] 与 [restoreState] 仍会各守一次闸。 */
+    fun validateSeedSupply(seed: Long) {
+        require(!seedSupplied) {
+            "决策种子已随档采纳过（一次性），拒绝再供给：现=$decisionSeed 请求=$seed（fail-closed）"
+        }
+        require(decisionStateUnconsumed()) {
+            "决策态已消费（抽取序号/计数/冷却/预留非空），拒绝改种子：现=$decisionSeed 请求=$seed"
+        }
+    }
+
     fun restoreState(
         state: DecisionState,
         reservationAlive: (ReservationKey) -> Boolean = { true },
     ): DecisionRestoreReport {
+        val prepared = prepareRestoreState(state, reservationAlive)
+        dayCounts.clear()
+        dayCounts.putAll(prepared.dayCounts)
+        actorCounts.clear()
+        actorCounts.putAll(prepared.actorCounts)
+        cooldownUntil.clear()
+        cooldownUntil.putAll(prepared.cooldown)
+        held.clear()
+        held.addAll(prepared.held)
+        nextOrdinal = state.nextOrdinal
+        return DecisionRestoreReport(prepared.dropped)
+    }
+
+    private data class PreparedDecisionRestore(
+        val dayCounts: Map<DayCountKey, Int>,
+        val actorCounts: Map<ActorCountKey, Int>,
+        val cooldown: Map<String, Long>,
+        val held: Set<ReservationKey>,
+        val dropped: List<ReservationKey>,
+    )
+
+    private fun prepareRestoreState(
+        state: DecisionState,
+        reservationAlive: (ReservationKey) -> Boolean = { true },
+    ): PreparedDecisionRestore {
         require(state.decisionSeed == decisionSeed) {
             "决策态种子不符：实例=$decisionSeed 快照=${state.decisionSeed}（fail-closed）"
         }
@@ -495,16 +554,13 @@ class DecisionPipeline private constructor(
                 dropped += key
             }
         }
-        dayCounts.clear()
-        dayCounts.putAll(restoredDayCounts)
-        actorCounts.clear()
-        actorCounts.putAll(restoredActorCounts)
-        cooldownUntil.clear()
-        cooldownUntil.putAll(restoredCooldown)
-        held.clear()
-        held.addAll(restoredHeld)
-        nextOrdinal = state.nextOrdinal
-        return DecisionRestoreReport(dropped.toList())
+        return PreparedDecisionRestore(
+            restoredDayCounts,
+            restoredActorCounts,
+            restoredCooldown,
+            restoredHeld,
+            dropped.toList(),
+        )
     }
 
     /**
@@ -516,6 +572,21 @@ class DecisionPipeline private constructor(
      * @throws IllegalStateException 注入的 [DecisionRandomSource] 返回越界值（fail-closed）
      */
     fun run(context: ActionSelectionContext): DecisionReport {
+        return depthGuard.enter(
+        onExceeded = {
+            diagnostics?.record(
+                day = context.time.day,
+                phase = context.time.phase,
+                domain = DiagnosticDomain.DECISION,
+                packageId = null,
+                key = context.domain,
+                outcome = DiagnosticOutcome.FAILED,
+                reasonCode = REASON_DEPTH_EXCEEDED,
+                detail = { "depth=" + depthGuard.depth + " maxDepth=" + depthGuard.maxDepth },
+            )
+            throw depthGuard.exceeded()
+        },
+    ) {
         val eliminations = ArrayList<DecisionElimination>()
         val failures = ArrayList<DecisionFailure>()
 
@@ -592,15 +663,26 @@ class DecisionPipeline private constructor(
         val token = CancellationToken()
         val released = ArrayList<ReservationKey>()
         var outcome = ActionExecutionOutcome.FAILED
+        val handlerKey = candidate.handlerKey
         try {
             for (claim in claims) held += claim
             try {
-                chosenUnit.handler.execute(ActionContext(chosen.packageId, candidate, context.time, token))
+                ModDispatchRunner.runMeasured(
+                    packageId = chosen.packageId,
+                    domain = DiagnosticDomain.DECISION,
+                    operation = "handler." + handlerKey,
+                    metrics = ModDispatchRunner.metrics(handlerBudget, timing),
+                ) {
+                    chosenUnit.handler.execute(ActionContext(chosen.packageId, candidate, context.time, token))
+                }
                 outcome = if (token.isCancelled) {
                     ActionExecutionOutcome.CANCELED
                 } else {
                     ActionExecutionOutcome.COMPLETED
                 }
+            } catch (t: DispatchDepthExceededException) {
+                // 深度越界是调用链失控，不是「这个处理器抛错」：原样抛出，不记成 HANDLER 失败。
+                throw t
             } catch (t: Throwable) {
                 failures += DecisionFailure(
                     chosen.packageId,
@@ -622,6 +704,7 @@ class DecisionPipeline private constructor(
             cooldownUntil[cooldownBucket(chosen.packageId, completedCooldownKey)] = context.time.day + days
         }
         return report(context, evaluated, eliminations, chosenUnit, outcome, failures, released)
+        }
     }
     private fun collect(
         context: ActionSelectionContext,
@@ -633,7 +716,14 @@ class DecisionPipeline private constructor(
         val collected = ArrayList<Collected>()
         for (entry in snapshot) {
             val produced = try {
-                entry.provider.provide(context)
+                ModDispatchRunner.runMeasured(
+                    packageId = entry.packageId,
+                    domain = DiagnosticDomain.DECISION,
+                    operation = "provider." + entry.domain,
+                    metrics = ModDispatchRunner.metrics(handlerBudget, timing),
+                ) { entry.provider.provide(context) }
+            } catch (t: DispatchDepthExceededException) {
+                throw t
             } catch (t: Throwable) {
                 failures += DecisionFailure(entry.packageId, entry.domain, DecisionFailurePhase.PROVIDER, t)
                 continue
@@ -703,7 +793,14 @@ class DecisionPipeline private constructor(
                     break
                 }
                 val passed = try {
-                    predicate.test(ActionConstraintContext(unit.packageId, unit.candidate, context.time))
+                    ModDispatchRunner.runMeasured(
+                        packageId = unit.packageId,
+                        domain = DiagnosticDomain.DECISION,
+                        operation = "constraint." + constraintKey,
+                        metrics = ModDispatchRunner.metrics(handlerBudget, timing),
+                    ) { predicate.test(ActionConstraintContext(unit.packageId, unit.candidate, context.time)) }
+                } catch (t: DispatchDepthExceededException) {
+                    throw t
                 } catch (t: Throwable) {
                     failures += DecisionFailure(
                         unit.packageId,
@@ -1005,6 +1102,12 @@ class DecisionPipeline private constructor(
     companion object {
         /** 注册表/计数桶的内部键分隔符（U+001F，避免与包名/候选键拼串混淆）。 */
         private const val SEP = '\u001F'
+
+        /** 缺省派发深度上界（32 层；正常 mod 嵌套个位数，触到它只会是自家调用链递归）。 */
+        const val DEFAULT_DECISION_MAX_DEPTH: Int = DispatchDepthGuard.DEFAULT_MAX_DEPTH
+
+        /** 深度越界诊断的原因码（与 [DispatchDepthGuard.REASON_DEPTH_EXCEEDED] 同源）。 */
+        const val REASON_DEPTH_EXCEEDED: String = DispatchDepthGuard.REASON_DEPTH_EXCEEDED
 
         /**
          * 创建仲裁器。

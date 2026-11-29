@@ -10,6 +10,9 @@ import com.eratw.port.render.TextRun
 import com.eratw.port.render.displaylist.InlineGraphic
 import com.eratw.port.render.glyph.CellMetrics
 
+/** 百分比尺寸的分母（`<img height='50%'>` 一类的百分比形态）。 */
+private const val PERCENT_DENOMINATOR: Int = 100
+
 /**
  * HTML 段的**宽容**展平（M10-GFX）：把 `HTML_PRINT` 原文里内联的 `<img>` / `<shape>`
  * 变成显示列表的图形段，同时把标签标记从可见文本里剥掉。
@@ -743,9 +746,19 @@ class HtmlRunFlatten(
             val px = scriptPx(spx.toInt())
             return px to CellWidth.graphicCells(spx, scriptFontPixelSize.toLong())
         }
-        val px = if (isPx) scriptPx(num) else metrics.fontPixelSize * num / 100
+        val px = if (isPx) scriptPx(num) else scaledPx(metrics.fontPixelSize, num, PERCENT_DENOMINATOR)
         return px to InlineGraphic.cellsFor(px, metrics.cellPixelWidth)
     }
+
+    /**
+     * `value * numerator / denominator` 的 Long 中间量 + Int 夹取（审查 R1）。
+     * `num` / `height.num` 是脚本可控量，Int 乘法遇 `<img height='99999999'>`
+     * 会回绕成负高，尺寸/占格整条错乱。
+     */
+    private fun scaledPx(value: Int, numerator: Int, denominator: Int): Int =
+        (value.toLong() * numerator / denominator)
+            .coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong())
+            .toInt()
 
     private fun emitImage(attrs: Map<String, String>) {
         val src = attrs["src"] ?: ""
@@ -776,7 +789,7 @@ class HtmlRunFlatten(
         val heightPx = when {
             height == null || height.num == 0 -> fontPx
             height.isPx -> scriptPx(height.num)
-            else -> fontPx * height.num / 100
+            else -> scaledPx(fontPx, height.num, PERCENT_DENOMINATOR)
         }
         // 显式 width 走 [graphicSize]（脚本尺主路）；缺 width 的纵横比回落没有脚本 px
         // 可言，照旧设备尺。
@@ -785,7 +798,8 @@ class HtmlRunFlatten(
             explicit != null -> explicit.first
             base != null -> {
                 val bw = base ushr 16
-                bw * heightPx / baseHeight
+                // baseHeight > 0 由上面的 miss 单出口保证（base 非空 ⇒ sizeSource 非空）。
+                scaledPx(bw, heightPx, baseHeight)
             }
             // 未接线（sizeSource == null）：判不了「图元在不在」，保留「见方」占位 ——
             // 这是登记过的偏差（本类调用方的生产 HTML 路恒带尺寸源，见 ConsoleFeed）。

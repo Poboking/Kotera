@@ -62,6 +62,14 @@ object ModChainAssembler {
          * 既有调用点与测试零变化。
          */
         snapshot: DeclarationSnapshot? = null,
+        /**
+         * 已解码描述符（与 [sources] 等长、按同一顺序），调用方已解码过时直传。
+         *
+         * 非 null = 跳过第一阶段的字节流解码，装载相位直接消费这些 descriptor
+         * （容器件语义：descriptor 是首要真值，不必先 encode 成 Manifest 字节再解回来）；
+         * null（缺省）= 原有口径，逐 [ManifestSource.bytes] 解码。
+         */
+        preDecodedDescriptors: List<ModuleDescriptor>? = null,
     ): AssembledChain {
         // 裁定 D：无 Mod 完全旁路。不调 link、不构造 catalog、不调事件注册表，
         // 直接返回 base 原实例；事件视图沿用 base-only 既有口径，不产出第二份事件表。
@@ -81,18 +89,27 @@ object ModChainAssembler {
         // 第一步 装载：先把全部 Manifest 解码完毕再进入下一步（fail-closed）。
         // descriptor 集合只从这里来，不凭空构造、不注入第二份。
         val descriptors = ArrayList<ModuleDescriptor>(sources.size)
-        for (src in sources) {
-            descriptors += ManifestCodec.decode(src.bytes)
+        if (preDecodedDescriptors != null) {
+            require(preDecodedDescriptors.size == sources.size) {
+                "预解码描述符 ${preDecodedDescriptors.size} 条与来源 ${sources.size} 条不等" +
+                    " —— fail-closed 整包拒绝"
+            }
+            descriptors += preDecodedDescriptors
+            trace.record("decode(reuse)")
+        } else {
+            for (src in sources) {
+                descriptors += ManifestCodec.decode(src.bytes)
+            }
+            trace.record("decode")
         }
-        trace.record("decode")
 
-        // 第二步 声明事务 freeze：只读调用 ManifestLoader.load。它内部会再 decode 一次，
-        // 这是只读面不动的必然代价（裁定 A），合并 decode 属需组长接线。
+        // 第二步 声明事务 freeze：只读调用 ManifestLoader.loadDescriptors，直传上一步
+        // 已解码的 descriptor —— 不再对同一份 Manifest 解第二遍。
         // onCommit 只作观测打点、不改状态；freeze 冲突时不会触发，异常整包抛。
         // M1-4 阶段二：装载相位已用真实容量/关键字跑过唯一一次 load 时直接消费（裁定 3），
         // 本处不再装载 —— 否则会出现「CSV 注入用一份容量、Mod 链用另一份」的漂移。
-        val frozen: DeclarationSnapshot = snapshot ?: ManifestLoader.load(
-            sources,
+        val frozen: DeclarationSnapshot = snapshot ?: ManifestLoader.loadDescriptors(
+            descriptors = sources.mapIndexed { index, src -> src.name to descriptors[index] },
             builtinVariableNames = builtinVariableNames,
             csvTableCapacities = csvTableCapacities,
             baseCsvKeywords = baseCsvKeywords,
@@ -114,6 +131,7 @@ object ModChainAssembler {
                 policy = policy,
                 baseSignatureOf = baseSignatureOf,
                 linkOrder = linkOrder,
+                diagnostics = trace::recordDiagnostic,
             ),
         )
         trace.record("link")
@@ -193,8 +211,19 @@ class CompiledModule(
 class ModChainTrace {
     private val steps = ArrayList<String>()
 
+    /**
+     * 覆盖裁决告警收集口（2026-11-23 KI 改判，BOARD KI-2）：撞名三态告警随留痕汇导出。
+     * 缺省空实现 = 既有调用点零变化；app 装配层把告警汇接到 logSink。
+     */
+    var overrideDiagnostics: (String) -> Unit = {}
+
     fun record(step: String) {
         steps += step
+    }
+
+    /** 覆盖裁决告警的汇接点（链接器 diagnostics 的透传目标）。 */
+    fun recordDiagnostic(message: String) {
+        overrideDiagnostics(message)
     }
 
     fun snapshot(): List<String> = steps.toList()

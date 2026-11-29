@@ -50,6 +50,32 @@ object ManifestLoader {
         for (src in manifests) {
             decoded += src.name to ManifestCodec.decode(src.bytes)
         }
+        return loadDescriptors(
+            descriptors = decoded,
+            builtinVariableNames = builtinVariableNames,
+            csvTableCapacities = csvTableCapacities,
+            baseCsvKeywords = baseCsvKeywords,
+            onCommit = onCommit,
+        )
+    }
+
+    /**
+     * 已解码描述符的装载入口：与 [load] 同一条声明事务，只是跳过「字节流 → descriptor」那一步。
+     *
+     * 装配器为第一步（descriptor 集合）已经解码过一次；若这里再从字节流解码，同一份
+     * Manifest 会被解两遍、容器件还要先 encode 再 decode 一次。调用方把已解码结果直传
+     * 进来，全链只剩一次解码；fail-closed 时点与报错文案与 [load] 完全一致。
+     *
+     * @param descriptors 按链接序排列的（来源名, 已解码描述符）；重复 packageId 或声明
+     *   冲突同样由核心整包拒绝。
+     */
+    fun loadDescriptors(
+        descriptors: List<Pair<String, ModuleDescriptor>>,
+        builtinVariableNames: Set<String> = emptySet(),
+        csvTableCapacities: Map<String, Int> = emptyMap(),
+        baseCsvKeywords: Map<String, Map<String, Int>> = emptyMap(),
+        onCommit: (DeclarationSnapshot) -> Unit = {},
+    ): DeclarationSnapshot {
         // 阶段二：唯一的生产构造点。
         val registry = DeclarationRegistry(
             builtinVariableNames = builtinVariableNames,
@@ -57,7 +83,7 @@ object ManifestLoader {
             baseCsvKeywords = baseCsvKeywords,
             onCommit = onCommit,
         )
-        for ((name, descriptor) in decoded) {
+        for ((name, descriptor) in descriptors) {
             registry.addPackage(descriptor, name)
         }
         // 阶段三：原子提交并冻结；冲突在此整包拒绝。

@@ -38,7 +38,13 @@ class CharStream(source: String?) {
         return source.substring(start, start + len)
     }
 
-    /** spec: CharStream.cs:146-149 */
+    /**
+     * spec: CharStream.cs:146-149 —— 从当前光标起查找 [str]。
+     *
+     * 返回**相对位移**（相对 [pointer]），不是绝对下标：未找到时是 `-pointer - 1`，
+     * 因此判「找不到」必须用 `< 0`，**不能**用 `== -1`（审查 F7；原版 C# 同式）。
+     * 当前仓内没有生产调用点，保留只为与 `CharStream.cs` 逐行对齐。
+     */
     fun find(str: String): Int = source.indexOf(str, pointer) - pointer
 
     /** spec: CharStream.cs:167-181 */

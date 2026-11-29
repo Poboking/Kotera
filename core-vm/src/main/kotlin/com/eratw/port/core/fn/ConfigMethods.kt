@@ -158,7 +158,7 @@ object ConfigMethods {
      *     `Program.cs:95` 的 `LoadConfig()` 之后才装载脚本，同样吃这份配置；
      *     移植侧编译发生在 erbcc 离线（无配置通道），维持出厂默认 true/false，
      *     差异登记在交付报告（语料 golden 装载告警里没有一条全角空格告警，
-     *     编译期读数不可观察，见 `<internal-workdir>/golden-pc-loadwarnings.txt`）。
+     *     编译期读数不可观察，见 `docs/agent/golden-pc-loadwarnings.txt`）。
      *
      * 条目表走 [store]（aux 槽单例）：首次取用播种与 GETCONFIG 同一条路
      * （rooted 宿主三层链重放 / 覆盖表降级），语料 `emuera.config` 的

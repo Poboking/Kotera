@@ -8,7 +8,7 @@ import kotlin.test.assertTrue
 /**
  * M10-PLAY 判据闸（**默认不执行**，避免常规 `:core-vm:test` 变红/变慢）。
  *
- * 跑法（HOMEJIA，模块目录 cwd）：
+ * 跑法（开发机 B，模块目录 cwd）：
  *
  * ```text
  * ERATW_CORPUS=<共享根>/eratw-画蛇添足版eratw4.980/ERB ERATW_BOOT_PLAY=1 \

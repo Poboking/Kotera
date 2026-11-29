@@ -38,26 +38,6 @@ class CharacterTable(
 
     private var capacity: Int = startCapacity
 
-    /**
-     * 逐行**半死位**（B5，2026-11-06 翻案落地）：`true` = 该行已被 DELCHARA 数组参失败路径
-     * `Dispose()` 但仍在表内（原版「边校验边 Dispose、全过才 Remove」的中间态，
-     * spec: VariableEvaluator.cs:1253-1273 —— `:1267` 在校验循环内逐个释放、
-     * `:1269-1272` 的 `CharacterList.Remove` 只在全部校验通过后执行 ⇒ 第 k 个元素越界时
-     * 前 k 个已释放仍在表内）。
-     *
-     * 原版 `CharacterData.Dispose`（CharacterData.cs:756-770）只把**本实例**的
-     * `dataIntegerArray / dataStringArray / dataIntegerArray2D`（1 维/2 维系统角色变量的
-     * 存储本体）置 null —— 0 维的 `dataInteger[2]`（ISASSI/NO）与 `dataString[4]`
-     * （NAME/CALLNAME/NICKNAME/MASTERNAME）以及用户 CVAR 的 `UserDefCVarDataList`
-     * （CharacterData.cs:85/:124，Dispose 不触碰）**不在释放面内** ⇒ 半死行的可读性按列族分档：
-     * - `int0`/`str0`（0 维）与用户 CVAR 列：照常读写（值还是释放前的旧值）；
-     * - 系统 `int1`/`str1`/`int2`（1 维/2 维）：读写皆踩 null ⇒ .NET
-     *   `NullReferenceException`（非 CodeEE），移植侧同点抛裸 [NullPointerException]
-     *   （口径照 §13.2 分歧 C 的裸 CLR→裸 JVM 映射先例）。
-     * [requireSystemRowAlive] 是该分档的唯一落点；本数组只负责把「哪行是半死」记住。
-     */
-    private var disposed: BooleanArray = BooleanArray(capacity)
-
     /** 角色 0 维整数列：ISASSI(0) / NO(1)。 */
     val int0: MutableList<LongCol> = MutableList(SystemLayout.charaInt0D.size) {
         LongCol(intArrayOf(1), capacity)
@@ -180,53 +160,11 @@ class CharacterTable(
         return pos
     }
 
-    // ------------------------------------------------------------------
-    // 半死位（B5）
-    // ------------------------------------------------------------------
-
-    /**
-     * 把 [row] 标成半死（DELCHARA 数组参校验循环内逐行调，对应原版 `:1267` 的
-     * `characterData.Dispose()` —— 边校验边释放，不回滚）。已半死的行再标一次是空操作
-     * （原版对已释放的 CharacterData 再 Dispose 同样是再置一轮 null，幂等）。
-     */
-    fun disposeRow(row: Int) {
-        if (row < 0 || row >= count) throw CodeEE("删除角色失败：角色位置 $row 越界（角色数 $count）")
-        disposed[row] = true
-    }
-
-    /** 该行是否半死（仅诊断/测试面用；读写路径走 [requireSystemRowAlive]）。 */
-    fun isRowDisposed(row: Int): Boolean = row in 0 until count && disposed[row]
-
-    /**
-     * 半死行的**系统 1 维/2 维变量读写闸**（[disposed] KDoc 的分档落点）。
-     *
-     * 只在 `VariableStore` 的 `Storage.C_INT1 / C_INT2 / C_STR1` 读写分支与
-     * [copy]（COPYCHARA/ADDCOPYCHARA 的整行搬运，原版 CharacterData.CopyTo
-     * spec: CharacterData.cs:239-349 读写 `dataIntegerArray` 一族）调用；
-     * `int0`/`str0`（0 维）与用户 CVAR 列不经这里 —— 原版 Dispose 不释放它们
-     * （CharacterData.cs:756-770 只置三张 1 维/2 维数组），半死行照常可读。
-     */
-    fun requireSystemRowAlive(row: Int) {
-        if (row in disposed.indices && disposed[row]) {
-            throw NullPointerException(
-                "角色 $row 已被失败的 DELCHARA 释放（半死态：仍在表内但系统 1 维/2 维变量数组已置 null），" +
-                    "读写复刻原版 NullReferenceException（spec: VariableEvaluator.cs:1253-1273 + CharacterData.cs:756-770，ADR-005）",
-            )
-        }
-    }
-
     /** 删除并左移后续角色。spec: VariableEvaluator.cs:1241-1249 (RemoveAt)。 */
     fun removeAt(index: Int) {
         if (index < 0 || index >= count) throw CodeEE("删除角色失败：角色位置 $index 越界（角色数 $count）")
         val last = count - 1
-        if (index != last) {
-            shiftBlock(index, last)
-            // 半死位跟数据一起左移（被摘行的位自然被覆盖；末位空档清掉）。
-            // 半死行本身也可以被后续 DELCHARA 摘除（原版对已 Dispose 的角色再 Dispose 是
-            // 空操作再 Remove，spec: VariableEvaluator.cs:1267 对 null 数组再置 null），位值随行走。
-            System.arraycopy(disposed, index + 1, disposed, index, last - index)
-        }
-        disposed[last] = false
+        if (index != last) shiftBlock(index, last)
         count--
     }
 
@@ -259,7 +197,6 @@ class CharacterTable(
      */
     fun clear() {
         count = 0
-        java.util.Arrays.fill(disposed, false)
         if (capacity == startCapacity) {
             for (col in int0) col.data.fill(0L)
             for (col in str0) col.data.fill(0)
@@ -289,17 +226,13 @@ class CharacterTable(
     /**
      * 拷贝整只角色（含用户定义角色变量）。spec: CharacterData.cs:239-349
      *
-     * B5：源或目标是半死行时抛裸 [NullPointerException] —— 原版 `CopyTo` 首步就读写
-     * `dataIntegerArray` 一族（CharacterData.cs:239-349 的循环体），半死行那里是 null
-     * ⇒ .NET NullReferenceException，COPYCHARA/ADDCOPYCHARA 都经此闸
-     * （可达性同 [disposed] KDoc：TRYC 家族捕不到 DELCHARA 的 CodeEE，半死行要进到
-     * COPYCHARA 得先有一个没被顶上错误态的失败批次，语料 0 处，构造用例钉）。
+     * ADR-005 直修为真确语义：DELCHARA 数组参改为「全量校验通过后才统一移除」
+     * （[VariableStore.deleteCharacters]；C# 锚 VariableEvaluator.cs:1253-1273），
+     * 表内不再存在「已释放但仍在表内」的行，故原半死闸已整体删除。
      */
     fun copy(dst: Int, src: Int) {
         requireIndex(dst)
         requireIndex(src)
-        requireSystemRowAlive(dst)
-        requireSystemRowAlive(src)
         for (col in int0) col.data.copyInto(col.data, dst * col.blockSize, src * col.blockSize, (src + 1) * col.blockSize)
         for (col in str0) col.data.copyInto(col.data, dst * col.blockSize, src * col.blockSize, (src + 1) * col.blockSize)
         for (col in int1) col.data.copyInto(col.data, dst * col.blockSize, src * col.blockSize, (src + 1) * col.blockSize)
@@ -310,16 +243,12 @@ class CharacterTable(
     /**
      * 交换两角色。spec: VariableEvaluator.cs:1378 (SwapChara)
      *
-     * 不带半死闸：原版 SwapChara 只交换 `CharacterList` 的两个引用（不触碰数据数组），
-     * 半死行照常可被交换/挪位（PICKUPCHARA 的交换就位同面）；半死位跟着行走。
+     * 只搬数据块；ADR-005 直修后表内不存在半死行（见 [VariableStore.deleteCharacters]）。
      */
     fun swap(a: Int, b: Int) {
         requireIndex(a)
         requireIndex(b)
         if (a == b) return
-        val d = disposed[a]
-        disposed[a] = disposed[b]
-        disposed[b] = d
         for (col in int0) swapBlocks(col.data, a, b, col.blockSize)
         for (col in str0) swapBlocks(col.data, a, b, col.blockSize)
         for (col in int1) swapBlocks(col.data, a, b, col.blockSize)
@@ -351,15 +280,10 @@ class CharacterTable(
      * 按 [order]（order[新位置] = 旧位置）整体重排。SORTCHARA 用。
      * spec: CharacterData.cs:772-790（稳定排序由调用方保证 order 的稳定性）。
      *
-     * 不带半死闸：原版排序按引用搬动 List 条目，不触碰数据数组；排序**键**若取自
-     * 半死行的系统 1 维/2 维变量，NRE 在键求值处（VariableStore 读路径闸）先爆，
-     * 走不到这里 —— 与原版一致（SortChara 的键读取 spec: VariableEvaluator.cs:1408）。
+     * 只对五族列做 permute；ADR-005 直修后表内不存在半死行（见 [VariableStore.deleteCharacters]）。
      */
     fun reorder(order: IntArray) {
         if (order.size != count) throw CodeEE("重排数组长度 ${order.size} 与角色数 $count 不一致")
-        val nextDisposed = BooleanArray(count)
-        for (n in order.indices) nextDisposed[n] = disposed[order[n]]
-        System.arraycopy(nextDisposed, 0, disposed, 0, count)
         for (col in int0) col.permute(order, capacity)
         for (col in str0) col.permute(order, capacity)
         for (col in int1) col.permute(order, capacity)
@@ -385,9 +309,8 @@ class CharacterTable(
     // 内部
     // ------------------------------------------------------------------
 
-    /** 角色位置对应的整行清零（不含模板默认值）。新建行走这里 ⇒ 半死位一并清。 */
+    /** 角色位置对应的整行清零（不含模板默认值）。 */
     fun resetChar(pos: Int) {
-        if (pos in disposed.indices) disposed[pos] = false
         for (col in int0) col.fill(pos, 0L)
         for (col in str0) col.fill(pos, 0)
         for (col in int1) col.fill(pos, 0L)
@@ -411,7 +334,6 @@ class CharacterTable(
         // 钳到 max(RESERVE_TAIL_FLOOR_ROWS, needed shr RESERVE_TAIL_SHIFT) 行。依据与口径见
         // companion 的 [RESERVE_TAIL_FLOOR_ROWS] KDoc。
         next = clampReserveTail(needed, next)
-        if (next > disposed.size) disposed = disposed.copyOf(next)
         for (col in int0) col.grow(next, count)
         for (col in str0) col.grow(next, count)
         for (col in int1) col.grow(next, count)

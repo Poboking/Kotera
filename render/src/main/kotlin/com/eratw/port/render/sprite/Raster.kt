@@ -1,5 +1,6 @@
 package com.eratw.port.render.sprite
 
+import com.eratw.port.render.memory.PixelPreflight
 import kotlin.math.abs
 
 /**
@@ -21,10 +22,13 @@ class Raster(val width: Int, val height: Int) {
 
     init {
         require(width >= 0 && height >= 0) { "Raster 尺寸不能为负：${width}x${height}" }
+        // 乘积上界校验（审查 R1）：`width * height` 在 Int 上会回绕，回绕成 0 时
+        // `IntArray(0)` 构造成功、`pixelAt` 的显式判界也拦不住。这里提前抛。
+        PixelPreflight.pixelCount(width, height)
     }
 
     /** 像素，行主序 `0xAARRGGBB`，初始全 0（透明黑）。 */
-    val pixels: IntArray = IntArray(width * height)
+    val pixels: IntArray = IntArray(PixelPreflight.pixelCount(width, height))
 
     /**
      * 读像素；越界抛 [IndexOutOfBoundsException]（`Bitmap.GetPixel` 同口径：原版 `GGETCOLOR`

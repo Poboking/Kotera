@@ -6,14 +6,14 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
- * 登记表 → 随包资产的存在性闸（2026-11-05，八族收口）。
+ * 登记表 → 随包资产的存在性闸（2026-11-05 立，2026-11-29 增至九族收口）。
  *
  * 病根：`BundledFontFamilies` 只是**名字表**；[BundledFontFamiliesTest] 也只钉「asset 字段
  * 长得像路径」。若 `render/src/main/resources/fonts/` 里少了一份 ttf 或 sidecar，
  * 单测全绿、装配期 `Typeface.createFromAsset` 才抛 → 该族整屏回落 `Typeface.DEFAULT`
  * （机型相关字形），而设置页仍报着「覆盖率 99.99%」。
  *
- * 这里按 classpath 逐条验：八个 asset 都在、七份 sidecar 都在且 `#family` 与登记族名逐字相同
+ * 这里按 classpath 逐条验：九个 asset 都在、八份 sidecar 都在且 `#family` 与登记族名逐字相同
  * （sidecar 按族名查表，差一个字就静默退化成网格分档）。美咲与 Saitamaar 的口径：
  * 美咲**故意没有** sidecar（它严格 1:2，缺行即按 Grid 走），Saitamaar 有。
  */
@@ -24,6 +24,7 @@ class BundledFontAssetTest {
         "sarasa" to "fonts/sarasa-mono-sc-advance.txt",
         "lxgw" to "fonts/lxgw-wenkai-mono-advance.txt",
         "maple" to "fonts/maple-mono-cn-advance.txt",
+        "xiaolai" to "fonts/xiaolai-mono-advance.txt",
         "saitamaar" to "fonts/saitamaar-advance.txt",
         "fusion" to "fonts/fusion-pixel-12px-advance.txt",
         "ark" to "fonts/ark-pixel-12px-advance.txt",

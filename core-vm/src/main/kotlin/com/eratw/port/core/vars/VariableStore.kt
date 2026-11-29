@@ -4,6 +4,7 @@ import com.eratw.port.core.compat.RelationMasternamePolicy
 import com.eratw.port.core.entity.ICharaSlotProjector
 import com.eratw.port.core.entity.VirtualCharaIndexResolver
 import com.eratw.port.core.err.RAND_TOKEN_CLAMP_KIND
+import com.eratw.port.core.err.SafeArithmetic
 import com.eratw.port.core.err.clampWarnings
 import com.eratw.port.core.err.randTokenClampMessage
 import com.eratw.port.core.expr.OperandType
@@ -53,6 +54,20 @@ private const val LOCAL_SLOT_INITIAL = 4
  * 于是**跨函数调用恒命中**。
  */
 private val SCOPE_ANY: Any = Any()
+
+/**
+ * 稀疏 1 维覆盖层（[VariableStore.readSparseIntOor] 一族）的条数上限。
+ *
+ * PC 端的 `SparseArray` 字典没有上限，但那是桌面 PC 的 C# 实现；本引擎跑在手机上，
+ * 一条脚本 bug（`ITEM:RANDOM(...)` 一类）往越界下标写几百万格会把 HashMap 撑成 OOM
+ * —— 那正好是上报端点里「堆贴顶」那一簇。正常语料不会走到这条分支（见
+ * [VariableStore] 稀疏段的 KDoc），真的写到 6.5 万格说明是脚本侧 runaway，
+ * 此时**丢弃新写入**比撑爆堆更接近可玩。
+ *
+ * TODO(verify)：原版保存档是否会把 SparseArray 里越界的键落盘（`EraBinaryDataWriter`
+ * 只按逻辑长度写 1D 数组，本实现据此判定「覆盖层不参与存档」，需真机存读档反证）。
+ */
+private const val SPARSE_OVERFLOW_LIMIT = 1 shl 16
 
 /**
  * 内建浮点标量列（fork-src `dataFloat`）的槽数。
@@ -158,6 +173,35 @@ class VariableStore(
      */
     fun unbindCharaIndexResolver(resolver: VirtualCharaIndexResolver) {
         if (charaIndexResolver === resolver) charaIndexResolver = null
+    }
+
+    /**
+     * [withCharacterReplacement] 的作用域深度（配对计数，可重入）。
+     * 0 = 缺省 = 整表清空按**世界重置**语义回收投射身份面（见 [deleteAllCharacters]）。
+     */
+    private var characterReplacementDepth: Int = 0
+
+    /**
+     * 整表替换作用域：期间 [deleteAllCharacters] **不**回收投射身份面。
+     *
+     * 目前唯一生产用法 = [com.eratw.port.core.save.FileSystemOps.loadData] 包住
+     * `SaveData.applyTo`（读档前清空，core/data/save/SaveData.kt:325）：读档是「同一世界
+     * 的存档替换」，角色表被 .sav 重建，但虚拟 NO / 关系身份归 .rt2 侧车在同一个读档流程
+     * 里并入（[com.eratw.port.core.save.SaveService.restoreBundle]），在这里回收会把刚并入
+     * 的身份表清掉。
+     *
+     * 用作用域而不是给 [deleteAllCharacters] 加形参：整表清空发生在 `SaveData.applyTo`
+     * 内部（不在本层，形参传不进去），而调用方语义必须在读档入口**一处**声明清楚。
+     * 作用域外（纯单测 / 旧宿主 / 脚本指令）调用仍是世界重置语义，行为不变。
+     * 可重入（配对计数），异常路径经 finally 恢复深度。
+     */
+    internal fun <T> withCharacterReplacement(block: () -> T): T {
+        characterReplacementDepth++
+        try {
+            return block()
+        } finally {
+            characterReplacementDepth--
+        }
     }
 
     /**
@@ -702,6 +746,14 @@ class VariableStore(
     var debugFunction: String = ""
     var debugLine: Long = -1
 
+    /**
+     * 4.981 稀疏 1 维背板的越界覆盖层（见 [readSparseIntOor] 一族）。
+     *
+     * 声明位置必须在 [init] 的 `resetValues()` 之前：构造函数里就会清一次。
+     */
+    private val sparseIntOverflow = HashMap<SparseKey, Long>()
+    private val sparseStrOverflow = HashMap<SparseKey, String>()
+
     init {
         resetValues()
     }
@@ -1099,16 +1151,8 @@ class VariableStore(
             Storage.G_INT2 -> gInt2[def.index]?.get(elem) ?: 0L
             Storage.G_INT3 -> gInt3[def.index]?.get(elem) ?: 0L
             Storage.C_INT0 -> characters.int0[def.index].get(charPos, 0)
-            Storage.C_INT1 -> {
-                // B5 半死闸：0 维 int0（ISASSI/NO）不在 Dispose 释放面内，不过闸（分档见
-                // CharacterTable.disposed KDoc）；1 维/2 维被置 null ⇒ 读 = NRE 等价。
-                characters.requireSystemRowAlive(charPos)
-                characters.int1[def.index].get(charPos, elem)
-            }
-            Storage.C_INT2 -> {
-                characters.requireSystemRowAlive(charPos)
-                characters.int2[def.index].get(charPos, elem)
-            }
+            Storage.C_INT1 -> characters.int1[def.index].get(charPos, elem)
+            Storage.C_INT2 -> characters.int2[def.index].get(charPos, elem)
             else -> throw CodeEE("变量 ${def.name} 不是整数数组")
         }
     }
@@ -1133,23 +1177,36 @@ class VariableStore(
             Storage.G_STR0 -> pool.lookup(gStr0[0])
             Storage.G_STR1 -> pool.lookup(gStr1[def.index][elem])
             Storage.C_STR0 -> pool.lookup(characters.str0[def.index].get(charPos, 0))
-            Storage.C_STR1 -> {
-                // B5 半死闸（0 维 str0 = NAME/CALLNAME 族不在 Dispose 释放面内，不过闸）
-                characters.requireSystemRowAlive(charPos)
-                pool.lookup(characters.str1[def.index].get(charPos, elem))
-            }
+            Storage.C_STR1 -> pool.lookup(characters.str1[def.index].get(charPos, elem))
             Storage.CSV_CONST -> registry.csvTables[def.index][elem]
             else -> throw CodeEE("变量 ${def.name} 不是字符串数组")
         }
     }
 
-    /** `++`/`--` 的**唯一**函数体（按名入口与 [plusIntH] 共用）。 */
+    /**
+     * `++`/`--`/`+=` 的**唯一**函数体（按名入口与 [plusIntH] 共用）。
+     *
+     * ## 4.981 溢出语义（2026-11-20 溢出族）
+     *
+     * `PlusValue` 在 4.981 全部改走 `SafeArithmetic.SafeAdd`（`VariableToken.cs:752`
+     * 的 1 维数组、`:818` 的 2 维、`:888` 的 3 维、`:1062` 的角色标量等），越界时
+     * `PrintWarning("整数溢出: {旧值} + {增量}")` 并**返回饱和值**（`SafeArithmetic.cs:7-20`）。
+     *
+     * `OperatorMethod.cs:807-817`（前置 `++`）/:830-840（前置 `--`）/:853-863（后置 `++`）
+     * /:877-887（后置 `--`）那圈 `catch (OverflowException)` **不可达**：`PlusValue` 内部
+     * 的 SafeAdd 已经把溢出吞成饱和值，不会再抛。所以上屏的文案是 SafeAdd 那一句
+     * （`整数溢出: X + 1`），不是 catch 里的 `整数溢出: ++操作` —— 移植侧照此实现，
+     * 既不漏告警也不重复打第二条。
+     *
+     * 后置形态的旧值 = 饱和后的新值 ∓ 1（MAX-1 / MIN+1，都在域内），与 4.981 catch 分支
+     * 的返回值同值，见 `Expr.UnaryAfter` 的 KDoc。
+     */
     private fun plusIntEntry(e: Any, name: String, indices: LongArray, delta: Long): Long {
         if (e is UserVar) {
             val slot = checkAndSlot(e, indices)
             val charPos = (slot ushr 32).toInt()
             val elem = slot.toInt()
-            val nv = e.readInt(charPos, elem) + delta
+            val nv = SafeArithmetic.add(e.readInt(charPos, elem), delta) { warnArithmeticOverflow(it) }
             e.writeInt(charPos, elem, nv)
             return nv
         }
@@ -1159,8 +1216,146 @@ class VariableStore(
         }
         if (!def.isWritable) throw CodeEE("变量 ${def.name} 是常量，不能赋值")
         val cur = readIntEntry(e, indices)
-        writeIntEntry(e, name, indices, cur + delta)
-        return cur + delta
+        val nv = SafeArithmetic.add(cur, delta) { warnArithmeticOverflow(it) }
+        writeIntEntry(e, name, indices, nv)
+        return nv
+    }
+
+    /**
+     * 整数溢出的唯一告警出口：4.981 是 `Console.PrintWarning`（**每次都打、不去重**），
+     * 移植侧照上屏并落 `ClampWarnings` 的 overflow 桶（错误报告 / 定向单读取证）。
+     *
+     * 上屏走 [systemLineSink]（生产由 `ProcessRuntime` 接到
+     * `evalContext.printSystemLine`）；直接改 `ClampWarnings` 而不上屏会让玩家看不见，
+     * 只上屏而不留痕则崩溃报告里查不到 —— 两件都要。
+     */
+    private fun warnArithmeticOverflow(message: String) {
+        val text = aux.clampWarnings().overflow(message)
+        systemLineSink?.invoke(text)
+    }
+
+    // ==================================================================
+    // 4.981 稀疏 1 维背板（VariableReader.readSparseIntOor 一族）
+    //
+    // 4.981 fork 把**只有 1 维**的内置数组换成字典背板：全局 `SparseArray<long>[]`
+    // （VariableData.cs:44；1D 字符串同理）与角色 1 维（CharacterData.cs:25）都是，
+    // 其下标器对任意 long 取键——缺席读返回默认值、写直接落字典（SparseArray.cs:25-40）
+    // ⇒ **运行期下标越界不再报错**。解析期常量下标仍由 VariableTerm.Restructure →
+    // VariableToken.CheckBounds 拦下（VariableTerm.cs:316-347），那条路继续走上面的严格
+    // 函数体（readIntEntry 一族），本段只负责「越界那半场」。
+    //
+    // 入口只有一处：`VarRef` 先走严格通道，严格通道抛 CodeEE 且最后一位下标是运行期值
+    // 时才转来这里（见 VarRef.lastIndexIsDynamic）。公共 API（readInt / writeInt /
+    // plusInt）保持严格：既有单测钉的就是严格口径（VariablePoolTest 的 `DAY:-1` 必抛）。
+    //
+    // 覆盖层（overflow）是「写后读回」的必然后果：PC 实测 `ITEM:X = 7`（X = -1）之后
+    // `{ITEM:X}` 读回 7、`ITEM:X += 5` 读回 5、`STR:X = "ab"` 读回 "ab"，落 no-op 会产生
+    // 可观察差异。还真空语义：写**默认值**（0 / ""）等价于删键，与 SparseArray 的 setter 一致。
+    // ==================================================================
+
+    /** 覆盖层键：数组序号 + 角色行（非角色变量恒 0）+ 元素下标。 */
+    private data class SparseKey(val array: Int, val pos: Int, val elem: Long)
+
+    /**
+     * 稀疏维度长度；-1 = 稠密。
+     *
+     * 只认「恰好 1 维」的内置 int/str 变量（全局或角色）：这与 4.981 里
+     * `SparseArray<long>[]` / `SparseArray<string>[]` 的覆盖面一一对应。2D/3D 仍是
+     * `long[][,]` 稠密数组（VariableData.cs:47,50）、CSV 常量表是稠密表、用户 `#DIM`
+     * 在 fork 里也没换成字典背板 ⇒ 一律 -1（越界照旧抛，PC 同样）。
+     */
+    private fun sparseDimLength(def: VarDef): Int {
+        if (def.dims.size != 1) return -1
+        return when (def.storage) {
+            Storage.G_INT1, Storage.G_STR1, Storage.C_INT1, Storage.C_STR1 -> def.dims[0]
+            else -> -1
+        }
+    }
+
+    /** 稠密部分的前置校验（IsForbid、下标个数）；判定顺序与文案逐字对齐 [checkFlat] 前两段。 */
+    private fun requireSparseShape(def: VarDef, indices: LongArray) {
+        if (def.isForbid) throw CodeEE("变量 ${def.name} 的尺寸为 0（IsForbid），不可使用")
+        if (indices.size != def.argCount) {
+            throw CodeEE("变量 ${def.name} 需要 ${def.argCount} 个下标（实际 ${indices.size}）")
+        }
+    }
+
+    /** 角色行校验（越界抛 OoRCharaVarArg），返回合法行号。 */
+    private fun requireSparseCharaRow(def: VarDef, pos: Long): Int {
+        if (pos < 0 || pos >= characters.count) throw oorCharaVarArg(def.name, 1, pos)
+        return pos.toInt()
+    }
+
+    /**
+     * 越界访问的前置校验 + 覆盖层键。
+     *
+     * 只校验**稠密**部分：IsForbid、下标个数、角色行 —— 稀疏维度本身恰好
+     * 因为「越界」才走到这里，不再判界。判定顺序与文案逐字对齐 [checkFlat] 的前两段。
+     */
+    private fun sparseKeyOf(def: VarDef, indices: LongArray): SparseKey {
+        requireSparseShape(def, indices)
+        if (!def.isCharacterData) return SparseKey(def.index, 0, indices[0])
+        return SparseKey(def.index, requireSparseCharaRow(def, resolveCharaPos(indices[0])), indices[1])
+    }
+
+    override fun readSparseIntOor(name: String, indices: LongArray): Long {
+        val e = resolveEntry(name) ?: throw CodeEE("未定义的变量 $name")
+        val def = e as? VarDef
+        if (def == null || sparseDimLength(def) < 0) return readIntEntry(e, indices)
+        if (def.type != VarType.INT) throw wrongTypeError(def, "当整数读取")
+        return sparseIntOverflow[sparseKeyOf(def, indices)] ?: 0L
+    }
+
+    override fun readSparseStrOor(name: String, indices: LongArray): String {
+        val e = resolveEntry(name) ?: throw CodeEE("未定义的变量 $name")
+        val def = e as? VarDef
+        if (def == null || sparseDimLength(def) < 0) return readStrEntry(e, indices)
+        if (def.type != VarType.STR) throw wrongTypeError(def, "当字符串读取")
+        return sparseStrOverflow[sparseKeyOf(def, indices)] ?: ""
+    }
+
+    override fun writeSparseIntOor(name: String, indices: LongArray, value: Long) {
+        val e = resolveEntry(name) ?: throw CodeEE("未定义的变量 $name")
+        val def = e as? VarDef
+        if (def == null || sparseDimLength(def) < 0) return writeIntEntry(e, name, indices, value)
+        // DBG4 P3 观察口：与 writeIntEntry 同位置（校验前、miss 短路），断点行为一致。
+        val probe = writeProbe
+        if (probe != null && probe.watches(name)) runCatching { probe.onWriteInt(name, indices, value) }
+        if (def.type != VarType.INT) throw wrongTypeError(def, "写入整数")
+        if (!def.isWritable) throw CodeEE("变量 ${def.name} 是常量，不能赋值")
+        val key = sparseKeyOf(def, indices)
+        if (value == 0L) {
+            sparseIntOverflow.remove(key)
+        } else if (sparseIntOverflow.containsKey(key) || sparseIntOverflow.size < SPARSE_OVERFLOW_LIMIT) {
+            // 满层时只挡**新增键**：改写已有键不增加堆占用，冻结它会让跑飞后已落层的格子
+            // 静默停在旧值（KDoc 的「丢弃新写入」不包含这种情况）。
+            sparseIntOverflow[key] = value
+        }
+    }
+
+    override fun writeSparseStrOor(name: String, indices: LongArray, value: String) {
+        val e = resolveEntry(name) ?: throw CodeEE("未定义的变量 $name")
+        val def = e as? VarDef
+        if (def == null || sparseDimLength(def) < 0) return writeStrEntry(e, name, indices, value)
+        val probe = writeProbe
+        if (probe != null && probe.watches(name)) runCatching { probe.onWriteStr(name, indices, value) }
+        if (def.type != VarType.STR) throw wrongTypeError(def, "写入字符串")
+        if (!def.isWritable) throw CodeEE("变量 ${def.name} 是常量，不能赋值")
+        val key = sparseKeyOf(def, indices)
+        if (value.isEmpty()) {
+            sparseStrOverflow.remove(key)
+        } else if (sparseStrOverflow.containsKey(key) || sparseStrOverflow.size < SPARSE_OVERFLOW_LIMIT) {
+            // 同整数侧：满层只挡新增键，改进已有键照常落层。
+            sparseStrOverflow[key] = value
+        }
+    }
+
+    override fun plusSparseIntOor(name: String, indices: LongArray, delta: Long): Long {
+        // 稀疏背板同样走 SafeAdd（4.981 的 SparseArray 写回也经由 PlusValue →
+        // VariableToken.cs:752 的钳制）：`ITEM:-1 += 5` 这类形态不得在溢出时回绕。
+        val nv = SafeArithmetic.add(readSparseIntOor(name, indices), delta) { warnArithmeticOverflow(it) }
+        writeSparseIntOor(name, indices, nv)
+        return nv
     }
 
     override fun keywordToInteger(varName: String, dim: Int, keyword: String): Long {
@@ -1292,15 +1487,8 @@ class VariableStore(
             Storage.G_INT2 -> intCol2(def.index)[elem] = value
             Storage.G_INT3 -> intCol3(def.index)[elem] = value
             Storage.C_INT0 -> characters.int0[def.index].set(charPos, 0, value)
-            Storage.C_INT1 -> {
-                // B5 半死闸（写侧；分档与依据见读侧同族注释 + CharacterTable.disposed KDoc）
-                characters.requireSystemRowAlive(charPos)
-                characters.int1[def.index].set(charPos, elem, value)
-            }
-            Storage.C_INT2 -> {
-                characters.requireSystemRowAlive(charPos)
-                characters.int2[def.index].set(charPos, elem, value)
-            }
+            Storage.C_INT1 -> characters.int1[def.index].set(charPos, elem, value)
+            Storage.C_INT2 -> characters.int2[def.index].set(charPos, elem, value)
             // 整数伪变量全部只读：上面 `pseudoAssignError` 已无条件抛出，本分支不可达。
             // 保留是为了与 writeStrEntry 的 PSEUDO 分支（那条是活路径）对称，别误删。
             Storage.PSEUDO -> setPseudo(def, value)
@@ -1334,11 +1522,7 @@ class VariableStore(
             Storage.G_STR0 -> gStr0[0] = id
             Storage.G_STR1 -> gStr1[def.index][elem] = id
             Storage.C_STR0 -> characters.str0[def.index].set(charPos, 0, id)
-            Storage.C_STR1 -> {
-                // B5 半死闸（写侧）
-                characters.requireSystemRowAlive(charPos)
-                characters.str1[def.index].set(charPos, elem, id)
-            }
+            Storage.C_STR1 -> characters.str1[def.index].set(charPos, elem, id)
             // 字符串伪变量（WINDOW_TITLE 可写，其余在 setPseudoStr 里抛「不能赋值」）：
             // 与 writeIntEntry 不同，这里**没有**前置的 pseudoAssignError 拦截，分支是活路径。
             Storage.PSEUDO -> setPseudoStr(def, value)
@@ -1374,6 +1558,15 @@ class VariableStore(
      * 越界与哨兵一律 [CodeEE]：句柄是本层分配的，坏句柄只可能来自「跨 store 复用」
      * 或调用方自己算错。裸 `IndexOutOfBoundsException` 没有变量名也没有行号，
      * 与「字节码不完整必须 CodeEE」的全局口径冲突。
+     *
+     * **本层只做严格存取，不接稀疏补径**（QB-A1 遗留缺口，2026-11-27 写明）：`readIntH` /
+     * `readStrH` / `plusIntH` / `writeIntH` / `writeStrH` 一族对 1 维内置数组的越界下标
+     * 照旧抛 `CodeEE`；「运行期下标越界 ⇒ 读默认值 / 写进 sparse 覆盖层」的判据（常量下标
+     * 仍抛、运行期下标才容忍）只有调用方持有，所以补径统一在外层做：表达式通道由
+     * `VarRef.getIntValue` 等五路在 catch 后调 `readSparseIntOor` 一族，栈码由
+     * `Vm.readVarInt` 等五个口在 catch 后调同一族（C# 侧判据见
+     * `Runtime/Script/SparseArray.cs:25-40`，越界容忍发生在数据层，句柄口是其最内层落点）。
+     * 把补径下推到本层会让「常量下标越界」也静默通过，与装载期拒绝的口径分叉。
      */
     private fun entryOf(handle: Int): Any {
         if (handle <= VariableHandles.NONE || handle >= handleEntries.size) {
@@ -1869,9 +2062,6 @@ class VariableStore(
                 if (pos < 0 || pos >= characters.count) {
                     throw oorCharaVarArg(def.name, 1, pos)
                 }
-                // B5 半死闸（VARSET 整段写；原版 CharaVariableToken.SetValueAll 落在
-                // dataIntegerArray[i] 上，半死行 = null ⇒ NRE）
-                characters.requireSystemRowAlive(pos.toInt())
                 val col = characters.int1[def.index]
                 val len = col.sizes[0]
                 // spec: VariableEvaluator.cs:271-286 + CharaVariableToken.cs:72-83 ——
@@ -1887,7 +2077,6 @@ class VariableStore(
                 if (pos < 0 || pos >= characters.count) {
                     throw oorCharaVarArg(def.name, 1, pos)
                 }
-                characters.requireSystemRowAlive(pos.toInt())
                 characters.int2[def.index].fill(pos.toInt(), value)
             }
             Storage.L_INT -> {
@@ -1978,8 +2167,6 @@ class VariableStore(
                 if (pos < 0 || pos >= characters.count) {
                     throw oorCharaVarArg(def.name, 1, pos)
                 }
-                // B5 半死闸（VARSETS 整段写；同 [setAll] 的 C_INT1 分支）
-                characters.requireSystemRowAlive(pos.toInt())
                 val col = characters.str1[def.index]
                 val len = col.sizes[0]
                 // 同 [setAll]：spec: VariableEvaluator.cs:289-314 + CharaVariableToken.cs:72-83
@@ -2166,8 +2353,8 @@ class VariableStore(
      * 文案原文 = `Lang.Error.OoRDelChara`（注册 Lang.cs:1438；zhs 表形
      * `MinorShift.Emuera.Properties.lang.emuera-zhs.xml:314` =
      * `试图删除不存在的注册角色({0})`），`:1245` 的 format 实参是
-     * `charaNo.ToString()` ⇒ **带越界的那个编号本身**（与数组参重载 [deleteCharacters]
-     * 的读数不同，那条编号丢失）。
+     * `charaNo.ToString()` ⇒ **带越界的那个编号本身**（数组参重载 [deleteCharacters] 已按
+     * ADR-005 直修为同一文案，两条重载越界读数逐字一致）。
      *
      * `:1247` 的 `Dispose()`（CharacterData.cs:756-773）只把**本实例**的
      * dataIntegerArray / dataStringArray / dataIntegerArray2D 置 null，不写任何共享状态、
@@ -2195,18 +2382,24 @@ class VariableStore(
      * - `:1385-1394` 按**实参个数**选型：`array.Length == 1` → `DelCharacter(array[0])`（单参），
      *   否则（含 0 个）→ `DelCharacter(array)`（本函数）。
      * 这个分岔原版就在语句层 ⇒ 移植侧同层复刻（`core/sem/StatementExecutor.kt` 的 DELCHARA
-     * 分支）。本函数**只**承载数组参语义：即便传进来的数组只有 1 个元素，也按
-     * `VariableEvaluator.cs:1251-1273` 的数组参路径走（越界丢编号），不会自己转成单参。
-     * 单参语义见 [deleteCharacter]。
+     * 分支）。本函数**只**承载数组参语义：即便传进来的数组只有 1 个元素，也按数组参路径
+     * 走，不会自己转成单参。单参语义见 [deleteCharacter]。
      *
-     * ## 官方 bug 复刻（ADR-005，禁止顺手修好）
-     * 原版数组参重载越界那行 `VariableEvaluator.cs:1259` 的 format 实参写的是
-     * **`charaNoList.ToString()`（数组对象本身）**，不是出错的那个 `num` ⇒
-     * CLR 上数组的 `ToString()` 只返回类型全名 ⇒ 上屏
-     * `试图删除不存在的注册角色(System.Int64[])`，**编号丢失**。
-     * 对照 `:1245` 单参版传 `charaNo.ToString()` ⇒ 两条重载的文案**不同**。
-     * Kotlin 侧 `LongArray.toString()` 渲染成 `[J@<hash>`，与 .NET 不同形 ⇒ 直接写死
-     * .NET 的等价固定串 `System.Int64[]`（long 数组的类型全名，与元素个数、内容无关）。
+     * ## ADR-005 引擎侧直修：真确语义（2026-11-17 口径）
+     * 原版数组参重载有两处缺陷，移植侧不再复刻，直接按语义本意实现：
+     * - **B2 越界文案丢编号**：`:1258` 的 format 实参写的是 `charaNoList.ToString()`
+     *   （数组对象本身），不是出错的那个 `num` ⇒ CLR 上数组的 `ToString()` 只返回类型
+     *   全名，上屏 `试图删除不存在的注册角色(System.Int64[])`。本侧与单参版 `:1245`
+     *   （传 `charaNo.ToString()`）对齐，输出**具体越界编号**（半角括号、十进制），
+     *   两条重载逐字一致。
+     * - **B3 失败路径半死态**：原版 `:1253-1273` 是「边校验边 `Dispose()`、校验全过后才
+     *   `Remove`」，第 k 个元素抛 CodeEE 时前 k 个已释放却仍在表内（`:1269-1272` 的摘除
+     *   循环不可达）。本侧改为**两阶段**：先全量校验、全部通过后才统一摘除 ⇒ 抛错时表
+     *   一个字节都没动，半死态从根上不可能再生（`CharacterTable.disposed` 半死位与
+     *   配套读写闸已随之整体删除，见 [CharacterTable] 的类 KDoc）。
+     * 文案骨架仍是 `Lang.Error.OoRDelChara`（Lang.cs:1438；zhs 表
+     * `lang.emuera-zhs.xml:314` = `试图删除不存在的注册角色({0})`），`:1259` 的 `{0}`
+     * 取具体编号 ⇒ 越界编号不再丢失。
      *
      * ## 判重依据：按**对象**，不是按位置（`VariableEvaluator.cs:1262-1265`）
      * `if (list.Contains(characterData))` 判的是「同一个 CharacterData 实例被二次指定」。
@@ -2218,67 +2411,28 @@ class VariableStore(
      * 读数一致；差异登记于此 + `TODO(verify)`（见下）。
      * 文案 = `Lang.Error.DuplicateDelChara`（Lang.cs:1442；zhs 表形
      * `lang.emuera-zhs.xml:315` = `相同的注册角色编号({0})被重复指定`），`:1264` 的
-     * format 实参是 `num.ToString()` ⇒ **带编号**（与越界那条不同，这条原版没写坏）。
+     * format 实参是 `num.ToString()` ⇒ **带编号**。
      *
-     * ## 校验/删除次序（`:1253-1273` 读完的结论）
-     * 原版是「**边校验边 Dispose、校验全过后才 Remove**」：
-     * `:1253` 建空 `list` → `:1254-1268` 逐元素〔`:1257` 越界（对**删除前**的 `Count`）→
-     * `:1261` 取实例 → `:1262` 判重 → `:1266` 入 `list` → `:1267` `Dispose()〕` →
-     * `:1269-1272` `foreach (item in list) CharacterList.Remove(item)`。
-     * 由此：
-     * 1. **成功路径两侧等价**——`Remove` 按实参顺序逐个摘除（各元素互异，`Remove` 摘到的
-     *    就是那个实例当前所在的下标），本侧按位置**降序** `removeAt`；从同一个列表里摘掉
-     *    同一组互异元素，**余下元素的相对顺序与摘除次序无关** ⇒ 终态逐行相同。
-     *    「删一半时列表被别处读到」的中间态不可观测（本函数内无回调、无求值），
-     *    故不需要把摘除次序改成实参顺序。
-     * 2. **失败路径：半死态已按原版复刻（B5 翻案，2026-11-06；旧裁定「不可观测、不改表示」废弃）**——
-     *    原版在第 k 个元素抛 CodeEE 时，前 k 个元素**已经 Dispose 但仍在表内**（`Remove` 循环在
-     *    `:1269`，抛错时不可达）。本侧现在同样**边校验边置半死位**（循环内
-     *    [CharacterTable.disposeRow]，抛错不回滚），对半死行的后续访问按原版
-     *    `CharacterData.Dispose`（CharacterData.cs:756-770）的**释放面**分档：
-     *    - 系统 1 维/2 维角色变量（`int1`/`str1`/`int2` = dataIntegerArray/dataStringArray/
-     *      dataIntegerArray2D，被 Dispose 置 null）→ 读写皆抛裸 [NullPointerException]
-     *      （.NET NullReferenceException 的裸 JVM 映射，口径照 §13.2 分歧 C 先例），
-     *      闸在 [CharacterTable.requireSystemRowAlive]，接进 readIntEntry/writeIntEntry/
-     *      readStrEntry/writeStrEntry 的 `Storage.C_INT1/C_INT2/C_STR1` 分支与
-     *      [setAll]/[setAllStr] 的对应分支、[CharacterTable.copy]（COPYCHARA/ADDCOPYCHARA）；
-     *    - 0 维（`int0`/`str0` = dataInteger/dataString）与用户 CVAR 列
-     *      （UserDefCVarDataList，CharacterData.cs:85/:124，Dispose 不触碰）→ 照常读写旧值，
-     *      **不**过闸（VARSET NAME / 读 NO / 读用户 CVAR 与原版同读）。
-     *    可观测性口径（复刻时的边界，均已核）：
-     *    - `Dispose` 不写任何共享状态、不动 `CharacterList` 的 Count 与顺序 ⇒ 抛错瞬间的
-     *      文案（:1259/:1264）与 CHARANUM 与「未 Dispose」完全一致（本侧同）；
-     *    - 该 CodeEE **不可被捕获**：ERB 没有通用 try 块，TRY* 家族只在**自己的**语句执行里
-     *      查 `func.JumpToEndCatch`（FunctionIdentifier.cs:3284/:3583-3585/:3705-3707），
-     *      DELCHARA 的 CodeEE 从 `DoInstruction`（Process.cs:1047）直穿顶层 catch
-     *      （Process.cs:462-476）→ `handleException` → `ConsoleState.Error`，同一会话
-     *      不再有后续语句（EmueraConsole.cs:757-768/:1090-1100）；移植侧同构
-     *      （TRYC 家族 = 调用/跳转目标捕面，无通用块）⇒ 存档面（SaveCapture）永远看不到
-     *      半死行；假想强行存档的官方形态也已核：`CharacterData.SaveToStreamBinary`
-     *      （CharacterData.cs:513-558）把置 null 的三族数组（:532/:535/:538）传给
-     *      `EraBinaryDataWriter.WriteWithKey`，其 `is` 类型链（EraBinaryDataWriter.cs:83-173）
-     *      对 null 全部落空 ⇒ **静默不写该条目**（0 维 :526/:529 与用户 CVAR :553 照写）。
-     *      本侧存档面维持整行照写（可达流上零观测差；若将来接调试控制台打开可达流，
-     *      按「只写 0 维 + 用户 CVAR」补 —— TODO(verify)）；
-     *    - 回标题 `GotoTitle`（EmueraConsole.cs:2570-2578）→ `BeginTitle`（Process.cs:480-485）
-     *      → `vEvaluator.ResetData()`，半死表整体丢弃（本侧 [deleteAllCharacters] → clear）。
-     *    原版半死行的 NRE 抛点在**数组元素解引用处**（`dataIntegerArray[i][…]` 的外层为 null），
-     *    本侧收拢成行列级单点闸：行已定、列族已定（C_* 只含系统列），抛点先后与原版
-     *    「该变量的第一次触碰」一致；同一表达式里先读后写的次序由求值序自然保持。
-     * 3. `:1257` 的越界判定用 long 与 `Count` 比（不先 `(int)` 截断），本侧同形；
-     *    `(int)` 截断只发生在**通过判定之后**取元素时（`:1261`）。
+     * ## 校验/删除次序（真确语义口径）
+     * 1. **校验相位**：按实参顺序逐个查越界（`:1257` 对**删除前**的 `Count`、long 直接比、
+     *    不先 `(int)` 截断）与重复（`seen` 集合），第一条失败即抛 ⇒ 此时未动过
+     *    [CharacterTable] 的任何一列，`CHARANUM` 与逐行数据保持抛错前原样（零损坏）。
+     * 2. **摘除相位**：全部通过后按行号**降序** `removeAt`。降序保证每次摘除的目标行号
+     *    未被此前删除移动（更大行号已删不影响更小者），故逐次回调的行号 = 该行被删瞬间的
+     *    实际原生行号（§7 钩子顺序契约）。从同一个列表里摘掉同一组互异元素，余下元素的
+     *    相对顺序与摘除次序无关 ⇒ 终态与原版 `:1269-1272` 按实参顺序 `Remove` 逐行相同。
+     * 3. `(int)` 截断只发生在**通过越界判定之后**取元素时（`:1261`）。
      *
      * 空数组（DELCHARA 零实参）：`:1254` 循环零次、`:1269` 空转 ⇒ **整体 no-op**，本侧同。
      */
     fun deleteCharacters(positions: LongArray) {
-        // 对应原版 :1253 的 List<CharacterData> list；本侧按位置收集（判重口径差异见 KDoc）
+        // 相位一：全量校验（越界 → 重复，按实参顺序；第一条失败即抛，表未动一个字节）
         val seen = ArrayList<Int>(positions.size)
         for (p in positions) {
             if (p < 0 || p >= characters.count) {
-                // 官方 bug 复刻：VariableEvaluator.cs:1259 传 charaNoList.ToString()
-                // ⇒ .NET 上屏固定串 System.Int64[]、编号丢失（对照 :1245 单参版带编号）。
-                // 文案骨架 = lang.emuera-zhs.xml:314。ADR-005：不许「顺手修好」。
-                throw CodeEE("试图删除不存在的注册角色(System.Int64[])")
+                // 真确语义：与单参版 VariableEvaluator.cs:1245 同文案，输出具体编号
+                // （半角括号 + 十进制）。文案骨架 = Lang.cs:1438 / lang.emuera-zhs.xml:314。
+                throw CodeEE("试图删除不存在的注册角色(" + p.toString() + ")")
             }
             val i = p.toInt()
             if (seen.contains(i)) {
@@ -2286,14 +2440,8 @@ class VariableStore(
                 throw CodeEE("相同的注册角色编号(" + p.toString() + ")被重复指定")
             }
             seen.add(i)
-            // B5 翻案：原版在校验循环内逐个 Dispose（:1267），抛错**不回滚** ⇒ 第 k 个越界时
-            // 前 k 个「已释放但仍在表内」。本侧 [CharacterTable.disposeRow] 置半死位，
-            // 后续对半死行系统 1 维/2 维变量的读写走 NRE 等价闸（见 [CharacterTable.requireSystemRowAlive]）。
-            characters.disposeRow(i)
         }
-        // 降序按位删除；与原版「先整体 Dispose 再按对象 Remove」的成功路径等价性论证见 KDoc。
-        // 降序保证每次 removeAt(i) 的目标行号未被此前删除移动（更大行号已删不影响更小者），
-        // 故逐次回调的行号 = 该行被删瞬间的实际原生行号（§7 钩子顺序契约）。
+        // 相位二：全部通过后统一摘除（降序，逐次回调实际原生行号）。
         for (i in seen.sortedDescending()) {
             characters.removeAt(i)
             charaSlotProjector?.onCharacterRowDeleted(i)
@@ -2301,18 +2449,33 @@ class VariableStore(
     }
 
     /**
-     * DELCHARA-ALL / RESETDATA / 读档前的角色清空。
+     * 整表清空：**世界重置语义**（DELCHARA-ALL / RESETDATA / 回标题）。
      * spec: VariableEvaluator.cs:1275-1285（DelAllCharacter：逐角色 Dispose 再 Clear）——
      * 复位归还列容量的对拍与安全性论证见 [CharacterTable.clear] 的 KDoc。
+     *
+     * 行全没了 ⇒ 投射身份面必须整体作废（[ICharaSlotProjector.onWorldReset]）：清表本身
+     * **不发逐行删除钩子**，虚拟 NO 与行映射会留下指向已不存在行的残影，下次投射按旧号
+     * 解析会命中原实体（§16「永不复用」不变量被破坏）。这是本层必须补整表钩子的原因。
+     *
+     * 调用方按语义分两类（**改调用方不改 clear 语义本身**）：
+     * - 世界重置：DELALLCHARA（core/sem/StatementExecutor.kt:913、:3556）、RESETDATA
+     *   （[resetData]）、回标题 `GotoTitle`（core/proc/ProcessRuntime.kt:5078 → [resetData]）
+     *   ⇒ 缺省路径，清表后即调 [ICharaSlotProjector.onWorldReset]；
+     * - 整表替换：读档前清空（core/data/save/SaveData.kt:325，宿主入口
+     *   [com.eratw.port.core.save.FileSystemOps.loadData]）⇒ 包在
+     *   [withCharacterReplacement] 里，**什么都不做**（保留 .rt2 并入的身份表）。
      */
-    fun deleteAllCharacters() = characters.clear()
+    fun deleteAllCharacters() {
+        characters.clear()
+        if (characterReplacementDepth == 0) charaSlotProjector?.onWorldReset()
+    }
 
     /**
      * COPYCHARA。spec: VariableEvaluator.cs:1355-1366 —— `CopyChara(x, y)` 是
      * `CharacterList[x].CopyTo(CharacterList[y])`：**x = 源（from）**，y = 目标（to）。
      *
      * 形参名与内部调用名相反是历史噪声，方向以本注释为准：
-     * `CharacterTable.copy(dst, src)`（CharacterTable.kt:170）首形参是 **目标**，
+     * `CharacterTable.copy(dst, src)`（CharacterTable.kt:233）首形参是 **目标**，
      * 故本函数的 `characters.copy(to, from)` = 「把 from 复制到 to」，与
      * [copyCharacter] 的 `from`/`to` 命名一致、也与原版一致。
      * 两句校验都用 long 与 CharacterList.Count 比较（:1357-1364），先 toInt 会把 2^32
@@ -2946,37 +3109,84 @@ class VariableStore(
              * 个数 ≥ 下标上界时两者一致（稠密形参 = 语料常态），故该下界只影响「有私有形参
              * 混在 ARG 里」这类退化写法，不会掩掉稀疏下标的扩张。
              */
+            /** 十进制基数：下标累算 `v = v * 10 + d` 的 10（B2 常量化消 MagicNumber，语义不变）。 */
+            private const val DEC_RADIX = 10
+
+            /** 十进制最大数字：溢出护栏 `(Int.MAX_VALUE - 9) / 10` 的 9，保证 `v * 10 + d` 不溢出。 */
+            private const val DEC_MAX_DIGIT = 9
+
             fun declaredLength(paramRefs: List<String>, code: String, count: Int): Int {
                 var max = count
                 for (ref in paramRefs) {
-                    if (ref.length < code.length) continue
-                    if (!ref.regionMatches(0, code, 0, code.length, ignoreCase = true)) continue
-                    // 整名匹配：ARG 不能吃掉 ARGS/ARGF。
-                    var i = code.length
-                    if (i < ref.length && ref[i] == '$') i++
-                    var sub = 0
-                    if (i < ref.length) {
-                        if (ref[i] != ':') continue
-                        i++
-                        var v = 0
-                        var ok = i < ref.length
-                        while (i < ref.length) {
-                            val c = ref[i]
-                            if (c < '0' || c > '9' || v > (Int.MAX_VALUE - 9) / 10) {
-                                ok = false
-                                break
-                            }
-                            v = v * 10 + (c - '0')
-                            i++
-                        }
-                        // 非十进制形态不该出现（装载期已把下标折成规范化十进制，
-                        // spec: LineParser.constSubscripts）；出现就不猜，按无此形参处理。
-                        if (!ok) continue
-                        sub = v
-                    }
+                    val sub = subscriptAfterCode(ref, code) ?: continue
                     if (sub + 1 > max) max = sub + 1
                 }
                 return max
+            }
+
+            /**
+             * 单条形参引用 [ref] 中 [code] 变量（`ARG` / `ARGS` / `ARGF`）的十进制下标。
+             *
+             * 返回 `null` = 按无此形参处理（与原地实现逐字同语义）：前缀不匹配 [code]；
+             * [code] 后跟非 `:` 后缀（整名匹配：ARG 不能吃掉 ARGS/ARGF）；下标段非十进制
+             * 形态——不该出现（装载期已把下标折成规范化十进制，spec: LineParser.constSubscripts），
+             * 出现就不猜。裸名（`ARG` / `ARG$`）无下标段 ⇒ `0`。
+             *
+             * 从 [declaredLength] 原地循环体**逐行搬出**（2026-11-19/20 detekt 存量债 B2 结构修）：
+             * 纯读取、无副作用，判断次序与短路链逐条保持，求值顺序不变。前缀匹配与十进制
+             * 解析再拆两段私有函数（[argSubscriptStart] / [decimalSubscriptFrom]）同样是
+             * detekt 结构修——ReturnCount 上限 2，原地 6 个出口收进三段各 ≤2 个 return，
+             * 不含任何逻辑改动。
+             * 语义锚：fork-src `ErbLoader.cs:696-710`（ARG/ARGS/ARGF 声明长 = max(下标+1)）、
+             * `:785-786` 落 `label.ArgLength` / `label.ArgsLength`；1.824 基线同口径
+             * `ErbLoader.cs:703-712`。
+             */
+            private fun subscriptAfterCode(ref: String, code: String): Int? {
+                val start = argSubscriptStart(ref, code) ?: return null
+                return when {
+                    // 裸名：前缀（含可选 $）即整串 ⇒ 无下标段，按 0 处理。
+                    start >= ref.length -> 0
+                    // 整名匹配：ARG 不能吃掉 ARGS/ARGF。
+                    ref[start] != ':' -> null
+                    else -> decimalSubscriptFrom(ref, start + 1)
+                }
+            }
+
+            /**
+             * [ref] 是否以 [code] 变量前缀（大小写不敏感）开头，并跳过紧随的可选 `$`
+             * 分隔；返回下标段起始位置，不匹配返回 `null`。
+             *
+             * 判断序：长度 → 前缀 → `$`，`||` 短路与原地两条独立 if 逐字同序同语义。
+             */
+            private fun argSubscriptStart(ref: String, code: String): Int? {
+                if (ref.length < code.length ||
+                    !ref.regionMatches(0, code, 0, code.length, ignoreCase = true)
+                ) {
+                    return null
+                }
+                var i = code.length
+                if (i < ref.length && ref[i] == '$') i++
+                return i
+            }
+
+            /**
+             * [ref] 从 [from] 起的十进制下标解析：空段或非十进制形态返回 `null`（按无此
+             * 形参处理，不猜），溢出护栏与累算式逐字同原地实现（[DEC_MAX_DIGIT] / [DEC_RADIX]）。
+             */
+            private fun decimalSubscriptFrom(ref: String, from: Int): Int? {
+                var i = from
+                var v = 0
+                var ok = i < ref.length
+                while (i < ref.length) {
+                    val c = ref[i]
+                    if (c < '0' || c > '9' || v > (Int.MAX_VALUE - DEC_MAX_DIGIT) / DEC_RADIX) {
+                        ok = false
+                        break
+                    }
+                    v = v * DEC_RADIX + (c - '0')
+                    i++
+                }
+                return if (ok) v else null
             }
         }
     }
@@ -3823,6 +4033,10 @@ class VariableStore(
      * （见 [resetLocalValues] 的 KDoc）。
      */
     fun resetValues() {
+        // 稀疏 1 维背板的越界覆盖层也是「系统数组状态」的一部分：新局/复位后必须清空，
+        // 否则上一局 `ITEM:-1` 里写过的值会穿越到下一局（PC 的 SparseArray 随池重建）。
+        sparseIntOverflow.clear()
+        sparseStrOverflow.clear()
         val globalIndex = VariableCode.lowIndex(VariableCode.GLOBAL_VAR)
         val priceIndex = VariableCode.lowIndex(VariableCode.ITEMPRICE)
         for (i in gInt1.indices) {
@@ -4008,6 +4222,10 @@ class VariableStore(
      * 所以这条路只能是「按存活集重建 + 就地改写」，语义逐字不变。
      *
      * ## 持有者清单（[strIdCarriers] 的枚举面；逐条都在复位后仍可达）
+     *
+     * 其中 CHARADATA 串列随 `deleteAllCharacters` → `CharacterTable.clear` 全量清空（`count` 打到 0 ⇒ 可达行数为 0），
+     * C# 侧对应 `VariableEvaluator.cs:1275-1285`（Dispose 归还）与 `CharacterData.cs:756-770`。
+     *
      * | 载体 | 复位后是否存活 | 出处 |
      * |---|---|---|
      * | 系统 1 维串列 `gStr1[*]`（含 GLOBALS(5) / STR / RESULTS…） | GLOBALS **存活**（[resetValues] 跳过），其余被 `fill(0)` ⇒ 只剩 0 | 本文件 :2831-2834；spec: VariableData.cs:3417-3418 |
@@ -4016,7 +4234,7 @@ class VariableStore(
      * | 用户串变量：`StaticStrUserVar.data` + **`defaults` 初值下标缓存** | GLOBAL / const / static 各自的处置见 [resetLocalValues] 与 [resetGlobalValues]；`defaults` 永远跨复位存活（它只由 [StringTable.intern] 现算一次） | UserVariables.kt:1617-1653、:1626-1630 |
      * | 私有动态串：`DynamicStrUserVar.data` + `stack`（作用域栈上未丢弃的实例） | 非 static 私有**不**由复位链 `setDefault` ⇒ 数组与内容整体存活 | UserVariables.kt:1686-1714；spec: VariableData.cs:3365-3375 |
      * | REF：`RefUserVar.targetStr` + `saved` 栈里的串目标 | 绑定关系跨复位存活（复位链不 unbind）；目标数组本体另由上面各面登记 | UserVariables.kt:1733-1846；spec: ReferenceToken.cs:125-128 |
-     * | CHARADATA 串列（系统 `str0`/`str1` + 用户 `#DIM CHARADATA` 追加列） | **不存活**：`deleteAllCharacters` → `CharacterTable.clear` 把 `count` 打到 0，可达行数为 0 ⇒ 存活集为空 | :1541、CharacterTable.kt:191-200；spec: VariableEvaluator.cs:1275-1285 + CharacterData.cs:756-770（Dispose 归还） |
+     * | CHARADATA 串列（系统 str0/str1 + 用户 #DIM） | **不存活**：删光角色后 count=0 ⇒ 空集 | :1541、CharacterTable.kt:198-215 |
      * | 装载面串表（erbc 的 `ConstantPool` / 各段局部串表） | 与本池**无关**：那是编译期串表，下标由 `Vm` 按 `program.stringCount` 判界（Vm.kt:1929/:1947），不经 [StringTable] | code/ErbcFormat.kt:691、loader/MappedErbc.kt:662 |
      * | 存档（`CharaFileIO` / `SaveFormat`） | 写档瞬间就 `lookup` 成**真串**再落盘（CharaFileIO.kt:223-225、SaveFormat.kt:1187），档里没有池下标；读档经 `writeStr` 现 `intern` ⇒ 压实对档零影响 | specs/save-format.yaml（口径同上两处） |
      * | `store.aux` 的 XML/MAP/DT/图形池、角色模板 | 持的是**真串**（`template.name` 一类）或整数（G_ID），不含池下标 | host/RuntimeAux.kt:20-22、:1388-1391 |
@@ -4034,9 +4252,10 @@ class VariableStore(
      * 成本 O(全部串列格数 + 池条数)，无 IO、无两两比较：复位链本来就已经对每张串列做
      * 整列 `fill`（[resetValues] :2831-2834），这一趟与它同量级。
      */
-    private fun compactStringPool() {
+    private fun compactStringPool(): StringPoolReclaim? {
         val oldSize = pool.distinctCount
-        if (oldSize <= 1) return // 只有空串：没有可回收的条目
+        val charsBefore = pool.charsTotal
+        if (oldSize <= 1) return null // 只有空串：没有可回收的条目
         val carriers = strIdCarriers()
         val live = pool.newLiveMask()
         for (c in carriers) {
@@ -4062,6 +4281,13 @@ class VariableStore(
                 i++
             }
         }
+        // 迟滞（只对运行期上界有意义，复位链收完就走）：把下次触发点抬到「收后字符 +25%」，
+        // 池里本来就有成规模真活串时不至于每回合白扫一遍载体。
+        val charsAfter = pool.charsTotal
+        val entriesAfter = pool.distinctCount
+        strPoolNextTriggerChars = charsAfter + (charsAfter shr 2)
+        strPoolNextTriggerEntries = entriesAfter + (entriesAfter shr 2)
+        return StringPoolReclaim(oldSize, pool.distinctCount, charsBefore, charsAfter)
     }
 
     /**
@@ -4107,6 +4333,80 @@ class VariableStore(
         }
         return out
     }
+
+    /**
+     * 运行期串表上界：复位链的 [compactStringPool] 只在 RESETDATA 上跑，中后局**一直写 STR**
+     * 的会话拿不到它 —— 2026-11-25 真机 OOM 报告里驻留串表 63,636 条 / 43,685,878 字符
+     * （账面 ≈83 MiB），而池只进不出（[StringTable.intern] 无预算无驱逐）。
+     *
+     * ## 为什么漏在这里（原版对照）
+     * 原版槽里是 C# `string` 引用：覆盖写只换引用，旧串由 GC 归还（`VariableData.cs` 的串列
+     * 就是 `List<string>` / `string[]`）。本层槽里是**池下标** ⇒ 覆盖写只改下标，串本体留在池里
+     * ⇒ 必须显式收池才拿得到同一份内存。复位链已经按这个口径写了（[resetData] 的 KDoc），
+     * 只是把「收池」绑在了复位上，中后局那条路一直是敞开的。
+     *
+     * ## 为什么只能在安全点调（调用契约，最要紧的一条）
+     * [compactStringPool] 会**就地改写**全部载体里的下标。调它时如果 Kotlin 局部变量里还攥着
+     * 一个「待写回的下标」（语句/表达式执行中途就会），改写后那个下标指向的是另一条串 ——
+     * 静默错值，比响更坏。所以只许在两类安全点上调：
+     * - **页/回合边界**：VM 线程停在输入等待（WAIT 语句内，调用方是输入通道的 onTurnReady
+     *   回调）。此时 ERB 调用帧仍在，但语义层只经 readStr/writeStr 交换 String、不持下标；
+     * - **页中检查点**：VM 指令循环取指之前（[com.eratw.port.core.code.Vm] 的
+     *   pressureCheckpoint 挂点，缺省每 65536 条指令 / 宿主侧 250 ms 一次）。两条指令之间不会
+     *   截断语句体：每条指令的处理在取指与下一次取指之间跑完，语义层的中间下标只活在处理器的
+     *   Kotlin 栈帧里，回到循环顶部时已经写回载体或丢弃。
+     * 两处共同的前提是同一条：池下标**不活在** store 之外的任何地方 —— 下标的全部持有面就是
+     * [strIdCarriers] 的清单（新增持有面必须先在那里登记）。
+     *
+     * ## 迟滞
+     * 收完把下次触发点抬到「收后字符 +25%」，池里真有成规模的活串时不会每回合白扫载体。
+     *
+     * @param charBudget 字符上界（UTF-16 code unit 数）。策略值由调用方给，本层不内置。
+     * @param entryBudget 条目上界（池里不同串的条数）。缺省 = 只看字符上界；压实峰值与条数成正比，
+     *   条目多、串短的形态要由调用方给一个小值让回收提前发生。
+     * @return 真收了 ⇒ 读数；两道上界都没到 / 池里只有空串 ⇒ null（调用方不必记账）
+     */
+    fun reclaimStringPoolIfOver(charBudget: Long, entryBudget: Int = Int.MAX_VALUE): StringPoolReclaim? {
+        val chars = pool.charsTotal
+        val entries = pool.distinctCount
+        val overChars = chars >= maxOf(charBudget, strPoolNextTriggerChars)
+        val overEntries = entries >= maxOf(entryBudget, strPoolNextTriggerEntries)
+        if (!overChars && !overEntries) return null
+        return compactStringPool()
+    }
+
+    /** 一次串表回收的读数（[reclaimStringPoolIfOver] / 复位链共用）。 */
+    data class StringPoolReclaim(
+        val distinctBefore: Int,
+        val distinctAfter: Int,
+        val charsBefore: Long,
+        val charsAfter: Long,
+    ) {
+        /** 归还的条数（无主串的条数）。 */
+        val freedEntries: Int get() = distinctBefore - distinctAfter
+
+        /** 归还的串载荷字符数（UTF-16 code unit）。 */
+        val freedChars: Long get() = charsBefore - charsAfter
+
+        /** 一行台账（进日志/报告，不在热路径拼）。 */
+        val line: String
+            get() = "条 $distinctBefore→$distinctAfter / 字 $charsBefore→$charsAfter（归还 $freedChars）"
+    }
+
+    /**
+     * 运行期串表回收的**迟滞触发点**（[reclaimStringPoolIfOver]）：0 = 只看调用方给的上界。
+     * 实例字段而非静态量 —— core 层禁静态可变全局（AGENTS.md 铁律 4）。
+     */
+    private var strPoolNextTriggerChars = 0L
+
+    /**
+     * 条目数的迟滞触发点（与 [strPoolNextTriggerChars] 同形）：0 = 只看调用方给的条目上界。
+     *
+     * 为什么字符上界之外还要一条条目上界：压实本身要按**条数**重建反查表
+     * （StringTable.compact），池里条目多、串短的形态下按字符上界触发，会在堆最紧的时刻
+     * 再付一份「老表 + 新表」的峰值。条目上界让这类形态提前收，峰值随条数线性可控。
+     */
+    private var strPoolNextTriggerEntries = 0
 
     /** 角色列里「前 [rows] 行」占用的格子数（Long 预乘防溢出，再夹到数组实际长度）。 */
     private fun reachableCells(dataSize: Int, rows: Int, blockSize: Int): Int {

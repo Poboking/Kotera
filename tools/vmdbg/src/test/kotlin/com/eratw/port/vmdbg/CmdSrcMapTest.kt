@@ -253,12 +253,8 @@ class CmdSrcMapTest {
     // ------------------------------------------------------------------ 真产物（只读）
     @Test
     fun `真产物集成_4980_srcmap_audit`() {
-        val dir = System.getenv("ERATW_ERBC_4980")?.let { Path.of(it) }
-        org.junit.jupiter.api.Assumptions.assumeTrue(
-            dir != null,
-            "公开仓不带真产物：设 ERATW_ERBC_4980 指向 erbc.v1 目录后可跑",
-        )
-        val programPath = dir!!.resolve("program.erbc")
+        val dir = Path.of("/nonexistent/work-root/erbc-4980-recheck/erbc.v1")
+        val programPath = dir.resolve("program.erbc")
         val metaPath = dir.resolve("program.meta")
         Assumptions.assumeTrue(
             Files.isRegularFile(programPath) && Files.isRegularFile(metaPath),

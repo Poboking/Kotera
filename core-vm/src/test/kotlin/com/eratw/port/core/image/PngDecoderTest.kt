@@ -813,11 +813,10 @@ private fun corpusResources(): Pair<File, CorpusProfile> {
     val gameDirEnv = System.getenv("ERATW_GAMEDIR")?.trim()?.takeIf { it.isNotEmpty() }
     val corpusEnv = System.getenv("ERATW_CORPUS")?.trim()?.takeIf { it.isNotEmpty() }
     val start = gameDirEnv ?: corpusEnv
-        ?: run {
-            // 公开仓无外部语料/样本：按公开适配口径跳过（上游为硬判红）。
-            org.junit.jupiter.api.Assumptions.assumeTrue(false, "公开仓无 ERATW_GAMEDIR / ERATW_CORPUS：跳过PNG 语料判据")
-            throw AssertionError("unreachable")
-        }
+        ?: throw AssertionError(
+            "ERATW_GAMEDIR / ERATW_CORPUS 都未设置：PNG 语料判据没有可对的根。闸口径（AGENTS.md §5）" +
+                "要求两个变量一起导出；这里不退成跳过，因为跳过会让这道闸失效。",
+        )
     var dir: File? = File(start)
     var resources: File? = null
     repeat(4) {

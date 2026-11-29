@@ -95,7 +95,7 @@ import org.junit.jupiter.api.io.TempDir
  * 报告落点 `core-vm/build/session-retainment-canary.md`。方法名故意用「真产物」而不是
  * 「真实产物」，免得被 `gateRealArtifacts` 的 `includeTestsMatching` 顺路圈进那条闸。
  *
- * ## 首跑读数（2026-11-01，Haruki 机 / Temurin 17 / 3g 挡位 / 真产物 erbc.v1）
+ * ## 首跑读数（2026-11-01，开发机 A 机 / Temurin 17 / 3g 挡位 / 真产物 erbc.v1）
  *
  * - 真产物档：**绿** —— 会话在场 live=99 MiB（装配 ≈69 + 标题页 ≈30，与 `heapRootAttribution`
  *   的 69 MiB 基准对得上），`close()` + VM 线程退出 + 装置引用置空后 live=17 MiB、

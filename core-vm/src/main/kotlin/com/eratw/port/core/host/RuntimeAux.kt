@@ -17,20 +17,45 @@ package com.eratw.port.core.host
  * 约定：槽名以所属能力家族为前缀（`xml` / `map` / `dt` / `gfx` / `sprite`），全小写。
  */
 class RuntimeAux {
-    private val slots = HashMap<String, Any>()
+    /**
+     * 槽表。`@PublishedApi` 只因 [slot] / [peek] 是 `inline`：调用点需要直接读写它。
+     * 语义仍是「槽一旦创建即固定类型」—— 类型校验在下面两个函数里（审查 F3）。
+     */
+    @PublishedApi
+    internal val slots = HashMap<String, Any>()
 
-    /** 取槽；不存在则用 [create] 建一个并存入。非线程安全：VM 单线程（ADR-003）。 */
-    @Suppress("UNCHECKED_CAST")
-    fun <T : Any> slot(name: String, create: () -> T): T {
-        slots[name]?.let { return it as T }
+    /**
+     * 取槽；不存在则用 [create] 建一个并存入。非线程安全：VM 单线程（ADR-003）。
+     *
+     * 泛型擦除下 `as T` 不做运行期检查，同名不同 T 的误用会延后到调用方解引用才
+     * `ClassCastException`（栈指向无辜业务代码）。`reified` 让取槽当场比对并抛带槽名的错
+     * （审查 F3）。注意比对的是**原始类**：`ArrayList<String>` 与 `ArrayList<Long>` 这类
+     * 同一泛型的类型参数差异运行期无法区分（擦除），这里只拦「根本不是同一种对象」。
+     */
+    inline fun <reified T : Any> slot(name: String, create: () -> T): T {
+        slots[name]?.let {
+            if (it !is T) {
+                throw ClassCastException(
+                    "槽 '$name' 已存放 ${it.javaClass.name}，本处要求 ${T::class.java.name}",
+                )
+            }
+            return it
+        }
         val v = create()
         slots[name] = v
         return v
     }
 
-    /** 只查不建；不存在返回 null。 */
-    @Suppress("UNCHECKED_CAST")
-    fun <T : Any> peek(name: String): T? = slots[name] as T?
+    /** 只查不建；不存在返回 null。类型不符同 [slot] 当场抛（审查 F3）。 */
+    inline fun <reified T : Any> peek(name: String): T? {
+        val value = slots[name] ?: return null
+        if (value !is T) {
+            throw ClassCastException(
+                "槽 '$name' 已存放 ${value.javaClass.name}，本处要求 ${T::class.java.name}",
+            )
+        }
+        return value
+    }
 
     /**
      * 清空全部槽（RESTART / 读档后重建运行时用），并逐个关闭实现 [AutoCloseable] 的槽。

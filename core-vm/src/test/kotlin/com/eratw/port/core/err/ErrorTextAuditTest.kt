@@ -238,14 +238,16 @@ class ErrorTextAuditTest {
     }
 
     @Test
-    fun `DELCHARA 数组参越界复刻官方 bug 编号丢失`() {
+    fun `DELCHARA 数组参越界报具体编号`() {
         val store = VariableStore()
-        // 官方 bug（ADR-005 原样复刻）：VariableEvaluator.cs:1259 的 format 实参写的是
-        // charaNoList.ToString()（数组对象本身）⇒ .NET 上屏固定串 System.Int64[]。
-        // 移植侧写死该等价串（VariableStore.kt:700-703）。
-        val e = assertFailsWith<CodeEE> { store.deleteCharacters(longArrayOf(0L, 0L)) }
-        assertEquals("试图删除不存在的注册角色(System.Int64[])", e.message)
-        assertFalse(e.message!!.contains("(0)"), "编号必须丢失（对照单参版的带编号读数）")
+        store.characters.addBare() // 0 号合法、7 号越界 ⇒ 校验按实参顺序走到 7
+        // ADR-005 引擎侧直修（B2）：原版 VariableEvaluator.cs:1259 的 format 实参写的是
+        // charaNoList.ToString()（数组对象本身）⇒ .NET 上屏固定串 System.Int64[]；
+        // 本侧与单参 :1245 对齐，上屏 zhs 表 :314 的具体编号（半角括号、十进制）。
+        val e = assertFailsWith<CodeEE> { store.deleteCharacters(longArrayOf(0L, 7L)) }
+        assertEquals("试图删除不存在的注册角色(7)", e.message)
+        assertFalse(e.message!!.contains("System.Int64[]"), "不得再上屏数组类型全名")
+        assertEquals(1L, store.readInt("CHARANUM", longArrayOf()), "校验相位抛 ⇒ 表零损坏")
     }
 
     @Test

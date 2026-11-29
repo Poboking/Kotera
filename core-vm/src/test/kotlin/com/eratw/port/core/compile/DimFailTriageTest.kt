@@ -299,11 +299,10 @@ class DimFailTriageTest {
      */
     private fun corpusRoot(): Pair<File, CorpusProfile> {
         val corpus = System.getenv("ERATW_CORPUS")
-            ?: run {
-                // 公开仓无外部语料/样本：按公开适配口径跳过（上游为硬判红）。
-                org.junit.jupiter.api.Assumptions.assumeTrue(false, "公开仓无 ERATW_CORPUS：跳过分诊台账语料原文")
-                throw AssertionError("unreachable")
-            }
+            ?: throw AssertionError(
+                "ERATW_CORPUS 未设置：分诊台账没有可对的语料原文。闸口径（AGENTS.md §5）要求 " +
+                    "ERATW_GAMEDIR 与 ERATW_CORPUS 一起导出；这里不退成跳过，因为跳过会让这条判据失效。",
+            )
         val dir = File(corpus)
         if (!dir.isDirectory) {
             throw AssertionError("ERATW_CORPUS=$corpus 不是目录：它只能指向语料游戏根的 ERB 子树")

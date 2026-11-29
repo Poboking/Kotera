@@ -892,7 +892,7 @@ class MapDataTableMethodsTest {
     /**
      * RESIDUE-BX2 R3：`Rows.Add` 的主键唯一约束（FunctionMethodCreator.cs:2001
      * `PrimaryKey = {id}`、:1999 `Unique = true`）。dotnet 8.0.425 探针
-     * （`<work-root>/residue-probe/probe-output.txt` R3a/R3b）：对撞抛 ConstraintException
+     * （`/nonexistent/work-root/residue-probe/probe-output.txt` R3a/R3b）：对撞抛 ConstraintException
      * "Column 'id' is constrained to be unique.  Value '1' is already present."
      * （unique 后双空格，原样），异常后行不落表。:2749-2752 的 `catch { return 0L; }`
      * 只在 DataTableFromXmlMethod 内，**不**覆盖 DataTableRowSetMethod ⇒ 按分歧 C 的

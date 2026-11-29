@@ -1,6 +1,6 @@
-# erbcc-rs / rust-playable 车道登记：Rust 腿产物装进引擎后的实测读数（Haruki 机）
+# erbcc-rs / rust-playable 车道登记：Rust 腿产物装进引擎后的实测读数（开发机 A 机）
 # 产法：python devtools/verify_rust_erbc_playable.py all --register（或单独 gate1 / gate1w / gate2 / gate3）
-# 时间：2026-11-01 14:21:08　语料：C:\DSH\eratw-android-fixbug-haruki\eratw-android\tools\erbcc-rs\build\rust-playable\full\rust\erbc.v1
+# 时间：2026-11-01 14:21:08　语料：/nonexistent/work-root\eratw-android-fixbug-haruki\eratw-android\tools\erbcc-rs\build\rust-playable\full\rust\erbc.v1
 # 机相关：读数含产出机绝对路径与 vm 版本；换机（或改 core-vm 源码树/编译器指纹）后重跑刷新，判据不放宽。
 
 ## 开局链（vmdbg explore，内置 START 链 → 第1日）：Rust 腿产物原样读数
@@ -52,7 +52,7 @@ rust_explore_ledgerLines 0
 rust_explore_ledger_sha256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 rust_explore_rc 1
 rust_explore_reason 食谱耗尽于非终点等待点（终点「第1日」未现身；type=INT）
-rust_explore_recipe C:\DSH\eratw-android-fixbug-haruki\eratw-android\tools\erbcc-rs\tests\data\rust-playable\haruki-gate2-boot-recipe.txt
+rust_explore_recipe /nonexistent/work-root\eratw-android-fixbug-haruki\eratw-android\tools\erbcc-rs\tests\data\rust-playable\haruki-gate2-boot-recipe.txt
 rust_explore_replay 1.txt: Enter ;; 0 ;; 开始游戏 ;; 0 ;; 请选择游戏模式 ;; Enter ;; 自定义你的角色 ;; 9999 ;; 设定完毕 ;; 0 ;; 这样真的可以吗 ;; 1100 ;; 1100 ;; 3 ;; 请选择地图的种类 ;; 1999 ;; 1999 ;; Enter ;; 设定完毕 ;; Enter ;; 0 ;; Enter ;; 私室 ;; 100 ;; 完成自定义阶段 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0 ;; 0
 rust_explore_status BOOT_FAILED
 rust_slice_doku_ledger_sha256 8bf82c6d1ca84e3f1f9ce515382c93ab521828f36d87a399fa1df2ceef796e1f

@@ -29,7 +29,7 @@ import kotlin.test.assertTrue
  * `RETURNF` 的**浮点返回值通道**（4.981 升版，路次 [g2-returnf-float]）。
  *
  * ## 原版口径（取证级 A：fork 仓库 qirchen421/emuera.sk@48494165，
- * ## 本机检出 `<work-root>/vendor/emuera-skia`；1.824 快照的 `SingleTerm` 只有 long/str 两支，
+ * ## 本机检出 `/nonexistent/work-root/vendor/emuera-skia`；1.824 快照的 `SingleTerm` 只有 long/str 两支，
  * ## 浮点支只存在于 fork，故本轮号一律指 fork 文件）
  *
  * * **载体是 `MethodReturnValue`，`RETURNF` 不写 `RESULTF`**：

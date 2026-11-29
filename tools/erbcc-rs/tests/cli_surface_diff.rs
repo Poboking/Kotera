@@ -433,7 +433,7 @@ fn c4_audit_allow_缺档相对路径_路径形态两腿全文parity() {
     //
     // 实测读数（两腿真跑，原文落在 tools/erbcc-rs/build/cli-polish/a3k.err 与 a3r.err）：
     //   Kotlin: 白名单文件不存在（按空白名单处理）: tools\erbcc-rs\tests\data\rust-cli-surface\nope-missing.tsv
-    //   Rust  : 白名单文件不存在（按空白名单处理）: <work-root>\eratw-android\tools\erbcc-rs\tests\data\rust-cli-surface\nope-missing.tsv
+    //   Rust  : 白名单文件不存在（按空白名单处理）: /nonexistent/work-root\eratw-android-fixbug-run-a\eratw-android\tools\erbcc-rs\tests\data\rust-cli-surface\nope-missing.tsv
     // 成因：Rust 编排层把路径**绝对化**后才透给 kernel（`cmd_audit::orchestrate` 的 `allow_abs`），
     // kernel（同一个 Kotlin 入口）就按绝对形态打；Kotlin 直跑时 `Main.kt:680` 打在 `Path(原文)` 上
     // （只折分隔符、不绝对化）。

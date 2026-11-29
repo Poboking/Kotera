@@ -64,7 +64,7 @@ import java.nio.file.Path
  * 所以「声明名 = 自己表的关键字」与「声明名 = 后声明表的关键字」都不告警。移植侧的挂表点
  * （[install]）按声明序走同一套次序：先查已登记的表，再挂本变量的表。
  * 语料现值 `emuera.config:71` = **YES**，与出厂缺省（ConfigData.cs:118 的 false）不同，
- * 但独立实测（2026-10-24，Haruki；口径 = ERB 子树全部 `.ERB`/`.ERH` 的 `#DIM` 行）：
+ * 但独立实测（2026-10-24，开发机 A；口径 = ERB 子树全部 `.ERB`/`.ERH` 的 `#DIM` 行）：
  * 声明行 20,141 条、去重名 3,572 个（大写口径）；会被 [install] 载入的表只有 1 张
  * （`CSV/EI_FLAG.csv`，43 个关键字 —— 基名命中 `#DIM` 名 `EI_FLAG`；ERB 树下唯一 `.erd`
  * 是 `COLUMNDIV@2.ERD`，无同名 `#DIM`），与全部 `#DIM` 名**零交集**（大小写敏感与大写

@@ -38,8 +38,9 @@ import com.eratw.port.core.vars.emptyRefVar
  * （SETVAR=1 NOW=456、VARSETEX=9,9,9、EXISTVAR=1,6,0、MSORT_KA/MSORT_KB）。
  *
  * 刻意照抄的原版行为：
- * - SETVAR 的类型错误文案是**反的**：字符串变量收到非字符串值报 IsNotInt
- *   （"不是整型"），整数变量收到非整数报 IsNotStr（"不是字符串型"，:766-777）。
+ * - （已直修，2026-11-28 B10）SETVAR 的类型错误文案官方是**反的**：:766-777 让字符串变量
+ *   收到非字符串值报 IsNotInt、整数变量收到非整数报 IsNotStr。本仓按 ADR-005 引擎侧直修，
+ *   按类型真确取键（字符串目标 → IsNotStr，整数目标 → IsNotInt），模板本体仍与官方两表逐字一致。
  * - VARSETEX 三维变量的结束下标默认值是 0（:819 的第二个 `IsArray2D` 显然应为
  *   `IsArray3D`），而不是第三维长度；三维写入还交换了第 0/1 维（:854、:919）。
  * - ARRAYMSORTEX 的第四个参数为 0（显式传入，`arguments[3]`）时直接返回 0（:571-574），
@@ -72,13 +73,14 @@ internal fun registerVarWriteMethods(r: BuiltinRegistry) {
 
         val value = a.getOrNull(1)
             ?: throw CodeEE("函数 SETVAR：缺少第 2 个参数")
-        // spec: :764-779 —— 文案是反的：字符串变量报 IsNotInt，整数变量报 IsNotStr
-        // （官方即这两枚键，逐字走 LangKey 通道；2026-11-05 lane negrange 收编）。
+        // spec: :764-779 官方把两枚键用反（字符串变量报 IsNotInt、整数变量报 IsNotStr）。
+        // ADR-005 引擎侧直修（2026-11-28 B10）：按目标类型真确取键 —— 字符串目标报 IsNotStr、
+        // 整数目标报 IsNotInt。两枚键仍逐字走 LangKey 通道（2026-11-05 lane negrange 收编）。
         if (targetIsStr) {
-            if (value.operandType != OperandType.STR) throw CodeEE(LangKey.IsNotInt.renderZhs(text))
+            if (value.operandType != OperandType.STR) throw CodeEE(LangKey.IsNotStr.renderZhs(text))
             c.store.writeStr(ref.name, elementIndices(c, ref), value.getStrValue(c))
         } else {
-            if (value.operandType != OperandType.INT) throw CodeEE(LangKey.IsNotStr.renderZhs(text))
+            if (value.operandType != OperandType.INT) throw CodeEE(LangKey.IsNotInt.renderZhs(text))
             c.store.writeInt(ref.name, elementIndices(c, ref), value.getIntValue(c))
         }
         1L

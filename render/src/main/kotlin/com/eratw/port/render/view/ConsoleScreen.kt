@@ -108,6 +108,44 @@ import com.eratw.port.render.scroll.Viewport
  * - 样式重解析、颜色换算：段的 `fore`/`back`/`styleMask` 从 [RenderLine] 原样透传。
  * - 像素级排版：那是 [ScreenComposer] 与本包之外字形度量路（真实字体度量口径）的事。
  *
+ * ## 页首对齐（PAGE-ANCHOR；2026-11-28 真机反馈）
+ *
+ * 「打开背包（道具菜单）一片黑、物品行看不见，但只是查看物品又能显示」（2026-11-28 玩家反馈）。
+ *
+ * 物品页是**整页重印**的排版：页头 2 行 + `DRAWLINE` → 列表区用
+ * `CALL EQUATE_LINE, LOCAL:7 + nPageSize` 恒定垫到 40 行（`QoL_COM490_ITEMMENU.ERB:6,77`）
+ * → 翻页行 + 7 个筛选项 + 若干可选按钮（`:79-108`），整页约 53 行，且每页都在
+ * 「让出边界」上**一次落尾**。PC 窗口 54 行（`DEFAULT_HEIGHT_LINES`）恰好一屏装完，
+ * 所以这条排版在 PC 上从不出事；手机窗口 28~34 行装不下，贴底跟随就只取到**页尾**：
+ * 40 行里绝大多数是空的垫行（`対象 != MASTER` 时列表只有「使用可能道具 == 2」的那几条，
+ * `COMF490 アイテム.ERB:856-896`），于是首屏 = 空白尾巴 + 底部指令区，道具行全在窗口上方。
+ *
+ * 处置：**不改语料版面**（那是 PC 原版的正式排版，属平台差异），由视口代偿 ——
+ * 本帧落尾的行数 ≥ 窗口行数（= 一次整页重印）且提交前是贴底态时，把窗口顶行对准这一页的
+ * 首行（[Viewport.showPageHead]）。几何判据只有两条、收在 `shouldAnchorPageHead`：
+ * 增量不足一屏仍贴底跟随；上翻中的读者（提交前不贴底）不被拽回，见
+ * `adapter/MapRedrawScrollAnchorTest` 的 2026-10-29 纪律。换页（`CLEARLINE` 撤上一页 + 重印）
+ * 同样按新页首行锚 —— 真机上翻页键/点击提交前一定先 `Value = Maximum`
+ * （`MainWindow.cs:799-805`、`:1402-1406`，手机侧 `CanvasConsoleView.snapToBottomForSubmit`），
+ * 所以提交前贴底；锚点按 `log.size - 本帧落尾行数` 现算，不吃上一页的偏移。
+ *
+ * **首帧豁免（装载历史 ≠ 新页）**：这块屏的第一次提交装的是 sink 保留的**既有历史**
+ * （换屏 `ConsoleFeed.swapScreen` 新建本类后整段交进来、开局第一屏也一样），那正是
+ * 原版「贴底看最新」的场景，锚到页首会把玩家丢回日志最老一行 —— 所以判据只在
+ * 首帧之后生效（[hasSubmitted]）。
+ *
+ * **与原版的差（明写取舍）**：原版对「比窗口还高的块」是 `Value = Maximum` 贴底 ⇒ 看**尾**；
+ * 本移植改成看**首**。PC 的块几乎都是一页 54 行装得下，所以这条差在原版上没有可观测面；
+ * 手机上「看尾」等于看不见页头（本条反馈），而「看首」至少从阅读顺序的第一行开始、
+ * 页尾下滑一屏可达。规则对**所有**首帧之后的整页落尾一律适用，不给单页开白名单 ——
+ * 版面判断属于语料，视口只认「一屏行数」这一个几何量。
+ *
+ * 已知的瞬态（不算缺陷，记录在此）：页首态下玩家点任意一行，`CanvasConsoleView.tap` 仍按
+ * 原版 `MainWindow.cs:799-805` 先 `snapToBottomForTap` 再取命中 —— 页装得下时贴底与页首
+ * 逐行等价（PC 无观感），页装不下时这一拍会闪到页尾，下一帧整页重印又回到页首。
+ *
+ * 读数钉在 `view/PageHeadAnchorTest`（真 `LineBufferConsoleSink` → `ConsoleFeed` → 本类三件套）。
+ *
  * @param clientWidth 一行的**窗口**宽度（半角格，不是像素；黄金基准 1800px 在 9px 半角步进下
  *   = 200 格，步进 9px 由基准 `pc-golden-root.txt:253` 的 199 字符分隔条反推，
  *   见 `sprite/DrawLineBar.kt` 的类文档）。**画布裁剪与按钮占格标尺**用这个宽；
@@ -194,8 +232,11 @@ class ConsoleScreen(
      *   （幂等不变量，对应 EmueraConsole.cs:1758 的「没有新行就不重绘」）
      */
     fun submit(lines: List<RenderLine>): List<DirtyRect> {
-        logSync.appendBatch(lines)
-        return refresh()
+        val atBottomBefore = viewport.atBottom
+        val isFirstFrame = !hasSubmitted
+        val appended = logSync.appendBatch(lines)
+        if (appended.isNotEmpty()) hasSubmitted = true
+        return refreshAfterSubmit(atBottomBefore, appended.size, isFirstFrame)
     }
 
     /**
@@ -208,8 +249,11 @@ class ConsoleScreen(
      * @return 脏区，口径与 [submit] 相同；同一个快照重复提交返回**空列表**（幂等）
      */
     fun submitSnapshot(snapshot: List<RenderLine>): List<DirtyRect> {
-        logSync.submit(snapshot)
-        return refresh()
+        val atBottomBefore = viewport.atBottom
+        val isFirstFrame = !hasSubmitted
+        val appended = logSync.submit(snapshot)
+        if (appended.isNotEmpty()) hasSubmitted = true
+        return refreshAfterSubmit(atBottomBefore, appended.size, isFirstFrame)
     }
 
     /**
@@ -315,9 +359,39 @@ class ConsoleScreen(
         return out ?: emptyList()
     }
 
-    fun refresh(): List<DirtyRect> {
+    fun refresh(): List<DirtyRect> =
+        refreshAfterSubmit(atBottomBefore = false, appendedRows = 0, isFirstFrame = false)
+
+    /**
+     * 这块屏是否已经交过**有内容**的一帧。
+     *
+     * **首帧不是「新页」而是「装载既有历史」**：换屏（`ConsoleFeed.swapScreen` 新建 [ConsoleScreen]
+     * 后把 sink 保留的整段历史一次交进来）与开局的第一次落屏都是这种形态 —— 那时玩家要看的是
+     * **最新**的尾部（原版 `Value = Maximum`），锚到页首会把他丢回日志最老一行。
+     * 页首对齐因此只在**首帧之后**的整页落尾上生效；写入点是 [submit] / [submitSnapshot]。
+     *
+     * 空的提交（`appended` 为空 = 内容没变，`ConsoleLogSync` 的幂等路径）**不消耗**这条豁免：
+     * 开局空帧 / 空快照不算装载历史，否则真正的第一屏会被当成「第二帧」而锚到页首。
+     */
+    private var hasSubmitted: Boolean = false
+
+    /**
+     * [refresh] 的**提交后**形态：多一条「本帧是否该把窗口回到页首」的判据
+     * （类文档「页首对齐」）。
+     *
+     * 判据读的是**提交前**的贴底态（[submit] / [submitSnapshot] 在调 `logSync` **之前**抓好），
+     * 不是提交后的 —— 提交后的偏移可能已被 `sync(buffer)` 的逻辑收缩规则归零，
+     * 那会把「玩家本来上翻在看旧内容」误判成贴底、进而拽回页首
+     * （`adapter/MapRedrawScrollAnchorTest` 的 2026-10-29 纪律）。
+     *
+     * @param isFirstFrame 本帧是这块屏的**首帧**（装载历史，见 [hasSubmitted]）⇒ 一律不锚
+     */
+    private fun refreshAfterSubmit(atBottomBefore: Boolean, appendedRows: Int, isFirstFrame: Boolean): List<DirtyRect> {
         stats?.beginFrame()
         viewport.sync(log)
+        if (!isFirstFrame && shouldAnchorPageHead(atBottomBefore, appendedRows)) {
+            viewport.showPageHead((log.size - appendedRows).coerceAtLeast(0))
+        }
         visibleRowBaseCached = ConsoleAdapter.topRowForDraw(viewport)
         hitRowBaseCached = ConsoleAdapter.topRowForHit(viewport)
         visibleRowsCached = ConsoleAdapter.rowsForDraw(viewport, log)
@@ -325,6 +399,15 @@ class ConsoleScreen(
         buttons.attach(hitRowsCached)
         return list.submit(visibleRowsCached)
     }
+
+    /**
+     * 页首对齐的判据（**两条**）：提交前贴底 ∧ 本帧落尾的显示行数 ≥ 窗口行数。
+     *
+     * 页比窗口矮时不锚（照旧贴底跟随），页恰好一屏时锚与贴底逐行等价（偏移都夹到 0），
+     * 所以这里不必再判「保留区有多少行」：`showPageHead` 的夹取本身把这两种情形吃掉了。
+     */
+    private fun shouldAnchorPageHead(atBottomBefore: Boolean, appendedRows: Int): Boolean =
+        atBottomBefore && viewport.heightLines > 0 && appendedRows >= viewport.heightLines
 
     /**
      * 屏上要画出来的行（绘制入口：`extraAbove = ConsoleAdapter.DRAW_EXTRA_ABOVE`，

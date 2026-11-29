@@ -7,7 +7,7 @@ erbcc 0.1.0-SNAPSHOT
 compiler-digest 7ddbe30babaa3841a41ee0ef347b490d2e4c9f521b810d666fc9535c03332c55
 compiler-sources 325
 build-mode full
-corpus-root C:\DSH\eratw-wt-r13-fresh\eratw-android\tools\erbcc-rs\tests\data\rust-manifest\corpus
+corpus-root /nonexistent/work-root\eratw-wt-r13-fresh\eratw-android\tools\erbcc-rs\tests\data\rust-manifest\corpus
 source-files 3
 binary-skipped 0
 source 00_const.ERH 39 d2c3dd2ee38cce51fdf28f02e913f8eb1bbb4a014a9ea070eeb0c76f7fc38bd7

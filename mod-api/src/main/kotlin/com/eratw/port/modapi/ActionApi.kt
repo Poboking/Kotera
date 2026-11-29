@@ -36,6 +36,10 @@ import java.util.concurrent.CancellationException
  * 资源预留键：引擎只保证**同 kind + 同 key 互斥**，不解释 kind/key 的业务含义。
  *
  * 行动中的角色不得被换出（§7）由本原语自然表达：`chara:<entityId>` 预留即占槽。
+ * `chara` kind 的 key 契约（ERAFIN2 实证钉死）= 目标实体 [EntityId] 的 `raw`
+ * **十进制串**（即 `entityId.raw.toString()`）：宿主存活谓词按「十进制解析 → 内核
+ * `exists`」判活，解析失败或实体已亡 = 陈旧回收（宁可误杀不可留悬空锁）；
+ * 非 `chara` kind 的 key 语义归 mod 自定（引擎与宿主都不解释）。
  */
 data class ReservationKey(
     val kind: String,
@@ -44,6 +48,35 @@ data class ReservationKey(
     init {
         require(kind.isNotBlank()) { "预留键 kind 不能为空" }
         require(key.isNotBlank()) { "预留键 key 不能为空" }
+    }
+
+    companion object {
+        /**
+         * `chara` kind 的字面常量（宿主存活谓词与陈旧回收共用同一个值）。
+         *
+         * 优先用 [forChara] 构造而不是把这个串摊到调用点：kind 拼错会落到另一个预留域（静默
+         * 不互斥），key 拼错会被宿主判成陈旧锁回收 —— 两种错在台架上都很难看出来。
+         */
+        const val KIND_CHARA: String = "chara"
+
+        /**
+         * 角色槽预留键：kind = [KIND_CHARA]，key = 实体 [EntityId.raw] 的**十进制串**（与本类型
+         * KDoc 钉死的 key 契约、宿主陈旧回收的解析口径同源）。
+         *
+         * 空引用（[EntityId.NULL]）当场 `IllegalArgumentException`：它既锁不住任何槽，又会被宿主
+         * 判成陈旧锁回收 —— 属于调用方错误，不做静默降级。
+         */
+        fun forChara(entityId: EntityId): ReservationKey {
+            require(!entityId.isNull) { "chara 预留键不接受空实体：$entityId" }
+            return ReservationKey(KIND_CHARA, entityId.raw.toString())
+        }
+
+        /**
+         * 自定义 kind/key 的预留键（引擎只按 `kind + key` 全等互斥，不解释语义）。
+         *
+         * 与直接调构造逐位等价；提供工厂只为让「自定义预留域」在使用侧一眼可辨，不自造第二套语义。
+         */
+        fun custom(kind: String, key: String): ReservationKey = ReservationKey(kind, key)
     }
 }
 

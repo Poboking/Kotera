@@ -97,6 +97,10 @@ class MiniHtmlAuditTest {
         assertNull(MiniHtml.parseInt32Hex("+-41"))
         assertNull(MiniHtml.parseInt32Hex("0x+41"))
         assertNull(MiniHtml.parseInt32Hex("0x-41"))
+        // R3（2026-11-29 审查）：只认 ASCII 十六进制 —— `Character.digit` 会吃全角/阿拉伯数字
+        assertNull(MiniHtml.parseInt32Hex("Ａ")) // 全角 Ａ（U+FF21）
+        assertNull(MiniHtml.parseInt32Hex("１２")) // 全角数字
+        assertNull(MiniHtml.parseInt32Hex("٣")) // 阿拉伯-印度数字 3（U+0663）
     }
 
     /** 第 3/4 条：数字引用与颜色共用同一口径 —— `&#x0x41;` 与 `&#x+41;` 都还原成 `A`（HM :821）。 */
