@@ -10,7 +10,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * fixcore 审查波钉子（2026-10-26，verify-notes §16 的 fn 级回归）。
+ * 复核审查波钉子（2026-10-26，verify-notes §16 的 fn 级回归）。
  *
  * 夹具照 [HostCapabilityMethodsTest]：BuiltinEvalContext + 默认注册表，`callFunction` 直驱。
  * 语句级修复（QUIT 整链停止 / 重复标签首个生效 / TIMES 溢出 / ARRAYSHIFT / VARSET /
@@ -34,7 +34,7 @@ private fun fxCtx(): BuiltinEvalContext {
 private fun fxStr(ctx: BuiltinEvalContext, name: String, arg: String): String =
     (ctx.callFunction(name, listOf(Value.StrV(arg))) as Value.StrV).v
 
-class FixcoreWaveTest {
+class ReviewWaveRegressionTest {
 
     @Test
     fun `TOUPPER 是全映射 ß 变 SS`() {

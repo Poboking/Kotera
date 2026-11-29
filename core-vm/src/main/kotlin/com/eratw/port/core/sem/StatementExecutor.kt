@@ -683,7 +683,7 @@ class StatementExecutor {
                 // 阻塞前清零）或 FORCEWAIT（[readAnyKey] stopMesSkip 支清零）才结束。
                 // 2026-11-17 根因订正：旧口径「吞掉后无条件清标志」把 :1456 误读进循环内，
                 // 一次长按只推进一页、且 INPUT(canSkip) 快路径（:853）在快进中读不到跳过态
-                // ——均为与原版不一致（2026-10-26 fixcore 审查 C4 的判据即此误读，已撤）。
+                // ——均为与原版不一致（2026-10-26 复核审查 C4 的判据即此误读，已撤）。
                 if (!ctx.mesSkip) {
                     readAnyKey(ctx)
                 }
@@ -1087,7 +1087,7 @@ class StatementExecutor {
                 // VariableData.cs:4006-4029：按 SaveMaps/SaveXmls/SaveDTs 清上一局 SAVE 命名
                 // MAP/XML/DT）；此前只有 LOADDATA 接了这一步（FileSystemOps.loadData），
                 // RESETDATA/回标题后旧局扩展池残留、XML_EXIST/MAP_GETKEYS/DT_CELL_GET 读到旧数据
-                // （2026-10-26 fixcore 审查 B1；语料 TITLE.ERB:115 的 RESETDATA 可达）。
+                // （2026-10-26 复核审查 B1；语料 TITLE.ERB:115 的 RESETDATA 可达）。
                 SaveWiring.of(ctx.variables)?.emSets?.let { em -> EmDataPools.clear(ctx.variables, em.save) }
                 ctx.variables.resetData()
                 ctx.console.resetStyle()
@@ -2187,7 +2187,7 @@ class StatementExecutor {
         }
         // C# 只在 Start != null 时才比较/交换（FunctionIdentifier.cs:1642-1656）：负 END + 缺 START
         // 以 (0, 负值) 进 SetValueAll ⇒ 循环不执行 = no-op。此前无条件交换会把负 END 换成负起点
-        // （2026-10-26 fixcore 审查 C6；语料无负 END 用法，纯对齐）。
+        // （2026-10-26 复核审查 C6；语料无负 END 用法，纯对齐）。
         // 显式端点为负：C# 不在语句层判，而是负值进 `SetValueAll` 后由
         // `IsArrayRangeValid`（VariableEvaluator.cs:275/:303 喂 "VARSET", 3L, 4L；
         // 各界面实现在 VariableData.cs:89-100、UserDefinedVariableToken.cs:90-101、
@@ -2368,7 +2368,7 @@ class StatementExecutor {
      *   `d > 0 ? long.MaxValue : long.MinValue`（NaN 不 > 0 ⇒ MIN）。
      *
      * **2026-11-20 判据订正**：此前两路越界都静默折成 `Long.MIN_VALUE`（正溢出也折成
-     * MIN），KDoc 引的是「2026-10-26 fixcore 审查 B4 的 cvttsd2si 不定值」——那是 C# 对
+     * MIN），KDoc 引的是「2026-10-26 复核审查 B4 的 cvttsd2si 不定值」——那是 C# 对
      * **未 checked** 的 `(long)(double)` 强转的口径；4.981 这两条路一条是 `checked`
      * 转换、一条是显式 `decimal` 域比较，**都不是**同一条路。按 4.981 改为
      * 「告警 + 按符号饱和」，正溢出落 MAX、负溢出落 MIN。
@@ -2490,7 +2490,7 @@ class StatementExecutor {
         // 原版 Math.Abs(shift)（VariableEvaluator.cs:722/:732）对 Int32.MinValue 抛
         // OverflowException 停机；java.lang.Math.abs 不抛（回绕为 MIN_VALUE）→ 补同款崩溃面，
         // 守卫口径参照 ABS 函数（FMC.cs:4147-4150 ↔ PureMethods ABS MinInt64）
-        // （2026-10-26 fixcore 审查 B5）。
+        // （2026-10-26 复核审查 B5）。
         if (shift == Int.MIN_VALUE) throw CodeEE("ARRAYSHIFT函数: 第2个参数溢出（$shift）")
         if (shift == 0) return
         val start = num3?.getIntValue(ctx.eval)?.toInt() ?: 0
@@ -3326,7 +3326,7 @@ class StatementExecutor {
             // 阻塞前清零）或 FORCEWAIT（[readAnyKey] stopMesSkip 支清零）才结束。
             // 2026-11-17 根因订正：旧口径「吞掉后无条件清标志」把 :1456 误读进循环内，
             // 一次长按只推进一页、且 INPUT(canSkip) 快路径（:853）在快进中读不到跳过态
-            // ——均为与原版不一致（2026-10-26 fixcore 审查 C4 的判据即此误读，已撤）。
+            // ——均为与原版不一致（2026-10-26 复核审查 C4 的判据即此误读，已撤）。
             if (!ctx.mesSkip) {
                 readAnyKey(ctx)
             }
@@ -3717,7 +3717,7 @@ class StatementExecutor {
             // VariableData.cs:4006-4029：按 SaveMaps/SaveXmls/SaveDTs 清上一局 SAVE 命名
             // MAP/XML/DT）；此前只有 LOADDATA 接了这一步（FileSystemOps.loadData），
             // RESETDATA/回标题后旧局扩展池残留、XML_EXIST/MAP_GETKEYS/DT_CELL_GET 读到旧数据
-            // （2026-10-26 fixcore 审查 B1；语料 TITLE.ERB:115 的 RESETDATA 可达）。
+            // （2026-10-26 复核审查 B1；语料 TITLE.ERB:115 的 RESETDATA 可达）。
             SaveWiring.of(ctx.variables)?.emSets?.let { em -> EmDataPools.clear(ctx.variables, em.save) }
             ctx.variables.resetData()
             ctx.console.resetStyle()
@@ -4480,7 +4480,7 @@ class StatementExecutor {
         }
         // C# 只在 Start != null 时才比较/交换（FunctionIdentifier.cs:1642-1656）：负 END + 缺 START
         // 以 (0, 负值) 进 SetValueAll ⇒ 循环不执行 = no-op。此前无条件交换会把负 END 换成负起点
-        // （2026-10-26 fixcore 审查 C6；语料无负 END 用法，纯对齐）。
+        // （2026-10-26 复核审查 C6；语料无负 END 用法，纯对齐）。
         // 显式端点为负抛官方 OoRInstructionArg（同 execVarSetFlat，R22-1），双路口径一致；
         // 2026-11-05 lane negrange 退役自造串「VARSET命令的区间起点(N)为负值」/「…终点…」。
         if (arg.start != null && start < 0) {
@@ -4721,7 +4721,7 @@ class StatementExecutor {
         // 原版 Math.Abs(shift)（VariableEvaluator.cs:722/:732）对 Int32.MinValue 抛
         // OverflowException 停机；java.lang.Math.abs 不抛（回绕为 MIN_VALUE）→ 补同款崩溃面，
         // 守卫口径参照 ABS 函数（FMC.cs:4147-4150 ↔ PureMethods ABS MinInt64）
-        // （2026-10-26 fixcore 审查 B5）。
+        // （2026-10-26 复核审查 B5）。
         if (shift == Int.MIN_VALUE) throw CodeEE("ARRAYSHIFT函数: 第2个参数溢出（$shift）")
         if (shift == 0) return
         val start = arg.num3?.getIntValue(ctx.eval)?.toInt() ?: 0

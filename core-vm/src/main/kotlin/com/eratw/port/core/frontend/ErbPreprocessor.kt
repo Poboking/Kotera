@@ -92,7 +92,7 @@ class ErbPreprocessor(
     fun process(content: String, lineNo: Int): Boolean {
         if (!content.startsWith("[") || content.startsWith("[[")) return false
         val body = content.substring(1).substringBefore(']')
-        // B3（2026-10-26 fixcore 波）：keyword/token2 改按标识符终止符截断
+        // B3（2026-10-26 复核波）：keyword/token2 改按标识符终止符截断
         // （[IDENT_TERMINATORS]，与 core 词法器 readSingleIdentifier 同表，
         // spec: LexicalAnalyzer.cs:315-328）—— 此前按空白 split，会把 `[SKIPSTART,Foo]`
         // 整体当指令名、`[IF A,B]` 的宏名读成 "A,B"。语料三形态实测 0 例，低风险。

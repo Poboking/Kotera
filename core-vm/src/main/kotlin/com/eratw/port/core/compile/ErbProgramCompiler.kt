@@ -1404,7 +1404,7 @@ class ErbProgramCompiler(
                 // 查找面 GetLabelDollar 返回字典里那一条 = 首个，:380-385），GOTO 一律落第一处。
                 // 此前这里抛 CompileException，会被 CorpusCompile 的兜底换成 0 参空体桩 ——
                 // 语料实证可达：情事発覚.ERB @AFFAIR_DISCLOSURE 的 $INPUT_EMBRACE（:67/:210）双定义
-                // ⇒ 催眠情事事件整链静默失效（2026-10-26 fixcore 审查 A1）。
+                // ⇒ 催眠情事事件整链静默失效（2026-10-26 复核审查 A1）。
                 return
             }
             labels[key] = out.here()

@@ -361,13 +361,13 @@ class StringFamilyAuditTest {
     // ---------------------------------------------------------------
 
     @Test
-    fun `TOUPPER TOLOWER 的全映射（旧 S6 由 fixcore B1 订正）`() {
+    fun `TOUPPER TOLOWER 的全映射（旧 S6 由 复核 B1 订正）`() {
         val ja = saCtx()
         assertEquals("ABC", saS(ja, "TOUPPER", "aBc"))
         assertEquals("abc", saS(ja, "TOLOWER", "aBc"))
         assertEquals("Ǆ", saS(ja, "TOUPPER", "ǅ"))
         assertEquals("ǆ", saS(ja, "TOLOWER", "Ǆ"))
-        // fixcore B1（2026-10-26）：.NET 走 ICU 全映射、可扩长（Unicode SpecialCasing.txt
+        // 复核 B1（2026-10-26）：.NET 走 ICU 全映射、可扩长（Unicode SpecialCasing.txt
         // 无条件行）—— 旧 S6「逐字符不扩长」前提不成立：ß→SS、ﬁ→FI。
         assertEquals("SS", saS(ja, "TOUPPER", "ß"))
         assertEquals("FI", saS(ja, "TOUPPER", "ﬁ"))

@@ -65,7 +65,7 @@ import java.util.Locale
  * 落盘侧同源：`SaveConfig.normalPath` / `globalPath`（`core/save/SaveConfig.kt:38-44`）
  * 走 `if (useSaveFolder) "sav/" else ""` 的**单前缀**，与本类 `useSaveFolder != null` 的候选恒等。
  *
- * 两处旧「残留缺口」均已收口（2026-10-26 fixcore 审查复核更正，勿再报）：
+ * 两处旧「残留缺口」均已收口（2026-10-26 复核审查复核更正，勿再报）：
  * ① `RootedBuiltinHost.checkSaveData`（`core/proc/BootHosts.kt:422-439`）已把
  * [useSaveFolder] 现值传入 [candidatePaths]（M4-L 组长接线），宿主存在性检查与函数层
  * 同为单候选；② `SaveFormat.peek` 的 16 字节门已挪进二进制魔数分支
@@ -143,7 +143,7 @@ object SaveDataProbe {
      *   都是 YES ⇒ `SavDir` = `ExeDir\sav\`），所以该回落不会改变开局读数。
      *   已接线：`RootedBuiltinHost.checkSaveData`（`core/proc/BootHosts.kt:429`）现传
      *   `useSaveFolder` 现值（M4-L 组长接线），宿主侧不再走 `null` 双候选分支
-     *   （2026-10-26 fixcore 审查复核更正）。
+     *   （2026-10-26 复核审查复核更正）。
      */
     fun candidatePaths(
         host: BuiltinHost,

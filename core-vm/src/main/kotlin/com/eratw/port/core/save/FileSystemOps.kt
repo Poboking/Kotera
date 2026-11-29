@@ -720,7 +720,7 @@ class FileSystemOps(
         // SetDefaultValue + SetDefaultLocalValue（VariableEvaluator.cs:2625-2626）在**解析前**：
         // 原版 LoadFromStreamBinary 先复位再逐块解析（:2625-2637），坏档中途 FileEE 时变量池
         // 已是默认值；此前复位在 SaveCodec.read 之后，TRYC 接住后池里残留旧局读数
-        // （2026-10-26 fixcore 审查 save-B1）。SaveCodec.read 只查 registry、不写池，前移安全。
+        // （2026-10-26 复核审查 save-B1）。SaveCodec.read 只查 registry、不写池，前移安全。
         store.resetValues()
         store.resetLocalValues()
         // L15（ADR-005 例外）：本次装载会把普通域的未认领切片整体换成这份档的。

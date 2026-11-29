@@ -47,7 +47,7 @@ package com.eratw.port.render.sprite
  *    退回画 alt 串 `:175-182`），映射取色 `ConsoleImagePart.cs:137`（不成立直接 `return 0`）。
  *    回滚复活的死条目因此有明确屏上读数：立绘层**什么都不画**（HTML 图片层退回画 alt 串），
  *    既不崩、也不再显示旧像素。本层用 [Entry.isCreated] 暴露同一谓词。
- *    已接线（2026-10-26 fixcore render-B1）：`view/ScreenComposer.kt` 的 `drawSprite` 在
+ *    已接线（2026-10-26 复核 render-B1）：`view/ScreenComposer.kt` 的 `drawSprite` 在
  *    [find] 按名命中后补查 [Entry.isCreated]，`EmueraConsole.cs:1844` 的守卫补齐，死条目不再照画。
  *
  * 释放返回值约定：命中且存活记 1、否则 0 —— 原版 `SPRITEDISPOSE` 未命中或未创建返回 0、

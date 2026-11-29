@@ -1815,7 +1815,7 @@ class LabelTable(val config: SymbolConfig) {
                     .onUnmappableCharacter(CodingErrorAction.REPORT)
                     .decode(java.nio.ByteBuffer.wrap(body)).toString()
             } catch (_: CharacterCodingException) {
-                // 2026-10-26 fixcore 波 B1：windows-31j = CP932（NEC 选中区不再变 U+FFFD）。
+                // 2026-10-26 复核波 B1：windows-31j = CP932（NEC 选中区不再变 U+FFFD）。
                 // TODO(verify): 原版严格解码回退（坏字节 → 整文件跳过，
                 // EncodingHandler.cs:67-71 + EraStreamReader.cs:50-59）本波未接。
                 String(body, charset("windows-31j"))

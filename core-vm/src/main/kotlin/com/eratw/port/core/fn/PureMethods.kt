@@ -1657,7 +1657,7 @@ internal fun registerPure(r: BuiltinRegistry) {
     // 机器与 invariant 等价，tr/az 差异登记不修）走 .NET ICU **全映射**，可以扩长：
     // ß→SS、ﬁ→FI、İ 的小写是 i̇（0069 0307）（Unicode SpecialCasing.txt 无条件映射行）。
     // Kotlin 无参 uppercase()/lowercase() = toUpperCase(Locale.ROOT) 同为全映射 —— 整串映射复刻。
-    // （2026-10-26 fixcore 审查横切 B1 订正：旧实现的「.NET 逐字符 1:1 绝不扩长」前提不成立，
+    // （2026-10-26 复核审查横切 B1 订正：旧实现的「.NET 逐字符 1:1 绝不扩长」前提不成立，
     // 旧逐码元 Character.toUpperCase/toLowerCase 对 ß/ﬁ/İ 与原版分叉。语料 TOUPPER 18 处 /
     // TOLOWER 134 处，ASCII 键面读数不变。）
     str("TOUPPER", 1, 1) { _, a ->

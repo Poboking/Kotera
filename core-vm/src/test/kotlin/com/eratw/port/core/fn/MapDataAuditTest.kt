@@ -201,7 +201,7 @@ class MapDataAuditTest {
         auditInt(c, "DT_COLUMN_ADD", aS("T"), aS("s"))
         auditInt(c, "DT_ROW_ADD", aS("T"), aS("n"), aI(123), aS("s"), aS("x"))
         val id = auditFirstRowId(c, "T")
-        // 原断言（fixcore fn-data-B1 现状钉桩）：byId + 整列抛 CodeEE。
+        // 原断言（复核 fn-data-B1 现状钉桩）：byId + 整列抛 CodeEE。
         // 新断言：原版 byId 分支是 `(string)obj` 直接强转（FunctionMethodCreator.cs:2529），
         // 装箱整数强转抛 InvalidCastException（dotnet 8 探针 C），链路无 try
         // （FunctionMethodTerm.cs:20-23 → Process.cs 非 EmueraException 分支）⇒ 裸 CLR 异常；

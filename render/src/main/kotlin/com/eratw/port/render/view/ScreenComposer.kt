@@ -1028,7 +1028,7 @@ class ScreenComposer(
         val entry = table.find(placement.name) ?: return
         // 原版画前查 `aSprite != null && aSprite.IsCreated`（EmueraConsole.cs:1844-1846）：
         // SPRITEDISPOSE / SPRITEDISPOSEALL(0) 回滚拷回的是已 Dispose 的死条目（像素仍在
-        // Raster 里），不查 isCreated 会把已释放立绘照画（2026-10-26 fixcore 审查 render-B1；
+        // Raster 里），不查 isCreated 会把已释放立绘照画（2026-10-26 复核审查 render-B1；
         // SpriteTable.Entry.isCreated 谓词已在，此为登记过的「接线做一半」收尾）。
         if (!entry.isCreated) return
         val raster = entry.raster

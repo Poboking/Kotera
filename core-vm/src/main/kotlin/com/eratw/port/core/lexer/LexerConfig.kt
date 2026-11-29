@@ -65,7 +65,7 @@ data class LexerConfig(
          * 该字段由 `ConfigData.LoadConfig` 从 `emuera.config` 写入（`ConfigData.cs:491-494`）。
          * 本游戏 `emuera.config:54` = `WHITESPACE INCLUDES FULL-WIDTH SPACE:NO`
          * ⇒ 运行期/编译期都应为 false。erbcc 的 `CorpusCompile` 构造点（LineParser 与
-         * LogicalLineReader）均已接 fromConfigStore（2026-10-26 fixcore 波 A1）；
+         * LogicalLineReader）均已接 fromConfigStore（2026-10-26 复核波 A1）；
          * 其余装置（erbcc Main 的 ScanRunner、core-vm 的 RealCorpusCompile /
          * CorpusValidator / GoldenPipeline）暂无 ConfigStore 源，仍吃出厂默认（TODO(verify)）。
          *

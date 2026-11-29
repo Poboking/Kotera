@@ -272,7 +272,7 @@ class StatementProbeTest {
     // ------------------------------------------------------------------
 
     @Test
-    fun `QUIT 的 Unwind 出口回调 Unwind0（fixcore A2 整链停止）`() {
+    fun `QUIT 的 Unwind 出口回调 Unwind0（复核 A2 整链停止）`() {
         val quit = FlowStmt(FunctionCode.QUIT, VoidArgument(), 1, "QUIT")
         val probe = RecordingProbe()
         val rt = runtime(
@@ -290,7 +290,7 @@ class StatementProbeTest {
         assertEquals(0L, rt.execute())
         assertEquals("", rt.output.toString())
         val outcomes = probe.records.map { it.outcome }
-        // fixcore A2（2026-10-26）：QUIT 家族原版不做 state.Return（Process.cs:1307-1309），
+        // 复核 A2（2026-10-26）：QUIT 家族原版不做 state.Return（Process.cs:1307-1309），
         // 行泵当行退出 ⇒ 调用方与事件后续成员整链停止；出口从 Stop(0)（嵌套只拆一帧）改为
         // StmtOutcome.Unwind(0)（SAVEGAME/LOADGAME 同款整栈丢弃通道）。
         assertEquals(listOf<StmtOutcome?>(StmtOutcome.Unwind(0L)), outcomes, "QUIT → Unwind(0) 出口恰一次回调")

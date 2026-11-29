@@ -13,7 +13,7 @@ package com.eratw.port.core.lexer
  * 于是「测最高位」变成「测低 63 位任意一位」、`array |= BIT:64` 变成把整元素除最高位外置脏；
  * 语料那张 6400 位的图像池位图（`ResourceManager.ERH:23`）与场所位掩码成片错。
  * 本仓在 TIMES 那条路上已经按同一口径钉死（`sem/StatementExecutor.kt:2014-2016`，
- * 2026-10-26 fixcore 审查 B4），这里只是把同一条规则收到一处、别让字面量侧掉队。
+ * 2026-10-26 复核审查 B4），这里只是把同一条规则收到一处、别让字面量侧掉队。
  */
 internal fun longFromScaledDouble(d: Double): Long =
     // NaN 也要落「整数不定值」：C# x64 上 `(long)double.NaN` 与越界同给

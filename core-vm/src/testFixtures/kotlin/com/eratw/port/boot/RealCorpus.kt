@@ -52,7 +52,7 @@ class RealCorpus private constructor(
             // worktree 布局：游戏目录与 eratw-android/ 同级
             repoRoot.parent?.let { up ->
                 candidates.add(up.resolve(GAME_DIR_NAME).resolve("ERB"))
-                candidates.add(up.resolve("eratw-安卓移植计划").resolve(GAME_DIR_NAME).resolve("ERB"))
+                candidates.add(up.resolve("shared-root").resolve(GAME_DIR_NAME).resolve("ERB"))
             }
             // 历史主机绝对路径（与 GoldenPipeline.gameCsvDir 同向兜底）
             candidates.add(Path.of("/nonexistent/work-root", GAME_DIR_NAME, "ERB"))

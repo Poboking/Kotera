@@ -62,7 +62,7 @@
 
 - 取值：`NextUInt32()`——`idx>=624` 时调 `gen_rand_all()` 并置 `idx=0`，返回 `sfmt[idx++]`（MTRandom.cs:82-90）。
 - `gen_rand_all_19937` 的 SFMT 线性递推（MTRandom.cs:141-164）：四个同时更新的 128-bit 块，含掩码 `0xBFFFFFF6/0xBFFAFFFF/0xDDFECB7F/0xDFFFFFEF`、移位 `<<8/>>24/<<24/>>8/>>11/<<18`，滚动指针 `num2(488)`、`num3(616)`、`num4(620)`。**这是逐值一致的核心，移位必须用无符号移位（Kotlin `ushr`），乘加按 UInt32 模 2^32。**
-- 消耗顺序：`NextUInt64` 每次连续消耗两个 UInt32（**高 32 位先取**——MTRandom.cs:48 左操作数先求值，第一个出号进高 32 位；2026-10-26 fixcore 审查更正本文此前「低 32 位先取」的笔误，代码与对拍向量一直正确）；`RAND(n)` 用 `NextUInt64() % n`。
+- 消耗顺序：`NextUInt64` 每次连续消耗两个 UInt32（**高 32 位先取**——MTRandom.cs:48 左操作数先求值，第一个出号进高 32 位；2026-10-26 复核审查更正本文此前「低 32 位先取」的笔误，代码与对拍向量一直正确）；`RAND(n)` 用 `NextUInt64() % n`。
 - CompatiRAND 路径固定先取 `GetNextRand(32768)` 再取模（VariableData.cs:874）。
 
 ### 4.3 行为细节

@@ -378,7 +378,7 @@ object GoldenPipeline {
             val rel = root.relativize(path.toAbsolutePath().normalize()).toString().replace('\\', '/')
             // TODO(verify): 本装置跑 golden fixture（fixtureDir），没有游戏 emuera.config，
             // 无 ConfigStore 配置源 —— reader 仍吃 LexerConfig 出厂默认。
-            // 2026-10-26 fixcore 波 A1 未接线，留待组长定补源方案。
+            // 2026-10-26 复核波 A1 未接线，留待组长定补源方案。
             val reader = LogicalLineReader(LogicalLineReader.readAllLines(path.toFile().readBytes()), rel, renameDic = renameDic)
             val parser = LineParser(
                 CorpusValidator.ScopedResolver(pre),

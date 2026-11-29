@@ -181,7 +181,7 @@ object CharaFileIO {
         // CharacterData.LoadFromStreamBinary 的 default 分支抛 FileEE(AbnormalData)（CharacterData.cs:670-671）
         // 冒泡到 DoScript 顶层 catch（Process.cs:462-476）受控进 Error 态。移植侧 SaveFormatException
         // 不是 CodeEE，会裸穿语句层（ProcessRuntime 只盖章 CodeEE/ExprEvalException）⇒ 收敛成 CodeEE
-        // 走同一受控失败面（2026-10-26 fixcore 审查 save-B2；文本档/魔数不符/壳损坏三条已由
+        // 走同一受控失败面（2026-10-26 复核审查 save-B2；文本档/魔数不符/壳损坏三条已由
         // isBinaryContainer 收口，只剩这一角）。
         val data = try {
             // 与 LOADDATA 同一条「不存在的变量不建数组」口径（见 SaveFormat.read 的 keepKey）：

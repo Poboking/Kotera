@@ -359,7 +359,7 @@ class CorpusScan(
          * （spec: LexicalAnalyzer.cs:647-690 SkipWhiteSpace —— U+3000 仅在
          * SystemAllowFullSpace 时算空白，本游戏 NO；Symbols.stripWs 即同口径的 erbcc 版）。
          * Kotlin 的 [String.trim] 按 Char.isWhitespace() 截断，会把 U+3000 一起吞掉
-         * （2026-10-26 fixcore 波 A1）。与 Symbols.stripWs 的差异：本函数只做双侧空白
+         * （2026-10-26 复核波 A1）。与 Symbols.stripWs 的差异：本函数只做双侧空白
          * 截断，不做 ';' 注释归约 —— 预扫描需要保留 ';' 行本身供下游判断。
          */
         private fun trimLine(raw: String): String {

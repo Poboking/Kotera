@@ -375,7 +375,7 @@ class SqlitePerformanceProbeTest {
         val userDir = Path.of(System.getProperty("user.dir")).toAbsolutePath()
         generateSequence(userDir) { it.parent }.take(6).forEach { dir ->
             gameRoots.add(dir.resolve("eraTW4.981-261017-EAGLOV3"))
-            gameRoots.add(dir.resolve("eratw-安卓移植计划").resolve("eraTW4.981-261017-EAGLOV3"))
+            gameRoots.add(dir.resolve("shared-root").resolve("eraTW4.981-261017-EAGLOV3"))
         }
         return selectUsableQolDb(
             gameRoots.asSequence().distinct().map { it.resolve("plugins/qol_data.db") },

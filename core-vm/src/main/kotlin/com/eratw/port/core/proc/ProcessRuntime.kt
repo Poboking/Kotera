@@ -1703,7 +1703,7 @@ class ProcessRuntime(
                 // 调用方与事件后续成员**整链停止**。故这里必须整栈丢弃（Unwind ≈ IsRunning=false），
                 // 不能用 Stop：Stop 在 depth>0 时 leaveFrame 回调用方继续跑，那是 BEGIN/RETURN
                 // 专用出口（对照 FunctionIdentifier.cs:2934 的 BEGIN 显式 state.Return(0L)）。
-                // 2026-10-26 fixcore 审查 A2：嵌套 QUIT 原先只拆一帧、调用方继续执行。
+                // 2026-10-26 复核审查 A2：嵌套 QUIT 原先只拆一帧、调用方继续执行。
                 // LOADDATA 成功若走到这里，说明读档交接没有记账（生产
                 // FileSystemOps.loadData 必记账，走的是上方 Unwind 分支）：
                 // 原版语义是清函数栈而非退出，不计退出位（见 [quitRequested]）。
@@ -5200,7 +5200,7 @@ class ProcessRuntime(
         consoleBridge.resetStyle()
         // Process.cs:480-485 BeginTitle() 的变量池半边（VariableEvaluator.cs:1336-1346）。
         // ResetData 第一步是 RemoveEMSaveData（:1338 → VariableData.cs:4006-4029）：回标题同样
-        // 要清上一局 SAVE 命名 MAP/XML/DT，否则旧局扩展池残留（2026-10-26 fixcore 审查 B1，
+        // 要清上一局 SAVE 命名 MAP/XML/DT，否则旧局扩展池残留（2026-10-26 复核审查 B1，
         // 与 RESETDATA 同修；此前只有 LOADDATA 接了这一步）。
         SaveWiring.of(store)?.emSets?.let { em -> EmDataPools.clear(store, em.save) }
         store.resetData()

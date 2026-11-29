@@ -6,7 +6,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 /**
- * deep-lexer 波（2026-10-26 fixcore）词法层回归 —— 逐条对应本轮修复的 C# 语义：
+ * deep-lexer 波（2026-10-26 复核）词法层回归 —— 逐条对应本轮修复的 C# 语义：
  *
  * 1. `{}` 续行块合并后的流仍要过 ErbLoader 的 `[` 预处理判定（EraStreamReader.cs:181-183 → ErbLoader.cs:387-390）；
  * 2. 合并后归约为空白的块不产逻辑行（LogicalLineParser.cs:387-391）；

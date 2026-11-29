@@ -400,7 +400,7 @@ class BuiltinPureTest {
             .map { it.removePrefix("- name: ").trim() }
             .toSet()
         // specs 已在 76325d9e 补到 4.981 口径（1.824 的 271 + fork 新增 28 = 299 条），
-        // 2026-11-06 fixcore 再补 1 条 `SPRITEANIMEFRAME`（fork 更新记录
+        // 2026-11-06 复核 再补 1 条 `SPRITEANIMEFRAME`（fork 更新记录
         // 画蛇又添足版自改emuera相关说明.txt:236-239；无 C# 源）⇒ 300 条；
         // RT2 移植侧扩展（entity 族）随 M4-2/M4-4/M4-5 逐条入表；M4-5 补 ENTITY_RAND
         // ⇒ yaml 324 / 注册表 321。

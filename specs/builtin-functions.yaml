@@ -11,7 +11,7 @@ notes:
 - 【证据源 2：fork-src（2026-10-30 W0 新增）】`source` 以 `fork-src ` 开头的条目取自上游 fork 源码仓库 qirchen421/emuera.sk@48494165（branch develop-skiasharp，2026-08-28；README 自称 Emuera 1824+v24+EMv18+EEv56+Skiav9），相对路径 `Emuera/Runtime/Script/Statements/Function/Creator.Method.cs`（注册表 `Emuera/Runtime/Script/Statements/Function/Creator.cs`，SQL 实现 `Emuera/Runtime/Utils/尊尼获加/SqlManager.cs`）。本仓 `reference/emuera-cs` 是 1.824/4.980 期快照，`GETANIMETIMER`/`TOFLOAT`/`UNCHECKED_*`/`SQL_*`/`GETPLATFORM`/`MAP_VALUES`/`MAP_MERGE`/`MAP_REMOVEIF`/`MAP_FINDKEY`/`MAP_TOSTRING`/`DISABLE_INPUT_MACRO`/`ENABLE_INPUT_MACRO` 在其中 grep 均无命中，故只能用 fork 源码作 A 级证据。
 - 【版本漂移】4.981 随包是 Emuera SkiaX 0.77.0，与上述仓库 HEAD 可能有个别差异：仓库另有 `SQL_CONNECTION_OPEN`/`SQL_READER_GET_FLOAT`/`SQL_EXECUTE_SCALAR_FLOAT`/`SQL_P_EXECUTE_SCALAR_FLOAT`/`MAP_FROMSTRING`/`UNCHECKED_SUB`/`UNCHECKED_NEGATE`/`TOSTRF`，而 4.981《画蛇又添足版自改emuera相关说明.txt》第 249、22、34 行的新增命令清单未列 `*_FLOAT` 系列与 `MAP_FROMSTRING`；P1 已按上游 `Creator.cs:408-432` 注册表补齐 SQL_* 全部 25 条（含上述 float 系列），`MAP_FROMSTRING` 等其余条目见 verify-notes.md §23。
 # 2026-10-30 4.981 增量 +28（string/浮点解析 1、math 2、view 1、variable 5、other 19）；
-# 2026-11-06 fixcore 再补 1 条 4.981 fork 新增（SPRITEANIMEFRAME，view；出处是 fork 的更新记录
+# 2026-11-06 复核再补 1 条 4.981 fork 新增（SPRITEANIMEFRAME，view；出处是 fork 的更新记录
 #   画蛇又添足版自改emuera相关说明.txt:236-239，无 C# 源、无 fork-src，故 source 不带宽前缀）；
 # 原 271 条口径只含 reference/emuera-cs 内可对质的函数，fork 新增条目单列在表末，source 一律带 fork-src 前缀。
 summary:

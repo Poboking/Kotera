@@ -71,7 +71,7 @@ object CorpusValidator {
             if (bytes.indexOf(0.toByte()) in 0 until minOf(bytes.size, 8192)) continue // 二进制
             // TODO(verify): 本装置只拿语料目录（corpus），不读 emuera.config，没有可喂
             // LexerConfig.fromConfigStore 的 ConfigStore —— reader 仍吃出厂默认。
-            // 2026-10-26 fixcore 波 A1 未接线，留待组长定补源方案。
+            // 2026-10-26 复核波 A1 未接线，留待组长定补源方案。
             val reader = LogicalLineReader(LogicalLineReader.readAllLines(bytes), rel, renameDic = renameDic)
             val stmts = mutableListOf<Statement>()
             val pp = ErbPreprocess()

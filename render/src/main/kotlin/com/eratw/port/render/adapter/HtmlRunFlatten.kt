@@ -68,7 +68,7 @@ private const val PERCENT_DENOMINATOR: Int = 100
  *   （spec: `HtmlManager.cs:1680-1725` 的三条分支，本类不抛；逐条口径见 [colorOf]）。
  *   **注意**：原版对不带 `#` 的值走 `Color.FromName`，「能按十六进制解析」的一律抛
  *   InvalidColorName2（`HtmlManager.cs:1701-1721`）—— 纯数字（如 16711680）原版**必报**
- *   CodeEE，宽容层留十进制支只为不中断显示；语料 0 处（2026-10-26 fixcore 审查 render-C2
+ *   CodeEE，宽容层留十进制支只为不中断显示；语料 0 处（2026-10-26 复核审查 render-C2
  *   更正本注释此前「数值都吃 = 官方口径」的误述；严格路 MiniHtml.stringToColor 与原版一致）。
  * - `<p align>` / `<nobr>`：解析进行级状态（HtmlManager.cs:1096-1141）。
  *   **只对直印 HTML 行生效**（段快照 `htmlOption == false`，即 `HTML_PRINT` 未带 toPrintBuffer

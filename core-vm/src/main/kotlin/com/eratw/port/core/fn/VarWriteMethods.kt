@@ -664,7 +664,7 @@ private fun buildSortOrder(key: ArrayView): IntArray {
         indices.add(i)
     }
     // 原版比较器 `Math.Sign(a.Key - b.Key)`（FMC.cs:5117）：unchecked long 减法**回绕**——
-    // 两键跨 0 距离 ≥2^63 时给出反向读数（病态序照原版复刻；2026-10-26 fixcore 审查 B3）。
+    // 两键跨 0 距离 ≥2^63 时给出反向读数（病态序照原版复刻；2026-10-26 复核审查 B3）。
     // 字符串键的 CurrentCulture 序（:5132）与 ordinal 的分歧见 verify-notes §16 登记（待 .NET 序例）。
     return indices.sortedWith { x, y ->
         val d = key.readInt(x, 0) - key.readInt(y, 0)

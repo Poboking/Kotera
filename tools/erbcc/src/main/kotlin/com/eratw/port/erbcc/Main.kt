@@ -1286,7 +1286,7 @@ private class ScanRunner(
         // TODO(verify): 本装置（ScanRunner，cmdScan 链路）不读游戏根（scan 子命令无
         // --game-root），没有可喂 LexerConfig.fromConfigStore 的 ConfigStore ——
         // reader 仍吃 LexerConfig 出厂默认（SystemAllowFullSpace=true）。
-        // 2026-10-26 fixcore 波 A1 未接线，留待组长定补源方案。
+        // 2026-10-26 复核波 A1 未接线，留待组长定补源方案。
         val reader = LogicalLineReader(
             physical,
             r.relPath,

@@ -357,7 +357,7 @@ class LogicalLineReader(
             } catch (e: CharacterCodingException) {
                 // spec: EncodingHandler.cs:37-40 —— 非 UTF-8 回退 CP932；Java 侧用
                 // "windows-31j"（= CP932，NEC 选中区 0x8740-0x879C 不再变 U+FFFD），
-                // 裸 "Shift_JIS" 缺 NEC/IBM 扩展区（2026-10-26 fixcore 波 B1）。
+                // 裸 "Shift_JIS" 缺 NEC/IBM 扩展区（2026-10-26 复核波 B1）。
                 // TODO(verify): 原版严格解码回退（坏字节 → 整文件跳过，
                 // EncodingHandler.cs:67-71 + EraStreamReader.cs:50-59）本波未接。
                 String(body, charset("windows-31j"))

@@ -67,9 +67,9 @@ import com.eratw.port.core.xml.isWhitespaceOnly
  *   `AppendChild` / `InsertBefore` 抛 InvalidOperationException（第二个 DocumentElement，
  *   :1449 / :1456 / :1463）；本实现抛 CodeEE（都是中止脚本，错误文案不同）。
  * - `XML_ADDNODE` method=0 打文本/CDATA/注释/PI 节点：原版 `AppendChild` 抛
- *   InvalidOperationException（FMC.cs:1444-1448）；本实现抛 CodeEE（fixcore B2 收敛，此前静默）。
+ *   InvalidOperationException（FMC.cs:1444-1448）；本实现抛 CodeEE（复核 B2 收敛，此前静默）。
  * - `XML_ADDATTRIBUTE` method=0 打非元素节点：原版 `Attributes.Append` NRE（FMC.cs:1468-1476）；
- *   本实现抛 CodeEE（fixcore B3 收敛，此前静默）。
+ *   本实现抛 CodeEE（复核 B3 收敛，此前静默）。
  */
 internal fun registerXmlMethods(r: BuiltinRegistry) {
     val I = OperandType.INT
@@ -505,7 +505,7 @@ private fun xmlAddNode(c: BuiltinContext, e: List<Expr?>, byName: Boolean, attri
  * 原版的 `AppendChild` / `InsertBefore` 抛 `InvalidOperationException`（dotnet 8 实测文案
  * "This document already has a 'DocumentElement' node."，调用点在 :1449 / :1456 / :1463，
  * 不捕获 ⇒ 脚本中止）。本实现抛 CodeEE（同一中止语义，文案不同）。
- * 同型中止（2026-10-26 fixcore 审查 fn-data-B2/B3 收敛，此前静默 false 但上层仍返回 1）：
+ * 同型中止（2026-10-26 复核审查 fn-data-B2/B3 收敛，此前静默 false 但上层仍返回 1）：
  * method=0 打文本/CDATA/注释/PI 节点（原版 InvalidOperationException）、
  * method=0 打非元素目标加属性（原版 NRE）—— 语料两类形态均 0 例。
  */
@@ -523,7 +523,7 @@ private fun insertXmlNode(target: XmlNode, child: XmlNode, method: Int, attribut
                     // method=0 打文本/CDATA/注释/PI 节点：原版 node.AppendChild 对无子节点的
                     // 节点抛 InvalidOperationException、不捕获 ⇒ 中止（FMC.cs:1444-1448）。
                     // 此前 return false 且上层 method=0 不把它转 0，最终仍返回命中数 1
-                    // （静默无修改）—— 收敛成同款中止（2026-10-26 fixcore 审查 fn-data-B2；
+                    // （静默无修改）—— 收敛成同款中止（2026-10-26 复核审查 fn-data-B2；
                     // 语料 XML_ADDNODE 全打元素路径，实测零影响）。
                     else -> throw CodeEE("${fn}函数:目标节点不能包含子节点")
                 }
@@ -538,7 +538,7 @@ private fun insertXmlNode(target: XmlNode, child: XmlNode, method: Int, attribut
         0 -> {
             // method=0 打非元素节点：原版 node.Attributes.Append 在 Attributes == null 时 NRE、
             // 不捕获 ⇒ 中止（FMC.cs:1468-1476）。此前静默 false + 上层返回 1 —— 收敛成同款中止
-            // （2026-10-26 fixcore 审查 fn-data-B3；语料 XML_ADDATTRIBUTE 全打元素路径）。
+            // （2026-10-26 复核审查 fn-data-B3；语料 XML_ADDATTRIBUTE 全打元素路径）。
             val el = target as? XmlElement
                 ?: throw CodeEE("${fn}函数:目标节点不是元素，不能追加属性")
             if (el.attribute(attr.name) != null) {

@@ -303,7 +303,7 @@ class LexerAuditTest {
         // spec: EraStreamReader.cs:181-183 —— 合并后 SkipWhiteSpace 到 EOS 也照样把流交回，
         // ErbLoader 走 LogicalLineParser.ParseLine，后者 EOS 时 return null（LogicalLineParser.cs:387-391）
         // ⇒ 该块不产生任何逻辑行。
-        // 2026-10-26 fixcore 波 deep-lexer 修正：此前直接 classify 会多吐一条 content='' 的 CODE 行。
+        // 2026-10-26 复核波 deep-lexer 修正：此前直接 classify 会多吐一条 content='' 的 CODE 行。
         val r = LogicalLineReader(listOf("{", "   ", "\t", "}", "PRINTL 2"), "t.erb")
         assertEquals("PRINTL 2", r.readLogicalLine()!!.content)
         assertNull(r.readLogicalLine())

@@ -638,7 +638,7 @@ object CorpusCompile {
         )
         // 未定义静态 CALL 目标（步骤 7 的空体桩面）→ 首个撞点（文件, 行号），键控唯一。
         val fnfSites = LinkedHashMap<String, Pair<String, Int>>()
-        // A1（2026-10-26 fixcore 波）：同一份 LexerConfig 同时喂下方 LineParser 与
+        // A1（2026-10-26 复核波）：同一份 LexerConfig 同时喂下方 LineParser 与
         // LogicalLineReader —— reader 此前漏接 config，SystemAllowFullSpace=NO 时
         // 行首全角空格的口径会与 LineParser 分叉。
         // ---- 编译期关键字表（解析期 Restructure 的数据面）----

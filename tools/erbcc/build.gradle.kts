@@ -388,7 +388,7 @@ fun corpus981MarkerHit(dir: File): Boolean =
  * 1. `-Pcorpus981=<游戏根>` 显式指定（权威，指错由 doFirst 判红，不悄悄换目录）；
  * 2. `ERATW_ROOT` 环境变量下的 4.981 打包根（AGENTS §1 的共享根约定）；
  * 3. 仓库检出根（`rootDir.parentFile`）直挂的 4.981 根；
- * 4. worktree 根上级的 `eratw-安卓移植计划/eraTW4.981-261017-EAGLOV3`（两台主机的共享根形状）；
+ * 4. worktree 根上级的 `shared-root/eraTW4.981-261017-EAGLOV3`（两台主机的共享根形状）；
  * 5. worktree 根上级直挂的 4.981 根（根直接放 `/nonexistent/work-root` 或 `/nonexistent/work-root` 下的摆放）；
  * 6. 两台主机已知共享根的绝对路径（兜底）。
  *
@@ -404,7 +404,7 @@ fun corpus981Candidates(): List<Pair<File, String>> = buildList {
     }
     add(rootDir.parentFile.resolve(CORPUS_981_DIR) to "仓库检出根（rootDir.parentFile）直挂的 4.981 打包根")
     rootDir.parentFile.parentFile?.let { up ->
-        add(up.resolve("eratw-安卓移植计划").resolve(CORPUS_981_DIR) to "共享根（worktree 上级）eratw-安卓移植计划 下的 4.981 打包根")
+        add(up.resolve("shared-root").resolve(CORPUS_981_DIR) to "共享根（worktree 上级）shared-root 下的 4.981 打包根")
         add(up.resolve(CORPUS_981_DIR) to "worktree 根上级直挂的 4.981 打包根")
     }
     add(File("/nonexistent/work-root", CORPUS_981_DIR) to "开发机 B 已知共享根（AGENTS §1 主机表）")

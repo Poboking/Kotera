@@ -118,7 +118,7 @@ internal fun refConvert(v: Long, radix: Int): String = when (radix) {
 }
 
 // ---------------------------------------------------------------------------
-// 大小写映射（spec: FunctionMethodCreator.cs:5587-5588）—— fixcore B1（2026-10-26）订正：
+// 大小写映射（spec: FunctionMethodCreator.cs:5587-5588）—— 复核 B1（2026-10-26）订正：
 // .NET 8 走 ICU 全映射、可扩长（Unicode SpecialCasing.txt 无条件行），旧「逐字符简单映射、
 // 绝不扩长」前提不成立（ß→SS、ﬁ→FI、İ→i + U+0307）。
 // ---------------------------------------------------------------------------
@@ -243,13 +243,13 @@ class StringPatchSpecTest {
     }
 
     @Test
-    fun `大小写全映射的 dotnet 读数（旧 S6 由 fixcore B1 订正）`() {
+    fun `大小写全映射的 dotnet 读数（旧 S6 由 复核 B1 订正）`() {
         fun up(s: String, expected: String) =
             assertVector(expected, refSimpleUpper(s), specS(ja, "TOUPPER", s), "TOUPPER(${s.quote()})")
         fun low(s: String, expected: String) =
             assertVector(expected, refSimpleLower(s), specS(ja, "TOLOWER", s), "TOLOWER(${s.quote()})")
         up("aBc", "ABC")
-        up("ß", "SS")        // 全映射扩长（fixcore B1：旧 S6「不扩长」前提不成立）
+        up("ß", "SS")        // 全映射扩长（复核 B1：旧 S6「不扩长」前提不成立）
         up("ﬁ", "FI")
         up("ǅ", "Ǆ")
         up("ς", "Σ")

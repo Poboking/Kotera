@@ -274,7 +274,7 @@ object RealCorpusCompile {
             // TODO(verify): 本装置的配置源只有 parserConfig（ParserConfig 三键，不含
             // SystemAllowFullSpace/SystemIgnoreTripleSymbol），没有可喂
             // LexerConfig.fromConfigStore 的 ConfigStore —— reader 仍吃出厂默认。
-            // 2026-10-26 fixcore 波 A1 未接线，留待组长定补源方案。
+            // 2026-10-26 复核波 A1 未接线，留待组长定补源方案。
             val reader = LogicalLineReader(LogicalLineReader.readAllLines(bytes), rel, renameDic = renameDic)
             val pp = CorpusValidator.ErbPreprocess()
             val body = ArrayList<Statement>()
