@@ -16,7 +16,7 @@ import kotlin.test.assertTrue
  * （`save00-03.sav` / `save1000.sav` / `global.sav`）逐个 read + 版本/游戏码/描述断言，
  * 再做 `write(read(f)) == f` 的逐字节幂等判定。
  *
- * 样本位置（只读，仓内跟踪）：`docs/agent/<sample-backup>/sav-20261018-110513/`。
+ * 样本位置（只读，仓内跟踪）：`docs/agent/sample-backup/sav-20261018-110513/`。
  * 从 gradle test JVM 的 cwd（模块目录 `core-vm/`）上溯两级即仓库根。
  *
  * 口径：所有期望值都取**样本自身的实测字面量**（下表），不用实现算出来的值当期望
@@ -25,9 +25,9 @@ import kotlin.test.assertTrue
 class SaveFormatTest {
 
     private val samplesDir: File = sequenceOf(
-        File("../../docs/agent/<sample-backup>/sav-20261018-110513"),
-        File("docs/agent/<sample-backup>/sav-20261018-110513"),
-        File("../docs/agent/<sample-backup>/sav-20261018-110513"),
+        File("../../docs/agent/sample-backup/sav-20261018-110513"),
+        File("docs/agent/sample-backup/sav-20261018-110513"),
+        File("../docs/agent/sample-backup/sav-20261018-110513"),
     ).firstOrNull { it.isDirectory }
         ?: error("找不到真实存档样本目录（cwd=${File(".").absolutePath}）")
 

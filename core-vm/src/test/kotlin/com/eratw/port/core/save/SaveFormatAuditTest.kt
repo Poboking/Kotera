@@ -1306,7 +1306,7 @@ class SaveFormatAuditTest {
     @Test
     fun `真存档解出的角色与全局数值与 PC 侧一致`() {
         val bytes = saveBytes("save00.sav")
-        Assumptions.assumeTrue(bytes != null, "既无 ERATW_GAMEDIR/sav 也无仓内 <sample-backup> 样本，跳过真档判据")
+        Assumptions.assumeTrue(bytes != null, "既无 ERATW_GAMEDIR/sav 也无仓内 sample-backup 样本，跳过真档判据")
         val d = SaveFormat.read(bytes!!)
 
         // ---- 头（VariableEvaluator.cs:2594-2598）----
@@ -1428,7 +1428,7 @@ class SaveFormatAuditTest {
         assertEquals(10L, store.readInt("ITEM", longArrayOf(81L)), "ITEM[81] 写进了池子")
     }
 
-    /** 语料 `sav/` 优先，回落仓内只读样本目录（`docs/agent/<sample-backup>/sav-20261018-110513`）。 */
+    /** 语料 `sav/` 优先，回落仓内只读样本目录（`docs/agent/sample-backup/sav-20261018-110513`）。 */
     private fun saveBytes(name: String): ByteArray? {
         gameDir()?.resolve("sav")?.resolve(name)?.let { if (Files.isRegularFile(it)) return Files.readAllBytes(it) }
         for (dir in SAMPLE_DIRS) {
@@ -1459,9 +1459,9 @@ class SaveFormatAuditTest {
     private companion object {
         /** 与 [SaveRoundTripTest] 同一批样本（md5 与语料根 `sav/` 逐字节相同）。 */
         val SAMPLE_DIRS = listOf(
-            "../../docs/agent/<sample-backup>/sav-20261018-110513",
-            "../docs/agent/<sample-backup>/sav-20261018-110513",
-            "docs/agent/<sample-backup>/sav-20261018-110513",
+            "../../docs/agent/sample-backup/sav-20261018-110513",
+            "../docs/agent/sample-backup/sav-20261018-110513",
+            "docs/agent/sample-backup/sav-20261018-110513",
         )
     }
 }

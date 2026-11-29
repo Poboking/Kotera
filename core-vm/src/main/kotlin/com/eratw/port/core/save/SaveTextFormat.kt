@@ -150,7 +150,7 @@ import java.util.Locale
  * `VariableData.SaveToStreamExtended`，:3556-3626），无法直接确认 1700/1708 实际写了几段。
  * 本层按 reader 的消费口径落地（只消费该档存在的段，写了但不该读的尾段不消费也不报错），
  * 与「原版会怎么读」逐行一致；若旧 writer 真写满 8 段，尾部多出的分隔符只是不被读，
- * 不构成错误。卡点：语料 `sav/` 与 `docs/agent/<sample-backup>/` 全是 1808 二进制档，无旧文本档实测。
+ * 不构成错误。卡点：语料 `sav/` 与 `docs/agent/sample-backup/` 全是 1808 二进制档，无旧文本档实测。
  * 同一组门槛也落在**用户扩展段**上：`LoadGlobalFromStream1808`（`VariableData.cs:3850-3855`）
  * 用的就是这批共用 reader，而全局档只要 `SeekEmuStart` 命中任意标记就会调它
  * （`VariableEvaluator.cs:2563-2566`，**不看档位**）⇒ 1700 / 1708 档的全局文本档里

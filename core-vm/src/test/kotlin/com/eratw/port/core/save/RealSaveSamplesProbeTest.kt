@@ -27,7 +27,7 @@ class RealSaveSamplesProbeTest {
      *    否则「读的是哪份档」会随机器漂移）；
      * 2. `$ERATW_GAMEDIR/sav` —— AGENTS.md §5 已导出的语料游戏根下的实机档
      *    （2026-11-05 实读：4.980 根 6 份 .sav；4.981 根的 `sav/` 是**空目录**）；
-     * 3. 仓内 git 跟踪的只读备份 `docs/agent/<sample-backup>/sav-20261018-110513`
+     * 3. 仓内 git 跟踪的只读备份 `docs/agent/sample-backup/sav-20261018-110513`
      *    （与 `SaveRoundTripAuditTest.BACKUP_DIRS` 同一批字节；候选相对路径按测试工作目录
      *    = `core-vm` 解析，`../../` 落到工作树根）。
      *
@@ -53,7 +53,7 @@ class RealSaveSamplesProbeTest {
                 "wireRealSaveSamples 应已导出它），且下面三个候选都不在位/没有 .sav ——\n" +
                 candidates.joinToString("\n") { (dir, why) -> "  - ${dir.toAbsolutePath().normalize()} [$why] 即 ${dirVerdict(dir)}" } +
                 "\n补法：export ERATW_GAMEDIR=<游戏根>（其 sav/ 需有 .sav），或 -PsaveSamples=<目录>，" +
-                "或恢复仓内备份 docs/agent/<sample-backup>/sav-20261018-110513",
+                "或恢复仓内备份 docs/agent/sample-backup/sav-20261018-110513",
         )
     }
 
@@ -65,8 +65,8 @@ class RealSaveSamplesProbeTest {
         // 与 SaveRoundTripAuditTest.BACKUP_DIRS 同一批字节；三种相对起点是因为测试工作目录随启动方式变。
         listOf("../../", "", "../").forEach { prefix ->
             add(
-                Path.of("${prefix}docs/agent/<sample-backup>/sav-20261018-110513") to
-                    "仓内 git 跟踪的只读备份（相对工作目录起点 '$prefix'，即仓根 docs/agent/<sample-backup>/sav-20261018-110513）",
+                Path.of("${prefix}docs/agent/sample-backup/sav-20261018-110513") to
+                    "仓内 git 跟踪的只读备份（相对工作目录起点 '$prefix'，即仓根 docs/agent/sample-backup/sav-20261018-110513）",
             )
         }
     }

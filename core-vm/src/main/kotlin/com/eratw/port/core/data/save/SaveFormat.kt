@@ -10,7 +10,7 @@ import java.util.zip.GZIPInputStream
 /**
  * Emuera 二进制存档编解码（`EraBinaryDataReader1808` / `EraBinaryDataWriter` 的 Kotlin 复刻）。
  *
- * ## 实测结构（`<sample-backup>/sav-20261018-110513/save00.sav`，60151 字节）
+ * ## 实测结构（`sample-backup/sav-20261018-110513/save00.sav`，60151 字节）
  *
  * | 偏移 | 内容 | 实测值 | 证据 |
  * |---|---|---|---|

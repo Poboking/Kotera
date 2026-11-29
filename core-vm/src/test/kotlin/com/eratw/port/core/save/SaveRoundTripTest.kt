@@ -26,7 +26,7 @@ import kotlin.test.assertTrue
 import org.junit.jupiter.api.io.TempDir
 
 /**
- * 存档**写路径**的往返验收：真实 PC 存档（`docs/agent/<sample-backup>/sav-20261018-110513/`，
+ * 存档**写路径**的往返验收：真实 PC 存档（`docs/agent/sample-backup/sav-20261018-110513/`，
  * 仓内只读样本）读 → 写 → 再读，逐字段对拍。
  *
  * ## 本文件钉住的三层
@@ -60,7 +60,7 @@ import org.junit.jupiter.api.io.TempDir
  *
  * ## 语料根两列（savecorpus 波，2026-11-06）
  *
- * 本文件的样本档恒为 **4.980 时代**的仓内备份（`docs/agent/<sample-backup>/sav-20261018-110513/`，
+ * 本文件的样本档恒为 **4.980 时代**的仓内备份（`docs/agent/sample-backup/sav-20261018-110513/`，
  * 六个文件都由 git 跟踪），而「写回时池面按哪一版注册」由 `ERATW_GAMEDIR` 指向的语料根决定：
  * 语料根是 4.980 时样本与池同代 ⇒ 逐项全等；是 4.981 时池按新增 `SAVEDATA` 面重写样本 ⇒
  * 出现对账清单里的差/缺/多。故凡**随池面走**的读数一律 `when (CorpusProfile)` 取列
@@ -951,9 +951,9 @@ class SaveRoundTripTest {
     private companion object {
         /** 样本候选：gradle test 的 cwd 是模块目录 `core-vm/`，故上溯两级即仓库根。 */
         val SAMPLE_CANDIDATES = listOf(
-            "../../docs/agent/<sample-backup>/sav-20261018-110513",
-            "../docs/agent/<sample-backup>/sav-20261018-110513",
-            "docs/agent/<sample-backup>/sav-20261018-110513",
+            "../../docs/agent/sample-backup/sav-20261018-110513",
+            "../docs/agent/sample-backup/sav-20261018-110513",
+            "docs/agent/sample-backup/sav-20261018-110513",
         )
     }
 }

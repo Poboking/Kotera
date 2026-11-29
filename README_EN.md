@@ -86,10 +86,13 @@ The CI-equivalent command runs all twelve modules:
   :tools:vmdbg:test :tools:uipreview:test
 ```
 
-A few tests depend on a real corpus, real artifacts, real saves, or the Android
-compile surface. They are gated by environment variables; when a variable is
-unset the case is **skipped** via a JUnit assumption, while everything else stays
-self-contained. That is exactly the tier public CI runs.
+A few tests depend on a real corpus, real artifacts, real saves, the
+decompiled reference tree, or the sibling repository's sources. They are
+gated by environment variables; when unset, those test **classes are not
+generated at all** in the public profile (see `externalInputTestClasses` in
+the root `build.gradle.kts`), while everything else stays self-contained.
+That is exactly the tier public CI runs. Exporting any `ERATW_*` variable
+(or passing `-PeratwFullTests`) restores the full suite.
 
 | Environment variable / property | Purpose |
 |---|---|

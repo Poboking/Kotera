@@ -84,9 +84,10 @@ CI 等价命令（十五个模块一起跑）：
   :tools:vmdbg:test :tools:uipreview:test
 ```
 
-少数测试依赖真实语料、真产物、真存档或 Android 编译面，由环境变量门控。
-变量未设置时这些用例走 JUnit assumption **跳过**，其余用例自足；公开仓 CI
-跑的就是这一档。
+少数测试依赖真实语料、真产物、真存档、反编译参考树或姊妹仓源码，由环境变量门控。
+变量未设置时这些用例类在公开仓档位下**整类不生成**（清单见根 `build.gradle.kts` 的
+`externalInputTestClasses`），其余用例自足；公开仓 CI 跑的就是这一档。导出任一
+`ERATW_*` 变量（或加 `-PeratwFullTests`）即恢复全量。
 
 | 环境变量 / 属性 | 作用 |
 |---|---|

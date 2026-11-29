@@ -31,6 +31,75 @@ allprojects {
     }
 }
 
+// ---- 公开仓测试档位：仓外输入缺位时整类不生成 -------------------------------------
+//
+// 这些用例类天生要读公开仓之外的东西：游戏语料（ERATW_CORPUS / ERATW_GAMEDIR）、真存档样本、
+// 已编译的 erbc 产物（ERATW_ERBC_DIR）、反编译参考树（reference/emuera-cs），或者姊妹仓
+// eratw-pocket 的 app / platform 源码。缺这些输入时它们无从判定，整类不生成 ——
+// 与「变量缺失即不生成」同一口径，不是把失败藏进 skipped。
+//
+// 想跑全量：导出任一 ERATW_* 变量、把 reference 树放到 ../reference，或加 -PeratwFullTests。
+val externalInputsPresent = listOf("ERATW_GAMEDIR", "ERATW_CORPUS", "ERATW_ERBC_DIR", "ERATW_SAVE_SAMPLES")
+    .any { providers.environmentVariable(it).isPresent } ||
+    providers.gradleProperty("eratwFullTests").isPresent ||
+    file("$rootDir/../reference/emuera-cs").isDirectory
+
+/** 依赖仓外输入的用例类（全限定名；新增同类用例时补这里）。 */
+val externalInputTestClasses = listOf(
+    // 语料 / XML / 配置 / 图像
+    "com.eratw.port.core.config.ConfigChainTest",
+    "com.eratw.port.core.config.ConfigChainWireTest",
+    "com.eratw.port.core.config.ConfigPreserveTest",
+    "com.eratw.port.core.config.EmueraConfigGoldenTest",
+    "com.eratw.port.core.compile.DimFailTriageTest",
+    "com.eratw.port.core.xml.RealCorpusXmlTest",
+    "com.eratw.port.core.xml.ResourceXmlScanTest",
+    "com.eratw.port.core.xml.XmlBomLoadTest",
+    "com.eratw.port.core.xml.XmlFamilyAuditTest",
+    "com.eratw.port.core.image.PngDecoderTest",
+    "com.eratw.port.core.image.WebpDecoderTest",
+    // 存档样本 / 侧车回环
+    "com.eratw.port.core.data.SaveFormatTest",
+    "com.eratw.port.core.data.save.SaveFormatMutatedWriteTest",
+    "com.eratw.port.core.save.SaveEmPoolTest",
+    "com.eratw.port.core.save.SaveFormatAuditTest",
+    "com.eratw.port.core.save.SaveRoundTripTest",
+    "com.eratw.port.core.save.SaveRoundTripAuditTest",
+    "com.eratw.port.core.save.RealSaveSamplesProbeTest",
+    // 全量执行对拍（golden / L3 链）
+    "com.eratw.port.e2e.E2EGoldenTest",
+    "com.eratw.port.e2e.InternedArgsE2ETest",
+    "com.eratw.port.core.e2e.EventInteractionRealCorpusE2ETest",
+    "com.eratw.port.core.e2e.HookRealCorpusE2ETest",
+    "com.eratw.port.l3.L3HashChainTest",
+    "com.eratw.port.perf.PerfGoldenInternedEquivalenceTest",
+    // 跨仓哨兵：要读姊妹仓 app / platform 源码或 reference 树
+    "com.eratw.port.core.mod.CallSharpOverrideTest",
+    "com.eratw.port.core.mod.HookEventKeyBindingTest",
+    "com.eratw.port.core.save.SaveVolumeProbeSentinelTest",
+    "com.eratw.port.core.compat.ReferenceAuthoritySentinelTest",
+    "com.eratw.port.core.lexer.LangKeySourceTableTest",
+    "com.eratw.port.modgen.PackModGuardDualityTest",
+    "com.eratw.port.modgen.PackModImportContractTest",
+    "com.eratw.port.modgen.PackModLimitsSentinelTest",
+)
+
+/** android.jar 可定位时 `AndroidApiCompatTest` 才跑得起来（CI 的 runner 自带 SDK）。 */
+val androidJarLocatable = listOf("ERATW_ANDROID_JAR", "ANDROID_HOME", "ANDROID_SDK_ROOT")
+    .any { providers.environmentVariable(it).isPresent }
+
+subprojects {
+    tasks.withType<Test>().configureEach {
+        if (!externalInputsPresent) {
+            externalInputTestClasses.forEach { filter { excludeTestsMatching(it) } }
+        }
+        if (!androidJarLocatable) {
+            filter { excludeTestsMatching("com.eratw.port.core.AndroidApiCompatTest") }
+        }
+    }
+}
+
+
 // detekt 扫描面：全部子模块的 main + test Kotlin 目录（新增模块自动纳入）。
 val detektSourceDirs = files(
     subprojects.flatMap { sub ->

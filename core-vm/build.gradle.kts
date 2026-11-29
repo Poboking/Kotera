@@ -58,7 +58,7 @@ dependencies {
 // 导出 ERATW_ERBC / ERATW_ERBC_DIR / ERATW_SAVE_SAMPLES / ERATW_ANDROID_JAR，于是依赖 332 MB
 // 真产物的段流式/侧车/mmap 用例与「真档改一个变量再写」「外部真实存档逐字节回环」两条硬钉
 // 全部停在 assumeTrue 上 —— 闸跑完全绿、硬钉一条没跑（假绿）。而 `realSaveSamples` 的缺省
-// 还指向 `rootDir.parentFile/docs/agent/<sample-backup>/sav-20261018-110513`，从来没有优先取
+// 还指向 `rootDir.parentFile/docs/agent/sample-backup/sav-20261018-110513`，从来没有优先取
 // §5 已导出的 `$ERATW_GAMEDIR/sav`（4.980 根实测 6 份 `.sav`）。
 //
 // 两条档分开处理：
@@ -100,7 +100,7 @@ fun hasSavSamples(dir: File): Boolean =
  *
  * 1. `$ERATW_GAMEDIR/sav` —— AGENTS.md §5 已导出的语料游戏根，里面是**实机写出的档**
  *    （4.980 根实测 6 份：global + save00..03 + save1000）⇒ 排在最前，标准闸读的就是它；
- * 2. `rootDir.parentFile/docs/agent/<sample-backup>/sav-20261018-110513` —— 仓内 git 跟踪的只读
+ * 2. `rootDir.parentFile/docs/agent/sample-backup/sav-20261018-110513` —— 仓内 git 跟踪的只读
  *    备份（与 `SaveRoundTripAuditTest.BACKUP_DIRS` 同一批字节），4.981 那类 `sav/` 空目录的
  *    根靠它兜住。
  *
@@ -111,8 +111,8 @@ fun realSaveSampleCandidates(): List<Pair<File, String>> = buildList {
         add(File(raw, "sav") to "§5 语料游戏根 ERATW_GAMEDIR=$raw 下的 sav（实机档，权威）")
     }
     add(
-        rootDir.parentFile.resolve("docs/agent/<sample-backup>/sav-20261018-110513") to
-            "仓内只读备份 rootDir.parentFile/docs/agent/<sample-backup>/sav-20261018-110513",
+        rootDir.parentFile.resolve("docs/agent/sample-backup/sav-20261018-110513") to
+            "仓内只读备份 rootDir.parentFile/docs/agent/sample-backup/sav-20261018-110513",
     )
 }
 

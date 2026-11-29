@@ -97,7 +97,7 @@ import org.junit.jupiter.api.io.TempDir
  * - **全局档夹具**（classpath `/save-fixtures/`，仓内
  *   `core-vm/src/test/resources/save-fixtures/`）：
  *   - `global-4.980-backup.sav`：**544 B / 25 条**，来源 = 仓内备份
- *     `docs/agent/<sample-backup>/sav-20261018-110513/global.sav`（2026-10-18 快照，
+ *     `docs/agent/sample-backup/sav-20261018-110513/global.sav`（2026-10-18 快照，
  *     sha256 `af8e331093c5d2285f506dadfbc0725d62efcf37531404dcb9e78ec80f1faf21`）；
  *   - `global-4.981-runtime.sav`：**514 B / 27 条**，来源 = 4.981 语料根 `sav/global.sav`
  *     （mtime 2026-11-11 02:27:10，
@@ -106,7 +106,7 @@ import org.junit.jupiter.api.io.TempDir
  *     的两个 `#DIM/#DIMS GLOBAL SAVEDATA`），不是语料升版带来的漂移。
  *   两档的期望值按**样本名**钉死（见 [全局档没有角色块且扩展段为空]），与语料根无关。
  * - **`save00.sav` 整档**（60151 字节）：继续用仓内 git 跟踪备份
- *   `docs/agent/<sample-backup>/sav-20261018-110513/`（与 `SaveFormatTest` / `SaveRoundTripTest`
+ *   `docs/agent/sample-backup/sav-20261018-110513/`（与 `SaveFormatTest` / `SaveRoundTripTest`
  *   同一批字节）。4.980 语料 `sav/` 里同名文件与备份逐字节相同、4.981 语料 `sav/` 没有它
  *   ⇒ 只读备份就能让两根读到同一份字节，不必再碰语料写盘目录。
  *
@@ -153,7 +153,7 @@ class SaveRoundTripAuditTest {
 
     /**
      * `save00.sav` 一族整档样本：仓内 git 跟踪的只读备份
-     * `docs/agent/<sample-backup>/sav-20261018-110513`（与 `SaveFormatTest` 同一批字节）。
+     * `docs/agent/sample-backup/sav-20261018-110513`（与 `SaveFormatTest` 同一批字节）。
      *
      * 4.980 语料 `sav/` 里的同名文件与备份逐字节相同（sha256 前缀 27883f1663969468 实测）、
      * 4.981 语料 `sav/` 没有它 ⇒ 只读备份就能让两根读到同一份字节。
@@ -957,9 +957,9 @@ class SaveRoundTripAuditTest {
          * gradle test 的 cwd 是模块目录 `core-vm/`，故上溯两级即仓库根。
          */
         val BACKUP_DIRS = listOf(
-            Path.of("../../docs/agent/<sample-backup>/sav-20261018-110513"),
-            Path.of("docs/agent/<sample-backup>/sav-20261018-110513"),
-            Path.of("../docs/agent/<sample-backup>/sav-20261018-110513"),
+            Path.of("../../docs/agent/sample-backup/sav-20261018-110513"),
+            Path.of("docs/agent/sample-backup/sav-20261018-110513"),
+            Path.of("../docs/agent/sample-backup/sav-20261018-110513"),
         )
     }
 }

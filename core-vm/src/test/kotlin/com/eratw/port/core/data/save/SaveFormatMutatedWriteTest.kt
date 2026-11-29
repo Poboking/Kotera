@@ -733,7 +733,7 @@ class SaveFormatMutatedWriteTest {
      *    否则「改的是哪份真档」会随机器漂移）；
      * 2. `$ERATW_GAMEDIR/sav` —— AGENTS.md §5 已导出的语料游戏根下的实机档
      *    （2026-11-05 实读：4.980 根 6 份 .sav；4.981 根的 `sav/` 是**空目录**）；
-     * 3. 仓内 git 跟踪的只读备份 `docs/agent/<sample-backup>/sav-20261018-110513`
+     * 3. 仓内 git 跟踪的只读备份 `docs/agent/sample-backup/sav-20261018-110513`
      *    （与 `SaveRoundTripAuditTest.BACKUP_DIRS` 同一批字节；相对路径按测试工作目录 = `core-vm` 解析）。
      *
      * 「在位」= 目录存在**且至少有一份 `.sav`**（空目录按不在位继续回落）。三档全落空
@@ -758,7 +758,7 @@ class SaveFormatMutatedWriteTest {
                     "  - ${dir.toAbsolutePath().normalize()} [$why] 即 ${dirVerdict(dir)}"
                 } +
                 "\n补法：export ERATW_GAMEDIR=<游戏根>（其 sav/ 需有 .sav），或 -PsaveSamples=<目录>，" +
-                "或恢复仓内备份 docs/agent/<sample-backup>/sav-20261018-110513",
+                "或恢复仓内备份 docs/agent/sample-backup/sav-20261018-110513",
         )
     }
 
@@ -770,7 +770,7 @@ class SaveFormatMutatedWriteTest {
         // 三种相对起点：测试工作目录随启动方式变（gradle = core-vm，IDE 可能是仓根）。
         listOf("../../", "", "../").forEach { prefix ->
             add(
-                Path.of("${prefix}docs/agent/<sample-backup>/sav-20261018-110513") to
+                Path.of("${prefix}docs/agent/sample-backup/sav-20261018-110513") to
                     "仓内 git 跟踪的只读备份（相对工作目录起点 '$prefix'）",
             )
         }

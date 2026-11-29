@@ -1,4 +1,4 @@
-# erbcc-rs / rust-gradle 车道登记：闸 4 复现基准（开发机 A 机，2026-11-01 组长实测）
+# erbcc-rs / rust-gradle 车道登记：闸 4 复现基准（Haruki 机，2026-11-01 组长实测）
 # 语料 = tools/erbcc-rs/tests/data/rust-manifest/corpus（3 文件小档）
 # 用途 = 「现成 Rust CLI（cargo 真二进制腿）vs JVM/Gradle 腿」四件套 sha256 全等，
 #        组长在 rust-kernel 收口时实测一次；本驱动的 parity 腿跑同一条语料必须复现这四个值：
