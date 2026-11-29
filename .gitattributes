@@ -1,7 +1,6 @@
 # 行尾 / 二进制策略（与源仓 eratw-android 根 .gitattributes 的公开范围同源，路径去掉 monorepo 前缀）。
 # 本机 core.autocrlf=true 的 Windows 检出会把下列「逐字节复现凭据」改成 CRLF，
 # 导致测试按字节比对假红，或对拍闸按 CRLF 产出假绿。
-
 # 字体成品：TTF 是二进制；度量表按行消费、且 sha256 是复现凭据，钉 LF。
 render/src/main/resources/fonts/*.ttf binary
 render/src/main/resources/fonts/*-advance.txt text eol=lf
