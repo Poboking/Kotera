@@ -1,9 +1,9 @@
 # rust-sidecar-fuzz 复现配方（与 kotlin-vs-rust.tsv 同批入库；畸形档本体不入库）
 #
 # 环境（Haruki 机；整段可直接复制，AGENTS.md §5）
-#   export JAVA_HOME='C:\DSH\eratw-安卓移植计划\.tooling\jdk-17.0.20.1+1'
+#   export JAVA_HOME='Q:\wrk\eratw-android-local-tree\.tooling\jdk-17.0.20.1+1'
 #   export PATH="$JAVA_HOME/bin:$PATH"
-#   cd C:/DSH/eratw-android-fixbug-haruki/eratw-android
+#   cd Q:/wrk/eratw-android-workspace-001/eratw-android
 #
 # 1) 种子怎么来的（改过 core-vm/** 之后必须重生成，否则 compiler-digest 判据两侧同红 = 基准过期）
 #    tools/erbcc-rs/target/release/erbcc.exe compile ^

@@ -1,6 +1,6 @@
 # erbcc-rs / rust-kernel 路的登记基准：纯 Kotlin 工具链真跑产出的三件套读数
 # 产法（2026-11-01，Haruki 机，main 波次分支 wave/rust-erbcc 的本 worktree）：
-#   export JAVA_HOME='C:\DSH\eratw-安卓移植计划\.tooling\jdk-17.0.20.1+1'; export PATH="$JAVA_HOME/bin:$PATH"
+#   export JAVA_HOME='Q:\wrk\eratw-android-local-tree\.tooling\jdk-17.0.20.1+1'; export PATH="$JAVA_HOME/bin:$PATH"
 #   语料 = fixtures/golden 的 13 个 GOLDEN_*.ERB 复制成 PARITY_*.ERB，放 <repo>/tools/erbcc-rs/build/parity-game/ERB（旁边补空 CSV/）
 #   ./gradlew --configure-on-demand :tools:erbcc:compileCorpus -Pcorpus=<repo>/tools/erbcc-rs/build/parity-game/ERB -Pout=<repo>/tools/erbcc-rs/build/baseline/gradle-parity
 # 只登记三件套：manifest.txt 的 corpus-root 行是本机绝对路径（机器相关），逐字节判据由

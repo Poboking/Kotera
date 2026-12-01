@@ -49,4 +49,4 @@
   翻转组(定义): EVENTCOM, G12_ARGS, G12_CTRL, G12_DUP, G12_ONLY, G12_PATH, G12_SINGLE, Z_PLAIN, 日本語ラベル
 结论: FAIL（需人工核对上面的翻转组）
 
-符号表摘要: C:\DSH\eratw-android-fixbug-haruki\eratw-android\tools\erbcc-rs\build\sym-probe\base\fixture-ordinal.json
+符号表摘要: Q:\wrk\eratw-android-workspace-001\eratw-android\tools\erbcc-rs\build\sym-probe\base\fixture-ordinal.json

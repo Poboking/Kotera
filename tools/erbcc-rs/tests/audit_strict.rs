@@ -702,6 +702,10 @@ fn 白名单两级匹配的键形与整串相等() {
     };
     let parse = |text: &str| {
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("build/audit-strict-keyshape.tmp");
+        // 干净克隆里 build/ 可能还不存在（只有跑过 gradle 才会被建出来），先兜底建目录。
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent).expect("建 tmp 落盘目录");
+        }
         std::fs::write(&p, text).expect("写临时白名单");
         let v = audit::load_allowlist(&p).expect("读临时白名单");
         let _ = std::fs::remove_file(&p);
