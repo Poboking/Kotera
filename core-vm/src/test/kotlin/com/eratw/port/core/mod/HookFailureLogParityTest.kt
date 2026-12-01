@@ -259,7 +259,7 @@ private class EngineHooks(declarations: List<DeclaredHook>) {
     val logs: MutableList<String> = mutableListOf()
 
     init {
-        FunctionHookWiring.install(store, pipeline) { message -> logs += message }
+        FunctionHookWiring.install(store, pipeline, logSink = { message -> logs += message })
     }
 
     fun bind(pkg: String, phase: EngineHookPhase = EngineHookPhase.PREFIX, handler: HookHandler) {

@@ -14,7 +14,7 @@ import kotlin.test.assertTrue
  * 生产会话把链接期 `SymbolCatalog.events` 灌成已知事件集（eraTW 语料定义了 EVENTFIRST /
  * EVENTTRAIN / EVENTLOAD / EVENTCOM / EVENTEND / EVENTCOMEND 等 ERB 事件函数，集合恒非空；
  * 事件名全集 = 引擎 `Symbols.EVENT_LABEL_NAMES` 固定标号表：1.824 基线九个，蛇版 4.981 另有
- * BEFORE_THROW / BEFORE_ERROR（在册 B24，未进表前不属已知事件）），`events.register` 对不在集内
+ * BEFORE_THROW / BEFORE_ERROR（B24 已进表，现共十一名）），`events.register` 对不在集内
  * 的键当场抛 [IllegalArgumentException]（附最接近候选）。
  *
  * 本文件钉住的事实基础：模板两个示范 mod 自造的事件键（[TemplateMod.EVENT_DAY_TICK] /

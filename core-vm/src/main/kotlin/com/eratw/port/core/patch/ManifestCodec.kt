@@ -89,6 +89,34 @@ private val JOB_CATCH_UPS: Map<String, JobCatchUp> = enumValues<JobCatchUp>().as
 private val SETTING_TYPES: Map<String, SettingType> = enumValues<SettingType>().associateBy { it.name }
 
 /**
+ * `hook-targets` 段（`/10`）的一条补丁：声明在 `hooks` 段列表中的 0 基下标 +
+ * 非缺省的 `minMatches` / `allowEmpty`。
+ *
+ * `line` 只承载读侧错误定位（写侧恒 0）：下标越界 / 重复 / 坏组合的异常要指到侧表行。
+ */
+private data class HookTargetPatch(
+    val index: Int,
+    val minMatches: Int,
+    val allowEmpty: Boolean,
+    val line: Int = 0,
+)
+
+/**
+ * 从声明序列表算出「非缺省」补丁（下标 = 在 `hooks` 段中的位置，保声明序、不排序）。
+ *
+ * 缺省 = `minMatches == 1 && !allowEmpty`（与 [HookDeclaration] 缺省值一致），这些声明
+ * 不进侧表 —— 全缺省 ⇒ 空表 ⇒ 不升 `/10`、产物与 `/9` 逐字节相同（S12）。
+ */
+private fun hookTargetPatches(hooks: List<HookDeclaration>): List<HookTargetPatch> =
+    hooks.mapIndexedNotNull { i, h ->
+        if (h.minMatches == 1 && !h.allowEmpty) {
+            null
+        } else {
+            HookTargetPatch(i, h.minMatches, h.allowEmpty)
+        }
+    }
+
+/**
  * 声明事务的确定性 Manifest 载体（era-arch-v61u.md §5 / §12.1 / §20.4；RT2 自研文件形态，
  * C# 原版无对应物，权威 = 蓝图 §5 与 §20.4 加 DeclarationRegistry.kt 的 DeclarationDomain
  * 加 ExtensionDeclarations.kt 的构造期约束，见交付 TODO(verify) 卡点）。
@@ -126,10 +154,21 @@ private val SETTING_TYPES: Map<String, SettingType> = enumValues<SettingType>().
  *   计数 0 / 闸值 0 / 空表）——沿用 `/5` / `/6` / `/7`「段内字段数可判定、不靠猜」的同一
  *   口径；`write-grants` 段追加在末尾 ⇒ `/3` / `/4` / `/5` / `/6` / `/7` 的前缀字节不变。
  *   键存在性与类型校验归装载相位（写授权注册表构造点），本编解码层只保证往返保真。
+ * - `RT2MANIFEST/9`：在 `/8` 的 22 段之后追加第 23 段 `screens`（屏声明侧车指针，恒 2 行；
+ *   见 [MAGIC_SCREENS]）。**只有带侧车指针的包才写 `/9`**。
+ * - `RT2MANIFEST/10`：在 `/9` 的 23 段之后追加第 24 段 `hook-targets`（**末尾追加的侧表**，
+ *   不改 `hooks` 段 6 值记录宽度）：每条 = 该声明在 `hooks` 段列表中的 0 基下标 +
+ *   `minMatches`（整数）+ `allowEmpty`（布尔），**只承载非缺省补丁**（`minMatches != 1` 或
+ *   `allowEmpty == true`），其余声明不出现。**只有至少一条 hook 声明带非缺省 selector 字段
+ *   时才升 `/10`**；否则按 `/3` 至 `/9` 既有规则落盘，无 selector 的产物逐字节不变（S12）。
+ *   `/10` 沿用「前缀段恒在场」口径；`screens` 段在无侧车时写单行 `Z`（`/9` 不接受该形）——
+ *   段表必须由版本唯一确定，无侧车的 selector 包不能凭空多出第二种段表。
+ *   读侧 `/10` 先按 6 值读 `hooks`，再按侧表下标回填（越界 / 重复 / 缺段 / 缺省补丁一律坏档
+ *   拒）；老内核读 `/10` 在首行 magic 即拒（fail-closed），selector 须由 `minApi` 前置声明。
  *
  * 旧档 RT2MANIFEST/1 与 RT2MANIFEST/2 在解码首行即明示拒载并给迁移提示，不静默兼容、
- * 不猜缺段、不双版本各写解析；/3 /4 /5 /6 /7 /8 走**同一份**段表驱动解码（版本只决定
- * 「meta 段几值 + 有没有第 19/20/21/22 段」），不复制第二套解析。
+ * 不猜缺段、不双版本各写解析；/3 至 /10 走**同一份**段表驱动解码（版本只决定
+ * 「meta 段几值 + 有没有第 19 至 24 段」），不复制第二套解析。
  *
  * phase-jobs 段用判别 tag（B0 = Phase，B1 = Job，B2 = JobTemplate）同时承载
  * [PhaseDeclaration] / [JobDeclaration] / [JobTemplateDeclaration]；五类声明每条构造都包在
@@ -209,6 +248,29 @@ object ManifestCodec {
      */
     private const val MAGIC_GRANTS = "RT2MANIFEST/8"
 
+    /**
+     * 屏声明指针版（`/9`，v25 渲染开放面）：`/8` 的 22 段之后追加第 23 段 `screens`
+     * （恒 2 行：侧车文件名、字节内容 sha256；文件名必须 = `<packageId>.screens`）。
+     *
+     * **只有带了 [ModuleDescriptor.screenManifest] 的包才写 `/9`**：其余按 `/3` 至 `/8`
+     * 既有规则落盘，旧 manifest 逐字节不变。`/9` 沿用「前缀段恒在场」口径：`settings` /
+     * `min-api` / `declaration-positions` / `write-grants` 段即使为空也写计数 0，
+     * 解码器接受 `/3` 至 `/9`；`/1` / `/2` 继续拒载。
+     */
+    private const val MAGIC_SCREENS = "RT2MANIFEST/9"
+
+    /**
+     * hook 目标 selector 侧表版（`/10`）：`/9` 的 23 段之后追加第 24 段 `hook-targets`
+     * （每条 = 该声明在 `hooks` 段列表中的 0 基下标 + `minMatches` + `allowEmpty`，
+     * **只写非缺省补丁**；见 [HookTargetPatch] 与类 KDoc）。
+     *
+     * **只有至少一条 hook 声明带非缺省 selector 字段的包才写 `/10`**：其余按 `/3` 至 `/9`
+     * 既有规则落盘，无 selector 的产物逐字节不变（S12）。`/10` 的 `screens` 段恒在场
+     * （无侧车写单行 `Z`）——段表由版本唯一确定，不能为「有 selector 无屏」另开一种段表。
+     * 解码器接受 `/3` 至 `/10` 八版；`/1` / `/2` 继续拒载。
+     */
+    private const val MAGIC_HOOK_TARGETS = "RT2MANIFEST/10"
+
     /** 顶层段顺序（固定；读侧逐项严格期望，乱序或缺段即拒）。 */
     private val SECTIONS = listOf(
         "meta",
@@ -243,10 +305,20 @@ object ManifestCodec {
     /** `/8` 的段表 = `/7` 的 21 段 + 末段 `write-grants`（前缀逐字节不变，只追加）。 */
     private val GRANT_SECTIONS = POSITION_SECTIONS + "write-grants"
 
+    /** `/9` 的段表 = `/8` 的 22 段 + 末段 `screens`（前缀逐字节不变，只追加）。 */
+    private val SCREEN_SECTIONS = GRANT_SECTIONS + "screens"
+
+    /** `/10` 的段表 = `/9` 的 23 段 + 末段 `hook-targets`（前缀逐字节不变，只追加）。 */
+    private val HOOK_TARGET_SECTIONS = SCREEN_SECTIONS + "hook-targets"
+
     /** 把一个描述符编码成确定性 Manifest 字节流。 */
     fun encode(d: ModuleDescriptor): ByteArray {
         val w = Writer()
-        val hasGrants = d.writeGrants.isNotEmpty()
+        val hookTargets = hookTargetPatches(d.hookDeclarations)
+        val hasHookTargets = hookTargets.isNotEmpty()
+        // /10 的段表固定含 screens（无侧车写 Z）⇒ 有 selector 补丁即有 screens 段。
+        val hasScreens = hasHookTargets || d.screenManifest != null
+        val hasGrants = hasScreens || d.writeGrants.isNotEmpty()
         val hasPositions = hasGrants || d.declarationPositions.isNotEmpty()
         val hasMinApi = hasPositions || d.minApi != 0
         val hasSettings = hasMinApi || d.settings.isNotEmpty()
@@ -254,6 +326,8 @@ object ManifestCodec {
             hasSettings || d.displayName.isNotEmpty() || d.author.isNotEmpty() || d.description.isNotEmpty()
         w.line(
             when {
+                hasHookTargets -> MAGIC_HOOK_TARGETS
+                hasScreens -> MAGIC_SCREENS
                 hasGrants -> MAGIC_GRANTS
                 hasPositions -> MAGIC_POSITION
                 hasMinApi -> MAGIC_MINAPI
@@ -374,6 +448,29 @@ object ManifestCodec {
         if (hasGrants) {
             w.head("write-grants")
             w.writeGrants(d.writeGrants)
+            w.tail()
+        }
+
+        // 第 23 段（/9 起、/10 恒写）：屏声明侧车指针（文件名 + 64 位小写 hex sha256）。段追加在
+        // 末尾 ⇒ /3 至 /8 的前缀字节不变；空指针不写本段、不升 /9 版本。/10 的段表固定含本段，
+        // 无侧车（只有 selector 补丁）时写单行 Z —— /9 不接受该形，故不会与 /9 产物混淆。
+        val screens = d.screenManifest
+        if (hasScreens) {
+            w.head("screens")
+            if (screens == null) {
+                w.line("Z")
+            } else {
+                w.str(screens.fileName)
+                w.str(screens.sha256)
+            }
+            w.tail()
+        }
+
+        // 第 24 段（仅 /10）：hook 目标 selector 侧表（只写非缺省补丁）。段追加在末尾 ⇒
+        // /3 至 /9 的前缀字节不变；全缺省不写本段、不升版本（无 selector 产物逐字节不变）。
+        if (hasHookTargets) {
+            w.head("hook-targets")
+            w.hookTargets(hookTargets)
             w.tail()
         }
 
@@ -606,6 +703,19 @@ object ManifestCodec {
             bool(h.mayMutateArgs)
             bool(h.mayMutateReturn)
             bool(h.runOnFailure)
+        }
+
+        /**
+         * hook-targets 段（仅 `/10`）：计数 + 每条（I 下标、I minMatches、B allowEmpty），
+         * 按声明序落盘（写侧 helper 已保序），只承载非缺省补丁。
+         */
+        fun hookTargets(patches: List<HookTargetPatch>) {
+            long(patches.size.toLong())
+            for (p in patches) {
+                int(p.index)
+                int(p.minMatches)
+                bool(p.allowEmpty)
+            }
         }
 
         fun interactionHook(h: InteractionHookDeclaration) {
@@ -870,6 +980,117 @@ object ManifestCodec {
                 }
             }
             return grants
+        }
+
+        /**
+         * screens 段（`/9` 的 2 行形；`/10` 另接受单行 `Z` = 无侧车指针）：恒 2 行（侧车
+         * 文件名 S + sha256 S），构造期格式校验归 [ScreenManifestRef]，失败在 [guarded] 里
+         * 归一成带行号的格式异常。包名一致性（文件名 = `<packageId>.screens`）由
+         * [ModuleDescriptor] 构造期再核一次。
+         *
+         * [allowAbsent] 只在 `/10` 为真：`/10` 的段表固定含本段（不能为「有 selector 无屏」
+         * 另开段表），故无侧车时写侧落单行 `Z`；`/9` 及其以前不接受该形（那里仍按
+         * 「期望字符串 token(S)」拒载）。
+         */
+        private fun expectScreenManifest(allowAbsent: Boolean): ScreenManifestRef? {
+            if (allowAbsent && peekToken() == "Z") {
+                next()
+                return null
+            }
+            val fileName = expectStr()
+            val sha256 = expectStr()
+            return guarded("ScreenManifestRef") { ScreenManifestRef(fileName, sha256) }
+        }
+
+        /**
+         * hook-targets 段（仅 `/10`）：计数 + 每条（I 0 基下标、I minMatches、B allowEmpty）。
+         *
+         * 计数 0 即坏档：`/10` 的定义就是「至少一条非缺省补丁」，无补丁应按 `/3` 至 `/9`
+         * 落盘（写侧不升版）。下标与取值的语义校验（越界 / 重复 / 缺省 / 非法组合）统一由
+         * [applyHookTargetPatches] 按侧表行号报错，本函数只如实读出。
+         */
+        private fun expectHookTargets(): List<HookTargetPatch> {
+            val count = expectCount()
+            if (count == 0) {
+                err(
+                    "hook-targets 段计数为 0（坏档）：/10 只在至少一条 hook 声明带非缺省 selector " +
+                        "字段时使用；无补丁请按 /3 至 /9 落盘、不升版本",
+                )
+            }
+            val patches = ArrayList<HookTargetPatch>(count)
+            for (i in 0 until count) {
+                val index = expectInt()
+                val minMatches = expectInt()
+                val allowEmpty = expectBool()
+                patches += HookTargetPatch(index, minMatches, allowEmpty, lastLineNo)
+            }
+            return patches
+        }
+
+        /**
+         * 把侧表补丁回填进 `hooks` 段声明序（下标对应关系即声明序，**不重排**）。
+         *
+         * 逐条 fail-closed：下标越界 / 非严格升序（含重复）/ 负 minMatches / minMatches=0 未配
+         * allowEmpty / allowEmpty 与 minMatches>0 互斥 / 缺省补丁 —— 任一命中即带侧表行号拒载，
+         * 不返回半成品。缺省补丁也拒：写侧从不产它，接受它会让 write→read→write 出现两种字节形。
+         */
+        private fun applyHookTargetPatches(
+            hooks: List<HookDeclaration>,
+            patches: List<HookTargetPatch>,
+        ): List<HookDeclaration> {
+            val out = hooks.toMutableList()
+            var prev = -1
+            for (p in patches) {
+                if (p.index < 0 || p.index >= hooks.size) {
+                    errAt(
+                        p.line,
+                        "hook-targets 补丁下标越界：${p.index}（hooks 段只有 ${hooks.size} 条声明，" +
+                            "下标须 ∈ [0, ${hooks.size})）",
+                    )
+                }
+                if (p.index <= prev) {
+                    errAt(
+                        p.line,
+                        "hook-targets 补丁下标未按严格升序或重复：${p.index}（写侧按声明序递增；" +
+                            "每个下标只出现一次）",
+                    )
+                }
+                if (p.minMatches < 0) {
+                    errAt(p.line, "hook-targets 补丁 minMatches 不能为负：${p.minMatches}（下标 ${p.index}）")
+                }
+                if (p.minMatches == 0 && !p.allowEmpty) {
+                    errAt(p.line, "hook-targets 补丁 minMatches=0 必须同时 allowEmpty=true（下标 ${p.index}）")
+                }
+                if (p.allowEmpty && p.minMatches > 0) {
+                    errAt(
+                        p.line,
+                        "hook-targets 补丁 allowEmpty=true 与 minMatches>0 互斥（下标 ${p.index}，" +
+                            "minMatches=${p.minMatches}）",
+                    )
+                }
+                if (p.minMatches == 1 && !p.allowEmpty) {
+                    errAt(
+                        p.line,
+                        "hook-targets 段不许写缺省补丁（下标 ${p.index}：minMatches=1 且 " +
+                            "allowEmpty=false）；缺省声明不出现在本段",
+                    )
+                }
+                prev = p.index
+                val old = hooks[p.index]
+                out[p.index] = guarded("HookDeclaration（hook-targets 回填）") {
+                    HookDeclaration(
+                        targetKey = old.targetKey,
+                        phase = old.phase,
+                        priority = old.priority,
+                        mayMutateArgs = old.mayMutateArgs,
+                        mayMutateReturn = old.mayMutateReturn,
+                        runOnFailure = old.runOnFailure,
+                        minMatches = p.minMatches,
+                        allowEmpty = p.allowEmpty,
+                    )
+                }
+            }
+            return out
         }
 
         private fun expectStrList(): List<String> = List(expectCount()) { expectStr() }
@@ -1204,13 +1425,17 @@ object ManifestCodec {
             if (magic == "RT2MANIFEST/1" || magic == "RT2MANIFEST/2") {
                 err(
                     "$magic 已拒载：本解码器只接受 RT2MANIFEST/3、RT2MANIFEST/4、RT2MANIFEST/5、" +
-                        "RT2MANIFEST/6、RT2MANIFEST/7 与 RT2MANIFEST/8。请用 /3 至 /8 的编码器重出 Manifest，" +
-                        "phase-jobs 段可含 B2 子类型（JobTemplate），/5 可含 settings 段，/6 可含 min-api 段，" +
-                        "/7 可含 declaration-positions 段，/8 可含 write-grants 段；" +
+                        "RT2MANIFEST/6、RT2MANIFEST/7、RT2MANIFEST/8、RT2MANIFEST/9 与 RT2MANIFEST/10。" +
+                        "请用 /3 至 /9 的编码器重出 Manifest（/10 起可含 hook-targets 段），" +
+                        "phase-jobs 段可含 B2 子类型（JobTemplate），/5 可含 settings 段，" +
+                        "/6 可含 min-api 段，/7 可含 declaration-positions 段，/8 可含 write-grants 段，" +
+                        "/9 可含 screens 段；" +
                         "旧版不静默兼容、不猜缺段、不按旧段表补空声明",
                 )
             }
-            val hasGrants = magic == MAGIC_GRANTS
+            val hasHookTargets = magic == MAGIC_HOOK_TARGETS
+            val hasScreens = hasHookTargets || magic == MAGIC_SCREENS
+            val hasGrants = hasScreens || magic == MAGIC_GRANTS
             val hasPositions = hasGrants || magic == MAGIC_POSITION
             val hasMinApi = hasPositions || magic == MAGIC_MINAPI
             val hasSettings = hasMinApi || magic == MAGIC_SETTINGS
@@ -1218,7 +1443,8 @@ object ManifestCodec {
             if (!hasMetadata && magic != MAGIC) {
                 err(
                     "首行必须为 $MAGIC、$MAGIC_META、$MAGIC_SETTINGS、$MAGIC_MINAPI、" +
-                        "$MAGIC_POSITION 或 $MAGIC_GRANTS，实际「$magic」",
+                        "$MAGIC_POSITION、$MAGIC_GRANTS、$MAGIC_SCREENS 或 $MAGIC_HOOK_TARGETS，" +
+                        "实际「$magic」",
                 )
             }
 
@@ -1251,9 +1477,13 @@ object ManifestCodec {
             var minApi = 0
             var declarationPositions: Map<String, String> = emptyMap()
             var writeGrants: List<WriteGrantDeclaration> = emptyList()
+            var screenManifest: ScreenManifestRef? = null
+            var hookTargetPatches: List<HookTargetPatch> = emptyList()
 
             val seen = HashSet<String>()
             val sectionTable = when {
+                hasHookTargets -> HOOK_TARGET_SECTIONS
+                hasScreens -> SCREEN_SECTIONS
                 hasGrants -> GRANT_SECTIONS
                 hasPositions -> POSITION_SECTIONS
                 hasMinApi -> MINAPI_SECTIONS
@@ -1314,10 +1544,18 @@ object ManifestCodec {
                     "min-api" -> minApi = expectMinApi()
                     "declaration-positions" -> declarationPositions = expectStrMap()
                     "write-grants" -> writeGrants = expectWriteGrants()
+                    "screens" -> screenManifest = expectScreenManifest(allowAbsent = hasHookTargets)
+                    "hook-targets" -> hookTargetPatches = expectHookTargets()
                     else -> err("未知段「$name」（fail-closed，不跳过）")
                 }
                 val tail = next()
                 if (tail != "/") err("期望段尾 /，实际「$tail」")
+            }
+
+            // /10：hooks 段先按 6 值读，再按侧表下标回填 selector（缺省值保持 1 / false）。
+            // 回填在尾部字节校验之前 —— 坏补丁与多余尾部同样整包拒，报错指到侧表行。
+            if (hasHookTargets) {
+                hookDeclarations = applyHookTargetPatches(hookDeclarations, hookTargetPatches)
             }
 
             if (index != lines.size) {
@@ -1359,6 +1597,7 @@ object ManifestCodec {
                     minApi = minApi,
                     declarationPositions = declarationPositions,
                     writeGrants = writeGrants,
+                    screenManifest = screenManifest,
                 )
             }
         }

@@ -38,6 +38,16 @@ object BuiltinPhases {
  * [continueOnHandlerFailure] 是**本槽自己的处理器**抛异常后的处置：`true`（缺省，与新增字段前
  * 逐位一致）继续保持绑定；`false` 首次抛异常后撤销该槽。它不写进 manifest 文本格式（旧 manifest
  * 解析取缺省），也不是 [runOnFailure]（后者管被 hook 的函数抛错时本 hook 仍执行）。
+ *
+ * ## selector 声明字段（CONTRACT-HOOKGLOB1）
+ *
+ * [minMatches] / [allowEmpty] 与作者面 `HookDecl` 的两个同名字段一一对齐，由适配器逐字段透传，
+ * 语义只在装配期（selector 展开、槽表定型）生效：[minMatches] 是命中下限（缺省 1，零命中即
+ * 装配期硬失败），`minMatches = 0` 必须同时给 [allowEmpty] = true 才对零命中放行；
+ * [allowEmpty] 与 `minMatches > 0` 互斥。两者都**不写进老 hooks 段**（老 manifest 解析取缺省 =
+ * 精确键 + 零命中即错），见 CONTRACT-HOOKGLOB1 §3：只有某条声明带非缺省值时 codec 才把首行升成
+ * `RT2MANIFEST/10` 并追加第 24 段 `hook-targets` 侧表（`hooks` 段仍是 6 值、逐字节不变）；
+ * 全缺省声明的产物与 v28（`RT2MANIFEST/9`）逐位相同。
  */
 data class HookDeclaration(
     val targetKey: String,
@@ -47,10 +57,15 @@ data class HookDeclaration(
     val mayMutateReturn: Boolean = false,
     val runOnFailure: Boolean = false,
     val continueOnHandlerFailure: Boolean = true,
+    val minMatches: Int = 1,
+    val allowEmpty: Boolean = false,
 ) {
     init {
         require(targetKey.isNotBlank()) { "hook 目标函数键不能为空" }
         require(priority >= 0) { "hook priority 不能为负：$priority" }
+        require(minMatches >= 0) { "hook minMatches 不能为负：$minMatches" }
+        require(minMatches > 0 || allowEmpty) { "minMatches=0 必须显式 allowEmpty=true" }
+        require(!(allowEmpty && minMatches > 0)) { "allowEmpty=true 与 minMatches>0 互斥" }
     }
 
     fun normalizedTargetKey(): String = targetKey.trim().uppercase(Locale.ROOT)

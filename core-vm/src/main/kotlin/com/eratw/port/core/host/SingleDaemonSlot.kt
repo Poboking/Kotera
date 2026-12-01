@@ -172,6 +172,31 @@ class SingleDaemonSlot<T : Any>(private val threadName: String) {
         return dead
     }
 
+    /**
+     * 观测点（只读，**不改语义**）：等当代线程结束。
+     *
+     * 为什么要有它：`isRunning` 是**轮询**读数，验收侧只能「睡几毫秒再看一眼」，那等于把
+     * 「线程多久被调度到」写进了判据——本机 8 核、多路重活并发时，一条 `MIN_PRIORITY`
+     * 守护线程被压到几秒才拿到时间片是常态（2026-11-30 `ErrorReportDaemonWiringTest` 同一份
+     * 源码三次跑出 3/0、3/0、1 红，就是这条）。`join` 是**定序**：它返回时「线程已死」是事实，
+     * 不是采样；并且 JVM 保证 [Thread.UncaughtExceptionHandler] 在线程终止之前跑完，
+     * 所以返回 true 时 [lastFailure] 与死亡留痕环都已经是最终读数。
+     *
+     * 与 [stop] 的区别：本函数**不打断**、不清 [target]/[worker]——它只是看，不是收。
+     *
+     * @return true = 当代线程已经结束（含「本来就没起过」）；false = 上限内仍活着
+     *   （此时不抛，调用方照旧能用 [isRunning] 区分「活着」与「没起过」）。
+     */
+    fun awaitDeath(timeoutMs: Long = DEFAULT_JOIN_MS): Boolean {
+        val thread = synchronized(lock) { worker } ?: return true
+        try {
+            thread.join(timeoutMs)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        return !thread.isAlive
+    }
+
     companion object {
         /** [stop] 的缺省等待上限（毫秒）：判据是「1 s 内死」，与 JVM 单测同一读数。 */
         const val DEFAULT_JOIN_MS: Long = 1_000L

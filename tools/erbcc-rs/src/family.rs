@@ -77,6 +77,39 @@ pub enum SBody {
     /// **无类字段**（`ErbcWriter.kt:1192`）；`code` 保留书写别名原文（`PRINTDATADW` 等），
     /// marker op 由别名表折成 `PRINT_DATA`（`opcodes.tsv` 的 alias 行）。
     PrintData { code: String, arg: SBuilt },
+    /// `FOR` / `REPEAT`（结构语句：**只发指令不入池**，`ErbProgramCompiler.kt:1741-1856`）。
+    /// 四项由解析期补齐缺省并完成 REPEAT 改写（`args::for_next_terms`）。
+    /// 发两条**合成赋值**进池：`[FOR INIT]`（此处）与 `[FOR STEP]`（闭合处/BREAK 处发射）。
+    For { cnt: Expr, start: Expr, end: Expr, step: Expr },
+    /// `NEXT` / `REND`（`LineParser.kt:305` 两条都归 `NextStmt`；无参数概念，2 条指令：
+    /// step marker + `_JUMP` 回边，`compileNext:1858-1871`）。
+    Next,
+    /// `WHILE cond`（条件在**环头**求值并融合 `_EVAL_INT_JZ`；字面量条件不融合，
+    /// `compileWhile:1873-1877`）。
+    While { cond: Expr },
+    /// `WEND`（1 条 `_JUMP` 回环头重判，`compileWend:1879-1888`）。
+    Wend,
+    /// `DO`（**零指令**，只记体首 pc；原版 DO = `ENDIF_Instruction` 空转，端口不发，
+    /// `ErbProgramCompiler.kt:1294-1296`）。
+    Do,
+    /// `LOOP [cond]`（判定在尾：`evalTemp` + `_JUMP_IF_TRUE` 回体首（**不吃融合**）；
+    /// 无参形态 = 无条件回边。语料 214/214 有参，`compileLoop:1890-1908`）。
+    Loop { cond: Option<Expr> },
+    /// `BREAK`（环内：`[FOR STEP]` marker + `_JUMP` 出口；WHILE/DO 只 `_JUMP`；
+    /// 环外走陈旧锚点或 THROW marker，`compileBreak:1910-1930`）。
+    Break,
+    /// `CONTINUE`（`_JUMP` 到 cont 锚点：FOR→step marker、WHILE→条件、DO→LOOP 判定区，
+    /// `compileContinue:1932-1943`）。
+    Continue,
+    /// `$标签` 行（`GotoLabelStmt` → `defineLabel:1399-1415`）：零指令零池记录，
+    /// 标签 pc = 标签行后第一条语句的 pc（`labels[key] = out.here()`）。重复标签
+    /// **首定义生效**（原版 TryAdd 警告不失败，`LabelDictionary.cs:342-350`）。
+    GotoLabel { name: String },
+    /// `GOTO $X`（`STATIC_LABEL_CODES` 常量支，`compileJumpLike:3189-3215`）：
+    /// 单条 `_JUMP` 回填到标签 pc；标签缺失编 **THROW 哨兵**（池 raw = "GOTO"，
+    /// `emitStaticTargetNotFound:1986-1988`），语料 0 处、合成语料兜底。
+    /// `TRYGOTO` / `TRYCGOTO` / `GOTOFORM` 族归 d-8b-2。
+    Goto { label: String },
 }
 
 /// 本批纳入的普通指令（`InstructionStmt` → marker 一条）。取值依据 `funcodes.tsv` 的
@@ -111,6 +144,18 @@ impl SBody {
       | SBody::DataList { code }
       | SBody::EndBlock { code }
       | SBody::PrintData { code, .. } => code,
+      // 循环族只发指令不入池（`code_name` 仅服务错误消息）；REPEAT/REND 的书写别名
+      // 不在这里区分（产物里没有它们的池记录与 code 串）。
+      SBody::For { .. } => "FOR",
+      SBody::Next => "NEXT",
+      SBody::While { .. } => "WHILE",
+      SBody::Wend => "WEND",
+      SBody::Do => "DO",
+      SBody::Loop { .. } => "LOOP",
+      SBody::Break => "BREAK",
+      SBody::Continue => "CONTINUE",
+      SBody::GotoLabel { .. } => "$LABEL",
+      SBody::Goto { .. } => "GOTO",
     }
   }
 
@@ -132,6 +177,12 @@ impl SBody {
 
   /// 块结构语句（SIF 之后不允许出现，`FunctionIdentifier.cs:3049-3052` FuncCanNotAfterSif；
   /// 本侧判据是 `BlockRole != NONE`，SELECTCASE 族四条全为 OPEN/BRANCH/CLOSE）。
+  ///
+  /// d-8a：循环的六个**块词**（FOR/NEXT/REND/WHILE/WEND/DO/LOOP）也带 0x10（原版
+  /// flag=21/23/49/55，`ErbProgramCompiler.kt:1193-1195`），判为块；**BREAK/CONTINUE 不判**
+  /// —— BlockTable 四张表都不含它们（`FunctionCode.kt:537-575`，parentOf 只有
+  /// REND/NEXT/WEND/LOOP）⇒ `role = NONE` ⇒ `SIF cond / BREAK` 合法（Kotlin
+  /// `s.role != BlockRole.NONE` 判据不命中）。
   pub fn is_block(&self) -> bool {
     matches!(
       self,
@@ -143,6 +194,16 @@ impl SBody {
         | SBody::Case { .. }
         | SBody::CaseElse
         | SBody::EndSelect
+        | SBody::For { .. }
+        | SBody::Next
+        | SBody::While { .. }
+        | SBody::Wend
+        | SBody::Do
+        | SBody::Loop { .. }
+        // `$标签` 行：SIF 后是标签行 = 原版 LabelCanNotAfterSif（`FunctionIdentifier.cs:3058-3061`，
+        // Kotlin run() 主循环 `s is GotoLabelStmt -> throw`）。GOTO 语句本身 role=NONE
+        // （BlockTable 不含）⇒ SIF 后合法，不判。
+        | SBody::GotoLabel { .. }
     )
   }
 }
@@ -461,7 +522,18 @@ pub fn collect(
                         }
                     }
                 }
-                LineKind::GotoLabel => sharp_attach = false,
+                LineKind::GotoLabel => {
+                    sharp_attach = false;
+                    // d-8b-1：`$标签` 行进语句流（`GotoLabelStmt` 是 Kotlin statements 的一员，
+                    // `defineLabel` 在编译面消费它）；rec 构造恒 Ok（`parse_logical_line`
+                    // 对 GotoLabel 直接投影类名，无失败路径）。
+                    if let Some(u) = cur.as_mut() {
+                        match parser.parse_logical_line(&line.content, line.kind, line.line_no) {
+                            Ok(rec) => push_stmt(u, &rec, &line.content, line.line_no, &loose, funcs, ops, cfg),
+                            Err(_) => note_unsupported(u, "解析失败", "-"),
+                        }
+                    }
+                }
                 LineKind::Code => {
                     sharp_attach = false;
                     let Some(u) = cur.as_mut() else {
@@ -649,13 +721,64 @@ fn default_of_param(seg: &str) -> Option<Expr> {
         if rhs.chars().count() < 2 {
             return None;
         }
-        let mut s: String = rhs.chars().skip(1).collect();
-        s.pop();
-        return Some(Expr::StrLiteral(s));
+        // 引号内按 **lexer 的转义表** 解（`ErbLexer::read_string`，`lexer.rs:982-1001`）：
+        // `\s`→空格 / `\S`→全角空格 / `\t`→tab / `\n`→换行 / `\`+换行→吞 / `\`+其它→原字符。
+        // 之前只剥引号不解转义 ⇒ 默认值 `"\n"` 落池是字面反斜杠+n 两字符，基线是换行符
+        // （d-6c 实证 `CALL PRINT_BREAK` 的 `ARGS = "\n"` 补位：strings[598]="\n" vs 预测 "\\n"）。
+        let inner: Vec<char> = rhs.chars().skip(1).take(rhs.chars().count() - 2).collect();
+        let mut buf = String::with_capacity(inner.len());
+        let mut i = 0usize;
+        while i < inner.len() {
+            let c = inner[i];
+            if c == '\\' {
+                match inner.get(i + 1) {
+                    None => break,
+                    Some('s') => buf.push(' '),
+                    Some('S') => buf.push('\u{3000}'),
+                    Some('t') => buf.push('\t'),
+                    Some('n') => buf.push('\n'),
+                    Some(&'\n') => {}
+                    Some(&e) => buf.push(e),
+                }
+                i += 2;
+                continue;
+            }
+            buf.push(c);
+            i += 1;
+        }
+        return Some(Expr::StrLiteral(buf));
     }
-    if rhs.contains('.') || rhs.contains('e') || rhs.contains('E') {
-        // 浮点默认值不补位（见本函数 KDoc）。
+    // 浮点默认值不补位（见本函数 KDoc）。判据 = **浮点字面量形态**（`2.5` / `1e3` /
+    // `2.5E-1`），不是「含 e/E 字符」—— 常量名（`C_YELLOW`/`REQUIRED_LOVE`）里大写 E
+    // 很常见，按字符判会把它们整个判成浮点、默认值不注入 ⇒ 补位退化成 0（d-6c 实证
+    // `CALL COND_COLORMESSAGE(x, y)` 的 `L_COLOR = C_YELLOW` 位补成 0，基线是 0xFFFF00）。
+    // Kotlin 同位判据 = 解析产物 `!is FloatLiteral`（`ErbProgramCompiler.kt:2143`），对齐。
+    let looks_float = {
+        let core = rhs.strip_prefix('-').or_else(|| rhs.strip_prefix('+')).unwrap_or(rhs);
+        let (mantissa, exp) = match core.find(|c| c == 'e' || c == 'E') {
+            Some(i) => (&core[..i], Some(&core[i + 1..])),
+            None => (core, None),
+        };
+        let has_dot = mantissa.contains('.');
+        let mantissa_ok = !mantissa.is_empty()
+            && mantissa.chars().all(|c| c.is_ascii_digit() || c == '.')
+            && has_dot;
+        let exp_ok = match exp {
+            None => true,
+            Some(e) => {
+                let e = e.strip_prefix('-').or_else(|| e.strip_prefix('+')).unwrap_or(e);
+                !e.is_empty() && e.chars().all(|c| c.is_ascii_digit())
+            }
+        };
+        mantissa_ok && exp_ok
+    };
+    if looks_float {
         return None;
+    }
+    if let Some(hex) = rhs.strip_prefix("0x").or_else(|| rhs.strip_prefix("0X")) {
+        if let Ok(v) = i64::from_str_radix(hex.trim(), 16) {
+            return Some(Expr::IntLiteral(v));
+        }
     }
     if let Some(n) = rhs.parse::<i64>().ok().map(Expr::IntLiteral) {
         return Some(n);
@@ -732,7 +855,19 @@ fn push_stmt(
     cfg: &LexerConfig,
 ) {
     // `SharpStmt` / `FuncLabelStmt` / `GotoLabelStmt` 不产生指令（`ErbProgramCompiler.kt:1276-1277`）。
-    if matches!(rec.class.as_str(), "SharpStmt" | "FuncLabelStmt" | "GotoLabelStmt") {
+    if matches!(rec.class.as_str(), "SharpStmt" | "FuncLabelStmt") {
+        return;
+    }
+    if rec.class == "GotoLabelStmt" {
+        // `$标签` 行（d-8b-1）：rec 不带名字（extra="-"），名字从逻辑行原文剥——
+        // `raw = "$TURN_START"` / `"$ TURN_START"`（`$` 后空白由 lexer 自动跳，R5 样本 6）。
+        // Kotlin `defineLabel` 的 key = `s.name.uppercase()`（lexer 已剥 `$`）。
+        let name = raw.trim_start().trim_start_matches('$').trim().to_uppercase();
+        u.stmts.push(SStmt {
+            line: line_no,
+            raw: raw.to_string(),
+            body: Some(SBody::GotoLabel { name }),
+        });
         return;
     }
     if rec.class == "PrintStmt" {
@@ -870,6 +1005,102 @@ fn push_stmt(
                 u.stmts.push(SStmt { line: line_no, raw: raw.to_string(), body: None });
             }
         }
+        return;
+    }
+    // 循环族（d-8a，`ErbProgramCompiler.kt:1286-1310` 分派 + `:1741-1943` 七个 compile*）：
+    // 全部**只发指令不入池**；FOR/REPEAT 在 `for_next_terms` 完成结构化与 REPEAT 改写。
+    // RESTART 等其余 FlowStmt 仍落 unsupported（本棒只接 BREAK/CONTINUE）。
+    if rec.class == "ForStmt" {
+        match args::for_next_terms(&rec.code, &rec.arg_text, line_no, loose, cfg) {
+            Ok(Some((cnt, start, end, step))) => {
+                u.stmts.push(SStmt {
+                    line: line_no,
+                    raw: raw.to_string(),
+                    body: Some(SBody::For { cnt, start, end, step }),
+                });
+                return;
+            }
+            // FORM 子词一类「本版不量」：单独计数，不当「不支持」。
+            Ok(None) => {
+                u.form_skips += 1;
+                u.stmts.push(SStmt { line: line_no, raw: raw.to_string(), body: None });
+                return;
+            }
+            Err(()) => {}
+        }
+        note_unsupported(u, &rec.class, &rec.code);
+        u.stmts.push(SStmt { line: line_no, raw: raw.to_string(), body: None });
+        return;
+    }
+    if rec.class == "NextStmt" {
+        // NEXT/REND 无参数概念（Kotlin `NextStmt` 丢弃 arg_text；`LineParser.kt:305`）。
+        u.stmts.push(SStmt { line: line_no, raw: raw.to_string(), body: Some(SBody::Next) });
+        return;
+    }
+    if rec.class == "WhileStmt" {
+        match args::int_expr_ast(&rec.arg_text, line_no, loose, cfg) {
+            Some(cond) => u.stmts.push(SStmt {
+                line: line_no,
+                raw: raw.to_string(),
+                body: Some(SBody::While { cond }),
+            }),
+            None => {
+                note_unsupported(u, &rec.class, &rec.code);
+                u.stmts.push(SStmt { line: line_no, raw: raw.to_string(), body: None });
+            }
+        }
+        return;
+    }
+    if rec.class == "WendStmt" {
+        u.stmts.push(SStmt { line: line_no, raw: raw.to_string(), body: Some(SBody::Wend) });
+        return;
+    }
+    if rec.class == "DoStmt" {
+        // DO 无参（零指令，只记体首 pc，`ErbProgramCompiler.kt:1294-1296`）。
+        u.stmts.push(SStmt { line: line_no, raw: raw.to_string(), body: Some(SBody::Do) });
+        return;
+    }
+    if rec.class == "LoopStmt" {
+        // LOOP 走 INT_EXPRESSION 构造器（`ArgBuilders.intExpression`，`FunctionCode.kt:207`
+        // 空参合法）：**空参补 `IntLiteral(0)`**（非 nullable 的省略补位，`:366-374`）——
+        // 合成语料实证基线形态 = `_SET_INT(0)` + `_JUMP_IF_TRUE`（恒假单轮出口），**不是**
+        // 无条件回边；`compileLoop` 的 `condition == null` 分支因此不可达（R4 §⑤.10 只说对
+        // 「语料不可达」，没说「形态是无条件回边」）。`emit_loop` 保留 None 分支为防御。
+        let body = if rec.arg_text.trim().is_empty() {
+            Some(SBody::Loop { cond: Some(Expr::IntLiteral(0)) })
+        } else {
+            args::int_expr_ast(&rec.arg_text, line_no, loose, cfg)
+                .map(|cond| SBody::Loop { cond: Some(cond) })
+        };
+        match body {
+            Some(b) => u.stmts.push(SStmt { line: line_no, raw: raw.to_string(), body: Some(b) }),
+            None => {
+                note_unsupported(u, &rec.class, &rec.code);
+                u.stmts.push(SStmt { line: line_no, raw: raw.to_string(), body: None });
+            }
+        }
+        return;
+    }
+    if rec.class == "JumpStmt" && rec.code.eq_ignore_ascii_case("GOTO") {
+        // 静态 `$标签` 跳转（d-8b-1，`STATIC_LABEL_CODES` 只落 GOTO 一个；TRYGOTO/TRYCGOTO
+        // 与 FORM 族归 d-8b-2）。目标名 = 参数原文剥 `$` 与空白大写（语料 3,605 条全部
+        // `GOTO $X` 形态；Kotlin `labelKey = label.uppercase().trimStart('$')`）。
+        let label = rec.arg_text.trim().trim_start_matches('$').trim().to_uppercase();
+        if !label.is_empty() {
+            u.stmts.push(SStmt {
+                line: line_no,
+                raw: raw.to_string(),
+                body: Some(SBody::Goto { label }),
+            });
+            return;
+        }
+        note_unsupported(u, &rec.class, &rec.code);
+        u.stmts.push(SStmt { line: line_no, raw: raw.to_string(), body: None });
+        return;
+    }
+    if rec.class == "FlowStmt" && matches!(rec.code.to_uppercase().as_str(), "BREAK" | "CONTINUE") {
+        let body = if rec.code.eq_ignore_ascii_case("BREAK") { SBody::Break } else { SBody::Continue };
+        u.stmts.push(SStmt { line: line_no, raw: raw.to_string(), body: Some(body) });
         return;
     }
     if matches!(rec.class.as_str(), "CallStmt" | "CallFStmt") {
@@ -1378,7 +1609,19 @@ pub fn build_stmt(cb: &mut CodeBuilder, s: &SStmt, body: &SBody) -> Result<u32, 
         | SBody::Case { .. }
         | SBody::CaseElse
         | SBody::EndSelect
-        | SBody::Call { .. } => {
+        | SBody::Call { .. }
+        // 循环族（d-8a）：结构语句，只发指令不入池（`ErbProgramCompiler.kt:1741-1943`）。
+        | SBody::For { .. }
+        | SBody::Next
+        | SBody::While { .. }
+        | SBody::Wend
+        | SBody::Do
+        | SBody::Loop { .. }
+        | SBody::Break
+        | SBody::Continue
+        // d-8b-1：GOTO 只发 `_JUMP`、`$标签` 行零指令零池记录（`defineLabel:1399-1415`）。
+        | SBody::GotoLabel { .. }
+        | SBody::Goto { .. } => {
             return Err(format!("{} 只发指令、不入语句池", body.code_name()));
         }
     };
@@ -1689,6 +1932,18 @@ fn body_exprs<'a>(b: &'a SBody, out: &mut Vec<&'a Expr>) {
             }
         }
         SBody::Call { args, .. } => out.extend(args.iter()),
+        // 循环族（d-8a）：FOR 四项 / WHILE 条件 / LOOP 可空条件；闭合词无表达式。
+        SBody::For { cnt, start, end, step } => {
+            out.push(cnt);
+            out.push(start);
+            out.push(end);
+            out.push(step);
+        }
+        SBody::While { cond } => out.push(cond),
+        SBody::Loop { cond } => out.extend(cond.iter()),
+        SBody::Next | SBody::Wend | SBody::Do | SBody::Break | SBody::Continue => {}
+        // d-8b-1：GOTO 目标是常量名快照（非表达式）；`$标签` 行无表达式。
+        SBody::GotoLabel { .. } | SBody::Goto { .. } => {}
         SBody::Else | SBody::EndIf | SBody::CaseElse | SBody::EndSelect => {}
     }
 }
@@ -1827,6 +2082,9 @@ struct Ops {
     le: i32,
     gt: i32,
     ge: i32,
+    /// 融合「比较 + 跳假」（d-8a FOR 的排他界判定，`emitCompareJump:1043-1051`）。
+    lt_jz: i32,
+    gt_jz: i32,
     ret: i32,
     rets: i32,
     retf: i32,
@@ -1855,6 +2113,8 @@ fn resolve_ops(ops: &OpcodeTable) -> Result<Ops, String> {
         le: need("_LE")?,
         gt: need("_GT")?,
         ge: need("_GE")?,
+        lt_jz: need("_LT_JZ")?,
+        gt_jz: need("_GT_JZ")?,
         ret: need("_RET")?,
         rets: need("_RETS")?,
         retf: need("_RETF")?,
@@ -1907,6 +2167,7 @@ struct SelectScope {
 enum Scope {
     If(IfScope),
     Select(SelectScope),
+    Loop(LoopScope),
 }
 
 impl Scope {
@@ -1914,6 +2175,7 @@ impl Scope {
         match self {
             Scope::If(_) => "IF",
             Scope::Select(_) => "SELECTCASE",
+            Scope::Loop(_) => "LOOP",
         }
     }
 }
@@ -1936,6 +2198,59 @@ fn top_select_mut<'a>(scopes: &'a mut Vec<Scope>, what: &str) -> Result<&'a mut 
             "{what} 与所属块不匹配（栈顶 {}）",
             other.map(|s| s.name()).unwrap_or("空")
         )),
+    }
+}
+
+/// `LoopScope`（`ErbProgramCompiler.kt:832-858`，d-8a）。**不移植** `Kind`（Kotlin 无读取点，
+/// `Kind.REPEAT` 是死枚举）与 `cnt`（死字段；BREAK 只用 `stepStmt`）。
+///
+/// `step_stmt` 是合成步进赋值语句（`[FOR STEP]`）：发射一次 = 新开一条池记录（契约 C2
+/// 按身份追加、严禁去重）—— BREAK 与 NEXT 各发一次 = 两条池记录（R4 样本 2：池下标
+/// 135732/135733）。`hold_slots` 从环头持有到闭合处才归还（`endT` / 非常量步长的
+/// `stepSlot` / `zeroT`，CORE-03）；不持有 ⇒ 循环体内第一个临时槽就会复用它们，
+/// 槽号全体平移 + 静默错值。
+#[derive(Debug)]
+struct LoopScope {
+    /// 回边目标：FOR = 环头判定首指令（`cnt` 每轮重读的那条）、WHILE = 条件求值、DO = 体首。
+    head_pc: usize,
+    /// 条件失败跳出口（DO 恒空：出口在 LOOP 之后自然落下）。
+    exit_jumps: Vec<Fixup>,
+    break_jumps: Vec<Fixup>,
+    cont_jumps: Vec<Fixup>,
+    /// FOR/REPEAT：BREAK 跳出前要补的一步 + NEXT 的步进（WHILE/DO 为 null）。
+    step_stmt: Option<SStmt>,
+    hold_slots: Vec<usize>,
+}
+
+/// 函数级「上一条循环锚点」（CMP-33 / ADR-005 复刻官方 bug，`ErbProgramCompiler.kt:884-888` +
+/// `:937-947`）。原版 `instructionLine` 声明在扫描 `while(true)` 之外、永不重置
+/// （`ErbLoader.cs:1049`）——环外 BREAK/CONTINUE 沿用上一个已闭合循环的锚点静默错跳，
+/// 无语料命中的 THROW 分支见 [`emit_deferred_loop_error`]。**循环闭合后不清空**
+/// （只在 NEXT/WEND/LOOP 三处刷新）。
+#[derive(Debug, Clone)]
+struct StaleLoopAnchor {
+    break_pc: usize,
+    cont_pc: usize,
+    step_stmt: Option<SStmt>,
+}
+
+/// `popScope<LoopScope>`（`ErbProgramCompiler.kt:3626-3632`）：栈顶必须是循环，
+/// 否则编译错误（消息格式同 Kotlin `topScope`）。
+fn pop_loop(scopes: &mut Vec<Scope>, what: &str, line: i32) -> Result<LoopScope, String> {
+    let popped = scopes.pop();
+    let msg = format!(
+        "{what} 与所属块不匹配（栈顶 {}）（行 {line}）",
+        popped.as_ref().map(|s| s.name()).unwrap_or("空")
+    );
+    match popped {
+        Some(Scope::Loop(s)) => Ok(s),
+        other => {
+            // 恢复栈，让调用方继续持有原状态（错误路径不破坏现场）。
+            if let Some(s) = other {
+                scopes.push(s);
+            }
+            Err(msg)
+        }
     }
 }
 
@@ -1962,6 +2277,16 @@ pub struct Emitter {
     /// 本次发射里 `stageArgs` 见过的最大实参表长度（`ErbProgramCompiler.kt:2094`）。
     /// 探测遍（tempBase = 0）跑完后它就是正式遍的临时槽起点。
     max_argc: usize,
+    /// 函数内 `$标签` 表（大写名 → pc，**插入序** = 语句序，CMP-26）。`defineLabel` 首定义
+    /// 生效（重复直接 return）。pc 是**局部** pc（0 起），familycmp 换算绝对 pc 后对账。
+    labels: Vec<(String, i32)>,
+    /// `GOTO` 的函数尾回填表（pc + 大写键，`emitGoto:1054-1059` 的 `Fixup(pc,1,label)`）。
+    /// 回填目标 = `labels` 表；`run()` 尾在**块未闭合检查之后**统一回填（`:1260-1271` 次序）。
+    label_fixups: Vec<(usize, String)>,
+    /// 预扫描「可定义标签」集合（大写）。GOTO 静态判名用（**前向引用**——GOTO 可跳到
+    /// 尚未发射的标签）。Rust 侧无 TRY*LIST 消费块（整体不可覆盖），预扫描 = 全部
+    /// GotoLabelStmt，与 defineLabel 覆盖集合一致（CMP-28 的 TRY*LIST 剔除分支不可达）。
+    label_names: std::collections::HashSet<String>,
 }
 
 impl Emitter {
@@ -2042,7 +2367,7 @@ pub fn emit_unit(
     calls: &Calls,
     decls: &DeclTypes,
     cb: &mut CodeBuilder,
-) -> Result<Vec<Pred>, String> {
+) -> Result<(Vec<Pred>, Vec<(String, i32)>), String> {
     let o = resolve_ops(ops)?;
     let set_op = ops
         .alias("SET")
@@ -2062,6 +2387,9 @@ pub fn emit_unit(
         free_temps: VecDeque::new(),
         pending: Vec::new(),
         max_argc: 0,
+        labels: Vec::new(),
+        label_fixups: Vec::new(),
+        label_names: label_names_of(u),
     };
     {
         let mut probe_cb = CodeBuilder::new();
@@ -2075,9 +2403,26 @@ pub fn emit_unit(
         free_temps: VecDeque::new(),
         pending: Vec::new(),
         max_argc: 0,
+        labels: Vec::new(),
+        label_fixups: Vec::new(),
+        label_names: label_names_of(u),
     };
     run_unit(&cx, ops, set_op, cb, &mut em)?;
-    Ok(em.out)
+    Ok((em.out, em.labels.clone()))
+}
+
+/// 预扫描「可定义标签」集合（大写；**首定义生效**口径 = 去重）。`GOTO` 静态判名用——
+/// 前向引用允许（GOTO 可跳到尚未发射的标签，`run()` 尾统一回填）。Rust 侧 TRY*LIST
+/// 整体不可覆盖 ⇒ CMP-28 的「TRY*LIST 子块标签剔除」分支不可达，全量收集即一致。
+fn label_names_of(u: &Unit) -> std::collections::HashSet<String> {
+    u.stmts
+        .iter()
+        .filter_map(|s| s.body.as_ref())
+        .filter_map(|b| match b {
+            SBody::GotoLabel { name } => Some(name.to_uppercase()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// [`emit_unit`] 的单遍本体（probe 遍与正式遍共用同一段代码，只有 `tempBase` 与目标池不同）。
@@ -2091,6 +2436,8 @@ fn run_unit(
     let u = cx.u;
     let mut sif: Option<Fixup> = None;
     let mut scopes: Vec<Scope> = Vec::new();
+    // 函数级「上一条循环锚点」（CMP-33）：只在循环闭合处刷新，循环关闭不清空。
+    let mut stale_loop: Option<StaleLoopAnchor> = None;
     for (si, s) in u.stmts.iter().enumerate() {
         let Some(body) = s.body.as_ref() else {
             continue;
@@ -2101,7 +2448,7 @@ fn run_unit(
         if pending_sif.is_some() && body.is_block() {
             return Err(format!("SIF 之后不能是块语句（行 {}）：{}", s.line, s.raw));
         }
-        emit_one(s, si, body, cx, ops, cb, em, &mut sif, &mut scopes)?;
+        emit_one(s, si, body, cx, ops, cb, em, &mut sif, &mut scopes, &mut stale_loop)?;
         if let Some(fix) = pending_sif {
             em.patch(&[fix], em.here());
         }
@@ -2112,6 +2459,16 @@ fn run_unit(
     if !scopes.is_empty() {
         let top = scopes.last().map(|s| s.name()).unwrap_or("空");
         return Err(format!("块未闭合：剩余 {} 层（栈顶 {top}）", scopes.len()));
+    }
+    // `GOTO` 回填（`ErbProgramCompiler.kt:1265-1271`）：**先**块未闭合检查**再**回填，
+    // 次序不可换（失败不得留下半个函数的跳转）。目标 = `labels` 表（GOTO 判名时已确认
+    // `label_names` 含目标，这里必然命中）。
+    for (pc, key) in &em.label_fixups {
+        let Some((_, target)) = em.labels.iter().find(|(n, _)| n == key) else {
+            return Err(format!("GOTO 目标不存在：{key}"));
+        };
+        let rel = *target as i32 - (*pc as i32 + 1);
+        em.out[*pc].inst.a = rel;
     }
     em.line = -1;
     if !u.is_method {
@@ -2140,6 +2497,7 @@ fn emit_one(
     em: &mut Emitter,
     sif: &mut Option<Fixup>,
     scopes: &mut Vec<Scope>,
+    stale: &mut Option<StaleLoopAnchor>,
 ) -> Result<(), String> {
     match body {
         SBody::Print { spec, arg } => {
@@ -2314,7 +2672,490 @@ fn emit_one(
         SBody::CaseElse => emit_case_else(s, cx, em, scopes),
         SBody::EndSelect => emit_end_select(s, cx, em, scopes),
         SBody::Call { name, args, .. } => emit_call(s, name, args, cx, em),
+        // ---- 循环族（d-8a）-------------------------------------------------
+        SBody::For { cnt, start, end, step } => {
+            emit_for(s, cnt, start, end, step, cx, ops, cb, em, scopes)
+        }
+        SBody::Next => {
+            let sc = pop_loop(scopes, "NEXT", s.line)?;
+            emit_next(s, sc, cx, ops, cb, em, stale)
+        }
+        SBody::While { cond } => emit_while(cond, cx, em, scopes),
+        SBody::Wend => {
+            let sc = pop_loop(scopes, "WEND", s.line)?;
+            emit_wend(s, sc, cx, em, stale)
+        }
+        SBody::Do => {
+            // `compileDo`（`ErbProgramCompiler.kt:1294-1296`）：零指令，只记体首 pc。
+            // 此处 `out.here()` = 紧随 DO 的第一条指令 = 体首（DO 行本身不进池、不发指令）。
+            scopes.push(Scope::Loop(LoopScope {
+                head_pc: em.here(),
+                exit_jumps: Vec::new(),
+                break_jumps: Vec::new(),
+                cont_jumps: Vec::new(),
+                step_stmt: None,
+                hold_slots: Vec::new(),
+            }));
+            Ok(())
+        }
+        SBody::Loop { cond } => {
+            let sc = pop_loop(scopes, "LOOP", s.line)?;
+            emit_loop(s, cond.as_ref(), sc, cx, em, stale)
+        }
+        SBody::Break => emit_break(s, cx, ops, cb, em, scopes, stale),
+        SBody::Continue => emit_continue(s, cx, ops, cb, em, scopes, stale),
+        // ---- 标签 / GOTO（d-8b-1）-----------------------------------------
+        SBody::GotoLabel { name } => {
+            // `defineLabel`（`ErbProgramCompiler.kt:1399-1415`）：零指令零池记录，
+            // `labels[key] = out.here()` = 标签行后第一条语句的 pc；重复**首定义生效**。
+            let key = name.to_uppercase();
+            if !em.labels.iter().any(|(n, _)| n == &key) {
+                em.labels.push((key, em.here() as i32));
+            }
+            Ok(())
+        }
+        SBody::Goto { label } => {
+            // 静态 GOTO（`compileJumpLike:3189-3215` 常量支）：目标在 `label_names`（预扫描，
+            // 前向引用允许）⇒ `emitGoto` 单条 `_JUMP` + 函数尾回填；缺失 ⇒ THROW 哨兵
+            // （`emitStaticTargetNotFound:1986-1988`，池 raw = "GOTO"，语料 0 处）。
+            let key = label.trim_start_matches('$').to_uppercase();
+            if em.label_names.contains(&key) {
+                let pc = em.emit(cx.o.jump, 0, 0, 0);
+                em.label_fixups.push((pc, key));
+                Ok(())
+            } else {
+                let msg = format!("当前函数中不存在指定的标签名\"${}\"", label.trim_start_matches('$'));
+                let synth = SStmt {
+                    line: s.line,
+                    raw: "GOTO".to_string(),
+                    body: Some(SBody::Plain {
+                        code: "THROW".to_string(),
+                        arg: SBuilt {
+                            is_const: false,
+                            const_str: String::new(),
+                            const_int: 0,
+                            arg: SArg::Expr(Some(Expr::StrLiteral(msg))),
+                        },
+                    }),
+                };
+                let Some(SBody::Plain { code, arg }) = synth.body.as_ref() else {
+                    unreachable!()
+                };
+                let body2 = SBody::Plain { code: code.clone(), arg: arg.clone() };
+                let op = ops
+                    .alias(code.as_str())
+                    .map(|a| a.opcode as i32)
+                    .ok_or_else(|| format!("指令表缺语句别名: {code}"))?;
+                let idx = build_stmt(cb, &synth, &body2)?;
+                em.emit(op, idx as i32, 0, NONE);
+                Ok(())
+            }
+        }
     }
+}
+
+/// 合成赋值语句（FOR 的 `[FOR INIT]` / `[FOR STEP]`）的 marker 发射 = `marker(s)`
+/// （`ErbProgramCompiler.kt:3609-3614` + `emitStatementMarker:743-753`）：
+/// 降级（`lowerStatementForPool`）→ 入池（`add_statement` 新开条目）→ `emit(SET op, 池下标)`。
+///
+/// **指令行号 = 合成语句的 line（FOR 行号）**，不是发射点的当前行号 —— Kotlin
+/// `out.emit(op, out.statement(s3), 0, SlotAddr.NONE, s3.line)` 用 `s3.line`，于是 BREAK
+/// 与 NEXT 处发射的 step marker 在指令流上仍带 **FOR 行**的行号。每次调用新开一条池
+/// 记录（BREAK 与 NEXT 各发一次 = 两条池记录，R4 样本 2）。
+fn emit_assign_marker(
+    stmt: &SStmt,
+    cx: &Ctx,
+    ops: &OpcodeTable,
+    cb: &mut CodeBuilder,
+    em: &mut Emitter,
+) -> Result<(), String> {
+    let mark = em.pending.len();
+    let Some(SBody::Assign { op, arg }) = stmt.body.as_ref() else {
+        return Err(format!("合成 FOR 步进语句形态异常（行 {}）", stmt.line));
+    };
+    // 降级序与 `lowerStatementForPool` 的 AssignStmt 分支一致：目标先、右值后
+    // （`lower_arg` 的 `Set` 分支）；哨兵 `#EXPR_RET#k` 不是用户方法，降级后原样保留。
+    let arg2 = lower_built(arg, cx, em)?;
+    let body2 = SBody::Assign { op: op.clone(), arg: arg2 };
+    let opc = ops
+        .alias(body2.code_name())
+        .map(|a| a.opcode as i32)
+        .ok_or_else(|| format!("指令表缺语句别名: {}", body2.code_name()))?;
+    let idx = build_stmt(cb, stmt, &body2)?;
+    let saved = em.line;
+    em.line = stmt.line;
+    em.emit(opc, idx as i32, 0, NONE);
+    em.line = saved;
+    em.drain_rets(mark);
+    Ok(())
+}
+
+/// `backJump`（`ErbProgramCompiler.kt:1990-1993`）：相对偏移回边，`target = pc + 1 + offset`。
+fn back_jump(target_pc: usize, em: &mut Emitter, jump_op: i32) {
+    let rel = target_pc as i32 - (em.here() as i32 + 1);
+    let pc = em.emit(jump_op, rel, 0, 0);
+    debug_assert_eq!(pc as i64 + 1 + rel as i64, target_pc as i64);
+}
+
+/// `compileFor`（`ErbProgramCompiler.kt:1741-1856`）。
+///
+/// 分工（契约 C1/C3）：循环结构（判定/出口/回边）发指令；计数器的初始化与每步步进走
+/// 语句池（合成 `AssignStmt`）。具名变量一律不进 VM 槽。回边目标是**环头判定**
+/// （`cnt` 每轮重读的那条 `_EVAL_INT`），不是体首；`endT` / 非常量步长的 `stepSlot` /
+/// `zeroT` 由循环持有到闭合处（`hold_slots`，CORE-03）。
+#[allow(clippy::too_many_arguments)]
+fn emit_for(
+    s: &SStmt,
+    cnt: &Expr,
+    start: &Expr,
+    end: &Expr,
+    step: &Expr,
+    cx: &Ctx,
+    ops: &OpcodeTable,
+    cb: &mut CodeBuilder,
+    em: &mut Emitter,
+    scopes: &mut Vec<Scope>,
+) -> Result<(), String> {
+    // 初始化 `cnt = start` 入池（`FunctionIdentifier.cs:3003`）；raw = 行原文 + " [FOR INIT]"
+    // （REPEAT 的行原文照抄原词，R4 样本 4）。
+    let init = SStmt {
+        line: s.line,
+        raw: format!("{} [FOR INIT]", s.raw),
+        body: Some(SBody::Assign {
+            op: "ASSIGNMENT".to_string(),
+            arg: SBuilt {
+                is_const: false,
+                const_str: String::new(),
+                const_int: 0,
+                arg: SArg::Set { dest: cnt.clone(), term: Some(start.clone()), add_const: false },
+            },
+        }),
+    };
+    emit_assign_marker(&init, cx, ops, cb, em)?;
+    // 终值：帧内匿名临时槽、循环持有（一次求值，`FunctionIdentifier.cs:3004`）。
+    let end_t = eval_temp(end, cx, em)?;
+    // 步长形态：`IntLiteral` / `Unary(MINUS, IntLiteral)` 折常量（`ErbProgramCompiler.kt:1754-1759`，
+    // "FOR A, 2, 0, -1" 的 -1 解析为 Unary(MINUS, 1)）。
+    let step_const = match step {
+        Expr::IntLiteral(v) => Some(*v),
+        Expr::Unary { op: OperatorCode::Minus, operand } => match operand.as_ref() {
+            Expr::IntLiteral(v) => Some(-v),
+            _ => None,
+        },
+        _ => None,
+    };
+    // CORE-03：非常量步长只在 FOR 行求值一次，快照槽由循环持有（`FunctionIdentifier.cs:3005`）。
+    let step_slot = if step_const.is_none() { Some(eval_temp(step, cx, em)?) } else { None };
+    // 步进语句：常量走 `addConst` 快路径（`ArgumentParser.cs:1073-1090` 形态）；非常量右值
+    // = `#EXPR_RET#<slot>` 哨兵经 `reduceBinaryTerm(PLUS, cnt, …)`（`ErbProgramCompiler.kt:1768-1773`）。
+    let (step_arg, step_is_const, step_const_int) = match step_const {
+        Some(v) => (
+            SArg::Set { dest: cnt.clone(), term: None, add_const: true },
+            true,
+            v,
+        ),
+        None => {
+            let k = step_slot.expect("非常量步长必有快照槽");
+            let rhs = Expr::FuncCall {
+                name: format!("{EXPR_TEMP_PREFIX}{k}"),
+                args: Vec::new(),
+                ty: OperandType::Int,
+            };
+            let term = expr::reduce_binary_term(OperatorCode::Plus, cnt.clone(), rhs)
+                .map_err(|e| format!("FOR 步进折算失败（行 {}）：{e:?}", s.line))?;
+            (SArg::Set { dest: cnt.clone(), term: Some(term), add_const: false }, false, 0)
+        }
+    };
+    let step_stmt = SStmt {
+        line: s.line,
+        raw: format!("{} [FOR STEP]", s.raw),
+        body: Some(SBody::Assign {
+            op: "PLUS".to_string(),
+            arg: SBuilt {
+                is_const: step_is_const,
+                const_str: String::new(),
+                const_int: step_const_int,
+                arg: step_arg,
+            },
+        }),
+    };
+    // 非常量路径的零值判定基准：常量 0 留在持有槽里，循环期内不得被临时分配复用。
+    let zero_t = if step_const.is_none() { Some(eval_temp(&Expr::IntLiteral(0), cx, em)?) } else { None };
+    let head_pc = em.here();
+    let mut exits: Vec<Fixup> = Vec::new();
+    match step_const {
+        Some(0) => {
+            // 零步长：原版无条件出体（`FunctionIdentifier.cs:3006` 两个析取同时为真；
+            // 计数器永不前进，任何判定都会死循环 ⇒ 直接发无条件跳转，`:1779-1782`）。
+            // 语料 0 处（R4 §⑥），只有合成语料可验。
+            let pc = em.emit(cx.o.jump, 0, 0, 0);
+            exits.push(Fixup { pc, operand: 1 });
+        }
+        Some(sc) => {
+            // 排他界：正步长 `cnt < end`（_LT）、负步长 `cnt > end`（_GT）
+            // （`FunctionIdentifier.cs:3401-3403`；含等号的旧口径会多跑一轮，已废）。
+            let cnt_t = eval_temp(cnt, cx, em)?;
+            let cmp = if sc < 0 { cx.o.gt_jz } else { cx.o.lt_jz };
+            let pc = em.emit(cmp, cnt_t as i32, end_t as i32, 0);
+            exits.push(Fixup { pc, operand: 3 });
+            em.free(cnt_t);
+        }
+        None => {
+            // 符号/零值运行期分派（读 FOR 行的步长快照槽，CORE-03；`:1800-1848`）。
+            let zero = zero_t.expect("非常量步长必有零值槽");
+            let step_t = step_slot.expect("非常量步长必有快照槽");
+            let c_zero = em.alloc();
+            em.emit(cx.o.eq, c_zero as i32, step_t as i32, zero as i32);
+            let pc = em.emit(cx.o.jump_if_true, c_zero as i32, 0, 0);
+            exits.push(Fixup { pc, operand: 2 });
+            em.free(c_zero);
+            let c_pos = em.alloc();
+            em.emit(cx.o.gt, c_pos as i32, step_t as i32, zero as i32);
+            let to_neg = Fixup { pc: em.emit(cx.o.jump_if_false, c_pos as i32, 0, 0), operand: 2 };
+            em.free(c_pos);
+            // 正步长：cnt < end
+            let cnt_pos = eval_temp(cnt, cx, em)?;
+            let pc = em.emit(cx.o.lt_jz, cnt_pos as i32, end_t as i32, 0);
+            exits.push(Fixup { pc, operand: 3 });
+            em.free(cnt_pos);
+            let to_done = Fixup { pc: em.emit(cx.o.jump, 0, 0, 0), operand: 1 };
+            // 负步长：cnt > end
+            em.patch(&[to_neg], em.here());
+            let cnt_neg = eval_temp(cnt, cx, em)?;
+            let pc = em.emit(cx.o.gt_jz, cnt_neg as i32, end_t as i32, 0);
+            exits.push(Fixup { pc, operand: 3 });
+            em.free(cnt_neg);
+            em.patch(&[to_done], em.here());
+            // step_t 不归还：步长快照存活期 = 整个循环，闭合处随 hold_slots 统一释放。
+        }
+    }
+    let mut hold_slots = vec![end_t];
+    if let Some(k) = step_slot {
+        hold_slots.push(k);
+    }
+    if let Some(z) = zero_t {
+        hold_slots.push(z);
+    }
+    scopes.push(Scope::Loop(LoopScope {
+        head_pc,
+        exit_jumps: exits,
+        break_jumps: Vec::new(),
+        cont_jumps: Vec::new(),
+        step_stmt: Some(step_stmt),
+        hold_slots,
+    }));
+    Ok(())
+}
+
+/// `compileNext`（`ErbProgramCompiler.kt:1858-1871`）：NEXT/REND 共用。
+/// 回边跳 `head_pc`（环头判定，**不是体首**）；出口 = 环尾 `_JUMP` 之后；
+/// 闭合处刷新函数级陈旧锚点（CMP-33）。
+fn emit_next(
+    s: &SStmt,
+    sc: LoopScope,
+    cx: &Ctx,
+    ops: &OpcodeTable,
+    cb: &mut CodeBuilder,
+    em: &mut Emitter,
+    stale: &mut Option<StaleLoopAnchor>,
+) -> Result<(), String> {
+    let cont_pc = em.here();
+    em.patch(&sc.cont_jumps, cont_pc); // CONTINUE → step marker（R4 样本 3：先补步再回边重判）
+    if let Some(step) = &sc.step_stmt {
+        emit_assign_marker(step, cx, ops, cb, em)?;
+    }
+    back_jump(sc.head_pc, em, cx.o.jump);
+    let exit_pc = em.here();
+    em.patch(&sc.break_jumps, exit_pc);
+    em.patch(&sc.exit_jumps, exit_pc);
+    for h in sc.hold_slots {
+        em.free(h);
+    }
+    *stale = Some(StaleLoopAnchor { break_pc: exit_pc, cont_pc, step_stmt: sc.step_stmt.clone() });
+    let _ = s;
+    Ok(())
+}
+
+/// `compileWhile`（`ErbProgramCompiler.kt:1873-1877`）：条件在环头求值并融合
+/// （`evalJumpIfFalse`：字面量不融合走 `_SET_INT` + `_JUMP_IF_FALSE`）。
+fn emit_while(cond: &Expr, cx: &Ctx, em: &mut Emitter, scopes: &mut Vec<Scope>) -> Result<(), String> {
+    let head_pc = em.here();
+    let exit = eval_jump_if_false(cond, cx, em)?;
+    scopes.push(Scope::Loop(LoopScope {
+        head_pc,
+        exit_jumps: vec![exit],
+        break_jumps: Vec::new(),
+        cont_jumps: Vec::new(),
+        step_stmt: None,
+        hold_slots: Vec::new(),
+    }));
+    Ok(())
+}
+
+/// `compileWend`（`ErbProgramCompiler.kt:1879-1888`）：CONTINUE 与回边同落环头（重判条件）；
+/// WHILE 锚点无步进（原版 BREAK 只对 FOR/REPEAT 加 LoopStep）。
+fn emit_wend(
+    s: &SStmt,
+    sc: LoopScope,
+    cx: &Ctx,
+    em: &mut Emitter,
+    stale: &mut Option<StaleLoopAnchor>,
+) -> Result<(), String> {
+    em.patch(&sc.cont_jumps, sc.head_pc);
+    back_jump(sc.head_pc, em, cx.o.jump);
+    let exit_pc = em.here();
+    em.patch(&sc.break_jumps, exit_pc);
+    em.patch(&sc.exit_jumps, exit_pc);
+    *stale = Some(StaleLoopAnchor { break_pc: exit_pc, cont_pc: sc.head_pc, step_stmt: None });
+    let _ = s;
+    Ok(())
+}
+
+/// `compileLoop`（`ErbProgramCompiler.kt:1890-1908`）：判定在尾。有参 = `evalTemp` +
+/// `_JUMP_IF_TRUE` 回体首（**不吃 `_EVAL_INT_JZ` 融合**，R4 坑 6）；无参 = 无条件回边。
+/// 出口 = 判定之后自然落下；CONTINUE 落判定区。
+fn emit_loop(
+    s: &SStmt,
+    cond: Option<&Expr>,
+    sc: LoopScope,
+    cx: &Ctx,
+    em: &mut Emitter,
+    stale: &mut Option<StaleLoopAnchor>,
+) -> Result<(), String> {
+    let cont_pc = em.here();
+    em.patch(&sc.cont_jumps, cont_pc);
+    match cond {
+        Some(cond) => {
+            let c = eval_temp(cond, cx, em)?;
+            let pc = em.emit(cx.o.jump_if_true, c as i32, 0, 0);
+            em.patch(&[Fixup { pc, operand: 2 }], sc.head_pc);
+            em.free(c);
+        }
+        None => back_jump(sc.head_pc, em, cx.o.jump),
+    }
+    let exit_pc = em.here();
+    em.patch(&sc.break_jumps, exit_pc);
+    em.patch(&sc.exit_jumps, exit_pc);
+    *stale = Some(StaleLoopAnchor { break_pc: exit_pc, cont_pc, step_stmt: None });
+    let _ = s;
+    Ok(())
+}
+
+/// `compileBreak`（`ErbProgramCompiler.kt:1910-1930`）三档分派：
+/// 环内（穿透 IF/SELECT 找最内层循环，`lastOrNull { it is LoopScope }`）→ 补步（仅 FOR）+
+/// 跳出口；环外有陈旧锚点 → 沿用旧锚点静默错跳（CMP-33/ADR-005）；环外无锚点 → THROW
+/// marker（行级错误时序复刻）。
+fn emit_break(
+    s: &SStmt,
+    cx: &Ctx,
+    ops: &OpcodeTable,
+    cb: &mut CodeBuilder,
+    em: &mut Emitter,
+    scopes: &mut Vec<Scope>,
+    stale: &mut Option<StaleLoopAnchor>,
+) -> Result<(), String> {
+    let idx = scopes.iter().rposition(|sc| matches!(sc, Scope::Loop(_)));
+    if let Some(i) = idx {
+        let step = match &scopes[i] {
+            Scope::Loop(l) => l.step_stmt.clone(),
+            _ => unreachable!(),
+        };
+        // 原版怪行为（ADR-005 复刻）：跳出 FOR/REPEAT 前先把循环变量加一步
+        // （`FunctionIdentifier.cs:3312-3317`，仅当母块不是 WHILE/DO）。
+        if let Some(step) = &step {
+            emit_assign_marker(step, cx, ops, cb, em)?;
+        }
+        let pc = em.emit(cx.o.jump, 0, 0, 0);
+        match &mut scopes[i] {
+            Scope::Loop(l) => l.break_jumps.push(Fixup { pc, operand: 1 }),
+            _ => unreachable!(),
+        }
+        return Ok(());
+    }
+    match stale {
+        Some(anchor) => {
+            if let Some(step) = &anchor.step_stmt {
+                emit_assign_marker(step, cx, ops, cb, em)?;
+            }
+            let pc = em.emit(cx.o.jump, 0, 0, 0);
+            em.patch(&[Fixup { pc, operand: 1 }], anchor.break_pc);
+            Ok(())
+        }
+        None => emit_deferred_loop_error("BREAK", s, cx, ops, cb, em),
+    }
+}
+
+/// `compileContinue`（`ErbProgramCompiler.kt:1932-1943`）：环内 → 跳 cont 锚点
+/// （FOR = step marker 处、WHILE = 条件、DO = LOOP 判定区）；环外同 BREAK 的三档。
+fn emit_continue(
+    s: &SStmt,
+    cx: &Ctx,
+    ops: &OpcodeTable,
+    cb: &mut CodeBuilder,
+    em: &mut Emitter,
+    scopes: &mut Vec<Scope>,
+    stale: &mut Option<StaleLoopAnchor>,
+) -> Result<(), String> {
+    let idx = scopes.iter().rposition(|sc| matches!(sc, Scope::Loop(_)));
+    if let Some(i) = idx {
+        let pc = em.emit(cx.o.jump, 0, 0, 0);
+        match &mut scopes[i] {
+            Scope::Loop(l) => l.cont_jumps.push(Fixup { pc, operand: 1 }),
+            _ => unreachable!(),
+        }
+        return Ok(());
+    }
+    match stale {
+        // CMP-33：沿用旧循环锚点的 CONTINUE 回边目标（原版读的 `func.JumpTo` 就是旧锚点）。
+        Some(anchor) => {
+            let pc = em.emit(cx.o.jump, 0, 0, 0);
+            em.patch(&[Fixup { pc, operand: 1 }], anchor.cont_pc);
+            Ok(())
+        }
+        None => emit_deferred_loop_error("CONTINUE", s, cx, ops, cb, em),
+    }
+}
+
+/// 循环外的 BREAK/CONTINUE 且函数里**从无循环锚点**时的形态（`emitDeferredLoopError`，
+/// `ErbProgramCompiler.kt:1956-1959`）：原版是**行级错误**（装载照常、执行到该行才抛
+/// CodeEE，`ErbLoader.cs:1198-1205` 只 Warn(isError) + `Process.cs:1017-1019`），
+/// 编译成一条 THROW marker 复刻该时序。**池 raw = what（"BREAK"/"CONTINUE"）**——
+/// Kotlin 构造 `InstructionStmt(THROW, arg, line, what)`，第 4 参就是 raw（R4 TODO-3 钉死）。
+fn emit_deferred_loop_error(
+    what: &str,
+    s: &SStmt,
+    cx: &Ctx,
+    ops: &OpcodeTable,
+    cb: &mut CodeBuilder,
+    em: &mut Emitter,
+) -> Result<(), String> {
+    let msg = format!("在REPEAT, FOR, WHILE, DO语法以外使用了\"{what}\"");
+    let synth = SStmt {
+        line: s.line,
+        raw: what.to_string(),
+        body: Some(SBody::Plain {
+            code: "THROW".to_string(),
+            arg: SBuilt {
+                is_const: false,
+                const_str: String::new(),
+                const_int: 0,
+                arg: SArg::Expr(Some(Expr::StrLiteral(msg))),
+            },
+        }),
+    };
+    // 普通指令路径（`emit_one` 的 Plain 分支同款）：**参数里的表达式不降级**，直接入池 + marker。
+    let Some(SBody::Plain { code, arg }) = synth.body.as_ref() else {
+        unreachable!()
+    };
+    let body2 = SBody::Plain { code: code.clone(), arg: arg.clone() };
+    let op = ops
+        .alias(code.as_str())
+        .map(|a| a.opcode as i32)
+        .ok_or_else(|| format!("指令表缺语句别名: {code}"))?;
+    let idx = build_stmt(cb, &synth, &body2)?;
+    let _ = cx;
+    em.emit(op, idx as i32, 0, NONE);
+    Ok(())
 }
 
 /// `compileSelect`（`ErbProgramCompiler.kt:1517-1520`）：目标求值进一个整块占用的临时槽，
@@ -2978,7 +3819,7 @@ pub fn predict_with(
     decls: &DeclTypes,
 ) -> Result<Vec<Pred>, String> {
     let mut cb = CodeBuilder::new();
-    emit_unit(u, ops, calls, decls, &mut cb)
+    emit_unit(u, ops, calls, decls, &mut cb).map(|(preds, _)| preds)
 }
 
 /// `#EXPR_RET#`（`ErbProgramCompiler.kt:3846` `EXPR_TEMP_PREFIX`）：整数返回哨兵名前缀。
@@ -3345,7 +4186,9 @@ mod tests {
         let mut u = bare("S");
         u.stmts = vec![assign_call_stmt(13), assign_call_stmt(14)];
         let mut cb = CodeBuilder::new();
-        let p = emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut cb).unwrap();
+        let (p, labels) =
+            emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut cb).unwrap();
+        assert!(labels.is_empty(), "无标签函数 labels 必空");
         // 两语句（各 1 前导 `_CALL` + 1 marker）+ 合成 `RESULT = 0` marker + `_RET`。
         assert_eq!(p.len(), 6);
         let markers: Vec<i32> = p
@@ -3428,7 +4271,8 @@ mod tests {
         }];
         let calls = Calls::from_units(&[]);
         let ops = resolve_ops(&opcodes()).unwrap();
-        let p = emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut CodeBuilder::new()).unwrap();
+        let (p, _) =
+            emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut CodeBuilder::new()).unwrap();
         // 2 条求值 + 2 条 `_MOV` + 1 条 `_CALL` + 合成 marker + `_RET`。
         assert_eq!(p.len(), 7);
         assert_eq!((p[0].inst.op, p[0].inst.a), (ops.set_int, 2), "临时槽从 maxArgc=2 起");
@@ -3456,7 +4300,8 @@ mod tests {
             }),
         }];
         let ops = resolve_ops(&opcodes()).unwrap();
-        let p = emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut CodeBuilder::new()).unwrap();
+        let (p, _) =
+            emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut CodeBuilder::new()).unwrap();
         // 3 条求值（第 1 位实参 + 两位默认值）+ 3 条 `_MOV` + `_CALL` + 合成收尾 2 条。
         assert_eq!(p.len(), 9);
         assert_eq!(p[0].inst.a, 3, "补位后 maxArgc = 3，临时槽从 3 起");
@@ -3955,7 +4800,8 @@ mod tests {
                 }),
             }),
         }];
-        let p = emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut CodeBuilder::new()).unwrap();
+        let (p, _) =
+            emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut CodeBuilder::new()).unwrap();
         // 实参 2 条求值 + 2 条 `_MOV` + 1 条 `_CALL` + ASSIGNMENT marker + 合成收尾 2 条。
         assert_eq!(p.len(), 8);
         // 实参临时槽**一次占两个**（2、3），桶归位后才逐个 free（`ErbProgramCompiler.kt:2039-2096`）。
@@ -4008,7 +4854,8 @@ mod tests {
                 }),
             }),
         }];
-        let p = emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut CodeBuilder::new()).unwrap();
+        let (p, _) =
+            emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut CodeBuilder::new()).unwrap();
         // 内层：实参求值 1 + `_MOV` 1 + `_CALL` 1；外层：`_EVAL_INT` 哨兵 + `_MOV` 1 + `_CALL` 1。
         assert_eq!(p[0].inst.op, ops.set_int, "内层调用的实参先求值");
         assert_eq!((p[1].inst.op, p[1].inst.a, p[1].inst.b), (ops.mov_int, 0, 1));
@@ -4048,7 +4895,8 @@ mod tests {
                 }),
             }),
         }];
-        let p = emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut CodeBuilder::new()).unwrap();
+        let (p, _) =
+            emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut CodeBuilder::new()).unwrap();
         assert_eq!((p[0].inst.op, p[0].inst.a), (ops.set_int, 1));
         assert_eq!((p[1].inst.op, p[1].inst.a, p[1].inst.b), (ops.mov_int, 0, 1));
         assert_eq!(p[2].inst.b, 1, "含缺省补位的 argc");
@@ -4077,7 +4925,7 @@ mod tests {
                 callf: false,
             }),
         }];
-        let p = emit_unit(&u, &opcodes(), &calls, &decls, &mut CodeBuilder::new()).unwrap();
+        let (p, _) = emit_unit(&u, &opcodes(), &calls, &decls, &mut CodeBuilder::new()).unwrap();
         assert_eq!(p[0].inst.op, ops.eval_float, "浮点实参走 `_EVAL_FLOAT`");
         assert_eq!(p[0].inst.b, 1, "临时槽从 maxArgc=1 起（探测遍量出）");
         assert!(p[0].soft_a, "`a` 是表达式池根下标（软档）");
@@ -4139,7 +4987,8 @@ mod tests {
                 }),
             }),
         }];
-        let p = emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut CodeBuilder::new()).unwrap();
+        let (p, _) =
+            emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut CodeBuilder::new()).unwrap();
         // 内联后没有 `_CALL` / `_SET_INT` / `_MOV_INT`：只剩 marker + 合成收尾 2 条。
         assert_eq!(p.len(), 3, "内联调用不产生任何前导指令：{p:?}");
         assert!(!p.iter().any(|x| x.inst.op == ops.call), "不得再发 `_CALL`");
@@ -4173,7 +5022,8 @@ mod tests {
                 callf: false,
             }),
         }];
-        let p = emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut CodeBuilder::new()).unwrap();
+        let (p, _) =
+            emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut CodeBuilder::new()).unwrap();
         // 0: `ARGS` → `_EVAL_STR`（槽 2）；1: `1` → `_SET_INT`（槽 3）；
         // 2-3: 两个桶归位（串桶 a=1、整桶 a=0）。
         assert_eq!(p[0].inst.op, ops.eval_str, "`ARGS` 走 `_EVAL_STR`");
@@ -4216,7 +5066,7 @@ mod tests {
             }),
         }];
         let mut cb = CodeBuilder::new();
-        let p = emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut cb).unwrap();
+        let (p, _) = emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut cb).unwrap();
         // 函数尾巴两条件（`RESULT = 0` + `_RET`）由 `emit_unit` 补齐；语句本体只有 marker 一条。
         assert_eq!(
             p.len(),
@@ -4268,7 +5118,7 @@ mod tests {
 
         let calls = Calls::from_units(&units);
         let mut cb = CodeBuilder::new();
-        let p = emit_unit(u, &ops, &calls, &DeclTypes::default(), &mut cb).unwrap();
+        let (p, _) = emit_unit(u, &ops, &calls, &DeclTypes::default(), &mut cb).unwrap();
         let want = [166i32, 166, 167, 167, 168];
         for (i, op) in want.iter().enumerate() {
             assert_eq!(p[i].inst.op, *op, "第 {i} 条 marker opcode");
@@ -4349,7 +5199,7 @@ mod tests {
 
         let calls = Calls::from_units(&units);
         let mut cb2 = CodeBuilder::new();
-        let p = emit_unit(u, &ops, &calls, &DeclTypes::default(), &mut cb2).unwrap();
+        let (p, _) = emit_unit(u, &ops, &calls, &DeclTypes::default(), &mut cb2).unwrap();
         let want = [75i32, 75, 169, 169];
         for (i, op) in want.iter().enumerate() {
             assert_eq!(p[i].inst.op, *op, "第 {i} 条 marker opcode");
@@ -4491,5 +5341,324 @@ mod tests {
                 other => panic!("第 {i} 条应为 PRINT，实际 {other:?}"),
             }
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // d-8a：循环族（FOR/REPEAT/NEXT/REND/WHILE/WEND/DO/LOOP/BREAK/CONTINUE）
+    // -----------------------------------------------------------------------
+
+    /// 端到端：一段 .ERB 源 → collect → 单函数 Unit。
+    /// 目录按测试名隔离（测试并行跑，共享目录会互踩）。
+    fn collect_one_named(tag: &str, src: &str) -> Unit {
+        let dir = std::env::temp_dir().join(format!("eratw_rs_d8a_{tag}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("t.ERB"), src).unwrap();
+        let fts = FunctionTables::from_tsv(
+            &std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/funcodes.tsv")).unwrap(),
+        )
+        .unwrap();
+        let ops = opcodes();
+        let units = collect(&dir, &fts, &ops, &LexerConfig::default()).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        units.into_iter().next().unwrap()
+    }
+
+
+    fn varref(name: &str) -> Expr {
+        Expr::VarRef {
+            name: name.to_string(),
+            indices: vec![Expr::IntLiteral(0)],
+            is_no_arg: true,
+            ty: OperandType::Int,
+            is_const: false,
+            sub_key: None,
+        }
+    }
+
+    fn emit_ok(u: &Unit) -> (Vec<Pred>, CodeBuilder) {
+        let calls = Calls::from_units(&[]);
+        let mut cb = CodeBuilder::new();
+        let (p, _) = emit_unit(u, &opcodes(), &calls, &DeclTypes::default(), &mut cb).unwrap();
+        (p, cb)
+    }
+
+    /// `FOR I, 0, 10` + `NEXT`：指令序 / 回边落环头判定 / 合成池记录双条 / 指令行号
+    /// 都带 FOR 行号（R4 样本 1 的形态；`ErbProgramCompiler.kt:1741-1871`）。
+    #[test]
+    fn for_constant_step_shape() {
+        let u = collect_one_named("fcs","@F\nFOR I, 0, 10\nNEXT\n");
+        assert_eq!(u.unsupported, 0, "FOR/NEXT 不得判未覆盖");
+        assert_eq!(u.stmts.len(), 2);
+        assert!(matches!(u.stmts[0].body, Some(SBody::For { .. })));
+        assert!(matches!(u.stmts[1].body, Some(SBody::Next)));
+        let (p, _cb) = emit_ok(&u);
+        // 0 init marker / 1 _SET_INT(endT) / 2 _EVAL_INT(cnt) / 3 _LT_JZ / 4 step marker / 5 _JUMP / 6+ 收尾
+        assert_eq!(p.len(), 8, "FOR 常量步长 6 指令 + RESULT=0 marker + _RET");
+        assert_eq!(p[3].inst.op, 247, "_LT_JZ 融合比较跳（正步长排他界）");
+        assert_eq!(p[3].inst.c, 2, "条件假 → 出口（RESULT=0 marker，pc6）");
+        assert_eq!(p[5].inst.op, 19, "回边 _JUMP");
+        assert_eq!(p[5].inst.a, -4, "回边落环头判定 pc2（不是体首）");
+        // 合成池记录双条：init 与 step 同 raw 后缀不同；NEXT 处 step marker 的行号 = FOR 行。
+        assert_eq!(p[0].line, 1, "init marker 行号 = FOR 行");
+        assert_eq!(p[4].line, 1, "NEXT 处 step marker 行号也 = FOR 行（s3.line）");
+        assert_eq!(p[5].line, 2, "回边 _JUMP 行号 = NEXT 行");
+    }
+
+    /// REPEAT/REND：解析期改写成 FOR COUNT,0,n,1；raw 照抄原词 + 后缀；`REPEAT 5`
+    /// 常量折叠、`REPEAT n-1` 原树（窄口径，`ArgBuilders.kt:155-161`）。
+    #[test]
+    fn repeat_rewrite_and_raw() {
+        let cfg = LexerConfig::default();
+        let fts = FunctionTables::from_tsv(
+            &std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/funcodes.tsv")).unwrap(),
+        )
+        .unwrap();
+        let loose = LooseTables::from_tables(&fts);
+        let (cnt, start, end, step) =
+            args::for_next_terms("REPEAT", "5", 1, &loose, &cfg).ok().flatten().unwrap();
+        assert!(matches!(cnt, Expr::VarRef { ref name, .. } if name == "COUNT"));
+        assert_eq!(start, Expr::IntLiteral(0));
+        assert_eq!(end, Expr::IntLiteral(5), "常量折叠");
+        assert_eq!(step, Expr::IntLiteral(1));
+        let (_, _, end2, _) =
+            args::for_next_terms("REPEAT", "n-1", 1, &loose, &cfg).ok().flatten().unwrap();
+        assert!(
+            matches!(end2, Expr::Binary { .. }),
+            "非常量沿用原树（本仓 constInt 只认裸 IntLiteral）"
+        );
+        let u = collect_one_named("rep","@F\nREPEAT n-1\nREND\n");
+        assert_eq!(u.unsupported, 0);
+        assert_eq!(u.stmts[0].raw, "REPEAT n-1", "raw 保留 REPEAT 原词");
+        match u.stmts[0].body.as_ref().unwrap() {
+            SBody::For { cnt, start, .. } => {
+                assert!(matches!(cnt, Expr::VarRef { ref name, .. } if name == "COUNT"));
+                assert_eq!(*start, Expr::IntLiteral(0));
+            }
+            other => panic!("REPEAT 应归 SBody::For，实际 {other:?}"),
+        }
+        assert!(matches!(u.stmts[1].body, Some(SBody::Next)), "REND 与 NEXT 同变体");
+    }
+
+    /// 零步长：无条件 `_JUMP` 出体（语料 0 处，合成语料兜底；`:1779-1782`）。
+    #[test]
+    fn zero_step_unconditional_exit() {
+        let mut u = bare("F");
+        u.stmts = vec![SStmt {
+            line: 3,
+            raw: "FOR I, 0, 10, 0".to_string(),
+            body: Some(SBody::For {
+                cnt: varref("I"),
+                start: Expr::IntLiteral(0),
+                end: Expr::IntLiteral(10),
+                step: Expr::IntLiteral(0),
+            }),
+        }, SStmt { line: 4, raw: "NEXT".to_string(), body: Some(SBody::Next) }];
+        let (p, _) = emit_ok(&u);
+        // 0 init / 1 _SET_INT(endT) / 2 _JUMP(零步长出体) / 3 step marker / 4 _JUMP 回边 / 5+ 收尾
+        assert_eq!(p[2].inst.op, 19);
+        assert_eq!(p[2].inst.a, 2, "无条件跳到出口（判定区被跳过）");
+    }
+
+    /// 负步长走 `_GT_JZ`；非常量步长走三段符号分派（`step==0` → `_GT` 判正 / `_GT_JZ`）。
+    #[test]
+    fn negative_and_nonconst_step_shapes() {
+        let mut u = bare("F");
+        u.stmts = vec![SStmt {
+            line: 1,
+            raw: "FOR I, 0, 10, -1".to_string(),
+            body: Some(SBody::For {
+                cnt: varref("I"),
+                start: Expr::IntLiteral(0),
+                end: Expr::IntLiteral(10),
+                step: Expr::Unary { op: OperatorCode::Minus, operand: Box::new(Expr::IntLiteral(1)) },
+            }),
+        }, SStmt { line: 2, raw: "NEXT".to_string(), body: Some(SBody::Next) }];
+        let (p, _) = emit_ok(&u);
+        assert_eq!(p[3].inst.op, 248, "负步长 → _GT_JZ");
+        let mut u2 = bare("F");
+        u2.stmts = vec![SStmt {
+            line: 1,
+            raw: "FOR I, 0, N, S".to_string(),
+            body: Some(SBody::For {
+                cnt: varref("I"),
+                start: Expr::IntLiteral(0),
+                end: varref("N"),
+                step: varref("S"),
+            }),
+        }, SStmt { line: 2, raw: "NEXT".to_string(), body: Some(SBody::Next) }];
+        let (p2, _) = emit_ok(&u2);
+        // 非常量（end=N、step=S 都是表达式）：init(0) → endT(1) → stepSlot(2) → zeroT(3)
+        // → _EQ(4) → _JUMP_IF_TRUE(5) → _GT(6) → _JUMP_IF_FALSE(7) → cntPos(8) → _LT_JZ(9)
+        // → _JUMP(10) → cntNeg(11) → _GT_JZ(12) → step marker(13) → 回边(14)…
+        assert_eq!(p2[4].inst.op, 12, "_EQ step==0");
+        assert_eq!(p2[4].inst.b, 1, "左操作数 = 步长快照槽 1");
+        assert_eq!(p2[5].inst.op, 21, "_JUMP_IF_TRUE 零步长出体");
+        assert_eq!(p2[6].inst.op, 16, "_GT 判正步长");
+        assert_eq!(p2[9].inst.op, 247, "正步长 cnt<end");
+        assert_eq!(p2[12].inst.op, 248, "负步长 cnt>end");
+    }
+
+    /// WHILE 字面量条件不融合（`_SET_INT`+`_JUMP_IF_FALSE`）；非字面量融合 `_EVAL_INT_JZ`；
+    /// LOOP 单独走 `evalTemp`+`_JUMP_IF_TRUE`（不吃融合）；DO 零指令。
+    #[test]
+    fn while_do_loop_shapes() {
+        let u = collect_one_named("wdl","@F\nWHILE 1\nWEND\nDO\nLOOP X\n");
+        assert_eq!(u.unsupported, 0);
+        assert_eq!(u.stmts.len(), 4);
+        let (p, _) = emit_ok(&u);
+        // 0 _SET_INT(字面量条件) / 1 _JUMP_IF_FALSE / 2 _JUMP(WEND 回边) / 3 _SET_INT(X)
+        // / 4 _JUMP_IF_TRUE(回边 b) / 5+ 收尾 —— DO 在 pc2 与 pc3 之间零指令。
+        assert_eq!(p[0].inst.op, 2, "字面量条件不融合");
+        assert_eq!(p[1].inst.op, 20);
+        assert_eq!(p[1].inst.b, 1, "假 → WEND 之后（exit = LOOP 条件处 pc3）");
+        assert_eq!(p[2].inst.op, 19);
+        assert_eq!(p[2].inst.a, -3, "WEND 回边 → 环头条件（重判）");
+        assert_eq!(p[4].inst.op, 21, "LOOP 走 _JUMP_IF_TRUE（非融合形态）");
+        assert_eq!(p[4].inst.b, -2, "真 → 回体首（DO 后第一条 = LOOP 判定 pc3）");
+        let mut u2 = bare("F");
+        u2.stmts = vec![
+            SStmt { line: 1, raw: "WHILE V".to_string(), body: Some(SBody::While { cond: varref("V") }) },
+            SStmt { line: 2, raw: "WEND".to_string(), body: Some(SBody::Wend) },
+        ];
+        let (p2, _) = emit_ok(&u2);
+        assert_eq!(p2[0].inst.op, 246, "非字面量条件融合 _EVAL_INT_JZ");
+    }
+
+    /// BREAK（2 条：step marker + _JUMP 出口）/ CONTINUE（1 条，落 step marker）/ 环外
+    /// 陈旧锚点 / 环外无锚点 → THROW marker（raw = "BREAK"）。
+    #[test]
+    fn break_continue_stale_and_throw() {
+        let u = collect_one_named("brk","@F\nFOR I, 0, 3\nBREAK\nCONTINUE\nNEXT\nBREAK\nCONTINUE\n");
+        assert_eq!(u.unsupported, 0);
+        let (p, cb) = emit_ok(&u);
+        // 0 init / 1 endT / 2 head / 3 _LT_JZ(c=5→exit8) / 4 BREAK step marker / 5 BREAK _JUMP(a=3→8)
+        // / 6 CONTINUE _JUMP(a=-2→4) / 7 NEXT step marker / 8 NEXT _JUMP(-7→2)？…
+        // 重算：exit=8；NEXT: contPc=7，step marker at 7，backJump at 8→2（rel -7）→ exitPc=9。
+        // 9 环外 BREAK → patch 到 9（rel 0）；10 环外 CONTINUE → patch 到 7（rel -4）。
+        // 11 RESULT=0 / 12 _RET。检查 BREAK 补步与池双记录：
+        let pool = cb.stmt_pool_snapshot();
+        let step_raws: Vec<_> = (0..pool.stmts.len())
+            .filter_map(|i| cb.stmt_string(pool.stmts[i].raw).map(|s| s.to_string()))
+            .collect();
+        // 池里 [FOR STEP] = 3 条：体内 BREAK 补步、NEXT 步进、**环外 BREAK 沿用陈旧锚点**
+        // 也要补一步（Kotlin `anchor.stepStmt?.let { marker(it) }`，R4 样本 8 的官方 bug 复刻）。
+        assert!(
+            step_raws.iter().filter(|s| s.ends_with("[FOR STEP]")).count() == 3,
+            "体内 BREAK + NEXT + 环外 BREAK（锚点补步）各一条池记录，按身份追加不去重"
+        );
+        assert_eq!(p[4].inst.op, 121, "BREAK 补步 marker（SET op）");
+        assert_eq!(p[5].inst.op, 19, "BREAK = marker + _JUMP");
+        assert_eq!(p[6].inst.op, 19, "CONTINUE 只有一条 _JUMP");
+        assert_eq!(p[6].inst.a, 0, "CONTINUE 落 step marker（pc7，先补步再回边）");
+        assert_eq!(p[9].inst.op, 121, "环外 BREAK 沿用锚点也先补步");
+        assert_eq!(p[10].inst.op, 19);
+        assert_eq!(p[10].inst.a, -2, "环外 BREAK → 上一循环出口（pc9）");
+        assert_eq!(p[11].inst.op, 19, "环外 CONTINUE 无补步，只 _JUMP");
+        assert_eq!(p[11].inst.a, -5, "环外 CONTINUE → contPc（pc7）");
+        // 环外无锚点 → THROW marker，池 raw = "BREAK"。
+        let u2 = collect_one_named("thr","@F\nBREAK\n");
+        assert_eq!(u2.unsupported, 0);
+        let (p2, cb2) = emit_ok(&u2);
+        assert_eq!(p2[0].line, 1);
+        let pool2 = cb2.stmt_pool_snapshot();
+        assert_eq!(cb2.stmt_string(pool2.stmts[0].raw), Some("BREAK"), "THROW 的池 raw = what");
+        assert_eq!(cb2.stmt_string(pool2.stmts[0].code), Some("THROW"));
+    }
+
+    /// `SIF cond / BREAK` 合法（BREAK 不在 BlockTable ⇒ role=NONE，不判块）。
+    #[test]
+    fn sif_then_break_is_legal() {
+        let u = collect_one_named("sifbrk","@F\nSIF X\nBREAK\n");
+        assert_eq!(u.unsupported, 0);
+        let (p, cb) = emit_ok(&u);
+        // 0 _EVAL_INT_JZ(SIF) / 1 THROW marker（环外 BREAK 且无锚点 → 行级错误时序复刻）
+        // / 2 RESULT=0 / 3 _RET；SIF 补跳回填到 THROW 之后。
+        assert_eq!(p[0].inst.op, 246);
+        assert_eq!(p[1].inst.op, 196, "THROW marker（emitDeferredLoopError）");
+        let pool = cb.stmt_pool_snapshot();
+        assert_eq!(cb.stmt_string(pool.stmts[0].raw), Some("BREAK"), "THROW 的池 raw = what");
+    }
+
+    /// `holdSlots`：终值槽（槽 0）循环体内不得被临时分配复用；体内第一个可用槽 = cntT 释放后的 1。
+    #[test]
+    #[test]
+    fn hold_slots_keep_end_slot() {
+        let u = collect_one_named("hold","@F
+FOR I, 0, 10
+SIF Z
+W = 1
+NEXT
+");
+        assert_eq!(u.unsupported, 0);
+        let (p, _) = emit_ok(&u);
+        // 0 init / 1 _SET_INT(endT=槽0) / 2 _EVAL_INT(cntT=槽1) / 3 _LT_JZ / 4 SIF _EVAL_INT_JZ(槽)
+        // / 5 W=1 marker / 6 step marker / 7 回边 / 8+ 收尾。`X = Y` 右值是 VarRef 不发求值指令，
+        // 改用 SIF 的融合跳占临时槽验证 holdSlots：endT(0) 持有，体内首槽 = cntT(1) 复用。
+        assert_eq!(p[4].inst.op, 246, "SIF 融合条件跳");
+        assert_eq!(p[4].inst.b, 1, "体内第一个可用槽 = cntT(1) 释放后的复用槽（≠ endT 槽 0）");
+        assert_eq!(p[1].inst.a, 0, "endT 落槽 0");
+    }
+    /// `$标签` + 前向 GOTO：标签 pc = 标签行后第一条语句 pc（零指令零池）；
+    /// GOTO = 单条 `_JUMP` 回填；标签表随 emit_unit 返回（d-8b-1）。
+    #[test]
+    fn goto_and_label_shape() {
+        let u = collect_one_named("goto1","@F
+$TOP
+X = 1
+GOTO $TOP
+");
+        assert_eq!(u.unsupported, 0, "GOTO/$标签 不得判未覆盖");
+        assert_eq!(u.stmts.len(), 3);
+        let mut cb = CodeBuilder::new();
+        let calls = Calls::from_units(&[]);
+        let (p, labels) =
+            emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut cb).unwrap();
+        // pc0 X=1 marker（= 标签 pc）/ pc1 _JUMP a=-2 → 0 / pc2 RESULT=0 / pc3 _RET
+        assert_eq!(p.len(), 4);
+        assert_eq!(p[1].inst.op, 19);
+        assert_eq!(p[1].inst.a, -2, "回边落到标签 pc0");
+        assert_eq!(labels, vec![("TOP".to_string(), 0)], "首定义生效 + 插入序");
+    }
+
+    /// GOTO 目标缺失 → THROW 哨兵（池 raw = "GOTO"，`emitStaticTargetNotFound`）。
+    #[test]
+    fn goto_missing_throws_sentinel() {
+        let u = collect_one_named("goto2","@F
+GOTO $NOWHERE
+");
+        assert_eq!(u.unsupported, 0);
+        let mut cb = CodeBuilder::new();
+        let calls = Calls::from_units(&[]);
+        let (p, labels) =
+            emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut cb).unwrap();
+        assert!(labels.is_empty());
+        // pc0 THROW marker / pc1 RESULT=0 / pc2 _RET
+        assert_eq!(p.len(), 3);
+        assert_eq!(p[0].inst.op, 196, "THROW marker");
+        let pool = cb.stmt_pool_snapshot();
+        assert_eq!(cb.stmt_string(pool.stmts[0].raw), Some("GOTO"), "哨兵 raw = code.name");
+        let raw = cb.stmt_string(pool.stmts[0].raw).unwrap_or_default();
+        assert_eq!(raw, "GOTO");
+        let _ = raw;
+    }
+
+    /// `SIF cond / GOTO` 合法（role=NONE）；`SIF cond / $标签` 报错（LabelCanNotAfterSif）。
+    #[test]
+    fn sif_goto_and_label_rules() {
+        let u = collect_one_named("goto3","@F
+SIF X
+GOTO $TOP
+");
+        assert_eq!(u.unsupported, 0);
+        assert!(emit_ok(&u).0.len() >= 2, "SIF + GOTO 编译通过");
+        let bad = collect_one_named("goto4","@F
+SIF X
+$TOP
+");
+        assert!(
+            emit_unit(&bad, &opcodes(), &Calls::from_units(&[]), &DeclTypes::default(), &mut CodeBuilder::new()).is_err(),
+            "SIF 后标签行必须报错（LabelCanNotAfterSif）"
+        );
     }
 }

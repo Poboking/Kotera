@@ -1,5 +1,6 @@
 package com.eratw.port.modtesting
 
+import com.eratw.port.core.mod.KojoRouteRegistry
 import com.eratw.port.core.mod.ModDeclarationAdapter
 import com.eratw.port.core.mod.ModServiceRegistryImpl
 import com.eratw.port.core.patch.SettingDeclaration
@@ -44,6 +45,12 @@ class TestWorld internal constructor(
     val query: QueryApi get() = state.query
 
     val storage: StorageApi get() = state.storage
+
+    /**
+     * 本会话的口上路由表（FAMILY-READY M2；生产 `ModRuntimeHost.kojoRouteRegistry` 同位，会话级
+     * 一份跨 context 共享）。台架直驱用例与 routes() 投影经它读；作者面走 `context.kojoRoute`。
+     */
+    val kojoRoutes: KojoRouteRegistry get() = state.kojoRoutes
 
     /**
      * 本会话的**诊断日志**（跨 context 共享，与生产会话 logSink 同位）：目前承载事件处理器异常

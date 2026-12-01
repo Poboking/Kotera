@@ -548,6 +548,7 @@ internal object ExploreTestCorpus {
         check(result.ok) { "explore 合成语料编译失败: ${result.failures.joinToString("; ")}" }
         val outDir = tmp.resolve("erbc-out")
         ErbcArtifacts.write(outDir, result.program!!, erbDir, result.sourceFiles, result.stats, result.bootMetadata)
+        appendPatchAssetsRow(outDir)
         return Built(game, outDir.resolve("erbc.v1"))
     }
 

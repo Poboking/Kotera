@@ -1,5 +1,6 @@
 package com.eratw.port.modtesting
 
+import com.eratw.port.core.mod.KojoRouteRegistry
 import com.eratw.port.core.mod.ModResourceStore
 import com.eratw.port.core.mod.ModServiceRegistryImpl
 import com.eratw.port.core.patch.SettingDeclaration
@@ -84,6 +85,17 @@ internal class TestWorldState(
 
     val hookTable: HookRecordTable = HookRecordTable(schema.hookSlots) { packageId, message ->
         sessionLogs += LogEntry(level = "WARN", packageId = packageId, message = message)
+    }
+
+    /**
+     * 会话级口上路由表（FAMILY-READY M2；生产 `ModRuntimeHost.kojoRouteRegistry` 同位）。
+     * 直接复用引擎真实现（mod-testing main → core-vm main 的既有依赖方向），形状保真按构造成立；
+     * 处理器异常隔离的 WARN 落会话日志（与 [hookTable] 同一条 sessionLogs 缝）。
+     */
+    val kojoRoutes: KojoRouteRegistry = KojoRouteRegistry().also { registry ->
+        registry.logSink = { message ->
+            sessionLogs += LogEntry(level = "WARN", packageId = "kojo-route", message = message)
+        }
     }
 
     val interactionTable: InteractionRecordTable = InteractionRecordTable(schema.interactionSlots)

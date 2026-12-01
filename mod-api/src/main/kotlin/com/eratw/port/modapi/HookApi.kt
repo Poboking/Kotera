@@ -26,12 +26,64 @@ package com.eratw.port.modapi
  *
  * 声明里逐 hook 指定 [HookDecl.mayMutateArgs] / [HookDecl.mayMutateReturn]（默认否）。
  * 未授权的修改由引擎隔离：实参改在副本上（不回流），返回值改被忽略。不留实现期解释。
+ *
+ * ## 可挂面目录（时机 × 键）——「能钩什么、各在什么时机」
+ *
+ * **时机只有两档**（[HookPhase] 是全枚举，无第三档）：
+ *
+ * - [HookPhase.PREFIX]：目标函数体执行**前**；合法 [HookResult.Replace] /
+ *   [HookResult.SkipOriginal] / Continue；
+ * - [HookPhase.POSTFIX]：目标函数体执行**后**（原函数抛错时是否仍执行，由各槽
+ *   [HookDecl.runOnFailure] 决定）；[HookResult.SkipOriginal] 无意义，按 Continue 处理。
+ *
+ * 执行序 = priority 升序 + 链接声明序；短路（Replace）跳过原函数与其余 hook。
+ * 「目标函数」= dispatch 解析出的外层（Override 胜者 ?: 原版函数）——钩子挂在**调用实际
+ * 会落到的那一层**，不是硬编码的 base。
+ *
+ * **键面 = 链接期符号目录的非事件函数绑定**（`SymbolCatalog.bindings` 的键集；事件键在
+ * events 面，走 [EventApi]，不进 hook 集）。键集**随装配的游戏语料与 mod 集变化**——没有、
+ * 也不该有静态全集名单；正确用法是运行期查询，四步：
+ *
+ * 1. **查全集**：`context.hooks.knownFunctionKeys()`（字典序快照；未灌源的台架/旧装配为
+ *    空集 = 关闸，不猜）。按前缀或子串过滤即可定位一族，例如
+ *    `filter { it.startsWith("KOJO") }` / `filter { it.contains("COOK") }`；
+ * 2. **定声明**：选中的键 + 相位 + priority（+ 权限位）写进 manifest 的 hooks 声明域
+ *    （[HookDecl]）——**声明先于绑定**，运行期不能新造槽；
+ * 3. **绑处理器**：`context.hooks.register(key, phase, handler)`；
+ * 4. **查撞车**：`context.hooks.registrations()` 看同函数的全部槽（同相位同 priority 的
+ *    撞车是两条相邻、包名不同）。
+ *
+ * 与 [knownFunctionKeys] 的分工：本目录给「时机与配方」（静态、稳定），它给「当前会话的
+ * 键」（动态、随装配变）；`targetKey in knownFunctionKeys()` 等价于该键不会被 [register]
+ * 的拼错闸判未知（查询面与闸面同一份集合，不新增第二份真相）。
  */
 interface HookApi {
     /**
-     * 把一个处理器绑定到已声明的 hook 槽。[targetKey] 按大写归一。
+     * 把一个处理器绑定到已声明的 hook 槽。[targetKey] 按大写归一（trim + 大写 ROOT，先归一后判形态）。
      *
-     * @throws IllegalArgumentException 槽未声明、或同一槽重复绑定
+     * ## 精确键与 selector（CONTRACT-HOOKGLOB1 S10）
+     *
+     * 归一后含 `*` 或 `?` 即 **selector**：`*` = 任意长度（含 0）字符序列，`?` = 恰好一个
+     * UTF-16 code unit，其余字符（含 `\` `.` `(` `)` 之类）一律按字面量处理，
+     * 不解析正则、不支持字符类与转义。不含通配符 = **精确键**，语义与引入 selector 前逐位一致
+     * （不校验、不展开、不进 universe 闸）。
+     *
+     * selector 在**绑定时刻**用与装配期展开**同一份 universe、同一套 S1–S7 规则**展开成精确键，
+     * 然后：
+     *
+     * - 全部展开键在本包本相位都有**声明槽**（S7 的「包 + 键 + 相位」三键唯一） ⇒ 逐个绑定；返回的
+     *   [Registration.unregister] 撤销**全部**展开键的绑定（幂等）；
+     * - 任一展开键没有对应声明槽 ⇒ 整次绑定失败（附首个缺失键），**不做部分绑定**；中途失败则
+     *   先撤销本次已绑定的键再抛（原子性）；
+     * - 展开 0 命中且该 selector 声明了 `allowEmpty` ⇒ 返回 no-op [Registration]
+     *   （`unregister()` 幂等空操作，不抛）；
+     * - 展开 0 命中且没声明 `allowEmpty` ⇒ 失败（先按 `minMatches` / `allowEmpty` 声明它）。
+     *
+     * selector 展开出的每个键在 [registrations] 里各占一行，`declaredTargetKey` 是作者写的
+     * selector 原文（精确键行 == 归一后的函数键）。
+     *
+     * @throws IllegalArgumentException 槽未声明、同一槽重复绑定、selector 语法为空、或 selector
+     *   未声明 / 展开键缺失对应槽
      */
     fun register(targetKey: String, phase: HookPhase, handler: HookHandler): Registration
 
@@ -99,12 +151,17 @@ enum class HookPhase { PREFIX, POSTFIX }
  * [kind] 复用 [HookPhase]：PREFIX/POSTFIX 就是 hook 的「种类」概念，本面不另造平行枚举。
  * [functionKey] 是槽表的大写归一目标键；[priority] 与执行序同源（priority 升序先跑）；
  * [packageId] 标注槽的归属包，供「谁在钩同一函数」跨 mod 自查。
+ *
+ * [declaredTargetKey] 是**槽的原始声明串**（CONTRACT-HOOKGLOB1 S11）：精确键声明时等于
+ * [functionKey]（归一后的函数键），selector 声明时是作者写在 manifest 里的原文（大小写/空白未归一）。
+ * 缺省值 = [functionKey]，故精确键行少给实参时投影与引入该字段前逐位一致。
  */
 data class HookRegistration(
     val functionKey: String,
     val kind: HookPhase,
     val priority: Int,
     val packageId: String,
+    val declaredTargetKey: String = functionKey,
 )
 
 /** hook 返回值协议（clean 语义；见接口 KDoc 的短路规则）。 */

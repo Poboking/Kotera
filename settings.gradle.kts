@@ -3,6 +3,7 @@
 // 模块：
 //   :core-vm                ERA 语义虚拟机（ERB 字节码执行、变量/存档/内建函数）
 //   :render                 纯 JVM 渲染层（字形缓存 / 网格 / 命中区 / 显示列表）
+//   :render-api             渲染开放面：片段值类型 + 屏声明线格式 RT2SCREENS/1（core-vm / mod-api / render 的共同上游）
 //   :sqlite-adapter         core 端口 ↔ AndroidX SQLite 通用 API 的唯一适配器（桌面走 bundled-jvm）
 //   :mod-api                RT2 Mod SDK 契约层（mod 作者只依赖它，不依赖 core 内部）
 //   :mod-family             Mod 参考实现：角色家族
@@ -12,6 +13,7 @@
 //   :mod-template           Mod 作者模板（给人抄的骨架，不装进生产注册表）
 //   :mod-testing            Mod 作者单测台架（内存能力面 + runMod 装配）
 //   :tools:erbcc            ERB → erbc 字节码容器编译器
+//   :tools:freshness-parity erbc 新鲜度判定内核（buildSrc 与 vmdbg 共用同一份源码）
 //   :tools:modgen           Mod 资产生成 / 脚手架 CLI
 //   :tools:modgen-accessors Mod 访问器生成器
 //   :tools:vmdbg            面向 agent 的无交互 VM 调试 CLI
@@ -54,8 +56,13 @@ include(":mod-registry")
 // Mod 作者工具链：最小载体模板（不装进生产注册表）与单测台架。
 include(":mod-template")
 include(":mod-testing")
+// 渲染开放面：纯 JVM 的片段值类型与屏声明的线格式（RT2SCREENS/1）。
+// 依赖方向单向：:core-vm / :mod-api / :render → :render-api，本模块只依赖 JDK。
+include(":render-api")
 include(":render")
 include(":tools:erbcc")
+// 产物新鲜度闸：erbcc 产物指纹与补丁面的唯一判定内核（纯 JVM，无外部依赖）。
+include(":tools:freshness-parity")
 include(":tools:modgen")
 include(":tools:modgen-accessors")
 include(":tools:vmdbg")

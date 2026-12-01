@@ -1873,6 +1873,13 @@ class LineBufferConsoleSink(
     // ConsoleSink：打印
     // ------------------------------------------------------------------
 
+    /**
+     * 叙事文本叠层变换（NARR-1 批次 2a；见 [NarrTextTransform]）。缺省 `null` = 关态，
+     * print 入口只做一次空判即放行原串引用，输出与原版逐字节零漂移。宿主（app 壳层）
+     * 装配后注入；译文是叠层，不进存档、摘除即回到原版输出。
+     */
+    var narrTextTransform: NarrTextTransform? = null
+
     /** spec: EmueraConsole.cs:3167-3189 —— 空串直接忽略。 */
     override fun print(text: String) = print(text, true)
 
@@ -1886,10 +1893,16 @@ class LineBufferConsoleSink(
      * 文本撑爆栈）：首段前缀无论是否为空都以 lineEnd=true 处理（空前缀只置
      * [pendingLineEnd]），随后 `flushPending(force = true)`；末段（最后一个 `\n` 之后）
      * 仍按原递归的缺省值 lineEnd=true 入缓冲。
+     *
+     * NARR-1：入口处先经 [narrTextTransform] 求译文（`null` = 放行原串引用），随后的
+     * `\n` 分段逻辑对译文与原文同一套语义——译文含换行时同样逐段缓冲。
      */
     override fun print(text: String, lineEnd: Boolean) {
         if (text.isEmpty()) return
-        var rest = text
+        val transform = narrTextTransform
+        val effective = if (transform == null) text else transform.apply(text) ?: text
+        if (effective.isEmpty()) return
+        var rest = effective
         var restLineEnd = lineEnd
         while (true) {
             val nl = rest.indexOf('\n')

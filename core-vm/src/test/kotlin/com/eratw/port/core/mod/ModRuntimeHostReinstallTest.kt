@@ -345,7 +345,7 @@ class ModRuntimeHostReinstallTest {
         val target = ReinstallTriggerTarget()
         val root: File = Files.createTempDirectory("eratw-reinstall-aux").toFile()
         try {
-            FunctionHookWiring.install(store, host.hookPipeline) { logs += it }
+            FunctionHookWiring.install(store, host.hookPipeline, logSink = { logs += it })
             ModEventWiring.install(store, host.eventHandlers, { logs += it })
             ModEventTriggerWiring.install(store, target)
             ModAudioWiring.install(store, audio, ModResourceStore(root), { logs += it })

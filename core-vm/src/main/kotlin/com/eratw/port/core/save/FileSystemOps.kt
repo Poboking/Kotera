@@ -3,6 +3,7 @@ package com.eratw.port.core.save
 import com.eratw.port.core.data.save.CharaFileIO
 import com.eratw.port.core.data.save.SaveData
 import com.eratw.port.core.data.save.SaveFormat
+import com.eratw.port.core.data.save.SaveFormatException
 import com.eratw.port.core.data.save.SaveUnclaimedPassthrough
 import com.eratw.port.core.err.CodeEE
 import com.eratw.port.core.fn.EmDataNames
@@ -727,44 +728,55 @@ class FileSystemOps(
         // 先清上一局的：读到一半失败时变量池已是默认值，旧档的未知键不能再带进下一次存档
         // （清零口径 = 原行为「丢弃」，见 CONTRACT-RT2-UNCLAIMED-B1 §1-5）。
         SaveUnclaimedPassthrough.of(store)?.clearNormal()
-        // @Suppress 理由：解析面刻意接住 Exception 逐类包装进官方文案（口径与改前一致），
-        // 改的只是把根因经 initCause 挂进因果链（可诊断性补账）。
-        @Suppress("TooGenericExceptionCaught")
-        val data = try {
-            SaveCodec.read(
-                bytes, store.registry, SaveFileKind.NORMAL,
-                SaveReadFilters(::isKnownSaveKey, emAccept::contains), config,
-            )
-        } catch (e: Exception) {
-            // 官方文案逐字不变（ADR-005）；根因经 initCause 挂进 JVM 因果链——
-            // 「坏在哪一步」从此可见（2026-11-15 可诊断性补账，此前根因整条被吞）。
-            // 不给 CodeEE 构造器加 cause 形参：那会让基线里内嵌签名的 LongParameterList
-            // ID 失配，连锁 churn 不值一个 initCause。
-            throw CodeEE(MES_LOAD_CORRUPTED).apply { initCause(e) }
-        }
-        // @Suppress 理由：这里**刻意**接住 Throwable（含 OOM）——包装口径与改前一致，
-        // 行为不变；改的只是把根因经 initCause 挂进因果链（可诊断性补账：此前根因整条
-        // 被吞，2026-11-14 OOM 波的「种子还原拒收」实为同一根因的症状——无上界堆贴顶后
-        // applyTo 分配撞墙被这里包装成文案，挂因后一眼可辨）。
-        @Suppress("TooGenericExceptionCaught")
-        try {
-            // 读档前整表替换的作用域声明（task-55）：applyTo 内部对 NORMAL 档会
-            // deleteAllCharacters（core/data/save/SaveData.kt:325），但读档是「同一世界的
-            // 存档替换」——虚拟 NO / 关系身份归 .rt2 侧车（restoreBundle :142 并入），
-            // 清空处不得按世界重置回收投射身份面。作用域外的清空（DELALLCHARA /
-            // RESETDATA / 回标题）仍是世界重置语义，见 VariableStore.deleteAllCharacters。
-            store.withCharacterReplacement {
-                data.applyTo(
-                    store,
-                    restoreCharacters = true,
-                    setLastLoad = true,
-                    floatSink = store::writeFloat,
+        // 普通档流式读回（0.2.486 真机 OOM 根修）：168 角色档若照 [SaveCodec.read] 全量建成
+        // `SaveData` 对象树再 applyTo，会在已驻留 store 之外再造一整份变量池（真机 OOM 现场
+        // 约 131 MiB 的 LongArray，与 135 MiB 整数列 + 44 MiB CSTR 叠加后压穿 512 MiB 档）。
+        // 二进制普通档改走逐块「读—写—丢」；其余档型（GLOBAL/VAR/CHARVAR/文本）体量小，走原路。
+        val binaryNormal = runCatching { SaveFormat.peekHeader(bytes) }.getOrNull()
+            ?.let { it.binary && it.fileType == SaveFileKind.NORMAL } == true
+        val data = if (binaryNormal) {
+            loadStreamingNormal(bytes)
+        } else {
+            // @Suppress 理由：解析面刻意接住 Exception 逐类包装进官方文案（口径与改前一致），
+            // 改的只是把根因经 initCause 挂进因果链（可诊断性补账）。
+            @Suppress("TooGenericExceptionCaught")
+            val parsed = try {
+                SaveCodec.read(
+                    bytes, store.registry, SaveFileKind.NORMAL,
+                    SaveReadFilters(::isKnownSaveKey, emAccept::contains), config,
                 )
+            } catch (e: Exception) {
+                // 官方文案逐字不变（ADR-005）；根因经 initCause 挂进 JVM 因果链——
+                // 「坏在哪一步」从此可见（2026-11-15 可诊断性补账，此前根因整条被吞）。
+                // 不给 CodeEE 构造器加 cause 形参：那会让基线里内嵌签名的 LongParameterList
+                // ID 失配，连锁 churn 不值一个 initCause。
+                throw CodeEE(MES_LOAD_CORRUPTED).apply { initCause(e) }
             }
-            // LoadVariableBinary 的第二段（EM 条目，:4095-4124）；接受集 = Save* ∪ Global*。
-            EmDataPools.restore(store, data.emData, emSets.loadAccept)
-        } catch (e: Throwable) {
-            throw CodeEE(MES_LOAD_UNEXPECTED).apply { initCause(e) }
+            // @Suppress 理由：这里**刻意**接住 Throwable（含 OOM）——包装口径与改前一致，
+            // 行为不变；改的只是把根因经 initCause 挂进因果链（可诊断性补账：此前根因整条
+            // 被吞，2026-11-14 OOM 波的「种子还原拒收」实为同一根因的症状——无上界堆贴顶后
+            // applyTo 分配撞墙被这里包装成文案，挂因后一眼可辨）。
+            @Suppress("TooGenericExceptionCaught")
+            try {
+                // 读档前整表替换的作用域声明（task-55）：applyTo 内部对 NORMAL 档会
+                // deleteAllCharacters（core/data/save/SaveData.kt:325），但读档是「同一世界的
+                // 存档替换」——虚拟 NO / 关系身份归 .rt2 侧车（restoreBundle :142 并入），
+                // 清空处不得按世界重置回收投射身份面。作用域外的清空（DELALLCHARA /
+                // RESETDATA / 回标题）仍是世界重置语义，见 VariableStore.deleteAllCharacters。
+                store.withCharacterReplacement {
+                    parsed.applyTo(
+                        store,
+                        restoreCharacters = true,
+                        setLastLoad = true,
+                        floatSink = store::writeFloat,
+                    )
+                }
+                // LoadVariableBinary 的第二段（EM 条目，:4095-4124）；接受集 = Save* ∪ Global*。
+                EmDataPools.restore(store, parsed.emData, emSets.loadAccept)
+            } catch (e: Throwable) {
+                throw CodeEE(MES_LOAD_UNEXPECTED).apply { initCause(e) }
+            }
+            parsed
         }
         store.lastLoadNo = no.toLong() // :2706
         // L15：装载成功后把顶层未认领切片存槽；下一次 SAVEDATA 由 SaveCapture 尾段切片回写。
@@ -775,6 +787,75 @@ class FileSystemOps(
         // RT2 C 车：.sav 原版语义已完整落地之后，才做 .rt2 侧车恢复（只警告不改变异常形状）。
         restoreSidecarIfWired(no, path, bytes, crossDevice)
     }
+
+    /**
+     * 普通档二进制流式读回（0.2.486 真机 OOM 根修）。
+     *
+     * 逐块「解析一个角色块 → 写进 store → 丢掉该块」，不建全量 `SaveData.characters` 对象树；
+     * 峰值从「全档对象树（真机 OOM 现场约 131 MiB 的 LongArray）」降到「单块 + 单条目」。
+     * 写入面分两段：
+     * - **角色块**：`onCharaCount` 先预算闸（超限即抛，旧角色表原样保留）再删旧表 + 一次
+     *   `reserve`（消掉 2 倍增容时新旧两代容量数组同驻留），随后每个块回调里 `addBare` 一行、
+     *   把该块条目逐条写回后整块交给 GC；
+     * - **顶层变量 + EM**：角色写完后由 `applyTo(restoreCharacters = false)` 只落顶层，EM 交
+     *   [EmDataPools.restore]。
+     *
+     * 可观测口径与旧路径一致：`deleteAllCharacters` 仍在 `withCharacterReplacement` 作用域内
+     * （不清 .rt2 身份表）；键筛选、未认领切片（L15/L17/L23/L28）、`setLastLoad`、两道分配预算
+     * 全走同一套 `SaveFormat` / `applyEntry` 逻辑。失败分层：解析面 `SaveFormatException` →
+     * `MES_LOAD_CORRUPTED`，应用面异常（含 OOM）→ `MES_LOAD_UNEXPECTED`，与旧「read 段
+     * CORRUPTED / applyTo 段 UNEXPECTED」逐案对齐。唯一的已登记偏离：**正文结构中途损坏**
+     * （过了 `peek` 的容器校验、却死在条目解析）时，旧路径角色表完好、本路径已写入前缀块 ——
+     * 与原版「先复位再逐块解析」的流式形反而同形（`VariableEvaluator.cs:2625-2637`），
+     * 玩家面文案与控制流不变。
+     */
+    private fun loadStreamingNormal(bytes: ByteArray): SaveData {
+        @Suppress("TooGenericExceptionCaught")
+        val data = try {
+            readCharaStreaming(bytes)
+        } catch (e: SaveFormatException) {
+            // 解析面（魔数/截断/标签非法/声明尺寸越界）与旧路径同判 CORRUPTED。
+            throw wrapLoadFailure(e, MES_LOAD_CORRUPTED)
+        } catch (e: Throwable) {
+            throw wrapLoadFailure(e, MES_LOAD_UNEXPECTED)
+        }
+        return applyTopAndEmStreaming(data)
+    }
+
+    /** 流式读档的应用后半：顶层变量 + LASTLOAD 伪变量 + EM 段（异常形同旧 applyTo 分支）。 */
+    @Suppress("TooGenericExceptionCaught")
+    private fun applyTopAndEmStreaming(data: SaveData): SaveData = try {
+        // 角色块已在读回调里逐块落盘，这里只落顶层
+        // （streaming 返回的 SaveData.characters 恒空，restoreCharacters = false 与之对齐）。
+        data.applyTo(store, restoreCharacters = false, setLastLoad = true, floatSink = store::writeFloat)
+        // LoadVariableBinary 的第二段（EM 条目，:4095-4124）；接受集 = Save* ∪ Global*。
+        EmDataPools.restore(store, data.emData, emSets.loadAccept)
+        data
+    } catch (e: Throwable) {
+        throw wrapLoadFailure(e, MES_LOAD_UNEXPECTED)
+    }
+
+    /** 读档失败包装的唯一落点（官方文案逐字不变 + 根因挂进因果链，口径同 [loadData] 旧分支）。 */
+    private fun wrapLoadFailure(e: Throwable, message: String): CodeEE =
+        CodeEE(message).apply { initCause(e) }
+
+    /** 角色段流式读+写（异常分层见 [loadStreamingNormal]；本函数刻意不吞应用面异常）。 */
+    private fun readCharaStreaming(bytes: ByteArray): SaveData =
+        store.withCharacterReplacement {
+            SaveFormat.readStreaming(
+                bytes, ::isKnownSaveKey, emAccept::contains,
+                onCharaCount = { rows ->
+                    // 预算闸在任何删除/新增之前（口径同旧 applyTo：超限即抛，旧角色表原样保留）。
+                    SaveData.checkCharaBudget(store, rows)
+                    store.deleteAllCharacters()
+                    store.characters.reserve(rows)
+                },
+            ) { _, block ->
+                val pos = store.characters.addBare().toLong()
+                // Separator/未知键由 applyEntry 原样判跳（与旧 account() 同一入口，无第二份语义）。
+                block.forEach { SaveData.applyEntry(store, it, pos, store::writeFloat) }
+            }
+        }
 
     /** [SystemOps.delData]。spec: VariableEvaluator.cs:2710-2721 */
     override fun delData(no: Int) {

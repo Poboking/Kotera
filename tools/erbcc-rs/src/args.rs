@@ -522,36 +522,61 @@ pub fn call_args_ast(
     loose: &LooseTables,
     cfg: &LexerConfig,
 ) -> Result<(String, Vec<Expr>), String> {
-    let (name, rest) = match split_first_top_level_comma(text) {
-        Some(v) => v,
-        None => return Err("CALL 缺少函数名".to_string()),
-    };
-    let name = name.trim();
+    // `call(ctx, callf=false, form=false)`（`ArgBuilders.kt:911-963`，d-6c 三形态收口）：
+    // 名字 = `readString(LeftParenBracketCommaSemicolon)` trim 半角空白（非 form 分支恒
+    // `StrLiteral` ⇒ 静态名）；终结符三分支 —— eos = 无实参（`CALL F`，51,460 条）、
+    // `(` = 括号实参（`CALL F(a,b)`，35,713 条，reduce 到 `)` + CMP-50② 尾部杂字检查）、
+    // `,` = 逗号实参（`CALL F, a, b`，既有路径）。`[` 下标形态（`CALL X[a](b)`）语料
+    // 0 处（CMP-50②），本版判失败落 unsupported。
+    let lexer = ErbLexer::new(cfg.clone());
+    let mut st = CharStream::new(text);
+    lexer.skip_white_space(&mut st);
+    let name = lexer
+        .read_string(&mut st, crate::lexer::StrEnd::LeftParenBracketCommaSemicolon, line)
+        .map_err(|e| format!("CALL 名字读取失败：{e:?}"))?;
+    let name = name.trim_matches([' ', '\t']).to_string();
     if name.is_empty() {
         return Err("CALL 缺少函数名".to_string());
     }
-    if name.contains(['"', '\'', '$']) {
+    if name.contains(['"', '\'']) {
         return Err(format!("CALL 目标名必须是裸标识符: {name}"));
     }
+    lexer.skip_white_space(&mut st);
+    let terminator = if st.eos() { '\0' } else { st.current() };
+    if terminator == '[' {
+        return Err("CALL 下标名形态（X[a](b)）本版不量".to_string());
+    }
+    // analyse 从当前游标（含终结符）起；首个 token 就是终结符本身，砍掉后交给解析器
+    //（= Kotlin `pos = if (tokens.isEmpty()) 0 else 1` 的 ShiftNext）。
+    let tokens = lexer
+        .analyse(&mut st, LexEnd::EoL, flag::NONE, line)
+        .map_err(|e| format!("CALL 实参词法失败：{e:?}"))?;
     let mut args = Vec::new();
-    if !rest.trim().is_empty() {
-        let lexer = ErbLexer::new(cfg.clone());
-        let mut st = CharStream::new(rest);
-        let tokens = lexer
-            .analyse(&mut st, LexEnd::EoL, flag::NONE, line)
-            .map_err(|e| format!("CALL 实参词法失败：{e:?}"))?;
-        let mut p = expr::ExprParser::new(&tokens, loose);
-        let list = p
-            .reduce_arguments(expr::ArgsEnd::Eol)
-            .map_err(|e| format!("CALL 实参格式错误：{}", e.message))?;
-        if list.iter().any(|e| e.is_none()) {
-            return Err("CALL 实参含省略位（缺省补位归 d-6b）".to_string());
+    match terminator {
+        '(' | ',' => {
+            let rest_tokens: Vec<_> = tokens.into_iter().skip(1).collect();
+            let end = if terminator == '(' {
+                expr::ArgsEnd::RightParenthesis
+            } else {
+                expr::ArgsEnd::Eol
+            };
+            let mut p = expr::ExprParser::new(&rest_tokens, loose);
+            let (list, pos) = p
+                .reduce_arguments_cursor(end)
+                .map_err(|e| format!("CALL 实参格式错误：{}", e.message))?;
+            if terminator == '(' && pos < rest_tokens.len() {
+                // CMP-50②：`(` 分支 reduce 后查尾部杂字（`ArgBuilders.kt:960-962`）。
+                return Err("CALL 括号实参后有多余字符".to_string());
+            }
+            if list.iter().any(|e| e.is_none()) {
+                return Err("CALL 实参含省略位（缺省补位归 d-6b）".to_string());
+            }
+            args = list.into_iter().flatten().collect();
         }
-        args = list.into_iter().flatten().collect();
+        _ => {} // eos：`CALL F` 无实参
     }
     Ok((name.to_uppercase(), args))
 }
-
 /// 顶层逗号（跳过引号内与括号/中括号内）切一刀；无逗号返回 `None`。
 fn split_first_top_level_comma(text: &str) -> Option<(&str, &str)> {
     let mut depth = 0i32;
@@ -691,6 +716,92 @@ pub fn int_expr_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfi
         },
         _ => None,
     }
+}
+
+/// `SP_FOR_NEXT` 的结构化构造（d-8a）：`ArgBuilders.forNext:1137-1152` + REPEAT 改写
+/// `:378-396`。返回 `(cnt, start, end, step)` 四元组，缺省补 `0` / `1`（`:1147-1149`）。
+///
+/// `REPEAT <n>` 在本函数改写成 `FOR COUNT, 0, n, 1`（**不减一**，排他上界 n 恰为迭代
+/// 次数；spec: ArgumentParser.cs:1213-1229）。常量 n 折成 `IntLiteral`（保持 `_SET_INT`
+/// 快路径；Kotlin `constInt()` 同款窄口径 —— 本仓省略 `Restructure`，只认裸 `IntLiteral`，
+/// `REPEAT (2+1)` 不折叠，`ArgBuilders.kt:155-161`）。常量 `<= 0` 的 level 0 告警
+/// （`REPEAT_COUNT_NONPOSITIVE`）Rust 侧无告警通道，跳过（不影响产物字节）。
+/// REPEAT 无参按 INT_EXPRESSION 空参补位 = `IntLiteral(0)`（`ArgBuilders.kt:366-374`，
+/// `FOR COUNT,0,0,1` ⇒ 零轮）。
+///
+/// `Ok(None)` = FORM 子词一类「本版不量」的形态（`PopTerms::FormSkip`）；`Err(())` =
+/// 参数形态失败（调用方记 unsupported）。校验序与 [`for_next`]（loose 版）一致：
+/// `checkTypes([INT, null, INT, INT], minArg=3)`（第 2 槽不限型、>4 参截断）、
+/// 首参 `changeable`（`VarRef` 且非 const）且非角色数据变量。
+pub fn for_next_terms(
+    code_name: &str,
+    arg_text: &str,
+    line: i32,
+    loose: &LooseTables,
+    cfg: &LexerConfig,
+) -> Result<Option<(Expr, Expr, Expr, Expr)>, ()> {
+    if code_name.eq_ignore_ascii_case("REPEAT") {
+        let list = match pop_terms(arg_text, line, loose, cfg) {
+            PopTerms::Terms(v) => v,
+            PopTerms::FormSkip => return Ok(None),
+            PopTerms::Fail => return Err(()),
+        };
+        let term = match list.is_empty() {
+            // INT_EXPRESSION 空参补 0（非 nullable 只告警，`ArgBuilders.kt:366-374`）。
+            true => Expr::IntLiteral(0),
+            false => match list.into_iter().flatten().next() {
+                Some(e) if e.operand_type() == OperandType::Int => e,
+                _ => return Err(()),
+            },
+        };
+        let end = const_int_of(&Some(term.clone())).map(Expr::IntLiteral).unwrap_or(term);
+        return Ok(Some((default_var("COUNT", OperandType::Int), Expr::IntLiteral(0), end, Expr::IntLiteral(1))));
+    }
+    let list = match pop_terms(arg_text, line, loose, cfg) {
+        PopTerms::Terms(v) => v,
+        PopTerms::FormSkip => return Ok(None),
+        PopTerms::Fail => return Err(()),
+    };
+    if list.len() < 3 {
+        return Err(());
+    }
+    let n = list.len().min(4);
+    for i in 0..n {
+        // 第 2 槽（下标 1）不限类型（`types[1] == null`，`ArgBuilders.kt:1141`）。
+        if i == 1 {
+            continue;
+        }
+        match &list[i] {
+            None => return Err(()),
+            Some(x) if x.operand_type() != OperandType::Int => return Err(()),
+            _ => {}
+        }
+    }
+    // 首参 changeable（`VarRef` 且非 const，`ArgBuilders.kt:242-247` + `:1144`）。
+    let cnt = match list[0].clone() {
+        Some(Expr::VarRef { name, sub_key, indices, is_no_arg, ty, is_const }) => {
+            if is_const {
+                return Err(());
+            }
+            Expr::VarRef { name, sub_key, indices, is_no_arg, ty, is_const: false }
+        }
+        _ => return Err(()),
+    };
+    // 首参不能是角色数据变量（`ArgBuilders.kt:1145-1146`）。
+    if let Expr::VarRef { name, sub_key, .. } = &cnt {
+        if let Some(info) = loose.resolve_variable(name, sub_key.as_deref()) {
+            if info.char_data {
+                return Err(());
+            }
+        }
+    }
+    let start = list[1].clone().unwrap_or(Expr::IntLiteral(0));
+    if start.operand_type() != OperandType::Int {
+        return Err(());
+    }
+    let end = list[2].clone().ok_or(())?;
+    let step = list.get(3).cloned().flatten().unwrap_or(Expr::IntLiteral(1));
+    Ok(Some((cnt, start, end, step)))
 }
 
 /// `INT_ANY` 的结构化构造（[`int_any`] 的项表版）：与 dump 侧同一套类型闸与补位规则，

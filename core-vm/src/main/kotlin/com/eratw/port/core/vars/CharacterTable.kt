@@ -323,6 +323,17 @@ class CharacterTable(
         int1[VariableCode.lowIndex(VariableCode.RELATION)].fill(pos, config.relationDef)
     }
 
+    /**
+     * 一次预分配到至少 [rows] 行（读档流式写回的落点，见 `SaveFormat.readStreaming`）。
+     *
+     * [ensureCapacity] 的自然 2 倍扩容在「逐块 addBare 到 168 行」时，最后一步要同时驻留
+     * 旧容量数组（约 96 行 ≈ 70 MiB）与新容量数组（约 193 行 ≈ 135 MiB）；512 MiB 档上这一瞬
+     * 就是压穿堆的那一下。流式读档已知总行数，先一次性到位即可把「旧+新两代同驻留」消掉。
+     */
+    fun reserve(rows: Int) {
+        if (rows > 0) ensureCapacity(rows)
+    }
+
     private fun ensureCapacity(needed: Int) {
         if (needed <= capacity) return
         var next = capacity

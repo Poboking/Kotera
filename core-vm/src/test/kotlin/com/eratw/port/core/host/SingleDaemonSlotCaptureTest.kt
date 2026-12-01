@@ -21,9 +21,10 @@ import kotlin.test.assertTrue
  * - [SingleDaemonSlot.clearCapturedFailures] 收口。
  *
  * 环是进程级单例状态：每条用例起手 [SingleDaemonSlot.clearCapturedFailures] 清场，拿确定起点。
- * 「线程不再存活 ⇒ handler 已跑完」是 [SingleDaemonSlot.drainLastFailure] 既有判据（见
- * `SingleDaemonSlotDrainTest`）沿用的同一口径：JVM 在标记账号线程死亡之前调用
- * uncaughtExceptionHandler，所以 `!isRunning` 一观察到，留痕必然已入环。
+ * 「线程不再存活 ⇒ handler 已跑完」沿用 [SingleDaemonSlot.drainLastFailure] 既有判据（见
+ * `SingleDaemonSlotDrainTest`）的同一口径：JVM 在标记线程死亡之前调用 uncaughtExceptionHandler，
+ * 所以等死用 [SingleDaemonSlot.awaitDeath]（join 定序）而不是轮询 `isRunning`——返回时线程已死
+ * 是事实，环里必然已是最终读数（2026-11-30 去墙钟：轮询版在本机重活并发时会假红）。
  */
 class SingleDaemonSlotCaptureTest {
 
@@ -47,21 +48,12 @@ class SingleDaemonSlotCaptureTest {
         }
     }
 
-    private fun waitUntil(timeoutMs: Long, what: String, cond: () -> Boolean) {
-        val deadline = System.nanoTime() + timeoutMs * 1_000_000L
-        while (System.nanoTime() < deadline) {
-            if (cond()) return
-            Thread.sleep(5)
-        }
-        assertTrue(cond(), "$what：${timeoutMs}ms 内未成立")
-    }
-
     @Test
     fun `非预期死亡当场入环_drain取一次即清`() {
         val slot = SingleDaemonSlot<Any>("eratw-capture-once")
         try {
             assertTrue(slot.start({ Any() }, { throw RuntimeException("轮询崩了") }))
-            waitUntil(2_000, "daemon 被 body 异常带死") { !slot.isRunning }
+            assertTrue(slot.awaitDeath(DEATH_JOIN_MS), "daemon 被 body 异常带死")
             val first = SingleDaemonSlot.drainCapturedFailures()
             assertEquals(1, first.size, "死一条入环一条")
             val row = first.single()
@@ -105,7 +97,7 @@ class SingleDaemonSlotCaptureTest {
         (1..cap + 1).forEach { i ->
             val slot = SingleDaemonSlot<Any>("eratw-cap-$i")
             assertTrue(slot.start({ Any() }, { throw IllegalStateException("抖线 $i") }))
-            waitUntil(2_000, "eratw-cap-$i 带死") { !slot.isRunning }
+            assertTrue(slot.awaitDeath(DEATH_JOIN_MS), "eratw-cap-$i 带死")
         }
         val drained = SingleDaemonSlot.drainCapturedFailures()
         assertEquals(cap, drained.size, "投 ${cap + 1} 条只留最新 $cap 条——容量是硬顶不是估算")
@@ -121,11 +113,11 @@ class SingleDaemonSlotCaptureTest {
         val slot = SingleDaemonSlot<Any>("eratw-capture-two-gen")
         try {
             assertTrue(slot.start({ Any() }, { throw RuntimeException("第一代死") }))
-            waitUntil(2_000, "第一代带死") { !slot.isRunning }
+            assertTrue(slot.awaitDeath(DEATH_JOIN_MS), "第一代带死")
             // 不 drain，直接起第二代：start 清零的是实例读数 lastFailure（W8 刀五旧口径），
             // 本波要结的正是「这一清就把第一代死抹掉」——环必须把两代都留住。
             assertTrue(slot.start({ Any() }, { throw RuntimeException("第二代死") }))
-            waitUntil(2_000, "第二代带死") { !slot.isRunning }
+            assertTrue(slot.awaitDeath(DEATH_JOIN_MS), "第二代带死")
             val rows = SingleDaemonSlot.drainCapturedFailures()
             assertEquals(2, rows.size, "起代清零不再吞死痕：两代各一条")
             assertEquals(listOf(1, 2), rows.map { it.generation }, "旧在前，且各带死那一刻的代次")
@@ -140,11 +132,22 @@ class SingleDaemonSlotCaptureTest {
         val slot = SingleDaemonSlot<Any>("eratw-capture-clear")
         try {
             assertTrue(slot.start({ Any() }, { throw RuntimeException("留一条") }))
-            waitUntil(2_000, "daemon 带死") { !slot.isRunning }
+            assertTrue(slot.awaitDeath(DEATH_JOIN_MS), "daemon 带死")
             SingleDaemonSlot.clearCapturedFailures()
             assertEquals(emptyList(), SingleDaemonSlot.drainCapturedFailures(), "clear 是 drain 之外的显式收口口")
         } finally {
             slot.stop()
         }
+    }
+
+    private companion object {
+        /**
+         * `join` 上限：只兜「句柄卡死」，不承担判定（2026-11-30 去墙钟）。
+         *
+         * 旧口径是 `waitUntil(2_000){ !slot.isRunning }` 轮询——判据退化成「这条 `MIN_PRIORITY`
+         * 线程多久拿到时间片」，重活并发时会假红；现在 `awaitDeath` 用 join 定序，返回时线程已死
+         * 是事实，且 JVM 保证 uncaught handler 在线程终止前跑完 ⇒ 环里已是最终读数。
+         */
+        const val DEATH_JOIN_MS: Long = 10_000L
     }
 }

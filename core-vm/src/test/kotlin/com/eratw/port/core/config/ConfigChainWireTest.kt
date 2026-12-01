@@ -33,8 +33,9 @@ import kotlin.test.assertTrue
  *   两侧分区都是官方行为，原样保留（ADR-005）。
  *
  * 语料判据（画蛇添足版 4.980 实测，只读）：三层全在位 —— `CSV/_default.config` 17 行、
- * 4.981 `emuera.config` 103 行（4.980 为 97，多出 6 条未知新键）、`CSV/_fixed.config` 8 行；default 的 17 键与 fixed 的 8 键都被
- * `emuera.config` 的 96 键覆盖且值一致 ⇒ 链合并值与单层相同、差别只有 `fixed` 层钉位；
+ * 4.981 `emuera.config` 103 行（4.980 为 97，多出 6 条蛇版新键行，其中 DISABLE 已于 bthook 波
+ * 注册转 APPLIED、余 5 条未知）、`CSV/_fixed.config` 8 行；default 的 17 键与 fixed 的 8 键都被
+ * `emuera.config` 的落条目键覆盖且值一致（随根 96/97）⇒ 链合并值与单层相同、差别只有 `fixed` 层钉位；
  * 真语料**没有** `debug/` 目录 ⇒ debug 层恒 ABSENT、DEBUG 七条保持注册默认。
  * 语料用例吃 `ERATW_GAMEDIR` 环境变量；未设置、指到的不是语料根、或缺任一层 ⇒ 判红
  * （不按 skipped 计 —— 跳过会让这道闸静默失效）。
@@ -216,8 +217,18 @@ class ConfigChainWireTest {
         assertEquals(17, load.defaultLineCount, "CSV/_default.config 17 行（两根同值）")
         assertEquals(profile.emueraConfigLineCount, load.emueraLineCount, "$gameDir/emuera.config 行数：认到 $profile ⇒ 期望 ${profile.emueraConfigLineCount}")
         assertEquals(8, load.fixedLineCount, "CSV/_fixed.config 8 行（两根同值）")
-        assertEquals(listOf(17, 96, 8), load.perLayerKeys.map { it.size }, "emuera 层恒 96 = 行数 − 匹配不上的行数（4.980 为 97−1、4.981 为 103−7；4.981 多出的 6 行全是未知键行，不落条目）。EditorArgument 空值行按 DIRECT_ASSIGNED 计，ConfigData.cs:564-568")
-        assertEquals(96, load.touchedKeys.size, "default 的 17 键与 fixed 的 8 键都被 emuera 的 96 键覆盖（两根同值）")
+        assertEquals(
+            listOf(17, profile.emueraConfigTouchedKeyCount, 8),
+            load.perLayerKeys.map { it.size },
+            "emuera 层落条目键数随根取列 = 行数 − 匹配不上的行数（4.980 为 97−1 = 96、4.981 为 103−6 = 97；" +
+                "bthook 波注册 DISABLE 后 4.981 的 :78 转 APPLIED）。" +
+                "EditorArgument 空值行按 DIRECT_ASSIGNED 计，ConfigData.cs:564-568",
+        )
+        assertEquals(
+            profile.emueraConfigTouchedKeyCount,
+            load.touchedKeys.size,
+            "default 的 17 键与 fixed 的 8 键都被 emuera 层覆盖（4.980 = 96、4.981 = 97，随根取列）",
+        )
 
         // 链合并值与单层相同：把 emuera 层单独读进新表，逐条比全量快照
         val emueraOnly = ConfigStore()

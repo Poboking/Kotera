@@ -39,10 +39,10 @@ class SettingsModelTest {
     @Test
     fun `条目与分组视图与条目表同量同序`() {
         val model = SettingsModel()
-        // 100 + 16 + 7 = 123（ConfigData.cs:45-174 全表）
-        assertEquals(123, ConfigSpecTable.all.size)
+        // 100 + 16 + 7 = 123（ConfigData.cs:45-174 全表）+ 蛇版 DISABLE 1 条（skia :149）= 124（bthook 波）
+        assertEquals(124, ConfigSpecTable.all.size)
         assertEquals(ConfigSpecTable.all.size, model.entries.size)
-        assertEquals(123, model.entries.map { it.id }.distinct().size, "稳定 id 必须唯一")
+        assertEquals(124, model.entries.map { it.id }.distinct().size, "稳定 id 必须唯一")
         assertEquals("IgnoreCase", model.entries.first().id, "首位 = configArray 第一条（ConfigData.cs:45）")
         assertEquals("DebugWindowPosY", model.entries.last().id, "末位 = debugArray 最后一条（ConfigData.cs:158）")
         // 注册顺序逐条对回 ConfigData.cs 的注册行（45 + 下标 = 那一行）
@@ -50,15 +50,15 @@ class SettingsModelTest {
         assertEquals("FontSize", model.entries[21].id) // :66
         assertEquals("LineHeight", model.entries[22].id) // :67
         assertEquals("ScrollHeight", model.entries[29].id) // :74
-        assertEquals("DebugShowWindow", model.entries[116].id) // :152
-        assertEquals("DebugWindowPosY", model.entries[122].id) // :158
+        assertEquals("DebugShowWindow", model.entries[117].id) // :152（DISABLE 落 GAME 段 flat 75，其后整体 +1）
+        assertEquals("DebugWindowPosY", model.entries[123].id) // :158
 
         // 分组顺序 = setDefault() 的注册顺序（configArray → debugArray → replaceArray）
         assertEquals(
             listOf(ConfigGroup.GAME, ConfigGroup.DEBUG, ConfigGroup.REPLACE),
             model.groups.map { it.group },
         )
-        assertEquals(listOf(100, 7, 16), model.groups.map { it.entries.size })
+        assertEquals(listOf(101, 7, 16), model.groups.map { it.entries.size })
         assertEquals(
             listOf("emuera.config", "debug.config", "_Replace.csv"),
             model.groups.map { it.fileName },
@@ -84,10 +84,10 @@ class SettingsModelTest {
         val model = SettingsModel()
         assertEquals(ConfigSpecTable.all.map { it.name }, model.entries.map { it.id }, "全表读数顺序与条目表同序")
         // 三段边界逐钉：GAME 末位（ConfigData.cs:151）、REPLACE 首位/末位（:159/:174）、DEBUG 首位（:152）
-        assertEquals("Ctrl_Z_Enabled", model.entries[99].id) // GAME 段末
-        assertEquals("MoneyLabel", model.entries[100].id) // REPLACE 段首
-        assertEquals("RelationDef", model.entries[115].id) // REPLACE 段末
-        assertEquals("DebugShowWindow", model.entries[116].id) // DEBUG 段首（setDefault 里它是 :152）
+        assertEquals("Ctrl_Z_Enabled", model.entries[100].id) // GAME 段末
+        assertEquals("MoneyLabel", model.entries[101].id) // REPLACE 段首
+        assertEquals("RelationDef", model.entries[116].id) // REPLACE 段末
+        assertEquals("DebugShowWindow", model.entries[117].id) // DEBUG 段首（setDefault 里它是 :152）
         assertEquals(
             listOf(ConfigGroup.GAME, ConfigGroup.DEBUG, ConfigGroup.REPLACE),
             model.groups.map { it.group },
@@ -383,7 +383,7 @@ class SettingsModelTest {
         assertEquals(ConfigValue.IntValue(760), model.entry("WindowX")!!.currentValue)
         assertFalse(model.reset("NoSuchEntry"))
 
-        assertEquals(123, model.resetAll(), "全表可写（无钉位）⇒ 123 条都写回缺省")
+        assertEquals(124, model.resetAll(), "全表可写（无钉位）⇒ 124 条都写回缺省（含蛇版 DISABLE）")
         assertEquals(760, model.store.itemOf(ConfigKey.WindowX).int())
         assertEquals("ＭＳ ゴシック", model.store.itemOf(ConfigKey.FontName).string()) // ConfigData.cs:65
         model.entries.forEach { entry ->
@@ -402,7 +402,7 @@ class SettingsModelTest {
 
         applied(model.set("WindowX", "1024"))
         assertTrue(model.dirty)
-        assertEquals(123, model.restore(), "全部条目都写回基线（钉住的除外，此处没有）")
+        assertEquals(124, model.restore(), "全部条目都写回基线（钉住的除外，此处没有）")
         assertFalse(model.dirty)
         assertEquals(1920, model.store.itemOf(ConfigKey.WindowX).int(), "回滚到 markClean 时的值而不是缺省")
 

@@ -1,0 +1,681 @@
+# hooks.yaml — 函数级 hook 的语义权威（ABI-9 / HOOKGLOB1 波次）
+#
+# 状态：HOOKGLOB1 L1–L12 全部落盘并验收（2026-12-01）。本文件是「函数级 hook」语义的唯一权威；
+#   KDoc 与波次契约只做导航，两者措辞不一致时以本文件 + 代码锚为准（不一致本身算缺陷，须同一笔订正）。
+#   落盘相位（行号按 2026-12-01 的文件实读）：L1 HookTargetSelector、L2 声明字段（ModApi.VERSION 29）、
+#   L3 ManifestCodec RT2MANIFEST/10 + hook-targets 侧表、L4 HookTargetExpansion + HookDeclarationException、
+#   L5 HookPipeline 消费展开结果且槽带 declaredTargetKey、L6 HookApi.register 接受 selector 且
+#   registrations 投影 declaredTargetKey、L7 装配序（已知函数目录 → 首取 pipeline → install）、
+#   L8 集成测试、L11 vmdbg 输出、L12 架构文档。
+#   唯一未验证边界：语料 / 真机纵向对拍缺席（语料根为空，跑到真实 hook 调用序列的端到端对拍缺席），见第十节。
+# 契约来源：docs/agent/CONTRACT-HOOKGLOB1.md（§1 S1–S12、§3 manifest 最终口径）。
+# 兄弟规约：specs/patch-format.yaml（补丁容器）、specs/loader.md（装载相位）、specs/erbm-format.md。
+# 术语：
+#   目标键   = 作者写在 manifest hook 声明里的函数名原文（大小写/空白未归一）
+#   canonical = 目标键 trim() 后 uppercase(Locale.ROOT) 的结果（唯一归一形态，不做别的归一）
+#   精确键   = canonical 后既不含星号也不含问号的键
+#   selector = canonical 后含星号或问号的键（整键 glob，不是正则）
+#   宇宙     = 可 hook 函数键目录（装配期由宿主灌入，见第二节）
+#   展开键   = selector 命中后得到的精确函数键，也是运行期查表键
+#   槽       = (包 id, 展开键, 相位) 的一条声明实例；同一声明可展开成多槽
+# 证据口径：source 一律为「相对 eratw-android/ 的路径:行号」。测试断言同样作证据（来源后缀
+#   HookTargetSelectorTest / HookTargetExpansionTest）。改行为必须同时改本文件与行号，禁止两边各自演化。
+
+schema: 1
+
+meta:
+  contract: docs/agent/CONTRACT-HOOKGLOB1.md
+  decision: 'ABI-9 函数 hook：槽声明来自链接期冻结的声明事务快照，运行期只绑定不新增（fail-closed）'
+  implementation:
+    - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetSelector.kt
+    - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt
+    - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookDeclarationException.kt
+    - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt
+    - core-vm/src/main/kotlin/com/eratw/port/core/mod/FunctionHookWiring.kt
+    - core-vm/src/main/kotlin/com/eratw/port/core/mod/ModRuntimeHost.kt
+    - core-vm/src/main/kotlin/com/eratw/port/core/mod/ModContextImpl.kt
+    - core-vm/src/main/kotlin/com/eratw/port/core/mod/ModExtensionApiAdapters.kt
+    - core-vm/src/main/kotlin/com/eratw/port/core/patch/ManifestCodec.kt
+    - core-vm/src/main/kotlin/com/eratw/port/core/patch/DeclarationRegistry.kt
+    - core-vm/src/main/kotlin/com/eratw/port/core/patch/ExtensionDeclarations.kt
+    - mod-api/src/main/kotlin/com/eratw/port/modapi/HookApi.kt
+    - mod-api/src/main/kotlin/com/eratw/port/modapi/ModDeclarations.kt
+    - mod-api/src/main/kotlin/com/eratw/port/modapi/DeclDslHooks.kt
+    - app/src/main/kotlin/com/eratw/port/android/ModRuntimeAssembly.kt
+  version: 1
+  status: '定稿（L1–L12 全部落盘并验收，2026-12-01）'
+
+# ---------------------------------------------------------------------------
+# 一、目标键与 selector 语法（契约 S1）
+# ---------------------------------------------------------------------------
+# 归一只有一步：trim 掉首尾空白后 uppercase(Locale.ROOT)。不做 Unicode 归一（NFC/NFKC）、
+# 不做全角半角折叠、不展开转义序列 —— 其余字符一律按字面量比较。
+target_key:
+  canonical:
+    id: S1.1
+    rule: '目标键的 canonical 形态 = 去掉首尾空白后 uppercase(Locale.ROOT)；比较、展开、查表全部只用这一形态'
+    source: core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetSelector.kt:34
+    note: '装载期字段归一（core-vm/src/main/kotlin/com/eratw/port/core/patch/ExtensionDeclarations.kt:71）与槽构建期归一（core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:534）同口径'
+
+  wildcard_detection:
+    id: S1.2
+    rule: '含星号或问号即 selector，否则精确键；判定只看这两个字符，与正则元字符无关'
+    source: core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetSelector.kt:41-42
+    test: core-vm/src/test/kotlin/com/eratw/port/core/mod/HookTargetSelectorTest.kt:32-38
+
+  star:
+    id: S1.3
+    rule: '星号匹配任意长（含 0 个字符），可出现在键的任意位置（含首尾）'
+    source: core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetSelector.kt:109-136
+    test: 'core-vm/src/test/kotlin/com/eratw/port/core/mod/HookTargetSelectorTest.kt:99-105（单个星号命中空串与任意串）'
+
+  star_folding:
+    id: S1.4
+    rule: '连续星号折叠：N 个相邻星号（N >= 2）与单个星号逐位等价'
+    source: core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetSelector.kt:109-136
+    note: '实现里没有专门的「折叠」预处理分支 —— 等价性由贪心推进 + 单星回溯（starAt / resumeFrom）自然得出；不要因为读不到折叠代码就以为语义缺失'
+    test: 'core-vm/src/test/kotlin/com/eratw/port/core/mod/HookTargetSelectorTest.kt:82-97；展开器侧同名断言 core-vm/src/test/kotlin/com/eratw/port/core/mod/HookTargetExpansionTest.kt:327-342'
+
+  question:
+    id: S1.5
+    rule: '问号匹配恰好一个 UTF-16 code unit —— 代理对（emoji 等）要被两个问号才吃得下'
+    source: core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetSelector.kt:109-136
+    test: 'core-vm/src/test/kotlin/com/eratw/port/core/mod/HookTargetSelectorTest.kt:48-80（含代理对与短键边界）'
+
+  literals_only:
+    id: S1.6
+    rule: '除星号与问号外的所有字符都是字面量：禁正则、禁转义；正则元字符（. ( ) [ ] + | ^ 等）按普通字符比较'
+    source: core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetSelector.kt:13-16
+    test: 'core-vm/src/test/kotlin/com/eratw/port/core/mod/HookTargetSelectorTest.kt:142-153（正则元字符按字面量）；:131-140（校验不拒非通配特殊字符）'
+
+  literal_star_in_key:
+    id: S1.7
+    rule: '宇宙键自身含星号/问号时，它作为被匹配方是字面量（通配只发生在 selector 一侧）'
+    test: 'core-vm/src/test/kotlin/com/eratw/port/core/mod/HookTargetSelectorTest.kt:65-72'
+
+  exact_key_semantics:
+    id: S1.8
+    rule: '无通配 = 精确键：走整串相等比较，行为与引入 selector 前逐位一致；不查宇宙、不展开、不进命中集合闸'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetSelector.kt:60-65
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:71-72
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:164-171
+    test: 'core-vm/src/test/kotlin/com/eratw/port/core/mod/HookTargetSelectorTest.kt:116-122（无通配走相等比较且大小写归一）'
+
+  validation:
+    id: S1.9
+    rule: '目标键语法只有一条硬校验：canonical 后不得为空（全空白 = 空）；该失败在展开期转成 HookDeclarationException'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetSelector.kt:50-52
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:147-155
+    note: '空目标键在声明期事务里已先被判冲突（core-vm/src/main/kotlin/com/eratw/port/core/patch/DeclarationRegistry.kt:1044-1047），展开期这一条是兜底'
+
+  complexity:
+    id: S1.10
+    rule: '匹配是线性扫描 + 单星回溯，无正则回溯爆炸；超长键（万级字符）不爆栈、不超时'
+    source: core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetSelector.kt:15-16
+    test: 'core-vm/src/test/kotlin/com/eratw/port/core/mod/HookTargetSelectorTest.kt:155-173'
+
+  literal_prefix:
+    id: S1.11
+    rule: '字面前缀 = 首个星号或问号之前的整段（无通配 = 整串 canonical 键）；展开器用它做前缀剪枝，剪枝结果与全量扫描逐位相同'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetSelector.kt:73-77
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:219-222
+
+  suggest:
+    id: S1.12
+    rule: '相近候选 = 与 selector 的公共字面前缀最长者优先，同长按字典序，至多 3 个；前缀为空退化为字典序前 3'
+    source: core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetSelector.kt:86-97
+    test: 'core-vm/src/test/kotlin/com/eratw/port/core/mod/HookTargetSelectorTest.kt:185-214'
+
+# ---------------------------------------------------------------------------
+# 二、宇宙（universe）= 可 hook 函数键目录（契约 S2 / S9）
+# ---------------------------------------------------------------------------
+universe:
+  definition:
+    id: S2.1
+    rule: '宇宙 = SymbolCatalog.bindings.keys 与 SymbolCatalog.events.keys 的并集：非事件胜者 + 全部事件名都能被 hook'
+    source:
+      - app/src/main/kotlin/com/eratw/port/android/ModRuntimeAssembly.kt:524-527
+      - core-vm/src/main/kotlin/com/eratw/port/core/code/SymbolCatalog.kt:125
+      - core-vm/src/main/kotlin/com/eratw/port/core/code/SymbolCatalog.kt:127
+
+  same_source_as_known_keys:
+    id: S2.2
+    rule: '该并集同时就是 HookApi.knownFunctionKeys 的答案 —— 查询面与拼错闸共用同一份集合，不新增第二份真相'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/ModRuntimeHost.kt:336-352
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/ModContextImpl.kt:328-333
+      - mod-api/src/main/kotlin/com/eratw/port/modapi/HookApi.kt:116-142
+
+  injection:
+    id: S2.3
+    rule: '宇宙由宿主在 install 之前灌入（ModRuntimeHost.knownFunctionKeys → 各 mod context），装配期以只读快照交给展开器'
+    source:
+      - app/src/main/kotlin/com/eratw/port/android/ModRuntimeAssembly.kt:524-537
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/ModRuntimeHost.kt:491-495
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/ModContextImpl.kt:130
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/ModContextImpl.kt:248-251
+    note: '灌入值在 setter 里同步归一 trim+uppercase(Locale.ROOT)，与 S1.1 同口径'
+
+  normalization:
+    id: S2.4
+    rule: '展开器把宇宙逐键 canonical、丢弃归一后为空的键、去重后按字典序排成列表再匹配'
+    source: core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:205-213
+
+  exact_key_ignores_universe:
+    id: S2.5
+    rule: '精确键声明完全不消费宇宙：宇宙为 null 或空集都合法'
+    source: core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:164-171
+    test: 'core-vm/src/test/kotlin/com/eratw/port/core/mod/HookTargetExpansionTest.kt:318-325'
+
+  fail_closed_without_universe:
+    id: S2.6
+    rule: '含 selector 而宇宙为 null 或空集 ⇒ 装配期抛 HookDeclarationException（不许静默退化成「没有 hook」）'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:194-203
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:328-334
+    test: 'core-vm/src/test/kotlin/com/eratw/port/core/mod/HookTargetExpansionTest.kt:294-316（null 与空集两例）'
+
+  event_keys:
+    id: S2.7
+    rule: '事件名的 hook 走 events 视图（一对多），事件键在 bindings 里不存在；事件名是否算「已声明槽」与函数同一条 bind 判据'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/code/SymbolCatalog.kt:119-121
+      - app/src/main/kotlin/com/eratw/port/android/ModRuntimeAssembly.kt:524-527
+
+# ---------------------------------------------------------------------------
+# 三、匹配数门控：minMatches / allowEmpty / maxMatches（契约 S3 / S4 / S6）
+# ---------------------------------------------------------------------------
+match_gate:
+  fields:
+    id: S3.1
+    rule: '声明字段 minMatches 缺省 1、allowEmpty 缺省 false；两者同时只有 (0, true) 与 (>=1, false) 两种合法组合'
+    source:
+      - mod-api/src/main/kotlin/com/eratw/port/modapi/ModDeclarations.kt:406-407
+      - core-vm/src/main/kotlin/com/eratw/port/core/patch/ExtensionDeclarations.kt:60-61
+
+  mutual_exclusion:
+    id: S3.2
+    rule: '构造期硬校验：minMatches >= 0；minMatches==0 必须显式 allowEmpty=true；allowEmpty=true 与 minMatches>0 互斥'
+    source:
+      - mod-api/src/main/kotlin/com/eratw/port/modapi/ModDeclarations.kt:409-415
+      - core-vm/src/main/kotlin/com/eratw/port/core/patch/ExtensionDeclarations.kt:63-69
+    note: '校验只在声明类型 init 里做一次；DSL 层只透传（mod-api/src/main/kotlin/com/eratw/port/modapi/DeclDslHooks.kt:28）'
+
+  min_matches_gate:
+    id: S3.3
+    rule: '命中数 < minMatches ⇒ 装配期失败；文案报实际命中数与至多 3 个最长字面前缀相近的候选'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:232-235
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:337-350
+    test: 'core-vm/src/test/kotlin/com/eratw/port/core/mod/HookTargetExpansionTest.kt:147-175'
+
+  max_matches_gate:
+    id: S3.4
+    rule: '命中数 > maxMatches（缺省 4096）⇒ 装配期失败，报实际数；禁止静默截断'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:91
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:236-240
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:353-363
+    test: 'core-vm/src/test/kotlin/com/eratw/port/core/mod/HookTargetExpansionTest.kt:217-231'
+    note: '上限本身必须 >= 1，否则展开器构造即 require 失败（core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:116）'
+
+  empty_allowed:
+    id: S3.5
+    rule: '零命中且 minMatches==0、allowEmpty==true ⇒ 合法：不建槽、不计入 expandedCount，只记一条 SKIPPED 诊断（原因码 HOOK_SELECTOR_EMPTY）'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:243-256
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:99
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:47-49
+    test: 'core-vm/src/test/kotlin/com/eratw/port/core/mod/HookTargetExpansionTest.kt:177-215'
+    note: '不新造日志级别：用 DiagnosticOutcome.SKIPPED 表达「声明合法但本次不建槽」，判读按原因码筛；diagnostics 为 null 时整条路径零分配（core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:245、:380-384）'
+
+  exact_key_rejects_gate_fields:
+    id: S3.6
+    rule: '精确键声明只要 minMatches 或 allowEmpty 偏离缺省，即装配期失败（理由：精确键行为必须与引入 selector 前逐位一致）'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:165-171
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:318-325
+    test: 'core-vm/src/test/kotlin/com/eratw/port/core/mod/HookTargetExpansionTest.kt:86-121'
+
+  decl_order:
+    id: S3.7
+    rule: '展开结果按展开键字典序分组；同一键内按 priority 升序、再按声明序（声明序 = 声明列表下标，同一声明的所有展开槽共享同一 order）'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:288-297
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:310-314
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:22-23
+    test: 'core-vm/src/test/kotlin/com/eratw/port/core/mod/HookTargetExpansionTest.kt:367-396'
+
+# ---------------------------------------------------------------------------
+# 四、失败分类与时机（契约 S7 / S8 / S9）
+# ---------------------------------------------------------------------------
+failure_taxonomy:
+  exception_type:
+    id: S4.1
+    rule: '声明期错误的唯一类型：HookDeclarationException(message, cause?) extends IllegalArgumentException'
+    source: core-vm/src/main/kotlin/com/eratw/port/core/mod/HookDeclarationException.kt:20-21
+    note: '继承 IAE 是契约要求 —— 装配链与作者面既有校验都按 IAE 兜底，避免壳层再分一档（同文件 :11-12）'
+
+  phase:
+    id: S4.2
+    rule: '触发点全部在装配期：VM 启动前 / mod install 之前，声明已冻结、槽表未定型；任一条件成立即启动失败，不做部分注册、不静默截断、不退化成没有 hook'
+    source: core-vm/src/main/kotlin/com/eratw/port/core/mod/HookDeclarationException.kt:6-9
+
+  trigger_list:
+    id: S4.3
+    rule: '装配期四类触发：selector 展开失败（缺宇宙 / 命中不足 / 超上限）、精确键误用 selector 专用字段、同包内两条声明展开到同一 (函数键, 相位)、目标键语法非法（canonical 为空）'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:144-191
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:259-272
+
+  same_package_conflict:
+    id: S4.4
+    rule: '槽身份 = (包 id, 展开键, 相位)；同包内两条不同声明展开到同一槽 ⇒ 装配期失败；跨包同键同相位合法'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:266-272
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:366-377
+    test: 'core-vm/src/test/kotlin/com/eratw/port/core/mod/HookTargetExpansionTest.kt:233-292（selector×selector :233、精确键×selector :249、跨包 :263、同键异相位 :278）'
+
+  declaration_phase_dedup:
+    id: S4.5
+    rule: '声明期事务只按「原声明串 canonical」判重（键 = 包|目标|相位），不感知展开；selector 之间的撞键由展开期判（S4.4）'
+    source: core-vm/src/main/kotlin/com/eratw/port/core/patch/DeclarationRegistry.kt:1035-1059
+    note: '两层都把 message 归到同一异常族：声明期走 DeclarationRegistry 的 conflict（DeclConflictException 族），展开期走 HookDeclarationException；同一包内同一目标串重复声明在声明期就红，不会走到展开期'
+
+  runtime_register_failure:
+    id: S4.6
+    rule: '运行期 register 的失败是 fail-closed 的 IllegalArgumentException，不是启动失败：槽未声明即拒、同一槽重复绑定即拒'
+    source: core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:203-242
+    note: '与装配期失败的区分点：运行期只可能「漏声明 / 重复绑 / 拼错」，槽表结构不因运行期失败而改变（core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:30-31）'
+
+  runtime_typo_gate:
+    id: S4.7
+    rule: '运行期 register 另有拼错闸：函数目录非空时，键不在目录里当场拒绝并给最近候选（空集 = 关闸，与 knownFunctionKeys 同一份集合）'
+    source: core-vm/src/main/kotlin/com/eratw/port/core/mod/ModContextImpl.kt:298-317
+    note: '目录内但槽未声明的键仍走 HookPipeline.bind 的「槽未声明」IAE —— 漏声明不是拼错，文案与候选都不适用（同文件 :302-303）'
+
+  handler_failure_isolation:
+    id: S4.8
+    rule: '运行期处理器异常不属于声明失败：记入 HookOutcome.failures、跳过该处理器，原函数与其余处理器继续'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:39-43
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:310-312
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:387-409
+
+  depth_exceeded:
+    id: S4.9
+    rule: '派发深度越界（缺省 32 层）记 REASON_DEPTH_EXCEEDED 诊断后抛出；该异常不被处理器失败隔离吞掉'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:254-268
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:392-394
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:411-444
+
+# ---------------------------------------------------------------------------
+# 五、槽序与执行序（契约 S5；语义权威 = HookPipeline）
+# ---------------------------------------------------------------------------
+pipeline:
+  execution_order:
+    id: S5.1
+    rule: '一次被 hook 的调用 = Prefix 槽（priority 升序 + 声明序）→ 目标函数体（SkipOriginal 时跳过）→ Postfix 槽（同序）；被 hook 的「原函数」是 dispatch 目标（Override 胜者 ?: 原函数）'
+    source: core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:21-28
+
+  slot_order:
+    id: S5.2
+    rule: '槽表确定性序：同一函数键内 compareBy(priority, order)；order = 声明在快照里的下标。同一函数同一 priority 的撞车按声明序裁决，不再引入第三键'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:310-314
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:288-297
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:489-495
+
+  result_three_states:
+    id: S5.3
+    rule: 'HookResult 三态：Continue 继续；Replace 立即以该值返回并跳过原函数与其余 hook（含 Postfix）；SkipOriginal 跳过原函数体但 Postfix 照常'
+    source:
+      - mod-api/src/main/kotlin/com/eratw/port/modapi/HookApi.kt:167-178
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:33-37
+
+  prefix_replace:
+    id: S5.4
+    rule: 'Prefix 槽返回 Replace ⇒ 立即收口：replaced=true、originalRan=false，后续 Prefix 与 Postfix 全部不跑'
+    source: core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:300-309
+
+  prefix_skip_original:
+    id: S5.5
+    rule: 'Prefix 槽返回 SkipOriginal ⇒ 只置跳过标记，Prefix 剩余槽与 Postfix 全部照常执行'
+    source: core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:308
+
+  postfix_replace:
+    id: S5.6
+    rule: 'Postfix 槽返回 Replace ⇒ 置 replaced=true 并终止后续 Postfix；SkipOriginal 在 Postfix 里无意义，按 Continue 处理'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:343-351
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:37
+
+  may_mutate_args:
+    id: S5.7
+    rule: '未声明 mayMutateArgs 的槽拿到实参副本（改不回流）；声明了的直接拿实参数组，改动回流给原函数'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:54-57
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:717-726
+
+  may_mutate_return:
+    id: S5.8
+    rule: '未声明 mayMutateReturn 的 Postfix 对 returnValue 的修改被丢弃（读取不受限）；声明了才回写'
+    source: core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:57
+    impl: core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:344
+
+  run_on_failure:
+    id: S5.9
+    rule: '被 hook 的函数抛错时：只跑声明了 runOnFailure 的 Postfix 槽（返回值丢弃），随后原异常原样抛给调用方 —— 引擎不吞原函数异常'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:42-43
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:318-326
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:359-381
+
+  continue_on_handler_failure:
+    id: S5.10
+    rule: '缺省 continueOnHandlerFailure=true：处理器异常只记失败，槽保持绑定。声明 false 的槽首次异常后撤销：记一条 HANDLER_THREW_SLOT_RETIRED（只记一次），此后派发不再进入该槽；重新 bind 解除撤销'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:45-52
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:387-409
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:398-399
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:152-157
+
+  two_failure_axes:
+    id: S5.11
+    rule: 'runOnFailure 与 continueOnHandlerFailure 是两根独立的轴：前者管「被 hook 的函数抛错时本槽是否仍跑」，后者管「本槽自己的处理器抛错后槽是否还在」'
+    source: mod-api/src/main/kotlin/com/eratw/port/modapi/ModDeclarations.kt:381-382
+
+  bypass:
+    id: S5.12
+    rule: '无声明槽或无已绑定处理器时完全旁路：直接调原函数并原样返回，不构造实参数组'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:59-61
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:269-282
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/FunctionHookWiring.kt:158-161
+
+  view_projection:
+    id: S5.13
+    rule: 'registrations 投影的序 = functionKey 字典序 → priority 升序 → 声明序（与槽表同源，只是把「同函数内」的序扩成跨键全序）；声明了但未绑定处理器的槽也在投影里'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:179-201
+      - mod-api/src/main/kotlin/com/eratw/port/modapi/HookApi.kt:90-114
+
+  return_channel_projection:
+    id: S5.14
+    rule: 'Replace 返回值的跨通道折算由接线层做：字符串调用位收到整数替换值 ⇒ WARN + 空串；整数调用位收到字符串替换值 ⇒ WARN + 0；事件派发只认整数（非 0 = true）'
+    source: core-vm/src/main/kotlin/com/eratw/port/core/mod/FunctionHookWiring.kt:191-228
+
+  failure_log_surface:
+    id: S5.15
+    rule: '每个被隔离的处理器失败落一行日志面（包 id / key / 相位 / 异常类名 + message），不拼栈'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/FunctionHookWiring.kt:248-256
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:694-696
+
+# ---------------------------------------------------------------------------
+# 六、作者 API（契约 S10 / S11）
+# ---------------------------------------------------------------------------
+# 第六节描述的是**已落盘**的作者面（行号按 2026-12-01 文件实读）：register 在 canonical 后按 hasWildcard 分流
+# （精确键 → HookPipeline.bind，selector → 文件级扩展 bindSelector），registrations 投影带 declaredTargetKey。
+author_api:
+  register_signature:
+    id: S6.1
+    rule: '已落盘签名：register(targetKey: String, phase: HookPhase, handler: HookHandler): Registration；targetKey 按大写归一'
+    source:
+      - mod-api/src/main/kotlin/com/eratw/port/modapi/HookApi.kt:61-88
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/ModContextImpl.kt:298-318
+
+  register_accepts_selector:
+    id: S6.2
+    rule: 'register 接受 selector（已落盘）：canonical 后含通配即走绑定期展开 —— 用与装配期同一份宇宙、同一套 S1–S7 规则展开成精确键后逐键绑定；任一所展开键在本包本相位没有「由该 selector 声明出」的槽即整次失败（IAE，附首个缺失键，先整轮校验再动手、不做部分绑定）；中途 bind 抛 IAE 则倒序撤销本次已绑键后原样上抛（原子性）；返回的 Registration.unregister 撤销全部展开键（幂等）；0 命中且声明了 allowEmpty ⇒ 返回 no-op Registration'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:556-601
+      - mod-api/src/main/kotlin/com/eratw/port/modapi/HookApi.kt:64-88
+    status: '已落盘（2026-12-01 验收）'
+
+  registrations_declared_target_key:
+    id: S6.3
+    rule: 'registrations() 投影带 declaredTargetKey（已落盘）：selector 展开出的每个键各占一行，declaredTargetKey 是作者写在 manifest 里的 selector 原文（未归一）；精确键行 == 归一后的 functionKey（该字段缺省值即 functionKey，故少给实参时投影与引入该字段前逐位一致）'
+    source:
+      - mod-api/src/main/kotlin/com/eratw/port/modapi/HookApi.kt:148-165
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:16-17
+    status: '已落盘（2026-12-01 验收）'
+
+  known_function_keys:
+    id: S6.4
+    rule: 'knownFunctionKeys() 作答可挂目标集合（字典序、独立副本）；缺省实现显式抛 UOE（UOE = 宿主未接线，不是没钩子）'
+    source:
+      - mod-api/src/main/kotlin/com/eratw/port/modapi/HookApi.kt:116-142
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/ModContextImpl.kt:328-333
+
+  unregister:
+    id: S6.5
+    rule: 'Registration.unregister 撤销该次注册带来的全部绑定（已落盘并定稿）：精确键一次注册一个槽，selector 一次注册 N 个槽、unregister 逐个委托撤（空集 = no-op，幂等）；解绑同时清掉该槽的「已退槽」状态（retiredSlots.remove），避免注销后残留读数与派发旁路'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:596-600
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:234-241
+    status: '落盘并定稿（2026-12-01）'
+
+  adapter:
+    id: S6.6
+    rule: '生产 face 的接线：ModContextImpl.hooks 的 register 先过拼错闸，再按 canonical 后的形态分流（精确键 → HookApiAdapter → HookPipeline.bind；selector → 文件级扩展 bindSelector）；registrations 与 knownFunctionKeys 同层委托'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/ModExtensionApiAdapters.kt:43-58
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/ModContextImpl.kt:298-334
+
+  version:
+    id: S6.7
+    rule: '作者面契约版本 ModApi.VERSION = 29：selector 与两个门控字段自本版起存在（老 mod 不声明即缺省，维持精确键 + 零命中即错的老语义）'
+    source:
+      - mod-api/src/main/kotlin/com/eratw/port/modapi/ModApi.kt:218
+      - mod-api/src/main/kotlin/com/eratw/port/modapi/ModDeclarations.kt:396
+
+# ---------------------------------------------------------------------------
+# 七、manifest 线格式（RT2MANIFEST//9 与 //10）
+# ---------------------------------------------------------------------------
+manifest_wire:
+  version_table:
+    id: S7.1
+    rule: '/9 = 18 基础段 + settings + min-api + declaration-positions + write-grants + screens（共 23 段）；/10 = /9 的 23 段 + 第 24 段 hook-targets。段表由版本唯一确定，不能为「有 selector 无屏」另开段表'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/patch/ManifestCodec.kt:275-312
+      - core-vm/src/main/kotlin/com/eratw/port/core/patch/ManifestCodec.kt:260
+      - core-vm/src/main/kotlin/com/eratw/port/core/patch/ManifestCodec.kt:272
+
+  write_upgrade_rule:
+    id: S7.2
+    rule: '只有至少一条 hook 声明带非缺省 selector 字段（minMatches != 1 或 allowEmpty == true）才写 /10；全缺省仍按 /3–/9 既有规则落盘 ⇒ 无 selector 的产物逐字节不变'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/patch/ManifestCodec.kt:110-117
+      - core-vm/src/main/kotlin/com/eratw/port/core/patch/ManifestCodec.kt:317-338
+      - core-vm/src/main/kotlin/com/eratw/port/core/patch/ManifestCodec.kt:267-270
+
+  screens_always_present:
+    id: S7.3
+    rule: '/10 的 screens 段恒在场：无屏侧车时写单行 Z（/9 不接受该形，故不会与 /9 产物混淆）'
+    source: core-vm/src/main/kotlin/com/eratw/port/core/patch/ManifestCodec.kt:454-467
+
+  hooks_section_unchanged:
+    id: S7.4
+    rule: 'hooks 段不因 selector 改宽：每条仍是 6 值（targetKey 串、phase 枚举、priority 整数、mayMutateArgs/mayMutateReturn/runOnFailure 三个布尔）。minMatches/allowEmpty 全在侧表，continueOnHandlerFailure 根本不落盘（读回取缺省 true）'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/patch/ManifestCodec.kt:699-706
+      - core-vm/src/main/kotlin/com/eratw/port/core/patch/ManifestCodec.kt:1296-1306
+      - core-vm/src/main/kotlin/com/eratw/port/core/patch/ExtensionDeclarations.kt:47-49
+
+  sidecar_body:
+    id: S7.5
+    rule: 'hook-targets 段体 = 计数（long）+ 每条三行 [下标 int / minMatches int / allowEmpty bool]；行前缀由段内 helper 统一写（I 整数、B 布尔），下标 = 该声明在 hooks 段列表里的 0 基下标'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/patch/ManifestCodec.kt:712-719
+      - core-vm/src/main/kotlin/com/eratw/port/core/patch/ManifestCodec.kt:708-711
+
+  sidecar_only_nondefault:
+    id: S7.6
+    rule: '侧表只写非缺省补丁，且下标严格递增（= 声明序）；缺省补丁（minMatches==1 且 allowEmpty==false）写侧根本不产'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/patch/ManifestCodec.kt:97-102
+      - core-vm/src/main/kotlin/com/eratw/port/core/patch/ManifestCodec.kt:1071-1077
+
+  read_rejects:
+    id: S7.7
+    rule: '读侧整包拒的情形：count==0；下标越界；下标非严格递增/重复；minMatches<0；minMatches==0 未配 allowEmpty；allowEmpty 与 minMatches>0 互斥；写缺省补丁。任一命中带侧表行号报错，不返回半成品'
+    source: core-vm/src/main/kotlin/com/eratw/port/core/patch/ManifestCodec.kt:1012-1028、:1037-1094
+
+  read_backfill_order:
+    id: S7.8
+    rule: '回填顺序：hooks 段先按 6 值读，再按侧表下标回填 selector 字段（缺省保持 1/false），回填发生在尾部多余字节校验之前 —— 坏补丁与脏尾部同样整包拒'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/patch/ManifestCodec.kt:1555-1559
+      - core-vm/src/main/kotlin/com/eratw/port/core/patch/ManifestCodec.kt:1561-1567
+
+  strict_section_walk:
+    id: S7.9
+    rule: '段遍历严格：逐项精确期望 @段名（不做大小写归一）、段尾必须为 /、重复段整包拒、未知段 fail-closed 不跳过'
+    source: core-vm/src/main/kotlin/com/eratw/port/core/patch/ManifestCodec.kt:1483-1553
+
+  old_kernel:
+    id: S7.10
+    rule: '老内核读 /10 在首行 magic 即拒（fail-closed）：首行白名单精确相等，/9 版只列 RT2MANIFEST/9 一个值；/1 与 /2 在新解码器同样拒载'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/patch/ManifestCodec.kt:1425-1449
+      - core-vm/src/main/kotlin/com/eratw/port/core/patch/ManifestCodec.kt:167
+
+  min_api_prerequisite:
+    id: S7.11
+    rule: 'selector 须由作者用 min-api 前置声明（minApi 语义 = 本包要求的引擎作者面最低版本）；装配期判 minApi > ModApi.VERSION ⇒ 整链拒载并逐包归因'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/patch/ManifestCodec.kt:167
+      - core-vm/src/main/kotlin/com/eratw/port/core/patch/ModuleDescriptor.kt:281-293
+      - app/src/main/kotlin/com/eratw/port/android/ModChainAssembly.kt:701-702
+      - mod-api/src/main/kotlin/com/eratw/port/modapi/ModApi.kt:218
+
+# ---------------------------------------------------------------------------
+# 八、overrideFunctions 与 hook 的正交关系
+# ---------------------------------------------------------------------------
+override_orthogonality:
+  override_is_exact_only:
+    id: S8.1
+    rule: 'overrideFunctions 是精确键集合：装载期 trim+uppercase 归一后进 HashSet，policyFor 按成员判定 OVERWRITE / FORBID —— 没有任何 glob 路径，通配串永不命中'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/patch/ModuleDescriptor.kt:346-348
+      - core-vm/src/main/kotlin/com/eratw/port/core/patch/ModuleDescriptor.kt:354-360
+
+  override_winner:
+    id: S8.2
+    rule: '覆盖胜者：候选装配按 declaredOverride 标记（policyFor == OVERWRITE 才置位），链接期由 SymbolCatalog 裁决胜者与 super 链' 
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/patch/LinkCandidateAssembler.kt:100
+      - core-vm/src/main/kotlin/com/eratw/port/core/code/SymbolCatalog.kt:129
+
+  hook_original_is_dispatch_target:
+    id: S8.3
+    rule: 'hook 包住的「原函数」= dispatch 目标 = 切面链头 ?: Override 胜者 ?: 自身；override 决定「被 hook 的函数体是谁」，hook 决定「它前后做什么」'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/proc/ProcessRuntime.kt:372-373
+      - core-vm/src/main/kotlin/com/eratw/port/core/proc/ProcessRuntime.kt:3846-3853
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:24
+
+  no_cross_extension:
+    id: S8.4
+    rule: '两条通道互不扩展：HookPipeline 全文不引用 overrideFunctions / policyFor / dispatch 表（只有 KDoc 图示提 Override），HookTargetExpansion 也不看覆盖声明 —— overrideFunctions 里写通配不会变成 selector，hook 目标写通配也不会变成覆盖'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:24
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:156-161
+
+  call_super:
+    id: S8.5
+    rule: 'CALL SUPER 沿 super 链回溯前一同名实现（无则 -1，HAS_SUPER 判据同源）；它作用于覆盖链，与 hook 槽无关 —— hook 不参与 super 链构建，也不会被 CALL SUPER 跳过'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/code/SymbolCatalog.kt:164-172
+      - core-vm/src/main/kotlin/com/eratw/port/core/patch/ModuleDescriptor.kt:481-507
+
+  dispatch_entry:
+    id: S8.6
+    rule: '漏斗位置：宿主按名调用经 ProcessRuntime.doCall → FunctionHookWiring.dispatchCall；VM 指令级嵌套 CALL 经 dispatchNestedHookCall → 同一 dispatchCall；事件经 dispatchEvent。三者共用同一套槽语义，没有第二套实现'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/FunctionHookWiring.kt:19-33
+      - core-vm/src/main/kotlin/com/eratw/port/core/proc/ProcessRuntime.kt:2093-2115
+
+# ---------------------------------------------------------------------------
+# 九、明确不支持（写进规格是为了让后续波次不要重复尝试）
+# ---------------------------------------------------------------------------
+unsupported:
+  statement_or_opcode_injection:
+    id: S9.1
+    rule: '不支持语句 / opcode / Builtin 级注入：引擎只在函数调用边界与事件派发边界接管（dispatchCall / dispatchNestedHookCall / dispatchEvent 三个漏斗），没有逐指令回调面'
+    source: core-vm/src/main/kotlin/com/eratw/port/core/mod/FunctionHookWiring.kt:19-33
+
+  runtime_new_hook_point:
+    id: S9.2
+    rule: '不支持运行期新增 hook 点：槽只能来自链接期冻结的声明快照，运行期 register 只往已声明槽绑处理器；目录内但未声明的键一律拒'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:30-31
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:203-242
+      - core-vm/src/main/kotlin/com/eratw/port/core/mod/ModContextImpl.kt:298-317
+
+  no_invoke_original:
+    id: S9.3
+    rule: '不支持 hook 内主动调原实现：HookContext 只暴露 packageId / targetKey / phase / args / returnValue，没有 invokeOriginal 句柄；「跳过原函数」只能由 SkipOriginal 表达，想包在原函数外面须用 Prefix + Postfix 两段'
+    source: mod-api/src/main/kotlin/com/eratw/port/modapi/HookApi.kt:180-193
+
+  no_regex:
+    id: S9.4
+    rule: '不支持正则目标：selector 只有星号与问号两种元字符，其余字符字面量；正则元字符按字面量比较'
+    source: core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetSelector.kt:13-16
+    test: 'core-vm/src/test/kotlin/com/eratw/port/core/mod/HookTargetSelectorTest.kt:142-153'
+
+  no_extra_normalization:
+    id: S9.5
+    rule: '不做归一口径以外的等价化：只有 trim + uppercase(Locale.ROOT)，没有 Unicode NFC/NFKC、没有全角半角折叠、没有转义序列展开'
+    source: core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetSelector.kt:34
+
+  no_silent_truncation:
+    id: S9.6
+    rule: '不支持「超上限就截断」或「命中不足就放过」：命中数越上限或不足 minMatches 都是装配期硬失败，不降级、不告警放行'
+    source: core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetExpansion.kt:225-241
+
+  skip_original_in_postfix:
+    id: S9.7
+    rule: 'Postfix 里的 SkipOriginal 无意义（原函数已跑完），按 Continue 处理；不要指望它回滚原函数副作用'
+    source: core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:37
+
+  interaction_hooks_are_separate:
+    id: S9.8
+    rule: '交互 hook（interaction-hooks 段）与本规格的函数级 hook 是两套东西：前者只有 phase + priority，无目标键、无 selector、无槽表'
+    source:
+      - core-vm/src/main/kotlin/com/eratw/port/core/patch/ManifestCodec.kt:721-724
+      - core-vm/src/main/kotlin/com/eratw/port/core/patch/ManifestCodec.kt:1308-1314
+
+# ---------------------------------------------------------------------------
+# 十、未验证项与复核回执（复核口径 = 逐条打开被引文件实读锚所在行，不按偏移推算）
+# ---------------------------------------------------------------------------
+todo_verify:
+  - id: T1
+    item: 'HookPipeline.of 消费 HookTargetExpansion 的展开结果、HookSlot 增加 declaredTargetKey —— 已落盘（core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:453-464 槽定义末位 declaredTargetKey、:507-532 of 委托 expand）'
+    status: '已落盘（2026-12-01 验收）'
+  - id: T2
+    item: 'HookApi.register 接受 selector、registrations 增 declaredTargetKey、原子绑定与 unregister 全撤 —— 已落盘（mod-api/src/main/kotlin/com/eratw/port/modapi/HookApi.kt:61-88 契约、:148-165 投影字段；实现 core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:556-601 bindSelector）'
+    status: '已落盘（2026-12-01 验收）'
+  - id: T3
+    item: '装配期把 universe 传给展开器 —— 已落盘（app/src/main/kotlin/com/eratw/port/android/ModRuntimeAssembly.kt:524-527 灌 knownFunctionKeys → core-vm/src/main/kotlin/com/eratw/port/core/mod/ModRuntimeHost.kt:491-495 install 传 hookUniverse → core-vm/src/main/kotlin/com/eratw/port/core/mod/ModContextImpl.kt:148 首取 pipeline）'
+    status: '已落盘（2026-12-01 验收）'
+  - id: T4
+    item: 'HookPipeline.of 签名变化后第五节的锚整体复核 —— 已复核（2026-12-01，锚全绿）'
+    status: '已复核（2026-12-01）'
+    note: '复核口径：of 现为 of(declarations, diagnostics, maxDepth, universe)（core-vm/src/main/kotlin/com/eratw/port/core/mod/HookPipeline.kt:507-511），第五节全部锚按 2026-12-01 文件实读重定，无一处按偏移推算'
+  - id: T5
+    item: 'KDoc 旧口径漂移（旧注释把第 24 段叫成 hooks 加数字后缀的旧名）—— 已消：该旧名在全仓零处（检索无匹配），core-vm/src/main/kotlin/com/eratw/port/core/patch/ExtensionDeclarations.kt:49 与 mod-api/src/main/kotlin/com/eratw/port/modapi/ModApi.kt:214 均已写 hook-targets / RT2MANIFEST/10'
+    status: '已消（2026-12-01 复核）'
+  - id: T6
+    item: 'L1–L4 与第六节的锚受 L5–L7 落盘影响 —— 已复核（2026-12-01，锚全绿）'
+    status: '已复核（2026-12-01）'
+    note: '复核口径：逐条打开被引文件实读锚所在行（越界、裸文件名、文件缺失三类按脚本扫描全为 0）；行号以 2026-12-01 文件为准，不用旧行数表推算'
+  - id: T7
+    item: '语料 / 真机纵向对拍缺席：语料根为空，跑不出真实 hook 调用序列，L8 集成测试之外的端到端（装配 → 派发 → 失败隔离）未在真机对拍'
+    status: 'TODO(verify)'
+    note: '卡点：语料根为空（ERATW_CORPUS 无内容）。解锁条件 = 语料根就位后跑 vmdbg sweep + 真机 play 对拍，再回填本文件实测读数'

@@ -79,6 +79,12 @@ private val VAL_DECL = Regex("""\b(?:val|var)\s+(\w+)""")
 /** 成员函数声明：`fun name(`（含泛型前缀）。 */
 private val FUN_DECL = Regex("""\bfun\s+(?:<[^>\n]*>\s*)?(\w+)\s*(?:<[^>\n]*>)?\s*\(""")
 
+/** 枚举体里一段的常量名：`A` / `SOME_FLAG(x = 1)` 都只取段首那个标识符。 */
+private val ENUM_ENTRY = Regex("""\s*([A-Z][A-Z0-9_]*)\b""")
+
+/** 类型声明命中的开头是否带 `enum ` 修饰（[TYPE_DECL] 允许它作为前缀修饰符）。 */
+private val ENUM_HEADER = Regex("""^enum\s""")
+
 /** 块注释与行注释；替换成等长空白以保留字符偏移。 */
 private val COMMENT = Regex("""/\*[\s\S]*?\*/|//[^\n]*""")
 
@@ -262,7 +268,52 @@ private class ApiSurfaceRun(private val sources: Map<String, String>) {
                 funs.putIfAbsent(decl.groupValues[FIRST_GROUP], region.start + decl.range.first)
             }
         }
+        // 枚举常量不是 `val`，原索引看不见 ⇒ `[ModApiCapability.RENDER]` 这类 KDoc 链接会被误判
+        // 「符号不存在」（v25/v26 两个能力位就是这么红的：类型存在、成员是枚举项）。枚举体解析成
+        // 成员，链接校验回到「名字真存在」这条判据上。
+        if (isEnumDecl(match)) {
+            enumConstants(text, match.range.last + LINE_OFFSET, limit).forEach { (name, offset) ->
+                vals.putIfAbsent(name, offset)
+            }
+        }
         return TypeShape(match.groupValues[FIRST_GROUP], file, vals, funs)
+    }
+
+    /** 声明头是否 `enum class`（`TYPE_DECL` 把 `enum ` 前缀吃进 match 本身，看命中的开头即可）。 */
+    private fun isEnumDecl(match: MatchResult): Boolean = ENUM_HEADER.containsMatchIn(match.value)
+
+    /**
+     * 枚举体里的常量名与偏移：`{ A, B(x = 1), C; fun … }` ⇒ `A` / `B` / `C`。
+     *
+     * 只取第一个 `;` 之前的部分（`;` 之后是成员区，那里的 `val` 由 [VAL_DECL] 负责），
+     * 逐段切逗号后取首个大写标识符；构造函数实参里的引用不会被吃进来（它们不在段首）。
+     */
+    private fun enumConstants(text: String, from: Int, limit: Int): List<Pair<String, Int>> {
+        val open = text.indexOf('{', from).takeIf { it in 0 until limit } ?: return emptyList()
+        var depth = 0
+        var end = open
+        while (end < text.length && end < limit) {
+            when (text[end]) {
+                '{' -> depth += 1
+                '}' -> {
+                    depth -= 1
+                    if (depth == 0) break
+                }
+            }
+            end += 1
+        }
+        val bodyEnd = text.indexOf(';', open).takeIf { it in open until end } ?: end
+        val body = text.substring(open + 1, bodyEnd.coerceAtMost(text.length))
+        val out = mutableListOf<Pair<String, Int>>()
+        var cursor = 0
+        body.split(',').forEach { part ->
+            val match = ENUM_ENTRY.find(part)
+            if (match != null) {
+                out += match.groupValues[FIRST_GROUP] to open + 1 + cursor + match.range.first
+            }
+            cursor += part.length + 1
+        }
+        return out
     }
 
     /** 一行 KDoc 里的符号；[types] 用来决定裸 `Owner.member` 是否属于可校验面。 */

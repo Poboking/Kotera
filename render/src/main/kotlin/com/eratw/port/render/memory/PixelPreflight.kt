@@ -1,6 +1,7 @@
 package com.eratw.port.render.memory
 
 import com.eratw.port.core.host.GraphicsPool
+import com.eratw.port.core.host.HeapReserve
 
 /**
  * **分配前**的内存预检：一笔像素/字节现在要，是要得还是不要得。
@@ -112,8 +113,11 @@ object PixelPreflight {
      * 纯判式（三条腿见类 KDoc；三个读数全部由调用方给，装置可复刻任意挡位现场）。
      *
      * 头寸腿是**唯一无条件**的那一条：装不进空闲就是装不进，任何一件都要被拒。
+     * 且「空闲」按 `HeapReserve` 的保留线折过（OOM-B2）：这一笔分配完仍须留够保留线，
+     * 否则判不足 —— 见下文 [fits] 里那句「不许把空闲吃到 0」。
      * 单件上限腿只做**加码**：越过上限的大件要多要一份上限那么大的空闲
-     * （`needed + ceiling <= max - used`），而不是任何时候都拒 ——
+     * （`needed + ceiling <= 可花额度`，可花额度见 [HeapReserve.spendableBytes]），
+     * 而不是任何时候都拒 ——
      * 后者会把「堆很空时也解不出来」的好图永久打成透明图，而下游失败支照样按同尺寸分配
      * 一份 `IntArray`（`core/host/GraphicsBuffer.kt:257-276` 的解码失败支，见类 KDoc 第二条腿），
      * 既不省内存也没防住崩。
@@ -133,6 +137,12 @@ object PixelPreflight {
         if (!heapKnown(maxMemoryBytes)) return true
         val headroom = maxMemoryBytes - usedBytes
         if (headroom <= 0L) return false
+        // 保留线（OOM-B2，2026-12-01）：头寸腿**不许把空闲吃到 0**，可花额度按
+        // `HeapReserve.spendableBytes` 折（保留线以外全可花；已经掉进保留线时只许花四分之一）。
+        // 真机两份 OOM 就死在这条缝上：一次 122 MiB 级（≤ 预算档）的像素分配把空闲压到
+        // 4.5 MiB，随后 UI 线程的 48 B 与 VM 线程的 16,400 B 全被 ART 的「回收后空闲 < 1%」
+        // 判死 —— 那不是分配方的错，是这里放它把最后一字节也占了。
+        val spendable = HeapReserve.spendableBytes(headroom, maxMemoryBytes)
         // 大件加码：越上限的一件要额外留出「一整个预算档」的空闲才解
         // （÷4 档的原始论据第 2 条就是「留下 3/4 给装载基线与瞬时拷贝」，这里只是让
         // 单件自己遵守这份留白，而不是把它永久赶出画面）。
@@ -143,7 +153,7 @@ object PixelPreflight {
         }
         // 写成减法而不是 `needed + margin <= headroom`：两笔都接近 Long 上限时加法会绕成
         // 负数，绕出来的小数反倒「装得下」而被放行（谎报的尺寸族正是这一形）。
-        return neededBytes <= headroom - margin
+        return neededBytes <= spendable - margin
     }
 
     /** 堆上限是否是一个可对的读数（口径同 `defaultPixelBudgetBytes` 的不可知回落）。 */

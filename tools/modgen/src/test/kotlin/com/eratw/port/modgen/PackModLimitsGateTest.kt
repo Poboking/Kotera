@@ -98,19 +98,23 @@ class PackModLimitsGateTest {
     @Test
     fun collectAcceptsSparseFilesAtCrossedLimits() {
         val root = tempDir.resolve("mod-edge")
-        // 4 × 8 MiB = 32 MiB 整包上限：单条目各等于上限、总量恰好等于上限，一个都不该拒。
-        repeat(FOUR) { index ->
+        // 上限按单一真相派生（D4 起整包闸 = 分项之和 64 MiB，不是旧 32 MiB）：整包闸 / 单条目闸
+        // 个文件，每个恰好等于单条目上限 ⇒ 总量恰好等于整包上限，一个都不该拒。
+        val exactly = (PackLimits.MAX_TOTAL_BYTES / PackLimits.MAX_ENTRY_BYTES).toInt()
+        repeat(exactly) { index ->
             writeSparseFile(root.resolve("src/f$index.ERB"), PackLimits.MAX_ENTRY_BYTES)
         }
         val plan = PackModZip.collect(root, emptyList())
         assertTrue(plan.unsafe.isEmpty(), "unsafe=${plan.unsafe.map { it.name + "/" + it.reason }}")
-        assertEquals(FOUR, plan.sourceCount)
+        assertEquals(exactly, plan.sourceCount)
     }
 
     @Test
     fun collectRejectsSparseFilesOverTotalLimit() {
         val root = tempDir.resolve("mod-bomb")
-        repeat(FIVE) { index ->
+        // 多一个文件就越过整包闸（同样按单一真相派生，改闸不重写夹具）。
+        val over = (PackLimits.MAX_TOTAL_BYTES / PackLimits.MAX_ENTRY_BYTES).toInt() + 1
+        repeat(over) { index ->
             writeSparseFile(root.resolve("src/g$index.ERB"), PackLimits.MAX_ENTRY_BYTES)
         }
         val plan = PackModZip.collect(root, emptyList())
@@ -166,8 +170,6 @@ class PackModLimitsGateTest {
     private companion object {
         const val ONE_MIB = 1024L * 1024L
         const val TWO_MIB = 2L * ONE_MIB
-        const val FOUR = 4
-        const val FIVE = 5
         const val SEED = 42L
     }
 }

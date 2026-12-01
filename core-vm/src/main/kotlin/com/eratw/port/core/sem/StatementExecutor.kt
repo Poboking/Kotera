@@ -207,6 +207,18 @@ class StatementExecutor {
         private set
 
     /**
+     * 让出边界上报（**只给宿主等待型方法用**）：C 档 `CALLSHARP "ANDROID_UI"` 经
+     * [com.eratw.port.core.host.NativeUiBridge] 阻塞返回后调一次本方法。
+     *
+     * 与输入等待（[waitInput] / [readAnyKey]）同一让出语义 —— 等待即进展：VM 主循环看到
+     * [yieldBoundaryCount] 变化就把死循环保护的段落计数从 0 重算。引擎内其它语句不得借它
+     * 绕过死循环保护；本方法的可见面只有「宿主等待返回」这一种事实。
+     */
+    fun noteYieldBoundary() {
+        yieldBoundaryCount++
+    }
+
+    /**
      * **对象树通道入口 —— Android 生产默认路径**。
      *
      * 通道判据：`app` 侧 `GameHost.kt:3341-3360` 的 flatStatements 缺省 false（真机实测开关

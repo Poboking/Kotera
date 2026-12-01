@@ -1,5 +1,6 @@
 package com.eratw.port.modgen
 
+import com.eratw.port.core.mod.HookTargetSelector
 import com.eratw.port.core.patch.EnumSettingDeclaration
 import com.eratw.port.core.patch.HookDeclaration
 import com.eratw.port.core.patch.IntSettingDeclaration
@@ -43,7 +44,7 @@ private data class CheckDexFailed(val exit: Int) : CheckDexOutcome
  *
  * pack-dex --manifest-out 交出的清单、以及作者手写或第三方工具产出的清单，在装进包
  * 之前没人验过：能解只是第一关，真正会在装载期炸的是键重复、ENUM 默认值不在候选里、
- * hooks 槽位重复这类**语义**问题。本命令把这几类判据集中在导入端之前跑一遍，
+ * hooks 槽位重复、精确键带 selector 字段这类**语义**问题。本命令把这几类判据集中在导入端之前跑一遍，
  * 让作者在本地就看到会在装载期被跳过/拒载的原因。
  *
  * ## 与 pack-dex 的关系
@@ -93,11 +94,7 @@ internal object CheckDexManifest {
                 val descriptor = outcome.descriptor
                 val problems = problemsOf(descriptor, request.packageId)
                 if (problems.isEmpty()) {
-                    out.println(
-                        CHECK_DEX_PREFIX + "通过：packageId=" + descriptor.packageId +
-                            " settings=" + descriptor.settings.size +
-                            " hooks=" + descriptor.hookDeclarations.size,
-                    )
+                    CheckDexReport.pass(descriptor, out)
                     CHECK_DEX_EXIT_OK
                 } else {
                     err.println(CHECK_DEX_PREFIX + "校验失败（" + problems.size + " 项）：")
@@ -117,7 +114,7 @@ internal object CheckDexManifest {
             )
         }
         addAll(settingsProblems(descriptor.settings))
-        addAll(hookProblems(descriptor.hookDeclarations))
+        addAll(hookProblems(descriptor.packageId, descriptor.hookDeclarations))
     }
 
     /** settings 键唯一 + 每条默认值合自身 min/max/候选（键唯一在 ModuleDescriptor 已强制，这里是二次复核）。 */
@@ -165,21 +162,85 @@ internal object CheckDexManifest {
         }
     }
 
-    /** hooks：目标键非空，且 (大写归一 targetKey, phase) 槽位不重复。 */
-    private fun hookProblems(hooks: List<HookDeclaration>): List<String> {
+    /**
+     * hooks：目标键语法（空 / 全空白即错）、精确键不得带非缺省 selector 字段、槽位不重复。
+     *
+     * 精确键判据与 pack-dex 共用 [HookSelectorCheck.declarationProblem]，两侧文案同源；
+     * selector 的命中数打包期不可知，留给装配期按运行时函数键目录展开，这里只判语法与配伍。
+     */
+    private fun hookProblems(packageId: String, hooks: List<HookDeclaration>): List<String> {
         val problems = mutableListOf<String>()
         val seen = mutableSetOf<String>()
         hooks.forEach { hook ->
-            if (hook.targetKey.isBlank()) {
-                problems += "hooks 目标键为空"
+            val selectorProblem = HookSelectorCheck.declarationProblem(
+                packageId = packageId,
+                targetKey = hook.targetKey,
+                phase = hook.phase.name,
+                minMatches = hook.minMatches,
+                allowEmpty = hook.allowEmpty,
+            )
+            if (selectorProblem != null) {
+                problems += selectorProblem
                 return@forEach
             }
-            val slot = hook.targetKey.trim().uppercase() + "|" + hook.phase.name
+            val slot = HookTargetSelector.canonical(hook.targetKey) + "|" + hook.phase.name
             if (!seen.add(slot)) {
                 problems += "hooks 槽位重复：" + hook.targetKey + " / " + hook.phase.name
             }
         }
         return problems
+    }
+}
+
+/**
+ * check-dex 通过时的人读输出：摘要 + selector 告警 + ABI 下限提示。
+ *
+ * 独立成对象是为了让 [CheckDexManifest] 的判据函数留在 TooManyFunctions 阈值内；
+ * 语义仍属 check-dex 的报告面，与判据同文件同源。
+ */
+private object CheckDexReport {
+
+    /**
+     * 通过时的一行摘要 + selector 可读告警。
+     *
+     * 零 selector 时输出与既有口径**逐字节一致**（不追加 `wildcardHooks`、不打告警），
+     * 保证既有调用方与输出快照不受影响；有 selector 时在摘要末尾追加计数，再逐条给出
+     * 原文与 minMatches / allowEmpty，最后给出 ABI 下限提示。
+     */
+    fun pass(descriptor: ModuleDescriptor, out: PrintStream) {
+        val selectors = descriptor.hookDeclarations.filter { hook ->
+            HookSelectorCheck.isSelector(hook.targetKey)
+        }
+        val summary = CHECK_DEX_PREFIX + "通过：packageId=" + descriptor.packageId +
+            " settings=" + descriptor.settings.size +
+            " hooks=" + descriptor.hookDeclarations.size
+        if (selectors.isEmpty()) {
+            out.println(summary)
+            return
+        }
+        out.println(summary + " wildcardHooks=" + selectors.size)
+        selectors.forEach { hook -> out.println(warningOf(descriptor.packageId, hook)) }
+        out.println(minApiHint(descriptor))
+    }
+
+    /** 单条 selector 的可读告警：原文、相位、minMatches、allowEmpty，以及「命中数装配期才知道」。 */
+    private fun warningOf(packageId: String, hook: HookDeclaration): String =
+        CHECK_DEX_PREFIX + "警告：hook selector「" + hook.targetKey + "」（包 " + packageId +
+            "，相位 " + hook.phase.name + "）minMatches=" + hook.minMatches +
+            " allowEmpty=" + hook.allowEmpty +
+            "；命中数在装配期按运行时函数键目录展开；minMatches 不足会导致启动失败"
+
+    /** minApi 版本闸提示：只提示不判红（装配期由 ModChainAssembly 统一裁决）。 */
+    private fun minApiHint(descriptor: ModuleDescriptor): String {
+        val requirement = "该包要求内核 ABI >= " + HookSelectorCheck.SELECTOR_MIN_API +
+            "（mod-api v29 起）"
+        val declared = if (descriptor.minApi >= HookSelectorCheck.SELECTOR_MIN_API) {
+            "清单 minApi=" + descriptor.minApi + " 已满足"
+        } else {
+            "清单 minApi=" + descriptor.minApi + "（0 = 不设闸），请作者补 minApi >= " +
+                HookSelectorCheck.SELECTOR_MIN_API
+        }
+        return CHECK_DEX_PREFIX + "提示：" + requirement + "；" + declared
     }
 }
 
@@ -239,6 +300,7 @@ private fun loadCheckDexManifest(request: CheckDexRequest, err: PrintStream): Ch
 internal fun printCheckDexUsage(err: PrintStream) {
     err.println("用法: modgen check-dex <file.manifest> [--package <packageId>]")
     err.println("  校验一枚现成 .manifest：ManifestCodec 可解、packageId 一致（给了 --package 时）、")
-    err.println("  settings 键无重复且默认值合乎 min/max/候选、hooks 目标键非空且 (targetKey, phase) 无重复。")
+    err.println("  settings 键无重复且默认值合乎 min/max/候选、hooks 目标键非空且 (targetKey, phase) 无重复、")
+    err.println("  精确键不得带 minMatches/allowEmpty（selector 命中数在装配期展开，check-dex 只告警）。")
     err.println("  退出码: 0 通过 / 1 校验失败 / 2 用法或 I/O 错误。")
 }

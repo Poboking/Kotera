@@ -1,5 +1,7 @@
 package com.eratw.port.core.mod
 
+import com.eratw.port.core.rand.Sfmt19937
+
 import com.eratw.port.core.diag.DiagnosticDomain
 import com.eratw.port.core.diag.DiagnosticOutcome
 import com.eratw.port.core.diag.RuntimeDiagnostics
@@ -131,13 +133,57 @@ class ModRuntimeHost(
      *
      * 装配侧经 [hookPipeline] 取它挂到 [FunctionHookWiring]（`ProcessRuntime.doCall` /
      * `executeEvent` 的调用点现读 `store.aux`）。
+     *
+     * ## selector 展开的时序契约（CONTRACT-HOOKGLOB1 L5）
+     *
+     * 槽表在**本 lazy 首次求值的那一刻**定型，selector 声明在同一点按 [knownFunctionKeys]
+     * （函数键 ∪ 事件键目录）展开。因此首次求值**必须晚于**装配侧灌 [knownFunctionKeys]、早于
+     * `install` 内的 `adoptSharedFaces` —— 即「灌目录 → 取管线 → install」。lazy 在灌目录之前
+     * 被取到（哪怕只是取来赋 `timing` 这类旁支字段），selector 声明会按 S9 fail-closed 当场抛
+     * [HookDeclarationException]（不缓存半成品、不静默退化成「没有 hook」，下次取到的还是同一个
+     * 失败 lazy，不会「晚一点就自己好了」）。精确键声明不消费目录，因此即使首取偏早也与引入
+     * selector 前逐位一致。
      */
     private val sharedHookPipeline: HookPipeline by lazy {
-        HookPipeline.of(snapshot.hookDeclarations, diagnostics = diagnostics)
+        HookPipeline.of(
+            snapshot.hookDeclarations,
+            diagnostics = diagnostics,
+            universe = knownFunctionKeys,
+        )
     }
 
     /** 本会话的全链 hook 引擎（公开面：装配侧把它交给 [FunctionHookWiring.install]）。 */
     val hookPipeline: HookPipeline get() = sharedHookPipeline
+
+    /**
+     * **全链共享**的口上路由表（FAMILY-READY M2 = CONTRACT-A2-KOJO-ROUTING 实现波）。
+     *
+     * 一个会话一份：路由是「谁来讲」的跨 mod 裁决面，重复接管的 fail-closed IAE 必须在全局
+     * 唯一一张表上判定；每个 [ModContextImpl] 装载时经 [adoptSharedFaces] 换成这一份，
+     * `context.kojoRoute` 的接管全落在这里。直接构造不 lazy：空表近零成本（[KojoRouteRegistry.hasClaims]
+     * 假 = 派发直通），省一层 lazy 判定。
+     *
+     * 装配侧经 [kojoRouteRegistry] 把它交给 [FunctionHookWiring.install]（与 [hookPipeline]
+     * 同一条 store.aux 槽、同一处调用漏斗）。
+     */
+    private val sharedKojoRouteRegistry = KojoRouteRegistry().also { it.logSink = logSink }
+
+    /**
+     * 全链共享的词库池（FAMILY-READY M3 作者面）：随机源 = 会话决策种子同源 Sfmt19937
+     * （与 [ModRandomApi] 同一缝，抽取不消耗游戏 RNG）；lazy = 无词条会话不建表。
+     */
+    private val sharedLexiconRegistry: LexiconRegistry by lazy {
+        LexiconRegistry(Sfmt19937(decisionPipeline?.currentDecisionSeed ?: 0L))
+    }
+
+    /** 全链共享的实体里程碑遍历器（FAMILY-READY M5）：直接构造（空表近零成本），宿主交装配侧日变调 sweep。 */
+    private val sharedMilestoneRegistry = MilestoneRegistry().also { it.logSink = logSink }
+
+    /** 本会话的里程碑遍历器（公开面：装配侧日变节拍调 sweep / 卸载按包 evict）。 */
+    val milestoneRegistry: MilestoneRegistry get() = sharedMilestoneRegistry
+
+    /** 本会话的口上路由表（公开面：装配侧把它交给 [FunctionHookWiring.install]）。 */
+    val kojoRouteRegistry: KojoRouteRegistry get() = sharedKojoRouteRegistry
 
     /**
      * **全链共享**的交互阶段管线（§21.4，RT2 P0-LAST 生产触发点接线）。
@@ -192,8 +238,8 @@ class ModRuntimeHost(
      * SERVICES / STRINGS / UI_SURFACE：UI 面在 [ModContextImpl] 构造里无条件建注册表，渲染器
      * 缺失按 v7 降级纪律旁路（作者面本身有效），故 core 侧看不到渲染器也按「支持」算。其余位
      * 「接上才含」：decisionPipeline ⇒ ACTIONS；chara 槽位投影器 ⇒ ROSTER；settings 快照表
-     * 非空 ⇒ SETTINGS；resources ⇒ RESOURCES；audioSink ⇒ AUDIO；durableInteractionHost ⇒
-     * DURABLE_STORY；timing ⇒ TIMING。
+     * 非空 ⇒ SETTINGS；resources ⇒ RESOURCES；audioSink ⇒ AUDIO；renderSink ⇒ RENDER；
+     * durableInteractionHost ⇒ DURABLE_STORY；timing ⇒ TIMING。
      *
      * 装配侧可经 [ModHostWiring.supportedCapabilities] 显式覆盖：壳层比 core 更清楚自己接了
      * 哪些面（典型是 SETTINGS —— 首次装载时快照表还是空表，装载期推导会误判未接线）。
@@ -205,6 +251,11 @@ class ModRuntimeHost(
             wired.add(ModApiCapability.CORE)
             wired.add(ModApiCapability.HOOKS)
             wired.add(ModApiCapability.EVENTS)
+            // 口上路由面（FAMILY-READY M2）：作者 face 在 context 构造期恒接线（空表直通），
+            // 派发缝与 hooks 共用同一处 install —— 有 HOOKS 即有 KOJO_ROUTE。
+            wired.add(ModApiCapability.KOJO_ROUTE)
+            wired.add(ModApiCapability.LEXICON)
+            wired.add(ModApiCapability.MILESTONES)
             wired.add(ModApiCapability.INTERACTIONS)
             wired.add(ModApiCapability.STORAGE)
             wired.add(ModApiCapability.SERVICES)
@@ -215,6 +266,7 @@ class ModRuntimeHost(
             if (settings.isNotEmpty()) wired.add(ModApiCapability.SETTINGS)
             if (resources != null) wired.add(ModApiCapability.RESOURCES)
             if (audioSink != null) wired.add(ModApiCapability.AUDIO)
+            if (renderSink != null) wired.add(ModApiCapability.RENDER)
             if (durableInteractionHost != null) wired.add(ModApiCapability.DURABLE_STORY)
             if (timing != null) wired.add(ModApiCapability.TIMING)
             return wired
@@ -364,6 +416,16 @@ class ModRuntimeHost(
     var audioSink: ModAudioSink? = null
 
     /**
+     * 宿主声明式渲染汇（v25 渲染开放面；RT2SCREENS/1 的消费面）：非 null 时
+     * [ModApiCapability.RENDER] 计入 [supportedCapabilities]，每个 context 装配时下发绑定
+     * 的 `render`，卸载 / 回滚 / 重装替换自动撤销本包全部屏声明。
+     *
+     * 装配侧在 [install] 之前赋值（生产路径经 [configure]，与 [audioSink] 同口径）；为 null
+     * （缺省）时 `context.render` 保持显式 fail-closed 桩。**不进构造签名**：改装配不改构造。
+     */
+    var renderSink: ModRenderSink? = null
+
+    /**
      * 会话级运行诊断环（统一诊断面）：非 null 时 hook / 交互管线的每次判定与可挂起剧情的
      * 续体恢复失败都落一条诊断（HOOK / INTERACTION 域），崩溃报告与 DevTools 能看到
      * 「哪个 mod 的哪一步被拒/失败、原因码是什么」。
@@ -397,7 +459,7 @@ class ModRuntimeHost(
         // 「本次调用前已登记且已回滚」的那一类才允许重装替换（见 [openReinstallSlot]）。
         val (plan, preexistingIds) = planInstallWithEntrySnapshot(mods, entries, storage)
         for ((packageId, mod) in plan.ordered) {
-            openReinstallSlot(packageId, entries, preexistingIds, services, strings)
+            openReinstallSlot(packageId, entries, preexistingIds, services, strings, renderSink)
             // 版本门（Lane E）：契约版与数据版降级都在进生命周期之前判，只拒这一个 mod（fail-closed：
             // 数据整段留下、本会话不启用），失败原因进报告由装配侧打既有 `mod.install … active=false …` 行。
             val registrations = ArrayList<Registration>()
@@ -426,6 +488,11 @@ class ModRuntimeHost(
                     decisionPipeline = decisionPipeline,
                     storageStore = storage,
                     projector = projector,
+                    // selector 槽表的展开目录（CONTRACT-HOOKGLOB1 S2/S9）：必须在这里就传，因为
+                    // ModContextImpl 的 hookPipeline 是属性初始化器（构造完就已建表），事后灌缝来不及。
+                    // 时序契约：本会话的 knownFunctionKeys 必须已由装配侧灌好（否则含 selector 的声明
+                    // 在构造期按 S9 fail-closed 抛，被下面 catch 记成该包装配失败）。
+                    hookUniverse = knownFunctionKeys,
                 )
                 context.durableInteractionHost = durableInteractionHost
                 entry = Entry(mod, context, registrations)
@@ -436,12 +503,18 @@ class ModRuntimeHost(
                     sharedInteractionPipeline,
                     eventHandlers,
                     services,
+                    sharedKojoRouteRegistry,
+                    sharedLexiconRegistry,
+                    sharedMilestoneRegistry,
                 )
                 context.adoptJobScheduler(sharedJobScheduler)
                 // onLoad 之前的逐 context 供给就位（随机种子 / 账本 / 预算 / 设置快照 / 受控写面）：
                 // 作者在初始化里就可能消费，任何一项缺席 = 漏记或拒接；先于 onLoad 即可。
                 val randomSeed = randomSeedOverride ?: decisionPipeline?.currentDecisionSeed ?: 0L
                 adoptPreLoadFaces(this, context, packageId, randomSeed)
+                // 渲染面（v25）：onLoad 之前下发绑定 RenderApi；未注入 sink 时保持 context 内
+                // 的 fail-closed 桩（不覆盖，避免把桩换成另一个桩还丢掉点名信息）。
+                renderSink?.let { context.adoptRender(BoundRenderApi(packageId, it)) }
                 // 函数目录透传（MODDX4-B3，与 knownEventKeys → eventHandlers 同款灌缝；作者在 onLoad
                 // 里就可能 register hook）：归一收在 context 写入侧（ModContextImpl.knownFunctionKeys
                 // setter），缺省空集 = 不校验，与加闸前逐位一致。
@@ -514,7 +587,7 @@ class ModRuntimeHost(
      * activate 的对称操作，只移激活位、数据整段留下 ⇒ 失败包按孤儿段保留（禁用≠删除）。
      */
     private fun revokeFailedInstall(entry: Entry, storageWasActive: Boolean) {
-        revokeEntry(entry, "安装失败回滚", RevokeFaces(services, strings))
+        revokeEntry(entry, "安装失败回滚", RevokeFaces(services, strings, renderSink))
         if (!storageWasActive) storage.deactivate(entry.context.packageId)
     }
 
@@ -531,7 +604,7 @@ class ModRuntimeHost(
         val report = ArrayList<ModRuntimeState>(entries.size)
         for ((packageId, entry) in entries) {
             if (!entry.shutDown) {
-                revokeEntry(entry, "onDisable 批量撤销", RevokeFaces(services, strings))
+                revokeEntry(entry, "onDisable 批量撤销", RevokeFaces(services, strings, renderSink))
                 try {
                     runMeasured(timing, packageId, "lifecycle.onDisable") { entry.mod.onDisable() }
                 } catch (t: Throwable) {
@@ -606,7 +679,7 @@ class ModRuntimeHost(
         for (entry in entries.values) {
             entry.context.rebindStorage(newStore)
         }
-        reconcileDataVersions(entries.values, newStore, timing, logSink, RevokeFaces(services, strings))
+        reconcileDataVersions(entries.values, newStore, timing, logSink, RevokeFaces(services, strings, renderSink))
     }
 
     /** 取某 mod 的安装失败原因；未失败返回 null。 */
@@ -680,6 +753,7 @@ class ModRuntimeHost(
         strings = wiring.strings
         language = wiring.language
         audioSink = wiring.audioSink
+        renderSink = wiring.renderSink
         diagnostics = wiring.diagnostics
         explicitSupportedCapabilities = wiring.supportedCapabilities
     }

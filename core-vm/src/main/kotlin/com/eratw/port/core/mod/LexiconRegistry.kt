@@ -132,6 +132,16 @@ class LexiconRegistry(private val rng: RandProvider) {
     fun entries(slot: String): List<String> =
         pools[slot]?.items?.map { it.text } ?: emptyList()
 
+    /**
+     * 摘除以 [prefix] 开头的全部槽（按包作用域的整包清场，M3 作者面适配器用：
+     * 槽键 = `<packageId>/<slot>`）。返回摘掉的槽数，幂等。
+     */
+    fun evictPrefix(prefix: String): Int {
+        val doomed = pools.keys.filter { it.startsWith(prefix) }
+        for (key in doomed) pools.remove(key)
+        return doomed.size
+    }
+
     /** 单槽词条池：items = 完整池（落表序），texts = 查重集，deck = 未抽走的剩余条目。 */
     private class LexPool {
         val items = mutableListOf<LexiconEntry>()

@@ -380,6 +380,20 @@ data class PrivateDimDecl(
  *
  * 两个失败轴互不相同：[runOnFailure] 管「被 hook 的函数抛错时本 hook 是否仍执行」；
  * [continueOnHandlerFailure] 管「本 hook 自己的处理器抛错后本槽是否继续存在」。
+ *
+ * ## selector：整键 glob（CONTRACT-HOOKGLOB1 §1）
+ *
+ * [targetKey] 含着 \`*\` 或 \`?\` 时按 selector 解释：[targetKey] 按 \`trim().uppercase()\` 归一后，
+ * \`*\` 匹配任意长（含 0 个）、\`?\` 匹配恰好一个 UTF-16 code unit、连续 \`**\` 折叠成一个；
+ * 禁正则、禁转义。装配期把 selector 展开成命中键集合再建槽。不含通配的键仍是精确键，
+ * 行为与引入 selector 前逐位一致（不校验、不展开、不进命中集合闸）。
+ *
+ * [minMatches] 是命中下限（缺省 1）：装配期命中数小于它就硬失败（`HookDeclarationException`
+ * 口径见 core 侧声明事务），不允许静默退化成「一个槽都不建」。零命中只有在
+ * [minMatches] = 0 且 [allowEmpty] = true 时合法（此时记一条 WARN、不建槽）；
+ * [allowEmpty] 与 [minMatches] > 0 互斥 —— 两个开关同时表达「必须有槽」与「允许空」是自相矛盾。
+ *
+ * 两个新字段 v29 前不存在：老 mod 不声明即取缺省，逐位维持精确键 + 零命中即错的老语义。
  */
 data class HookDecl(
     val targetKey: String,
@@ -389,10 +403,15 @@ data class HookDecl(
     val mayMutateReturn: Boolean = false,
     val runOnFailure: Boolean = false,
     val continueOnHandlerFailure: Boolean = true,
+    val minMatches: Int = 1,
+    val allowEmpty: Boolean = false,
 ) {
     init {
         require(targetKey.isNotBlank()) { "hook 目标函数键不能为空" }
         require(priority >= 0) { "hook priority 不能为负：$priority" }
+        require(minMatches >= 0) { "hook minMatches 不能为负：$minMatches" }
+        require(minMatches > 0 || allowEmpty) { "minMatches=0 必须显式 allowEmpty=true" }
+        require(!(allowEmpty && minMatches > 0)) { "allowEmpty=true 与 minMatches>0 互斥" }
     }
 
     constructor(
@@ -403,6 +422,8 @@ data class HookDecl(
         mayMutateReturn: Boolean = false,
         runOnFailure: Boolean = false,
         continueOnHandlerFailure: Boolean = true,
+        minMatches: Int = 1,
+        allowEmpty: Boolean = false,
     ) : this(
         target.name,
         phase,
@@ -411,6 +432,8 @@ data class HookDecl(
         mayMutateReturn,
         runOnFailure,
         continueOnHandlerFailure,
+        minMatches,
+        allowEmpty,
     )
 }
 

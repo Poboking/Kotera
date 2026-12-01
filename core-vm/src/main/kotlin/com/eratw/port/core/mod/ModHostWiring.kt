@@ -44,6 +44,13 @@ data class ModHostWiring(
     val strings: ModStringsRegistry = ModStringsRegistry(),
     val language: String = DEFAULT_MOD_LANGUAGE,
     val audioSink: ModAudioSink? = null,
+    /**
+     * 声明式渲染汇（v25 渲染开放面）：非 null 时宿主把 [ModApiCapability.RENDER] 计入
+     * `supportedCapabilities`，并在每个 context 装配时下发绑定 `render`；卸载 / 回滚 /
+     * 重装替换自动撤销本包全部屏声明。null（缺省）= 本宿主没有渲染面，
+     * `context.render` 保持 fail-closed 桩。
+     */
+    val renderSink: ModRenderSink? = null,
     val diagnostics: RuntimeDiagnostics? = null,
     /**
      * 显式声明「本宿主支持哪些能力位」（v23 能力闸的信息面）。null（缺省）= 由

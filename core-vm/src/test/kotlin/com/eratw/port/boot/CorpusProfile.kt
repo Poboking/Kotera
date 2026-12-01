@@ -29,10 +29,12 @@ import java.nio.file.Path
  * - smoke 清单与切片：4.980=3,971 文件 / 110,066 切片、4.981=4,324 文件 / 118,527 切片
  *   （`:core-vm:corpusSmoke` 两根单跑统计行；4.981 于 2026-11-14 L34 重测 —— 同一
  *   `NOW_VERSION=20261017` 下语料加了口上包，4,258→4,324 文件、117,055→118,527 切片）；
- * - `emuera.config` 行数 / 匹配不上条目表的行数：4.980=97/1、4.981=103/7
- *   （configroot 波 2026-11-05 两根单跑三层链逐行打印；差额 6 行正是 4.981 独有的
- *   `SKIASHARP`×3 / `RENDERING BACKEND` / `PLUGIN AVAILABLE WARNING` /
- *   `DISABLE BEFORE_ERROR/THROW EVENTS` 六条新键行，故两根**落条目**的键数同为 96）；
+ * - `emuera.config` 行数 / 匹配不上条目表的行数：4.980=97/1、4.981=103/6
+ *   （configroot 波 2026-11-05 两根单跑三层链逐行打印，bthook 波 2026-11-26 翻面：
+ *   4.981 独有 6 条新键行中 `DISABLE BEFORE_ERROR/THROW EVENTS`（:78）已注册进移植侧条目表
+ *   （skia ConfigData.cs:149，B24 配套），UNMATCHED 7→6、**落条目**键数 96→97；余下差额 5 行 =
+ *   `SKIASHARP`×3 / `RENDERING BACKEND` / `PLUGIN AVAILABLE WARNING`（渲染/插件面另波，有意未录）。
+ *   出处 = 本波 EventLabelWhitelist4981Test + U981Config981GateTest fresh XML）；
  * - 尾随空格标签行号 / 未注册新键行 / MAXLOG：4.980=86/空/900、4.981=92/6 条/1500
  *   （cfgolden 波 2026-11-06 两根逐行实读 + 规范化行尾后 `diff` 对照。两侧其余行逐字相同，
  *   只有 MAXLOG 与 FPS 两个值不同 —— FPS 4.980=5 恰是注册默认、4.981=3）。
@@ -63,7 +65,8 @@ enum class CorpusProfile(
 
     /**
      * 同一份 `emuera.config` 里**匹配不上条目表**的行数（`ConfigLineStatus.UNMATCHED_KEY`）。
-     * 4.980 = 1（只有尾随空格标签那行），4.981 = 7（同一行 + 6 条 configArray 之外的新键行）。
+     * 4.980 = 1（只有尾随空格标签那行），4.981 = 6（同一行 + 5 条仍未注册的新键行；
+     * `DISABLE BEFORE_ERROR/THROW EVENTS` 自 bthook 波注册后转 APPLIED，不再计入）。
      * 出处：两根实跑三层链打印逐行记录，行内容见 `ConfigChainTest` 的 `when (profile)` 分支。
      */
     val emueraConfigUnmatchedKeyCount: Int,
@@ -78,9 +81,10 @@ enum class CorpusProfile(
 
     /**
      * 同一份 `emuera.config` 里**条目表未注册**、因而匹配不上的引擎键盘行，按文件顺序的整行原文。
-     * 4.980 = 空（该版压根没有这些键）；4.981 = 6 条，位于 4.981 emuera.config:68-71、:77-78：
-     * `SKIASHARP`×3 / `RENDERING BACKEND` / `PLUGIN AVAILABLE WARNING` /
-     * `DISABLE BEFORE_ERROR/THROW EVENTS`。
+     * 4.980 = 空（该版压根没有这些键）；4.981 = 5 条，位于 4.981 emuera.config:68-71、:77：
+     * `SKIASHARP`×3 / `RENDERING BACKEND` / `PLUGIN AVAILABLE WARNING`。
+     * （第 6 条 `DISABLE BEFORE_ERROR/THROW EVENTS`（:78）自 bthook 波注册进表 → 转 APPLIED，
+     * 移出本清单；skia ConfigData.cs:149。）
      * 出处：两根实读 + 两个文件规范化行尾后的 `diff`（cfgolden 波 2026-11-06），
      * 两侧其余行逐字相同（只有 :18 MAXLOG 与 :28 FPS 两个值不同）。
      */
@@ -88,6 +92,13 @@ enum class CorpusProfile(
 
     /** 语料 `emuera.config` 的 `MAX HISTORY LOG LINES` 值（两根同在第 18 行）：4.980 = 900、4.981 = 1500。 */
     val emueraConfigMaxLog: Int,
+
+    /**
+     * 语料 `emuera.config` **落条目表**的键行数（103 − UNMATCHED − 注释/空行口径按装载链 touchedKeys 实测）：
+     * 4.980 = 96、4.981 = 97（bthook 波注册 `DISABLE BEFORE_ERROR/THROW EVENTS` 后 96→97；
+     * 登记 docs/UPSTREAM-BUG-PR.md B24 处置列）。装载链用例断言一律读本列，不再写死 96。
+     */
+    val emueraConfigTouchedKeyCount: Int,
 ) {
     V4_980(
         nowVersion = 20260326L,
@@ -108,6 +119,7 @@ enum class CorpusProfile(
         emueraConfigTrailingSpaceLineNo = 86,
         emueraConfigUnregisteredKeyLines = emptyList(),
         emueraConfigMaxLog = 900,
+        emueraConfigTouchedKeyCount = 96,
     ),
     V4_981(
         // 2026-11-14 语料换代 261017→261111（蛇版官方仓提交 278662ced，NOW_VERSION 20261111）：
@@ -137,7 +149,7 @@ enum class CorpusProfile(
             "SETTING_CFLAG", "SETTING_FLAG",
         ),
         emueraConfigLineCount = 103,
-        emueraConfigUnmatchedKeyCount = 7,
+        emueraConfigUnmatchedKeyCount = 6,
         emueraConfigTrailingSpaceLineNo = 92,
         emueraConfigUnregisteredKeyLines = listOf(
             "SKIASHARP IMAGE QUALITY:High",
@@ -145,9 +157,9 @@ enum class CorpusProfile(
             "SKIASHARP FONT EDGING:SubpixelAntiAlias",
             "RENDERING BACKEND:Auto",
             "PLUGIN AVAILABLE WARNING:YES",
-            "DISABLE BEFORE_ERROR/THROW EVENTS:YES",
         ),
         emueraConfigMaxLog = 1_500,
+        emueraConfigTouchedKeyCount = 97,
     );
 
     companion object {

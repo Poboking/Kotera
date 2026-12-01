@@ -33,10 +33,10 @@ class ConfigHintsTest {
     // -----------------------------------------------------------------
 
     @Test
-    fun `123 项三组全可见且只有 GAME 组可编辑`() {
+    fun `124 项三组全可见且只有 GAME 组可编辑`() {
         val model = SettingsModel()
-        assertEquals(123, model.entries.size, "123 项全表（ConfigData.cs:45-174）")
-        assertEquals(123, ConfigSpecTable.all.size, "条目表与 C# 三份注册数组同规模")
+        assertEquals(124, model.entries.size, "123 项 1.824 全表（ConfigData.cs:45-174）+ 蛇版 DISABLE（skia :149）= 124 项")
+        assertEquals(124, ConfigSpecTable.all.size, "条目表 = 1.824 三份注册数组 123 条 + 蛇版增量 1 条（bthook 波）")
 
         val groups = model.groups
         assertEquals(
@@ -44,8 +44,8 @@ class ConfigHintsTest {
             groups.map { it.group },
             "分组顺序 = setDefault 的注册顺序（ConfigData.cs:45-174）",
         )
-        assertEquals(listOf(100, 7, 16), groups.map { it.entries.size }, "100 + 7 + 16 = 123")
-        assertEquals(123, groups.sumOf { it.entries.size })
+        assertEquals(listOf(101, 7, 16), groups.map { it.entries.size }, "100+蛇版1 + 7 + 16 = 124")
+        assertEquals(124, groups.sumOf { it.entries.size })
         assertEquals(
             listOf(true, false, false),
             groups.map { it.editable },
@@ -161,10 +161,14 @@ class ConfigHintsTest {
     }
 
     @Test
-    fun `GAME 组 100 项标签口径与旧设置页逐条一致`() {
+    fun `GAME 组 101 项标签口径与旧设置页逐条一致`() {
         val model = SettingsModel()
         val game = model.group(ConfigGroup.GAME).entries
-        assertEquals(100, game.size, "configArray 100 条（ConfigData.cs:45-151）")
+        assertEquals(
+            101,
+            game.size,
+            "configArray 101 条（ConfigData.cs:45-151 + skia ConfigData.cs:149 的 DISABLE 1 条，bthook 波）",
+        )
         game.forEach { entry ->
             // 旧设置页：englishLabels ? enLabel : pageZhsLabel ?: pageJaLabel ?: jpLabel
             val old = entry.pageZhsLabel ?: entry.pageJaLabel ?: entry.jpLabel
@@ -449,9 +453,9 @@ class ConfigHintsTest {
         assertTrue(model.set("MoneyLabel", "円") is SettingsSetResult.Applied)
 
         assertEquals(
-            100,
+            101,
             model.resetAllEditable(),
-            "只读组不在重置范围内，写出条数上界 = configArray 100 条（ConfigData.cs:45-151）",
+            "只读组不在重置范围内，写出条数上界 = configArray 101 条（ConfigData.cs:45-151 + skia ConfigData.cs:149）",
         )
         assertEquals(760, model.store.itemOf(ConfigKey.WindowX).int(), "GAME 条目回到缺省（ConfigData.cs:56）")
         // 只读组保持页面打开期间的值：它们不参与 reset 写回，页面上也不会被改（控件 disabled）。

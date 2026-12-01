@@ -3,7 +3,6 @@ package com.eratw.port.modgen
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.zip.ZipFile
-import kotlin.io.path.readText
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -36,7 +35,7 @@ class PackModGuardDualityTest {
         val zip = outZip(tempDir)
         val run = packOk(module, zip)
 
-        val limits = GuardLimits.fromGuardSource(repoRoot().resolve(GUARD_SOURCE))
+        val limits = GuardLimits.fromRepo(repoRoot())
         val metrics = zipMetrics(zip)
         assertEquals(sha256Of(run), metrics.sha256Hex, "摘要行的 sha256 必须等于实际字节的 sha256")
 
@@ -84,7 +83,7 @@ class PackModGuardDualityTest {
         repeat(ENTRY_BOUNDARY - 2) { index -> writeModuleFile(module, "src/f%03d.ERB".format(index), "RETURN 0\n") }
         val zip = outZip(tempDir)
         packOk(module, zip)
-        val limits = GuardLimits.fromGuardSource(repoRoot().resolve(GUARD_SOURCE))
+        val limits = GuardLimits.fromRepo(repoRoot())
         val metrics = zipMetrics(zip)
         assertTrue(metrics.entryCount >= ENTRY_BOUNDARY - 1, "应接近条目数边界：${metrics.entryCount}")
         assertTrue(metrics.entryCount <= limits.maxEntries, "接近边界的模块包仍须在 guard 条目上限内：${metrics.entryCount}")
@@ -93,7 +92,7 @@ class PackModGuardDualityTest {
 
     @Test
     fun `module exactly at the entry count limit including metadata still packs and fits guard`() {
-        val limits = GuardLimits.fromGuardSource(repoRoot().resolve(GUARD_SOURCE))
+        val limits = GuardLimits.fromRepo(repoRoot())
         val module = patchableModule(tempDir)
         // 模块条目 = main.ERB + README（2 条）+ 补的源；包元数据另占 1 条 ⇒ 总数顶到 guard 上限。
         val extraSources = limits.maxEntries - METADATA_ENTRIES - BASE_MODULE_ENTRIES
@@ -114,7 +113,7 @@ class PackModGuardDualityTest {
         // 本波把原先的 characterization 缺口翻成正向契约：guard 在第 513 条拒收（`entries >=
         // MAX_ENTRIES`），所以 pack 侧必须在出包前就拒，且拒绝文案点名判据（条目数 / 上限）与
         // 第一条放不进预算的模块条目——不能只报「太大了」让作者自己数。
-        val limits = GuardLimits.fromGuardSource(repoRoot().resolve(GUARD_SOURCE))
+        val limits = GuardLimits.fromRepo(repoRoot())
         val module = packableModule(tempDir)
         repeat(KNOWN_GAP_ENTRIES) { index -> writeModuleFile(module, "src/g%03d.ERB".format(index), "RETURN 0\n") }
         val zip = outZip(tempDir)
@@ -189,34 +188,28 @@ class PackModGuardDualityTest {
         val ratioMinBytes: Long,
     ) {
         companion object {
-            fun fromGuardSource(guardSource: Path): GuardLimits {
-                val text = guardSource.readText()
+            fun fromRepo(repoRoot: Path): GuardLimits {
+                fun value(name: String): Long =
+                    GuardSourceLimits.of(repoRoot, listOf(GUARD_SOURCE, LIMITS_SOURCE), name)
                 val limits = GuardLimits(
-                    maxEntries = numericConst(text, "MAX_ENTRIES").toInt(),
-                    maxEntryBytes = numericConst(text, "MAX_ENTRY_BYTES"),
-                    maxTotalBytes = numericConst(text, "MAX_TOTAL_BYTES"),
-                    maxRatio = numericConst(text, "MAX_COMPRESSION_RATIO"),
-                    ratioMinBytes = numericConst(text, "RATIO_MIN_BYTES"),
+                    maxEntries = value("MAX_ENTRIES").toInt(),
+                    maxEntryBytes = value("MAX_ENTRY_BYTES"),
+                    maxTotalBytes = value("MAX_TOTAL_BYTES"),
+                    maxRatio = value("MAX_COMPRESSION_RATIO"),
+                    ratioMinBytes = value("RATIO_MIN_BYTES"),
                 )
                 // 解析自检：常量缺失或形态变了要立刻红，不允许静默取到 0 后全部放行。
                 assertEquals(512, limits.maxEntries, "guard 条目数上限解析异常：${limits.maxEntries}")
                 assertEquals(8L * 1024 * 1024, limits.maxEntryBytes, "guard 单条目上限解析异常")
-                assertEquals(32L * 1024 * 1024, limits.maxTotalBytes, "guard 总量上限解析异常")
+                // MAX_TOTAL_BYTES 自 D4 起是分项之和（源 16 + 媒体 48 = 64 MiB），不再是 32 MiB 字面量；
+                // 这里只钉「解析出来是个像样的量级」，真值对齐由 PackModLimitsSentinelTest 与 PackLimits 比。
+                assertTrue(
+                    limits.maxTotalBytes >= 32L * 1024 * 1024 && limits.maxTotalBytes <= 256L * 1024 * 1024,
+                    "guard 总量上限解析异常：${limits.maxTotalBytes}（D4 起应为分项之和，远大于旧 32 MiB 估值）",
+                )
                 assertEquals(120L, limits.maxRatio, "guard 压缩比上限解析异常")
                 assertEquals(1L * 1024 * 1024, limits.ratioMinBytes, "guard 压缩比闸门槛解析异常")
                 return limits
-            }
-
-            /** 解析 `const val NAME = 8L * 1024 * 1024` 这类算式（支持 `L` 后缀与 `*` 连乘）。 */
-            private fun numericConst(text: String, name: String): Long {
-                val match = Regex("""const val $name = ([0-9L*\s]+)""").find(text)
-                assertTrue(match != null, "在 ModZipGuard.kt 里找不到 const val $name")
-                val expression = match.groupValues[1].trim()
-                return expression.split('*').fold(1L) { acc, part ->
-                    val token = part.trim().removeSuffix("L").trim()
-                    assertTrue(token.isNotEmpty() && token.all { it.isDigit() }, "无法解析 $name 的算式：$expression")
-                    acc * token.toLong()
-                }
             }
         }
     }
@@ -225,8 +218,18 @@ class PackModGuardDualityTest {
         /** app 侧 guard 源码（数值判据同源的单据）。 */
         const val GUARD_SOURCE = "mod-host/src/main/kotlin/com/eratw/port/android/ModZipGuard.kt"
 
-        /** app 侧测试内嵌的同一份字节的 sha256（两段接力焊点，改夹具必须两侧同步改）。 */
-        const val PACKED_FIXTURE_SHA256 = "542a1ca69a64311e6056c95b4d2ce52184b24ba2b1918ff9e74003c0727410f6"
+        /** D4 限额单一真相：guard 的 MAX_TOTAL_BYTES / BYTES_PER_MIB 引用它（求值要跟过去）。 */
+        const val LIMITS_SOURCE = "mod-host/src/main/kotlin/com/eratw/port/android/ModImportLimits.kt"
+
+        /**
+         * app 侧测试内嵌的同一份字节的 sha256（两段接力焊点，改骨架模板/打包合同必须两侧同步改）。
+         *
+         * ERAFIN3 实测对齐（C1/B3 波改 NewModTemplates 的 README wiring 段 ⇒ 夹具经
+         * `ERATW_REFRESH_PACK_FIXTURE=true` 重钉）：旧值 `542a1ca6…` 对应改前模板；本值 =
+         * 重钉后 pack-mod 产出的实测 sha256（与 app 侧 `ModImportAuthorPackEndToEndTest`
+         * 内嵌夹具逐字节一致）。
+         */
+        const val PACKED_FIXTURE_SHA256 = "630e40fa3395ba99c8a85f5bde480ae5d276c0b4dfdde9841dd5b58d11d67e60"
 
         /** 任务书口径的条目数边界。 */
         const val ENTRY_BOUNDARY = 500

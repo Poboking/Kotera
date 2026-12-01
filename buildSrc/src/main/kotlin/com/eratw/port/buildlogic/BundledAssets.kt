@@ -32,11 +32,17 @@ fun stagedDataDirs(includeBadFrames: Boolean): List<String> = buildList {
 val stagedConfigFiles = listOf("emuera.config", "default.config", "fixed.config")
 
 /**
- * 字体后缀**永不** STORED：`.ttf` 1.1 MB 压缩后 0.35 MB，而 `Typeface.createFromAsset`
- * 吃压缩条目完全正常（实测 noCompress 加 ttf 会让 debug 包从 3.92 MiB 涨到 5.32 MiB，白涨 1.4 MB）。
- * 语料目录里现在没有这些后缀，写死这张表是防将来某个 `resources` 子目录塞进字体时静默掉口径。
+ * 永不 STORED 的后缀（aapt2 的 `--no-compress` 表里不出现）：
+ *
+ * - **字体**：`.ttf` 1.1 MB 压缩后 0.35 MB，而 `Typeface.createFromAsset` 吃压缩条目完全正常
+ *   （实测 noCompress 加 ttf 会让 debug 包从 3.92 MiB 涨到 5.32 MiB，白涨 1.4 MB）。语料目录里
+ *   现在没有这些后缀，写死这张表是防将来某个 `resources` 子目录塞进字体时静默掉口径。
+ * - **`txt`**：`bad/` 的 6,572 个 BADAPPLE 帧是纯 ASCII 画，42.9 MiB 原文 DEFLATE 后约 2.8 MiB
+ *   （实测 zlib-9）。帧只在解包后经 `LOADTEXT` 读，不需要 `openFd` 长度；解包侧对压缩条目
+ *   本来就是「存在即跳过 + 0 字节空壳重拷」，见 `GameAssetInstaller.needsCopy`。这一条把
+ *   `bad/` 从 STORED 的 42.9 MiB 压到约 3 MiB，是 APK 里最后一块可无损砍掉的文本体积。
  */
-val alwaysCompress = setOf("ttf", "otf", "ttc", "woff", "woff2")
+val alwaysCompress = setOf("ttf", "otf", "ttc", "woff", "woff2", "txt")
 
 /**
  * aapt2 的 `--no-compress` **只有「按后缀匹配」一种口径**，所以后缀表必须来自真实要随包的目录：
@@ -54,7 +60,8 @@ val alwaysCompress = setOf("ttf", "otf", "ttc", "woff", "woff2")
  *   `plugins/`，而它**不在游戏根里**，靠「真实语料 plugins/ 里恰好有一个 0 B 的
  *   qol_data.db」扫出 `db` 后缀是侥幸——语料哪天清掉这个占位文件，预置库就掉进 DEFLATE，
  *   首启解包拿不到 `openFd` 长度、540 KB 级的库还要多一次 inflate。固定进表才不受语料形状影响。
- * - 字体后缀（[alwaysCompress]）反向挡掉：`.ttf` 压缩后省 0.7 MB，`createFromAsset` 照常吃。
+ * - 字体与文本后缀（[alwaysCompress]）反向挡掉：`.ttf` 压缩后省 0.7 MB，`createFromAsset`
+ *   照常吃；`txt`（`bad/` 的 6,572 帧）压缩后省约 40 MiB，`LOADTEXT` 照常读。
  *
  * @param gameRoot 本次随包的游戏根（null = 无游戏根形态，返回空表）
  * @param dataDirs [stagedDataDirs] 的结果

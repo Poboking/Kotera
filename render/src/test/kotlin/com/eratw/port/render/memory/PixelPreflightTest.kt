@@ -1,6 +1,7 @@
 package com.eratw.port.render.memory
 
 import com.eratw.port.core.host.GraphicsPool
+import com.eratw.port.core.host.HeapReserve
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -80,9 +81,12 @@ class PixelPreflightTest {
     }
 
     @Test
-    fun `空闲刚好装得下时判要得起`() {
-        // 边界：needed == 空闲（装载 tight 预检同式的 `>` 才判不足）。
-        val used = max512 - 1_440_016L
+    fun `扣掉保留线后刚好装得下时判要得起`() {
+        // 边界（OOM-B2 起）：`needed == 空闲 − 保留线` 才放行。旧口径是 `needed == 空闲`
+        // （装载 tight 预检同式的 `>` 才判不足）—— 真机两份 OOM 正是那一格放行的结果：
+        // 分配完空闲 0，下一笔 48 B / 16,400 B 被 ART 的「＜1% 空闲」判死。
+        val reserve = HeapReserve.reserveBytes(max512)
+        val used = max512 - reserve - 1_440_016L
         assertTrue(PixelPreflight.fits(1_440_016L, max512, used, BUDGET_512))
         assertFalse(PixelPreflight.fits(1_440_016L + 1L, max512, used, BUDGET_512))
     }
@@ -135,16 +139,24 @@ class PixelPreflightTest {
         assertFalse(PixelPreflight.fits(sheet, max512, 410L * MIB, BUDGET_512))
         // 加码腿自己那一刀：空闲 280 MiB 装得下 164.5 MiB，但装不下「164.5 + 128 的留白」⇒ 拒。
         assertFalse(PixelPreflight.fits(sheet, max512, max512 - 280L * MIB, BUDGET_512))
-        assertTrue(PixelPreflight.fits(sheet, max512, max512 - 293L * MIB, BUDGET_512), "边界：293 MiB 空闲刚好够")
+        // 边界：293 MiB（= 164.5 加码 + 128 留白）之外再抬 32 MiB 保留线（OOM-B2）——
+        // 那一格现在判不足，因为分配完只剩「刚好 0」，下一笔任意分配都会撞 ART 的死线。
+        assertFalse(PixelPreflight.fits(sheet, max512, max512 - 293L * MIB, BUDGET_512))
+        assertTrue(
+            PixelPreflight.fits(sheet, max512, max512 - 325L * MIB, BUDGET_512),
+            "边界：293 MiB 加码 + 32 MiB 保留线",
+        )
     }
 
     @Test
     fun `上限以内的一件不受加码影响`() {
-        // 恰好等于上限的一件不加码（判式是 `>` 才加码）：512 MiB 全空时空闲 512 MiB 走得通；
+        // 恰好等于上限的一件不加码（判式是 `>` 才加码）：只要空闲扣掉保留线仍够一整档就放行；
         // 越过一个字节就要多留 128 MiB，同一条 used 下就拒。
+        // used 取 340 MiB（OOM-B2 起比原 380 MiB 少 40 MiB）：空闲 172 − 32 保留线 = 140 MiB，
+        // 刚好越过一整档 128 MiB —— 留出保留线之后，这条腿的语义才看得清。
         val atCeiling = BUDGET_512
         val overCeiling = BUDGET_512 + 1L
-        val used = 380L * MIB
+        val used = 340L * MIB
         assertTrue(PixelPreflight.fits(atCeiling, max512, used, BUDGET_512), "等于上限的一件按头寸腿判")
         assertFalse(PixelPreflight.fits(overCeiling, max512, used, BUDGET_512), "越界一件要额外一整个预算档")
     }
@@ -192,6 +204,8 @@ class PixelPreflightTest {
     fun `覆写性质把装置拉到真机贴顶挡位`() {
         System.setProperty(PixelPreflight.MAX_MEMORY_OVERRIDE_PROPERTY, max512.toString())
         // 084134 现场：free 974,768，要 1,440,016 ⇒ 拒；1 KiB 的小件仍放行（不误拦）。
+        // OOM-B2 起这一格由「可花额度」判：已掉进保留线 ⇒ 只许花剩余空闲的四分之一
+        // （243,692 B），1 KiB 在额度内、1.44 MiB 在外 —— 既没放它挤穿，也没把屏上白块坐实。
         System.setProperty(PixelPreflight.USED_OVERRIDE_PROPERTY, toppedOutUsed().toString())
         assertFalse(PixelPreflight.affordsPixels(600, 600), "511/512 MiB 现场不该放行 1.44 MiB 像素")
         assertTrue(PixelPreflight.affordsBytes(1_024L))
@@ -288,11 +302,13 @@ class PixelPreflightTest {
         assertFalse(PixelPreflight.affordsBytes(realMax), "maxMemory 覆写负数必须被无视")
 
         // usedBytes 覆写允许 0（takeIf { it >= 0L }）：used 写 0 且上限写 512 MiB 时，
-        // 「恰好一整上限」的一笔必须放行（空闲 = 上限）。这一格把 `>=` 写成 `>` 就红：
-        // 那时 used=0 被无视、回落真实已用，512 MiB 的一笔装不进剩下的空闲。
+        // 「一整上限**减保留线**」的一笔必须放行（空闲 = 上限，扣 32 MiB 保留线后仍够）。
+        // 这一格把 `>=` 写成 `>` 就红：那时 used=0 被无视、回落真实已用，这一笔装不进剩下的空闲。
         System.setProperty(PixelPreflight.MAX_MEMORY_OVERRIDE_PROPERTY, max512.toString())
         System.setProperty(PixelPreflight.USED_OVERRIDE_PROPERTY, "0")
-        assertTrue(PixelPreflight.affordsFileBytes(max512), "used = 0 是合法读数")
+        val reserve = HeapReserve.reserveBytes(max512)
+        assertTrue(PixelPreflight.affordsFileBytes(max512 - reserve), "used = 0 是合法读数")
+        assertFalse(PixelPreflight.affordsFileBytes(max512 - reserve + 1L), "多 1 字节就吃进保留线")
         System.setProperty(PixelPreflight.USED_OVERRIDE_PROPERTY, "1")
         assertFalse(PixelPreflight.affordsFileBytes(max512), "used = 1 ⇒ 空闲少 1 字节，装不下")
         // 负数 used 一律无视（回落到真实已用）：上限 512 MiB、真实已用 > 0 ⇒ 一整上限装不下。

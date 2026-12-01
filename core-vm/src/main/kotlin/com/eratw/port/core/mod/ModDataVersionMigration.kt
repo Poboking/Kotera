@@ -15,6 +15,7 @@ import com.eratw.port.modapi.Registration
 internal class RevokeFaces(
     val services: ModServiceRegistryImpl,
     val strings: ModStringsRegistry,
+    val render: ModRenderSink? = null,
 )
 
 /**
@@ -35,6 +36,8 @@ internal fun revokeEntry(
     // 契约边界 4：撤销注册项与撤销服务发布是同一件事的两半（卸载/失败回滚后不允许再被查到）。
     faces.services.revokePackage(entry.context.packageId)
     // 渲染面同步：撤掉本包文案，避免「贡献项没了但旧文案仍出现在别处」的错位。
+    faces.render?.revokeAll(entry.context.packageId)
+    entry.context.adoptRender(FailClosedRenderApi(entry.context.packageId))
     faces.strings.clear(entry.context.packageId)
     val pending = entry.registrations.toList()
     entry.registrations.clear()
@@ -272,6 +275,8 @@ internal fun rejectEntryOnRestore(
     entry.failure = failure
     entry.enabled = false
     // 读档拒载同样是「本包不再启用」：服务发布与自带文案一并撤销（渲染侧不许再解析到停用包的键）。
+    faces.render?.revokeAll(entry.context.packageId)
+    entry.context.adoptRender(FailClosedRenderApi(entry.context.packageId))
     faces.services.revokePackage(entry.context.packageId)
     faces.strings.clear(entry.context.packageId)
     val pending = entry.registrations.toList()

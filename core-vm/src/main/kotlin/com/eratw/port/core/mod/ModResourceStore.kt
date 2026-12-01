@@ -35,7 +35,16 @@ private val PACKAGE_ID_PATTERN = Regex("[A-Za-z0-9][A-Za-z0-9._-]*")
  *   目录 / 不可读 / IO 异常 = WARN 后按空处理；资源名非法 / 不可读 = WARN 后跳过该文件。
  *
  * 线程口径：与其余 mod 面一致，只在 VM 线程调用；本类不做线程安全承诺。
- * 明确**不做**：渲染 / 音频播放接线、`.erbm` 内嵌资源抽取（后续 lane）。
+ *
+ * ## 内嵌资源段路由（`.erbm` ERTM1 v2）
+ *
+ * version=2 且资源段条目数 > 0 的包：经 [attachEmbeddedResources] 注入解码产物的
+ * [ErbResourceIndex] 后，[apiFor] 返回 [EmbeddedResourceApi]，资源面**只读容器内嵌段**
+ * （`.assets` 目录不参与 —— 避免一份资源两个真相）；条目数 = 0 或 version=1 ⇒ 资源面
+ * = 磁盘 [PackageResourceApi] 通道，逐字现行为。两路闸各管各的面（段闸装载期整包拒、
+ * 磁盘闸 WARN 跳过/禁用），**不许借 v2 放宽 v1，也不许借 v1 放宽 v2**。取件语义两路
+ * 一致：缺 = null/false、非法名同文案 IAE；差异只有「段面坏条 = null + 一次性 WARN、
+ * 包保留」对「磁盘坏文件 = WARN 跳过」。明确**不做**：渲染 / 音频播放接线。
  *
  * @param rt2Dir `mods/rt2/` 目录（app 侧 = `ModRuntimeAssembly.manifestDirFor(gameRoot)`）。
  * @param logSink 宿主日志面（坏包/坏文件/超限的 WARN 都经它落痕）。
@@ -48,6 +57,9 @@ class ModResourceStore(
     private val maxFileBytes: Long = MAX_RESOURCE_FILE_BYTES,
     private val maxTotalBytes: Long = MAX_RESOURCE_TOTAL_BYTES,
 ) {
+    /** 已 attach 的 v2 内嵌资源索引（按 packageId；非静态实例态，铁律 4）。 */
+    private val embedded = HashMap<String, ErbResourceIndex>()
+
     init {
         require(maxFileBytes > 0L) { "maxFileBytes 必须为正：$maxFileBytes" }
         require(maxTotalBytes > 0L) { "maxTotalBytes 必须为正：$maxTotalBytes" }
@@ -56,6 +68,9 @@ class ModResourceStore(
     /**
      * 取某包的本包资源视图（不读盘：目录不可用/未发布时视图表现为空资源面）。
      *
+     * 已 [attachEmbeddedResources] 注入 v2 资源段的包优先返回 [EmbeddedResourceApi]
+     * （只读容器段）；否则返回磁盘 [PackageResourceApi]（`.assets` 通道现行为）。
+     *
      * @throws IllegalArgumentException packageId 形态非法（空、含 `/` / `\` / `..`
      *   之外的路径字符等；与声明装载期的 packageId 口径一致，这里是装配期编程错误）。
      */
@@ -63,6 +78,8 @@ class ModResourceStore(
         require(PACKAGE_ID_PATTERN.matches(packageId)) {
             "packageId 形态非法（资源面 fail-closed）：[$packageId]"
         }
+        val index = embedded[packageId]
+        if (index != null) return EmbeddedResourceApi(packageId, index)
         return PackageResourceApi(
             packageId = packageId,
             dir = File(rt2Dir, packageId + ASSET_DIR_SUFFIX),
@@ -71,6 +88,31 @@ class ModResourceStore(
             maxTotalBytes = maxTotalBytes,
         )
     }
+
+    /**
+     * 注入某解码产物的 v2 内嵌资源段（app 装配链在 decode 之后、install 之前调用）。
+     * resources 为 null（v1 包 / v2 无段）是合法输入 = 不注入，[apiFor] 保持磁盘通道。
+     * packageId 先过形态闸（与 [apiFor] 同文案）；索引的一次性 WARN 接本 store 日志面。
+     */
+    fun attachEmbeddedResources(module: ErbModuleContainer.ErbModule) {
+        require(PACKAGE_ID_PATTERN.matches(module.packageId)) {
+            "packageId 形态非法（资源面 fail-closed）：[${module.packageId}]"
+        }
+        val index = module.resources ?: return
+        index.warnSink = { message -> logSink("[${module.packageId}][WARN] mod.resources $message") }
+        embedded[module.packageId] = index
+    }
+
+    /** 摘除某包的内嵌资源索引（卸载 / 回滚链调用）；之后 [apiFor] 回落磁盘通道。 */
+    fun detachEmbeddedResources(packageId: String) {
+        require(PACKAGE_ID_PATTERN.matches(packageId)) {
+            "packageId 形态非法（资源面 fail-closed）：[$packageId]"
+        }
+        embedded.remove(packageId)
+    }
+
+    /** 只读检查：某包当前是否带内嵌资源索引（诊断 / 测试面）。 */
+    internal fun embeddedOf(packageId: String): ErbResourceIndex? = embedded[packageId]
 
     /**
      * 读某包的覆盖侧车（ERA-A3 方案 B / 二期 A）：`mods/rt2/<packageId>.assetmap`。
@@ -234,16 +276,53 @@ internal class PackageResourceApi(
     /** 校验并返回名字；非法即作者错误（抛 [IllegalArgumentException]，不静默归一到合法形态）。 */
     private fun requireName(name: String): String {
         if (!isValidResourceName(name)) {
-            throw IllegalArgumentException(
-                "资源名非法：[$name]（包 $packageId；只许 / 分隔的相对路径，禁前导/尾随斜杠、" +
-                    "绝对路径与盘符、反斜杠、空段、点段与 .. 段、控制字符）",
-            )
+            throw IllegalArgumentException(illegalResourceNameMessage(packageId, name))
         }
         return name
     }
 
     private fun warn(message: String) {
         logSink("[$packageId][WARN] mod.resources $message")
+    }
+}
+
+/**
+ * `.erbm` v2 内嵌资源段的本包视图（[ModResourceApi] 的第二个字节源）。
+ *
+ * 四口语义照磁盘面：缺 = `exists` false / `size`·`open` null；非法名同文案 IAE
+ * （[illegalResourceNameMessage] 单源）。差异只有坏条处置：明文 sha16 红 / 解压失败的
+ * 条目按「该条不可用」返回 null，一次性 WARN 走 [ErbResourceIndex.warnSink]（attach 时
+ * 接宿主日志面），**包保留**不降级 —— 与磁盘面的「坏文件 WARN 跳过」同形。路由口径
+ * 见 [ModResourceStore] 类 KDoc（v2 且段非空 = 只读段；v1/无段 = `.assets` 现行为）。
+ */
+internal class EmbeddedResourceApi(
+    override val packageId: String,
+    private val index: ErbResourceIndex,
+) : ModResourceApi {
+
+    override fun keys(): List<String> = index.keys()
+
+    override fun exists(name: String): Boolean {
+        val key = requireName(name)
+        return index.exists(key)
+    }
+
+    override fun size(name: String): Long? {
+        val key = requireName(name)
+        return index.size(key)
+    }
+
+    override fun open(name: String): ByteArray? {
+        val key = requireName(name)
+        return index.open(key)
+    }
+
+    /** 校验并返回名字；非法即作者错误（与磁盘面同文案，不静默归一）。 */
+    private fun requireName(name: String): String {
+        if (!isValidResourceName(name)) {
+            throw IllegalArgumentException(illegalResourceNameMessage(packageId, name))
+        }
+        return name
     }
 }
 
@@ -270,24 +349,33 @@ private fun canonicalPathOrNull(file: File): Path? = try {
 }
 
 /**
+ * 资源名非法文案的**唯一单源**（磁盘面 requireName 与内嵌段 pack 双路共用；v1 原文案
+ * 逐字不动 —— 不为相位统一去改既有第三方包可见行为）。
+ */
+internal fun illegalResourceNameMessage(packageId: String, name: String): String =
+    "资源名非法：[$name]（包 $packageId；只许 / 分隔的相对路径，禁前导/尾随斜杠、" +
+        "绝对路径与盘符、反斜杠、空段、点段与 .. 段、控制字符）"
+
+/**
  * 名字合法性（API 面唯一校验口径）：`/` 分隔的相对路径，禁止一切可逃逸/跨平台的写法。
  *
  * 裁决是**严格拒绝、不归一**：`/a`、`a//b`、`a/`、`a/../b`、`a\b`、`C:/x`、`.`/`..` 段、
  * 控制字符全部非法 —— 作者写错名字应当在开发期暴露，而不是被静默改写后读到别的文件。
+ * internal 供 ErbResourceSection.pack / 装载期串表闸复用单源。
  */
-private fun isValidResourceName(name: String): Boolean =
+internal fun isValidResourceName(name: String): Boolean =
     name.isNotEmpty() &&
         !name.contains('\\') &&
         !name.startsWith('/') &&
         !name.endsWith('/') &&
         name.split('/').all { isAllowedSegment(it) }
 
-private fun isAllowedSegment(segment: String): Boolean {
+internal fun isAllowedSegment(segment: String): Boolean {
     if (segment.isEmpty() || segment == "." || segment == "..") return false
     return segment.all { isAllowedNameChar(it) }
 }
 
-private fun isAllowedNameChar(ch: Char): Boolean =
+internal fun isAllowedNameChar(ch: Char): Boolean =
     ch.code >= FIRST_PRINTABLE_CHAR_CODE && ch.code != DELETE_CHAR_CODE && ch != ':'
 
 /**

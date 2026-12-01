@@ -301,4 +301,50 @@ class ErbcRuntimeMaterializationTest {
         assertFailsWith<IndexOutOfBoundsException> { p.functions[-1] }
         assertFailsWith<IndexOutOfBoundsException> { p.paramNames(1).get(-1) }
     }
+
+    // ------------------------------------------------------------------
+    // 堆贴顶（OOM-B2，2026-12-01 真机报告 B）：内存事件不是产物损坏，也不进备忘
+    // ------------------------------------------------------------------
+
+    /**
+     * 真机报告 B 的形状：`Failed to allocate a 16400 byte allocation with 4527184 free bytes`
+     * 撞在语句 1195043 的首物化上。旧口径把它记成「产物损坏：语句 1195043 物化失败」并
+     * **永久备忘** —— 这里钉住三条：
+     * 1. 判词改「内存不足」（归因指内存，不再指控产物）；
+     * 2. ART 的 `Failed to allocate …` 原文留在文案里（free / target 读数是判断保留线够不够的
+     *    第一手数据，吞掉它等于把下一条 OOM 也变成不可诊断）；
+     * 3. **不进备忘** —— 堆回落后的同一记录必须能重新物化，而不是被一个瞬时事件的化石钉死。
+     */
+    @Test
+    fun `运行期OOM收敛为内存不足而不记成产物损坏`() {
+        val gate = RuntimeMaterializationGate("files/eratw/erbc.v1/program.erbc").apply { enter() }
+        val failures = MaterializationFailures(gate)
+        val oom = OutOfMemoryError(
+            "Failed to allocate a 16400 byte allocation with 4527184 free bytes and 4421KB until OOM",
+        )
+        val e = assertFailsWith<CodeEE> { failures.convergeOrRethrow(1195043, "语句", oom) { 27 } }
+        val text = e.message!!
+        assertTrue("内存不足：语句 1195043 物化中断" in text, "实为：$text")
+        assertTrue("产物损坏" !in text, "内存事件不得指控产物：$text")
+        assertTrue("16400 byte allocation" in text, "根因读数必须留在文案里：$text")
+        assertSame(oom, e.cause, "根因进因果链，不吞")
+        assertEquals(27, e.line, "行号照旧 best-effort（记录头 0 基源行）")
+
+        // 不进备忘：同一节点下一次失败重新判。若被备忘，这里会拿到同一个「内存不足」实例，
+        // 后面那条真·产物损坏就再也报不出来（堆回落也救不回）。
+        val later = assertFailsWith<CodeEE> {
+            failures.convergeOrRethrow(1195043, "语句", ErbcFormatException("截断")) { 27 }
+        }
+        assertTrue(later !== e, "OOM 不得写进备忘（否则瞬时事件被永久化为失败）")
+        assertTrue("产物损坏：语句 1195043 物化失败" in later.message!!, "实为：${later.message}")
+    }
+
+    /** 门关（装载 / 诊断趟）：OOM 原样上抛 —— 装载期不得把内存事件改写成 CodeEE。 */
+    @Test
+    fun `门关——OOM原样上抛`() {
+        val failures = MaterializationFailures(RuntimeMaterializationGate("program.erbc"))
+        val oom = OutOfMemoryError("boom")
+        val thrown = assertFailsWith<OutOfMemoryError> { failures.convergeOrRethrow(1, "语句", oom) }
+        assertSame(oom, thrown)
+    }
 }

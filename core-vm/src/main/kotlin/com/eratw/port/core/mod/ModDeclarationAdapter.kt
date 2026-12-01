@@ -237,6 +237,8 @@ object ModDeclarationAdapter {
             mayMutateReturn = decl.mayMutateReturn,
             runOnFailure = decl.runOnFailure,
             continueOnHandlerFailure = decl.continueOnHandlerFailure,
+            minMatches = decl.minMatches,
+            allowEmpty = decl.allowEmpty,
         )
 
     private fun toInteractionHookDeclaration(decl: InteractionHookDecl): InteractionHookDeclaration =

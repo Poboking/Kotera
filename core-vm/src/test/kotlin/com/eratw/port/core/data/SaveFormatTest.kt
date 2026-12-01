@@ -1,14 +1,18 @@
 package com.eratw.port.core.data
 
 import com.eratw.port.core.data.save.CharaFileIO
+import com.eratw.port.core.data.save.SaveData
+import com.eratw.port.core.data.save.SaveEntry
 import com.eratw.port.core.data.save.SaveFormat
 import com.eratw.port.core.data.save.SaveFormatException
 import com.eratw.port.core.fn.SaveFileKind
 import com.eratw.port.core.vars.VariableStore
 import java.io.File
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -217,6 +221,81 @@ class SaveFormatTest {
             "savename 自带 .dat 会二次追加（原版坑，FunctionMethodCreator 结果 F0=GOLDEN_CHARA.dat）")
         assertEquals("chara_A.dat", CharaFileIO.fileNameOf("A"))
     }
+
+    // ------------------------------------------------------------------
+    // 流式读回对拍（0.2.486 真机 OOM 根修的语义闸）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `流式读回与全量读在真样本上同结论`() {
+        for (f in sampleFiles()) {
+            if (f.name == "global.sav") continue
+            assertStreamingParity(f.name, f.readBytes())
+        }
+    }
+
+    /**
+     * `readStreaming` 只改「块何时写、留不留」，不改读出的结论：形状预检给出人可读的失败位点，
+     * 内容等值用「两侧各自重建 SaveData → write 全量重编码 → 逐字节」判定 —— 值 / 维度 / 游程 /
+     * 三类未认领切片（L15/L17/L28）任何一处漂移都会在字节上现形；并钉住流式档不回抄
+     * `sourceFile`（省一份整档原文）。谓词刻意丢 `RANDDATA` / `P_Adj*` / 一个 EM 容器，
+     * 让丢弃面（dropped + 未认领切片）也进入对拍 —— 这条链与流式改造共享
+     * `readCharacterBlock` / `readEntries`，最易被悄悄改漂。
+     */
+    private fun assertStreamingParity(name: String, bytes: ByteArray) {
+        val keep = { key: String -> key != "RANDDATA" && !key.startsWith("P_Adj") }
+        val emKeep = { key: String -> key != "DT_UFUFU_LOG" }
+        val full = SaveFormat.read(bytes, keep, emKeep)
+        val blocks = ArrayList<List<SaveEntry>>()
+        var reportedCount = -1
+        val stream = SaveFormat.readStreaming(
+            bytes, keep, emKeep,
+            onCharaCount = { reportedCount = it },
+        ) { _, block -> blocks += block }
+
+        assertEquals(full.characters.size, reportedCount, "$name: onCharaCount")
+        assertEquals(full.characters.map { it.size }, blocks.map { it.size }, "$name: 逐块条目数")
+        assertEquals(
+            full.characters.map { block -> block.map { it.key } },
+            blocks.map { block -> block.map { it.key } },
+            "$name: 逐块键名序",
+        )
+        assertEquals(full.variables.map { it.key }, stream.variables.map { it.key }, "$name: 顶层键名序")
+        assertEquals(full.emData.map { it.key }, stream.emData.map { it.key }, "$name: EM 键名序")
+        assertEquals(full.droppedVariables, stream.droppedVariables, "$name: 顶层丢弃键")
+        assertEquals(full.droppedCharacterVariables, stream.droppedCharacterVariables, "$name: 角色丢弃键")
+        assertEquals(
+            full.unclaimedCharacterVariables.keys, stream.unclaimedCharacterVariables.keys,
+            "$name: 角色切片桶键集",
+        )
+        assertEquals(full.fileType, stream.fileType, "$name: 类别")
+        assertEquals(full.uniqueCode, stream.uniqueCode, "$name: 存档码")
+        assertEquals(full.scriptVersion, stream.scriptVersion, "$name: 脚本版本")
+        assertEquals(full.text, stream.text, "$name: 描述文本")
+        assertEquals(full.compressed, stream.compressed, "$name: 压缩标志")
+
+        // 内容等值 = 两条解析结果各自重建后走同一个写侧：字节级对拍，不复制条目判等表。
+        val a = SaveFormat.write(rebuildLike(full, full.characters))
+        val b = SaveFormat.write(rebuildLike(stream, blocks))
+        assertContentEquals(a, b, "$name: 流式结果重编码逐字节不等同（${firstDiff(a, b)}）")
+
+        assertEquals(emptyList<List<SaveEntry>>(), stream.characters, "$name: 流式档不保留角色块")
+        assertNull(stream.sourceFile, "$name: 流式档不抄原文")
+    }
+
+    /** 按一次解析结果的形状重建 `SaveData`（不带走 `sourceFile`，强制 write 全量重编码）。 */
+    private fun rebuildLike(d: SaveData, chars: List<List<SaveEntry>>): SaveData =
+        SaveData(
+            fileType = d.fileType, uniqueCode = d.uniqueCode, scriptVersion = d.scriptVersion,
+            text = d.text, characters = chars, variables = d.variables, emData = d.emData,
+            compressed = d.compressed, version = d.version,
+            droppedVariables = d.droppedVariables, droppedCharacterVariables = d.droppedCharacterVariables,
+        ).apply {
+            unclaimedVariables = d.unclaimedVariables
+            unclaimedCharacterVariables = d.unclaimedCharacterVariables
+            unclaimedCharacterDroppedKeys = d.unclaimedCharacterDroppedKeys
+            unclaimedEmData = d.unclaimedEmData
+        }
 
     // ------------------------------------------------------------------
     // 工具

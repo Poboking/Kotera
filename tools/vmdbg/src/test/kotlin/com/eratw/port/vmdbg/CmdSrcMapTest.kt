@@ -247,6 +247,7 @@ class CmdSrcMapTest {
         check(result.ok) { "双定义事件语料编译失败: ${result.failures.joinToString("; ")}" }
         val outDir = dir.resolve("erbc-dup")
         ErbcArtifacts.write(outDir, result.program!!, erbDir, result.sourceFiles, result.stats, result.bootMetadata)
+        appendPatchAssetsRow(outDir)
         return outDir.resolve("erbc.v1")
     }
 

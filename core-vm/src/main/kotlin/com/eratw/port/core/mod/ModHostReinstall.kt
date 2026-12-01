@@ -37,12 +37,13 @@ internal fun openReinstallSlot(
     preexistingIds: Set<String>,
     services: ModServiceRegistryImpl,
     strings: ModStringsRegistry,
+    renderSink: ModRenderSink? = null,
 ) {
     val existing = entries[packageId] ?: return
     require(packageId in preexistingIds && isRolledBack(existing)) {
         "packageId 重复装载：$packageId"
     }
-    revokeEntry(existing, "重装替换回滚", RevokeFaces(services, strings))
+    revokeEntry(existing, "重装替换回滚", RevokeFaces(services, strings, renderSink))
     entries.remove(packageId)
 }
 

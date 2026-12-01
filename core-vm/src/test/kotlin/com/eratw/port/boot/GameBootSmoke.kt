@@ -517,8 +517,9 @@ object GameBootSmoke {
             // 建变量池之前就读到，故构造点已上移；委托 RootedBuiltinHost 的 fileOps /
             // clockMillis / readFileBytes / checkSaveData / soundDir 口径见其 KDoc）。
             // M4-F CONFIG-ENCODE 自证：从装置实例读覆盖表（不读委托对象），证明装配后
-            // 配置真到了宿主面。语料期望：`emuera.config` 97 行 → 96 行落条目
-            // （95 APPLIED + 1 EditorArgument 直写，EmueraConfigGoldenTest 有同源外部读数）。
+            // 配置真到了宿主面。语料期望（随根取列）：4.980 = 97 行 → 96 行落条目、
+            // 4.981 = 103 行 → 97 行落条目（bthook 波注册 DISABLE 后；95/96 APPLIED +
+            // 1 EditorArgument 直写，EmueraConfigGoldenTest 有同源外部读数）。
             val configRows = host.configOverrides
             runtimeNotes.add(
                 "配置覆盖（emuera.config）= ${configRows.size} 行；" +

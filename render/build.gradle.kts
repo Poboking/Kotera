@@ -11,6 +11,9 @@ kotlin {
 }
 
 dependencies {
+    // 片段值类型已抬到 :render-api（Wave 3 HYBRID-OPEN-W4A）：本模块与引擎侧共同消费同一份
+    // 类型定义，用 api 是因为本模块的公开签名暴露它们（FragmentSnapshot 等）。
+    api(project(":render-api"))
     implementation(project(":core-vm"))
     testImplementation(kotlin("test"))
     testImplementation(libs.junit.jupiter)

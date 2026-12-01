@@ -161,8 +161,12 @@ class ProgramBlobTailChannelTest {
             CompiledModule(MODULE_PACKAGE, minimalProgram(), functionMetas(), emptyMap()),
             allowSuperCalls = false,
         )
-        val body = clean.copyOfRange(0, clean.size - DIGEST_BYTES)
-        val withTrailing = reseal(body + junkBytes(JUNK_BYTES))
+        // EMBED v2 后 version=2 容器在签名区之后的位置是资源段的合法驻区，尾随垃圾
+        // 会先撞资源段闸而非尾部闸；本例钉的是 v1 语义（ErbModuleContainer 的「多余
+        // 字节」闸），故把版本字节手拼回 v1（读侧兼容收 1）再倒垃圾，锁的原口径不变。
+        val v1Body = clean.copyOfRange(0, clean.size - DIGEST_BYTES)
+        v1Body[VERSION_LOW_BYTE_AT] = 1
+        val withTrailing = reseal(v1Body + junkBytes(JUNK_BYTES))
 
         val error = assertFailsWith<IllegalArgumentException> { ErbModuleContainer.decode(withTrailing) }
         assertTrue(
@@ -242,6 +246,7 @@ class ProgramBlobTailChannelTest {
         const val MODULE_PACKAGE = "lane.dv"
         const val TWO_INSTRUCTIONS = 2
         const val JUNK_BYTES = 64
+        const val VERSION_LOW_BYTE_AT = 6
         const val LARGE_JUNK_BYTES = 1 shl 20
         const val LCG_MULT = 131
         const val LCG_INC = 7

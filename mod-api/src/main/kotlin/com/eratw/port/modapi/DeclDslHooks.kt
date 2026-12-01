@@ -21,6 +21,11 @@ package com.eratw.port.modapi
  * @property continueOnHandlerFailure 本 hook 的处理器抛异常后是否继续保持绑定：`true`（缺省）=
  *   记失败、隔离异常、后续处理器与后续派发照常进入本槽；`false` = 首次抛异常后**撤销本槽**
  *   （只在本槽生命周期内记一条撤销诊断，之后派发不再进入；重新注册可恢复）。
+ * @property minMatches 目标键 selector 展开后的命中下限（缺省 1）：装配期命中数小于它就硬失败。
+ *   目标键含 `*` / `?` 时按整键 glob 展开（语义见 [HookDecl] 的 selector 一节）；不含通配即精确键，
+ *   命中数恒为 1，故缺省值对该情形是空操作。
+ * @property allowEmpty 只允许与 `minMatches = 0` 同时出现：此时零命中合法（记一条 WARN、不建槽）。
+ *   与 `minMatches > 0` 互斥 —— 校验落在 [HookDecl] 的 `init`，本对象只做透传，不制造第二套判据。
  */
 data class HookOptions(
     val priority: Int = 0,
@@ -28,6 +33,8 @@ data class HookOptions(
     val mayMutateReturn: Boolean = false,
     val runOnFailure: Boolean = false,
     val continueOnHandlerFailure: Boolean = true,
+    val minMatches: Int = 1,
+    val allowEmpty: Boolean = false,
 )
 
 /**
@@ -51,6 +58,8 @@ class ModManifestBuilder internal constructor(
             mayMutateReturn = options.mayMutateReturn,
             runOnFailure = options.runOnFailure,
             continueOnHandlerFailure = options.continueOnHandlerFailure,
+            minMatches = options.minMatches,
+            allowEmpty = options.allowEmpty,
         )
     }
 

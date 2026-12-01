@@ -81,4 +81,16 @@ enum class ModApiCapability {
 
     /** 耗时归因面（[ModContext.timing]）：需要宿主耗时账本。 */
     TIMING,
+
+    /** 声明式渲染面（[ModContext.render]）：需要宿主渲染汇与片段注册表接线。v25 新增。 */
+    RENDER,
+
+    /** 口上路由面（[ModContext.kojoRoute]）：需要派发漏斗上的路由表接线（角色/按键接管）。v26 新增。 */
+    KOJO_ROUTE,
+
+    /** 词库插排面（[ModContext.lexicon]）：需要会话级 LexiconRegistry 与按包投影。v27 新增。 */
+    LEXICON,
+
+    /** 实体里程碑面（[ModContext.milestones]）：需要跨日遍历器与投射器接线。v28 新增。 */
+    MILESTONES,
 }

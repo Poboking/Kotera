@@ -6,7 +6,9 @@ import com.eratw.port.core.fn.ConfigMethods
 import java.util.Locale
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -24,6 +26,13 @@ import kotlin.test.assertTrue
  * `configArray` = 100、`debugArray` = 7、`replaceArray` = 16，共 123；
  * 出处是注册行的行段：`ConfigData.cs:45-151`（107 行，其中 `ValidExtension` 一项被
  * 反编译拆成 `:120-127` 八行 ⇒ 107-7 = 100 条）、`:152-158`（7 条）、`:159-174`（16 条）。
+ *
+ * **蛇版 +1（bthook 波 2026-11-26）**：移植侧另注册 4.981 skia 独有键 `DisableBeforeErrorThrow`
+ * （spec: `reference/emuera-skia-4.981/Emuera/Runtime/Config/ConfigData.cs:149`，
+ * `#region LL_BEFORE_EVENT` `:148-150`），GAME 组因此 = 101、全表 = 124、`ConfigKey` 枚举 = 125。
+ * 本文件的对账表 `audit` 仍是 **1.824 的 123 行 golden**（不随行数扩），蛇版增量走显式例外：
+ * 顺序/段数断言 `filterNot` 该键、另用 [蛇版独有键 DisableBeforeErrorThrow 四件事] 单独对拍 skia 原文。
+ * 这是「1.824 镜像 + 蛇版点名增量」的在册口径，不是漏对账 —— 登记 docs/UPSTREAM-BUG-PR.md B24。
  *
  * ## 三条必须复核而不是照抄的原版事实（复核结论写在各用例里）
  *   * `ConfigData.cs:262-283` —— `GetConfigItem(string)` 把键 `ToUpper` 后与 `Name` 比，
@@ -196,25 +205,39 @@ class ConfigKeyAuditTest {
 
     @Test
     fun `出厂表三组条数与原版三个数组的注册行段一致`() {
-        // ConfigData.cs:45-151 ⇒ 100 条；:159-174 ⇒ 16 条；:152-158 ⇒ 7 条。
-        assertEquals(100, ConfigSpecTable.gameCount, "configArray 条数（ConfigData.cs:45-151，ValidExtension 占 :120-127 八行）")
+        // ConfigData.cs:45-151 ⇒ 100 条 + 蛇版 skia :149 ⇒ 101；:159-174 ⇒ 16 条；:152-158 ⇒ 7 条。
+        assertEquals(
+            101,
+            ConfigSpecTable.gameCount,
+            "configArray 条数（1.824 ConfigData.cs:45-151 的 100 条 + 蛇版 skia ConfigData.cs:149 一枚）",
+        )
         assertEquals(16, ConfigSpecTable.replaceCount, "replaceArray 条数（ConfigData.cs:159-174）")
         assertEquals(7, ConfigSpecTable.debugCount, "debugArray 条数（ConfigData.cs:152-158）")
-        assertEquals(123, ConfigSpecTable.all.size, "三组合计")
-        assertEquals(123, audit.size, "对账表自身必须逐条覆盖，少一行就是本路没对到")
+        assertEquals(124, ConfigSpecTable.all.size, "三组合计（123 镜像 + 蛇版 DisableBeforeErrorThrow）")
+        assertEquals(123, audit.size, "对账表自身 = 1.824 golden 123 行，蛇版增量走例外不扩表（见类 KDoc）")
     }
 
     @Test
     fun `出厂表的顺序就是原版查找链的三段顺序`() {
         // ConfigData.cs:236-248 的 GetItem(string) 串联顺序是 config → replace → debug；
         // 移植侧 all 按这个顺序拼（ConfigSpec.kt:240），与 setDefault 的注册顺序（debug 在 replace 之前）不同。
-        assertEquals(audit.map { it.key }, ConfigSpecTable.all.map { it.key }, "键的顺序（含三段拼接顺序）")
+        assertEquals(
+            audit.map { it.key },
+            ConfigSpecTable.all.filterNot { it.key == ConfigKey.DisableBeforeErrorThrow }.map { it.key },
+            "键的顺序（含三段拼接顺序；蛇版 DisableBeforeErrorThrow 注册在 GAME 段 " +
+                "ReplaceContinuationBR 与 ValidExtension 之间（skia 原生位序），对账表外，见类 KDoc）",
+        )
 
         // 每一段内部必须按注册行升序：SaveConfig 是按 configArray 的下标顺序遍历写出的（ConfigData.cs:430-453）。
         for (group in ConfigGroup.entries) {
             val lines = auditLinesOf(group)
             assertTrue(lines == lines.sorted(), "$group 组内的注册行必须升序（否则写出顺序会漂，ConfigData.cs:430）")
-            assertEquals(ConfigSpecTable.specsOf(group).size, lines.size, "$group 组的对账行数与表条数不符")
+            // GAME 组 = 100 镜像 + 蛇版 1（对账表外键），其余组两边天然相等
+            assertEquals(
+                ConfigSpecTable.specsOf(group).filterNot { it.key == ConfigKey.DisableBeforeErrorThrow }.size,
+                lines.size,
+                "$group 组的对账行数与表条数不符（蛇版增量键除外）",
+            )
         }
         assertEquals(123, ConfigGroup.entries.sumOf { auditLinesOf(it).size })
     }
@@ -241,11 +264,20 @@ class ConfigKeyAuditTest {
 
     @Test
     fun `ConfigCode 枚举镜像完整且只有 UseImageBuffer 没有条目`() {
-        // ConfigCode.cs:5-128 共 124 个成员；setDefault 只注册 123 条 ⇒ UseImageBuffer 是唯一的死枚举值。
-        assertEquals(124, ConfigKey.entries.size, "ConfigCode.cs:5-128 共 124 个成员")
+        // 1.824 ConfigCode.cs:5-128 共 124 个成员 + 蛇版 skia ConfigCode.cs:201 DisableBeforeErrorThrow = 125；
+        // 1.824 setDefault 注册 123 条（蛇版再 +1 = 124）⇒ UseImageBuffer 仍是唯一的无条目枚举值。
+        assertEquals(
+            125,
+            ConfigKey.entries.size,
+            "1.824 ConfigCode.cs:5-128 的 124 名 + 蛇版 skia ConfigCode.cs:201 = 125 名",
+        )
         assertEquals(listOf(ConfigKey.UseImageBuffer), ConfigKey.entries.filter { ConfigSpecTable.specOf(it) == null },
             "ConfigData.cs:45-174 全表没有 UseImageBuffer 的注册行（ConfigCode.cs:15）")
-        assertEquals(123, ConfigKey.entries.mapNotNull { ConfigSpecTable.specOf(it) }.size)
+        assertEquals(
+            124,
+            ConfigKey.entries.mapNotNull { ConfigSpecTable.specOf(it) }.size,
+            "125 名 − UseImageBuffer 无条目 = 124 条（含蛇版 DisableBeforeErrorThrow）",
+        )
 
         // 显式赋值逐条对齐：29 与 33 是原版就有的空档，EditorType 是 99 且插在 48 与 49 之间。
         assertNull(ConfigKey.fromCode(29), "ConfigCode.cs 没有 29（IgnoreUncalledFunction=30 之前的空档）")
@@ -254,7 +286,45 @@ class ConfigKeyAuditTest {
         assertEquals(ConfigKey.EditorArgument, ConfigKey.fromCode(49), "ConfigCode.cs:53 EditorArgument = 49（声明在 EditorType 之后）")
         assertEquals(ConfigKey.FPS, ConfigKey.fromCode(23), "ConfigCode.cs:28 FPS = 23")
         assertEquals(ConfigKey.CBMinTimer, ConfigKey.fromCode(272), "ConfigCode.cs:128 CBMinTimer = 272（末位）")
+        // 蛇版独有成员的隐式值链（skia ConfigCode.cs：UseKeyMacro=162 :180 → …163/164/165/166/167… →
+        // PluginAvailableWarn 168（:198，有意未录）→ DisableBeforeErrorThrow 169（:201）→ ValidExtension=200（:205）
+        assertEquals(ConfigKey.DisableBeforeErrorThrow, ConfigKey.fromCode(169), "skia ConfigCode.cs:201 隐式值 169")
+        assertNull(ConfigKey.fromCode(168), "skia PluginAvailableWarn(168) ConfigCode.cs:198 有意未录（插件面另波，B24 处置列）")
         assertEquals(ConfigKey.entries.size, ConfigKey.entries.map { it.code }.distinct().size, "镜像表不许出现重复 code")
+    }
+
+    @Test
+    fun `蛇版独有键 DisableBeforeErrorThrow 四件事对拍 skia 原文`() {
+        // spec: reference/emuera-skia-4.981/Emuera/Runtime/Config/ConfigData.cs:149（#region LL_BEFORE_EVENT :148-150）
+        val spec = assertNotNull(
+            ConfigSpecTable.specOf(ConfigKey.DisableBeforeErrorThrow),
+            "skia ConfigData.cs:149 的注册行必须进表",
+        )
+        assertEquals(ConfigGroup.GAME, spec.group, "skia 注册在 configArray（:149），不是 debug/replace")
+        assertEquals(ConfigValueType.BOOL, spec.valueType, "ConfigItem<bool> 泛型实参")
+        assertEquals("NO", render(spec.defaultValue), "缺省 bool false = 钩子生效侧（语料档 YES 才关）")
+        assertFalse((spec.defaultValue as ConfigValue.Bool).value, "defaultValue 逐字 false（skia :149 第三实参）")
+        // 标签三口径逐字：Name = 枚举成员名（AConfigItem.cs:21），Text/EngText = skia :149 原文两串
+        assertEquals("DisableBeforeErrorThrow", spec.name, "Name 取枚举成员字符串（AConfigItem.cs:21）")
+        assertEquals(
+            "BEFORE_ERROR/THROWイベントを無効化する",
+            spec.jpLabel,
+            "Text（skia ConfigData.cs:149 / Lang 串 Config.cs 装载 :154）",
+        )
+        assertEquals("Disable BEFORE_ERROR/THROW events", spec.enLabel, "EngText（同上）")
+        // 261111 emuera.config:78 用的是英文大写键 —— GAME 组靠 EngText 分支命中（ConfigData.cs:277）
+        assertTrue(
+            spec.matchesUpperKey("DISABLE BEFORE_ERROR/THROW EVENTS", withEnglishLabel = true),
+            "英文键在 GAME 组必须命中（玩家档 :78 实际写法）",
+        )
+        assertFalse(
+            spec.matchesUpperKey("DISABLE BEFORE_ERROR/THROW EVENTS", withEnglishLabel = false),
+            "非 GAME 组不认英文标签的既有口径不外溢——本键本就只注册 GAME",
+        )
+        assertTrue(
+            spec.matchesUpperKey("BEFORE_ERROR/THROWイベントを無効化する".uppercase(Locale.ROOT), withEnglishLabel = false),
+            "日文键恒可命中（ConfigData.cs:273）",
+        )
     }
 
     // ------------------------------------------------------------------

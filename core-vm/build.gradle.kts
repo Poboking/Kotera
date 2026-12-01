@@ -22,6 +22,10 @@ dependencies {
     // com.eratw.port.core.mod。方向单向 :core-vm -> :mod-api；用 api 因为适配器公开签名暴露
     // :mod-api 类型（mod 作者只依赖 :mod-api，引擎侧消费适配器时需要它进编译面）。
     api(project(":mod-api"))
+    // 渲染开放面（v25）：:render-api 是纯 JVM 的片段值类型与屏声明线格式（RT2SCREENS/1）。
+    // 用 api 因为 ModHostWiring / ModRenderSink 的公开签名暴露 RenderDecl / RenderStatus，
+    // 装配侧（壳层 / 渲染层）与测试都要在编译面看见它们；方向单向 :core-vm -> :render-api。
+    api(project(":render-api"))
     testImplementation(kotlin("test"))
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)

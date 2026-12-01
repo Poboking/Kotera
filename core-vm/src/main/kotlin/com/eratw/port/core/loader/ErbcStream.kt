@@ -47,6 +47,7 @@ import com.eratw.port.core.expr.Ternary
 import com.eratw.port.core.expr.Unary
 import com.eratw.port.core.expr.UnaryAfter
 import com.eratw.port.core.expr.VarRef
+import com.eratw.port.core.host.HeapReserve
 import com.eratw.port.core.stmt.ArgInterner
 import com.eratw.port.core.stmt.ArgType
 import com.eratw.port.core.stmt.ArgValueType
@@ -1886,6 +1887,15 @@ internal class BlockRefs<T : Any>(val size: Int) {
     }
 
     /**
+     * 该块是否已分配背衬（OOM 准入判式的**唯一**用途，OOM-B2）。
+     *
+     * 为什么要单独问一句：`set` 里「块缺席 ⇒ 新建 `AtomicReferenceArray`」的那一下是
+     * 16,400 B 的分配，而堆贴顶时正是这一下失败（真机报告 B：语句 1195043、16,400 B）。
+     * 已经分配的块再写槽只改已有数组元素、不再分配 —— 所以只有「块缺席」才需要过保留线。
+     */
+    fun hasBlock(blockIndex: Int): Boolean = blocks.get(blockIndex) != null
+
+    /**
      * 单块内**按槽**清空（堆压回收的细粒度补充）：[keep] 返回 true 的槽保留，其余置空；
      * 块本体不弃 —— 钉住实例还要留在原下标上（整块弃会解出第二个实例，数据节以实例为键）。
      *
@@ -1950,6 +1960,14 @@ internal class BlockRefs<T : Any>(val size: Int) {
         const val BLOCK_SHIFT = 12
         const val BLOCK = 1 shl BLOCK_SHIFT
         const val BLOCK_MASK = BLOCK - 1
+
+        /**
+         * 一块背衬的字节数：4,096 槽 × 4 B（压缩引用）+ 16 B 数组头 = **16,400 B**。
+         *
+         * 这个数就是真机报告 B 里 `Failed to allocate a 16400 byte allocation` 的那一发 ——
+         * 堆准入（[CacheAdmission.admitBlock]）按它判「还长不长得了一块」。
+         */
+        const val BLOCK_BYTES = BLOCK * 4 + 16
     }
 }
 
@@ -2192,6 +2210,37 @@ internal class MaterializationFailures(private val gate: RuntimeMaterializationG
         }
 
     /**
+     * 内存不足的**收敛**（OOM-B2，2026-12-01）：仍是 [CodeEE]（VM 只认这一族，理由同
+     * [convergeOrRethrow]），但**不进** [map]、文案也不写「产物损坏」。
+     *
+     * 备忘的设计前提是「同一下标的失败是**确定性**的」—— 产物字节坏了，重读一万次还是坏的，
+     * 所以首个失败即收敛、后续同下标重抛同一实例（见类头）。`OutOfMemoryError` 不满足这个
+     * 前提：它是**分配那一刻**的瞬时状态。真机报告 B 的形状正是踩在这条错误前提上 ——
+     * 语句 1195043 在堆贴顶时解不出来（16,400 B 的块背衬分配失败），被记成「产物损坏」；
+     * 此后哪怕堆早已回落，同一条**健康**记录每次取用都重抛同一个「产物损坏」：把一个内存
+     * 事件钉成永久的数据损坏，还把归因（`program.erbc` 坏了）指错方向。
+     *
+     * 所以这一族走单独一条：文案写「内存不足」+ 根因原文（ART 的 `Failed to allocate …`
+     * 自带 free / target 读数，是判断保留线够不够的第一手数据），[line] 照旧 best-effort，
+     * **不备忘** —— 下一次取用重新判，堆回落即恢复正常物化。
+     *
+     * **本函数自己也可能分配**（拼一段几百字节的文案 + 一个 `CodeEE`）。ART 在「回收后空闲
+     * < 堆上限 1%」时对**任何**分配都直接放弃，所以这一发有反噬的风险：贴顶时刻连这段文案都
+     * 建不出来，就会在 OOM 处理器里再抛一个 OOM。此时唯一能做的动作是**不分配** —— 原样上抛
+     * 原始 [cause]（形状退回改造前，但绝不在处理器里制造第二个失败点）。
+     */
+    fun outOfMemory(key: Int, what: String, cause: Throwable, line: () -> Int = { -1 }): CodeEE =
+        try {
+            CodeEE(
+                "内存不足：$what $key 物化中断（${gate.source}）：${cause.message ?: cause.javaClass.simpleName}",
+                line = runCatching(line).getOrDefault(-1),
+            ).apply { initCause(cause) }
+        } catch (_: OutOfMemoryError) {
+            // 文案都建不出来 ⇒ 认命：不再分配任何东西，把原始 OOM 原样交出去。
+            throw cause
+        }
+
+    /**
      * 口径分派：门关（装载/诊断）原样上抛 [cause] —— 惰性档与整池档的「异常类型与消息
      * 逐字相同」对拍（ErbcStreamEquivalenceTest / LazyStatementDecodeTest）和 ProgramLoader
      * 的四类 catch 收口都靠这条不变量；[CodeEE] 原样透传（已是受控错误，不二次包装）。
@@ -2199,10 +2248,94 @@ internal class MaterializationFailures(private val gate: RuntimeMaterializationG
      * `ProcessRuntime.executeCore` 的 CodeEE 盖章点 → VM 线程死 → 停机；收敛成 CodeEE
      * 走红字、该语句失败、会话继续（组长裁定 2026-11-18，移植自有面 ADR-005 判词，
      * 原版无惰性物化对应面、无锚，判据自立）。
+     *
+     * `OutOfMemoryError` 单列一条（[outOfMemory]）：收敛成 CodeEE 是同一个「不把 VM 线程
+     * 带走」的理由，但**不许**归到「产物损坏」、也不许进备忘 —— 那不是数据问题，是堆问题。
      */
     fun convergeOrRethrow(key: Int, what: String, cause: Throwable, line: () -> Int = { -1 }): Nothing {
         if (cause is CodeEE || !gate.runtimeEntered) throw cause
+        if (cause is OutOfMemoryError) throw outOfMemory(key, what, cause, line)
         throw converged(key, what, cause, line)
+    }
+}
+
+/**
+ * 运行期缓存的**堆准入**（OOM-B2，2026-12-01）：惰性解码路径上「先还、再降级」的两段判式。
+ *
+ * ## 它接在哪一发的后面
+ *
+ * 真机报告 B 死在 `LazyStatementRecords.statementAt` 的块填充上：条目缓存的第 N 块要
+ * 16,400 B 背衬，此时 ART 只剩 4.5 MiB 且「回收后空闲 < 1%」⇒ 直接放弃分配 ⇒ 一条健康
+ * 语句被报成「产物损坏」。堆不是这一块吃满的（那一块只占 16 KiB），它是被**长寿命结构**
+ * 一路顶到悬崖边的；此前的处置只有两种：接着长（并死）或整表清（`RELEASE_*` 水位，
+ * 挂在回合/页中检查点上，两次检查点之间的指令里根本来不及）。
+ *
+ * ## 两段判式分别管什么
+ *
+ * - [beforeDecode]（解码**前**）：堆已进保留线（[HeapReserve.reserveBytes]）⇒ 先还一次
+ *   运行期代码缓存（[release]，与宿主 `releaseCodeCachesIfHeapHigh` 同一动作），还完仍
+ *   不够就**停缓存**（`suspended`）。停缓存期间不再反复还 —— 每 250 ms 检查点扫一遍块表
+ *   换不回几百 KB，却是贴顶时刻最不该制造的垃圾。
+ * - [admitBlock]（写缓存**前**，只在块未分配时问）：解码本身会吃掉一些余量，所以块要不要
+ *   新分配必须**解码后**再判一次；不够就让这一条直通（返回 false），绝不硬分配。
+ *
+ * ## 降级的语义代价（写清楚，不许悄悄发生）
+ *
+ * 直通的语句**照常返回**、钉住表（CALLSHARP 候选 / 数据节）照常写 —— 只有「条目缓存」这一层
+ * 加速面被关掉，所以停缓存期间同一下标重复物化会解出逐字段相同的新实例。这不破坏任何契约：
+ * 类头承诺的是「未被逐出的**块内**下标恒同一实例」，而直通的条目从来就不在块里。
+ * 换来的是一条底线：堆贴顶时游戏继续跑，而不是把本回合中止在一条假「产物损坏」上。
+ *
+ * ## 可测性
+ *
+ * 四个读数（`release` / `enabled` / `freeBytes` / `maxBytes`）全是注入的，单测直接喂数值序列，
+ * 不依赖测试 JVM 的实际挡位（dev 机 `maxMemory` 往往几十 GiB）。
+ *
+ * ## 两条不许越的边界
+ *
+ * - **回收失败不许改解码出口**：[release] 在宿主那一侧本来就是 `runCatching` 兜的
+ *   （`GameHost.releaseCodeCachesIfHeapHigh` 的「回收失败（游戏照常）」，逐出回调接的是 VM 的
+ *   语句备忘失效，任何一环都可能抛）。本类同样整段兜住：回收炸了就按「没还回来」处理
+ *   （停缓存 + 直通），异常绝不穿进 [LazyStatementRecords.statementAt] 的语句取用面 ——
+ *   那里是 VM 的执行路径，非 `CodeEE` 会直穿 `executeCore` 的盖章点把 VM 线程带走。
+ * - **未武装（装载趟 / 编译器档）不参与准入**：[enabled] 关着时两段判式全放行，行为与改造前
+ *   逐字相同 —— 装载期那条 `BlockRefs` 上没有运行期上界，整表清会破坏「同一下标恒同一实例」
+ *   的装载期承诺；装载是否装得下由装载侧的 tight 预检负责，不归这里。
+ *
+ * 线程口径：只由持 `materializeLock` 的那一个线程调（`release` 会再次取同一把锁，重入安全）。
+ */
+internal class CacheAdmission(
+    private val release: () -> Unit,
+    private val enabled: () -> Boolean = { true },
+    private val freeBytes: () -> Long = { HeapReserve.freeBytes() },
+    private val maxBytes: () -> Long = { HeapReserve.maxBytes() },
+) {
+    /** 是否已停缓存：进保留线且还不回来时置位，回到保留线之上自动解除。 */
+    private var suspended = false
+
+    /** 解码前判式：true = 本条**不写条目缓存**（直通）。 */
+    fun beforeDecode(): Boolean {
+        if (!enabled()) return false
+        val max = maxBytes()
+        if (suspended) {
+            if (!HeapReserve.admit(freeBytes(), max, 0L)) return true
+            suspended = false
+            return false
+        }
+        if (HeapReserve.admit(freeBytes(), max, 0L)) return false
+        // 回收是尽力而为：炸了等于没还回来（见类头第二条边界），异常不上抛。
+        runCatching { release() }
+        if (HeapReserve.admit(freeBytes(), max, 0L)) return false
+        suspended = true
+        return true
+    }
+
+    /** 写缓存前判式：块已分配（不再新增背衬）恒放行；要新分配时按 [blockBytes] 过保留线。 */
+    fun admitBlock(blockAllocated: Boolean, blockBytes: Long): Boolean {
+        if (!enabled()) return true
+        if (suspended) return false
+        if (blockAllocated) return true
+        return HeapReserve.admit(freeBytes(), maxBytes(), blockBytes)
     }
 }
 
@@ -2267,6 +2400,16 @@ internal class LazyStatementRecords(
      */
     private val failures = MaterializationFailures(gate)
 
+    /**
+     * 堆准入（OOM-B2，口径见 [CacheAdmission]）：`release` 接本池自己的 [runtimeCacheRelease]
+     * —— 与宿主 `GameHost.releaseCodeCachesIfHeapHigh` 在页中 / 回合边界拨的是同一个动作，
+     * 这里只把触发点补到「分配那一刻」（两次检查点之间的指令里，水位判据根本来不及）。
+     */
+    private val admission = CacheAdmission(
+        release = { runtimeCacheRelease },
+        enabled = { blockLru.isArmed },
+    )
+
     /** 原文是否已被释放（`Program.releaseStatementRaws` 转发过来）。 */
     private var rawsReleased = false
 
@@ -2312,14 +2455,24 @@ internal class LazyStatementRecords(
                 hit
             } else {
                 decoded = 1L
+                // 堆准入（OOM-B2）：解码前先还一次缓存；堆已进保留线且还不回来 ⇒ 本条直通
+                // （不写条目缓存），解码本身照做 —— 见 [CacheAdmission] 的语义代价一节。
+                val bypassCache = admission.beforeDecode()
                 try {
                     val s = arena.readStatement(StreamCursor(window, recordOffsets.get(index), fileSize))
                     // 按条规范化去重：与改造前整池一次遍历共用同一张表，只是把每条的工作挪到物化时
                     interner.run(listOf(s))
                     if (rawsReleased) s.releaseRaw()
                     if (!pins.put(index, s)) {
-                        cached.set(index, s)
-                        blockLru.touchOnFill(index shr BlockRefs.BLOCK_SHIFT)
+                        // 写缓存前第二道判式：块未分配时要先问「扣掉保留线还够不够 16,400 B」
+                        // （报告 B 就死在这 16,400 B 上）；不够就直通，绝不硬分配。
+                        val block = index shr BlockRefs.BLOCK_SHIFT
+                        if (!bypassCache &&
+                            admission.admitBlock(cached.hasBlock(block), BlockRefs.BLOCK_BYTES.toLong())
+                        ) {
+                            cached.set(index, s)
+                            blockLru.touchOnFill(block)
+                        }
                     }
                     materializedCount++
                     s
@@ -2648,6 +2801,12 @@ private class StatementBlockLru(
 
     /** 每块最近访问戳（0 = 自武装以来从未碰过 = 未分配）；按块下标索引。 */
     private var blockStamps = LongArray(0)
+
+    /**
+     * 是否已武装（= 运行期上界在位）。未武装 = 装载趟 / 编译器档：那张表上没有运行期上界，
+     * 堆准入不参与（[CacheAdmission] 类头第二条边界），行为与改造前逐字相同。
+     */
+    val isArmed: Boolean get() = blockStamps.isNotEmpty()
 
     /** 自武装以来已分配（有戳）的块数。 */
     private var liveBlocks = 0

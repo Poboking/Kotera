@@ -195,6 +195,9 @@ data class WriteGrantDeclaration(
  *   为空串 / 不可解析 + 对方设了约束 ⇒ 链接期拒绝并点名实际串；本类**不**对自身
  *   [version] 做全局强校验（超面扩权不做）。
  */
+/** screens 侧车固定后缀（`RT2MANIFEST/9` 的 `screens` 段与 `RT2SCREENS/1` 共用口径）。 */
+private const val SCREENS_SUFFIX = ".screens"
+
 data class ModuleDescriptor(
     val packageId: String,
     val version: String = "",
@@ -313,6 +316,15 @@ data class ModuleDescriptor(
      * `VariableRegistry` 可见性）。
      */
     val writeGrants: List<WriteGrantDeclaration> = emptyList(),
+    /**
+     * 屏声明侧车指针（`RT2MANIFEST/9` 的 `screens` 段，v25 渲染开放面）。
+     *
+     * 非 null = 本包带 `<packageId>.screens` 侧车（`RT2SCREENS/1`）：编码器升 `/9` 并在
+     * 末段写 2 行（文件名 + 64 位小写 hex sha256），读侧由装载相位据此读侧车并校验内容。
+     * null（缺省）= **不写新段、不升版本**：编码器仍按 `/3` 至 `/8` 既有规则落盘，旧 manifest
+     * 逐字节零变化。文件名必须与包名绑定（构造期 fail-closed）。
+     */
+    val screenManifest: ScreenManifestRef? = null,
 ) {
     init {
         require(packageId.isNotEmpty()) { "packageId 不能为空" }
@@ -325,6 +337,9 @@ data class ModuleDescriptor(
         }
         require(writeGrants.map { it.canonicalName }.toSet().size == writeGrants.size) {
             "write-grants 键在本包内必须唯一（大写归一后判）：${writeGrants.map { it.name }}"
+        }
+        require(screenManifest == null || screenManifest.fileName == "$packageId$SCREENS_SUFFIX") {
+            "screens 侧车文件名必须等于包名加 $SCREENS_SUFFIX：${screenManifest?.fileName}（packageId=$packageId）"
         }
     }
 

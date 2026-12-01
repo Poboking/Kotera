@@ -1,0 +1,35 @@
+# erbc 新鲜度 parity 场景基线（TASKBOOK-ERBCGATE3 §3 的 23 行基线闸）
+# 列：id <TAB> ops（`;` 分隔）<TAB> expect_mirror（verified/version-only/reject/caller-stale）
+#     <TAB> expect_kernel_first（reject 行的 kernel FreshCode 名；verified 行为 `-`）
+#     <TAB> expect_erbcc（erbcc ArtifactFreshness 的 runtime 集，`FreshnessIssueKind` 名
+#     空格分隔、按报告序；`-` = 无问题）
+# 装置说明：夹具 erbc.v1 只含 manifest.txt + program.erbc（无 program.meta 侧车），且
+# program.erbc 是段表全 0 的最小合法 v1 容器 ⇒ 容器层能走通、走到侧车层的行都带
+# META_MISSING（erbcc 判据，kernel 五重验不判 meta —— 装置形状，非判据漂移）。
+# S-BADMAGIC 行 runtime 集（接手先判的判据，TASKBOOK §2）：合成 41B 假容器 + artifact 行
+# 同步 ⇒ erbcc 无 size/sha 前置红，显式 magic 判 CONTAINER_MAGIC、MappedErbc.open 抛 ⇒
+# CONTAINER_INVALID 同报；open 抛使侧车层整层跳过 ⇒ 该行恰为容器层双值，无 META 噪声。
+id	ops	expect_mirror	expect_kernel_first	expect_erbcc
+S-FRESH	-	verified	-	META_MISSING
+S-FORMAT-OLD	remove:manifest-format	verified	-	META_MISSING
+S-PATCH-CHAIN	patch-chain:CB-006:CB-008:K51.ERB	verified	-	META_MISSING SOURCE_CHANGED
+S-CORPUS-ROOT	set:corpus-root=Z:/missing-corpus-root	version-only	-	META_MISSING
+S-MANIFEST-MISSING	delete:manifest	reject	MANIFEST_MISSING	MANIFEST_MISSING
+S-FORMAT-NEW	set:manifest-format=3	reject	MANIFEST_FORMAT	META_MISSING
+S-VERSION	set:erbcc=0.0.1-stale	reject	VERSION_STALE	META_MISSING
+S-CALLER-VERSION	version-bump:1.0.0	caller-stale	VERSION_STALE	COMPILER_STALE META_MISSING
+S-BUILDMODE	set:build-mode=limited	reject	BUILD_MODE	META_MISSING
+S-DIGEST-MISSING	remove:compiler-digest	reject	COMPILER_STALE	COMPILER_STALE META_MISSING
+S-CALLER-DIGEST	repo-kt:ExtraBump	caller-stale	COMPILER_STALE	COMPILER_STALE META_MISSING
+S-PATCHES-MISSING	patches-assets;remove:corpus-patches-digest	reject	PATCHES_STALE	META_MISSING
+S-PATCHES-STALE	patches-assets;set:corpus-patches-digest=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee	reject	PATCHES_STALE	META_MISSING
+S-PROGRAM-MISSING	delete:program	reject	ARTIFACT_MISSING	ARTIFACT_MISSING
+S-CONTAINER-VERSION	set:container-version=3	reject	CONTAINER_VERSION	META_MISSING
+S-BADMAGIC	fake-container	reject	CONTAINER_MAGIC	CONTAINER_MAGIC CONTAINER_INVALID
+S-SHORT-HEAD	short-head	reject	CONTAINER_INVALID	CONTAINER_INVALID
+S-ARTIFACT-ENTRY	remove:artifact	reject	ARTIFACT_ENTRY	MANIFEST_UNREADABLE
+S-ARTIFACT-SHA	artifact-sha	reject	ARTIFACT_SHA	ARTIFACT_SHA META_MISSING
+S-ARTIFACT-SIZE	artifact-size	reject	ARTIFACT_SIZE	ARTIFACT_SIZE
+S-SOURCE-COUNT	set:source-files=2	reject	SOURCE_COUNT	META_MISSING
+S-SOURCE-SET-ADD	corpus-extra:extra/D.ERB	reject	SOURCE_SET	META_MISSING SOURCE_ADDED
+S-SOURCE-SHA	corpus-edit:a.ERB	reject	SOURCE_CHANGED	META_MISSING SOURCE_CHANGED

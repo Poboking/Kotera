@@ -49,10 +49,12 @@ variables, loading, save format, RNG, patch container, and error texts.
 |---|---|
 | `core-vm` | ERA semantic VM: ERB bytecode execution, variables & characters, save I/O, built-ins, SFMT RNG, patch / Mod runtime |
 | `render` | Pure-JVM rendering: glyph cache, text grid, button hit regions, display list, graphics layers |
+| `render-api` | Rendering open surface: pure-JVM fragment value types and the screen-declaration wire format (RT2SCREENS/1); upstream of `core-vm` / `mod-api` / `render`, JDK-only |
 | `sqlite-adapter` | AndroidX SQLite adapter for the `SqlDriver` port: seeds bundled databases into writable copies with atomic refresh (platform wiring of the real SQLite engine) |
 | `mod-api` | RT2 Mod SDK API surface: entity / event / function / hook declarations and the host context |
 | `mod-family` / `mod-memory` / `mod-livingworld` | Built-in official Mods: family lineage, memory, living world (source of truth for the bundled manifests) |
 | `tools/erbcc` | ERB / ERH → `erbc.v1` bytecode container compiler; corpus compilation, symbol audit, Rust parity wiring |
+| `tools/freshness-parity` | erbc artifact freshness kernel: single source for compiler digest, patch surface and expectations (compiled into both `buildSrc` and `vmdbg`) |
 | `tools/erbcc-rs` | Rust-side erbcc implementation (Cargo project) used for byte-for-byte parity against the Kotlin compiler |
 | `tools/modgen` | RT2 module / manifest generator (build entry for the built-in and demo Mods) |
 | `tools/modgen-accessors` | Codegen from modgen declarations to type-safe accessors |

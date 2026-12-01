@@ -266,7 +266,8 @@ class ErbModuleContainerTest {
     @Test
     fun `坏版本整包拒_即使摘要正确`() {
         val body = bodyOf(ErbModuleContainer.encode(module()))
-        body[6] = 2 // version short 的低位（MAGIC 5 字节 + 2 字节 version）
+        // 写侧翻 v2（EMBED v2）后 2 是合法版本，翻位目标改 3（文案形状不变；DESIGN §2）。
+        body[6] = 3 // version short 的低位（MAGIC 5 字节 + 2 字节 version）
         val e = assertFailsWith<IllegalArgumentException> {
             ErbModuleContainer.decode(reseal(body))
         }

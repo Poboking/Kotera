@@ -17,7 +17,9 @@ import kotlin.test.assertTrue
  * ## 按根取列（cfgolden 波，2026-11-06）
  *
  * 本机两份语料根的 `emuera.config` 不是同一份文件：4.980 是 97 行、`MAXLOG:900`、尾随空格标签在
- * 第 86 行；4.981 是 103 行、`MAXLOG:1500`，并多出 6 条 configArray 之外的键盘行（`:68-71`、`:77-78`）。
+ * 第 86 行；4.981 是 103 行、`MAXLOG:1500`，并多出 6 条 1.824 条目表之外的蛇版键行（`:68-71`、
+ * `:77-78`；其中 `:78` 的 DISABLE BEFORE_ERROR/THROW EVENTS 已于 bthook 波注册进移植侧条目表
+ * —— skia `ConfigData.cs:149` —— 余 5 条仍未注册）。
  * 其余行两根逐字相同（只有 `:18` 与 `:28` 两处值不同）—— 这一点由两个文件规范化行尾后的 `diff` 实读确认。
  *
  * 于是本文件里**每一笔随根而变的读数都按根取列**：判根走 [CorpusProfile.detect]（就近读
@@ -37,17 +39,23 @@ import kotlin.test.assertTrue
  *   的界内），所以本文件只钉「不触发」这一侧；触发侧的 6 条夹取在 `EffectiveConfigTest` 里钉。
  *
  * ## 三重约束
- *   1. **逐行结论**：两份语料各 n 行里 96 行落到条目上、其余匹配不上 —— 1 行（尾随空格标签
+ *   1. **逐行结论**：两份语料各 n 行里落条目的行数随根取列（4.980 = 96、4.981 = 97，
+ *      `CorpusProfile.emueraConfigTouchedKeyCount`）、其余匹配不上 —— 1 行（尾随空格标签
  *      `CLIPBOARD- ANYKEY WAIT TRIGGER `，4.980 第 86 行 / 4.981 第 92 行）**永远**匹配不上 ——
  *      依据是 `ConfigData.cs:140` 的英文标签自带尾随空格，而读取时 `array[0].Trim()`
- *      （`ConfigData.cs:539`）把键的那个空格削掉了；4.981 另有 6 行是该版新增、configArray
- *      （1.824）里没有的键 ⇒ 未知键静默忽略（`ConfigData.cs:540-543`），4.980 没有这 6 行；
- *   2. **值差异表**：4.980 有 34 个条目被语料覆盖、4.981 有 35 个，其余 66 / 65 个与 `setDefault()`
- *      的默认值逐字符相同（覆盖数 + 未覆盖数 = 100 = `configArray` 条数，条目数守恒）。
- *      两根的差别只有两格：4.981 把 MAXLOG 900→1500、FPS 5→3（FPS 从「与默认同值」变成覆盖项）；
+ *      （`ConfigData.cs:539`）把键的那个空格削掉了；4.981 另有 6 行是蛇版新增键行，其中 DISABLE
+ *      已于 bthook 波注册进表（skia `ConfigData.cs:149`）转 APPLIED，余 5 行仍是条目表里没有的键
+ *      ⇒ 未知键静默忽略（`ConfigData.cs:540-543`），4.980 没有这 6 行；
+ *   2. **值差异表**：4.980 有 34 个条目被语料覆盖、4.981 有 36 个，其余 67 / 65 个与 `setDefault()`
+ *      的默认值逐字符相同（覆盖数 + 未覆盖数 = 101 = `configArray` 条数，条目数守恒）。
+ *      两根的差别有三格：4.981 把 MAXLOG 900→1500、FPS 5→3（FPS 从「与默认同值」变成覆盖项）、
+ *      DISABLE BEFORE_ERROR/THROW EVENTS YES（skia `ConfigData.cs:149`；缺省 NO ⇒ 覆盖项）；
  *   3. **反向还原**：按原版写出规则（`ConfigData.cs:424-464` 的三条跳过 + `ConfigItem.cs:53-87`
  *      的值格式）把解析结果重新写出行，与源文件**剔除未注册新键行后**逐字节相同 ——
- *      4.980 没有未注册新键行 ⇒ 与原文全等；4.981 有 6 条 ⇒ 与剔除后的 97 行全等。
+ *      bthook 波注册 DISABLE 后写出器比 4.980 文件多写一行（该文件出自没有此键的 1.824 系
+ *      Emuera）⇒ expected 按注册位序在 ReplaceContinuationBR（4.980 第 72 行）与 ValidExtension
+ *      （第 73 行）之间补缺省 NO 行；4.981 有 5 条未注册 ⇒ 剔除后 98 行与写出全等（其第 78 行的
+ *      DISABLE:YES 由注册面原位写出）。
  *      原版 `SaveConfig` 整份重写本来就会丢掉 configArray 之外的行；未知行的保留语义
  *      是移植侧 mergeInto 的扩展，由 ConfigPreserveTest 单独钉住。
  *
@@ -89,9 +97,11 @@ class EmueraConfigGoldenTest {
         assertEquals(profile.emueraConfigLineCount, result.records.size, "每行都该留下一条记录")
         assertEquals(
             mapOf(
-                ConfigLineStatus.APPLIED to 95, // 95 行走 ConfigItem.cs:89-213 的 TryParse（两根同值）
+                // TryParse 行 = 落条目行数（CorpusProfile 列）− 1 条直写：4.980 = 95、4.981 = 96
+                // （bthook 波注册 DISABLE 后，4.981 的 :78 YES 行转 TryParse 命中）
+                ConfigLineStatus.APPLIED to profile.emueraConfigTouchedKeyCount - 1,
                 ConfigLineStatus.DIRECT_ASSIGNED to 1, // EditorArgument 直写（ConfigData.cs:564-568；两根同在 :47）
-                // 4.980 = 1（只有尾随空格标签那行）、4.981 = 7（同一行 + 6 条未注册新键）
+                // 4.980 = 1（只有尾随空格标签那行）、4.981 = 6（同一行 + 5 条仍未注册新键）
                 ConfigLineStatus.UNMATCHED_KEY to profile.emueraConfigUnmatchedKeyCount,
             ),
             result.records.groupingBy { it.status }.eachCount(),
@@ -99,10 +109,10 @@ class EmueraConfigGoldenTest {
                 "认到 $profile ⇒ 未匹配应为 ${profile.emueraConfigUnmatchedKeyCount}",
         )
         assertEquals(
-            96,
+            profile.emueraConfigTouchedKeyCount,
             result.appliedCount,
-            "96 行落到条目上（95 行走 TryParse + 1 行走 EditorArgument 直写；两根同值 —— " +
-                "4.981 比 4.980 多出的 6 行全是不落条目的未注册键）",
+            "落条目行数随根取列（4.980 = 96、4.981 = 97；= TryParse + EditorArgument 直写各 1 条）—— " +
+                "4.981 比 4.980 多出的 6 行里 5 行是不落条目的未注册键、1 行（:78 DISABLE）已注册落表",
         )
         assertEquals(0, result.warnings.size, "语料这份配置没有任何行抛 CodeEE")
         assertNull(result.abortedAtLine, "没有抛错行 ⇒ 不该中止")
@@ -111,18 +121,19 @@ class EmueraConfigGoldenTest {
         assertEquals(
             profile.emueraConfigUnmatchedKeyCount,
             unmatched.size,
-            "4.980 只 1 枚（尾随空格那条）、4.981 7 枚（同一枚 + 6 条新键）；认到 $profile ⇒ " +
+            "4.980 只 1 枚（尾随空格那条）、4.981 6 枚（同一枚 + 5 条仍未注册新键）；认到 $profile ⇒ " +
                 "期望 ${profile.emueraConfigUnmatchedKeyCount}，实际匹配不上的行是 ${unmatched.map { it.rawLine }}",
         )
         assertEquals(
             profile.emueraConfigTrailingSpaceLineNo,
             unmatched.single { it.rawLine == "CLIPBOARD- ANYKEY WAIT TRIGGER :NO" }.lineNo,
-            "尾随空格那行的行号随根取列：4.980 第 86 行、4.981 第 92 行（4.981 在它前面多插了 6 条新键行）",
+            "尾随空格那行的行号随根取列：4.980 第 86 行、4.981 第 92 行" +
+                "（4.981 在它前面多插了 6 条蛇版新键行，其中 1 条已注册落表）",
         )
         assertEquals(
             profile.emueraConfigUnmatchedKeyCount - 1,
             profile.emueraConfigUnregisteredKeyLines.size,
-            "匹配不上的行里除尾随空格那一枚外，全是 configArray 未注册的新键行（4.980 = 0、4.981 = 6）",
+            "匹配不上的行里除尾随空格那一枚外，全是 configArray 未注册的新键行（4.980 = 0、4.981 = 5；DISABLE 已注册移出）",
         )
         assertEquals(
             setOf("CLIPBOARD- ANYKEY WAIT TRIGGER :NO") + profile.emueraConfigUnregisteredKeyLines,
@@ -147,16 +158,20 @@ class EmueraConfigGoldenTest {
         )
         assertEquals("", store.itemOf(ConfigKey.EditorArgument).string(), "直写不 Trim、也不走 TryParse（:566）⇒ 空串就是空串")
 
-        // ---- 值类型簇：96 个落点按 ConfigItem 的泛型实参归簇（两根同值）----
-        // 期望值的算法：该类型在 configArray（ConfigData.cs:45-151）里的注册条数
+        // ---- 值类型簇：落条目行数随根取列（4.980 = 96、4.981 = 97），按 ConfigItem 的泛型实参归簇 ----
+        // 期望值的算法：该类型在 configArray（ConfigData.cs:45-151 + skia ConfigData.cs:149）里的注册条数
         // 减去被 ConfigData.cs:433 跳过、因而根本没写进这份文件的条数。
-        // 手工核对：BOOL 59 条注册，ChangeMasterNameIfDebug（:82）与 CompatiDRAWLINE（:99）不写出
-        // ⇒ 57，再减去尾随空格那条不匹配的 CBTriggerAnyKeyWait（:140）⇒ 56；
+        // 手工核对：BOOL 59 条注册 + 蛇版 DISABLE（bthook 波录入）= 60 条，
+        // ChangeMasterNameIfDebug（:82）与 CompatiDRAWLINE（:99）不写出 ⇒ 58，
+        // 再减去尾随空格那条不匹配的 CBTriggerAnyKeyWait（:140）⇒ 57；4.980 语料没有 DISABLE 行 ⇒ 56。
         // LONG 只有 LastKey（:86）一条，值为 0 ⇒ 不写出 ⇒ 0 行。
-        // 两根的差集（4.981 的 6 条新键）全是不落条目的未知键行，所以这份分布不随根变。
+        // 分布随根只差 BOOL 这一格：DISABLE 是唯一注册且落表的蛇版新键，其余 5 条未注册行不归簇。
         assertEquals(
             mapOf(
-                ConfigValueType.BOOL to 56,
+                ConfigValueType.BOOL to when (profile) {
+                    CorpusProfile.V4_980 -> 56
+                    CorpusProfile.V4_981 -> 57
+                },
                 ConfigValueType.INT to 19,
                 ConfigValueType.STRING to 8, // 含第 47 行的直写分支
                 ConfigValueType.COLOR to 6,
@@ -181,21 +196,37 @@ class EmueraConfigGoldenTest {
             "剔除 $profile 的 ${profile.emueraConfigUnregisteredKeyLines.size} 条未注册键行后应剩 " +
                 "${profile.emueraConfigLineCount - profile.emueraConfigUnregisteredKeyLines.size} 行",
         )
+        // bthook 波注册 DISABLE 后写出器恒多写一行：4.980 文件出自没有此键的 1.824 系 Emuera ⇒
+        // expected 按 skia 原生位序在 ReplaceContinuationBR（其第 72 行）与 ValidExtension（第 73 行）
+        // 之间补缺省 NO 行；4.981 文件本就由带此键的蛇版 Emuera 写出（:78 YES）⇒ 剔除 5 条未注册行后天然全等。
+        val disableSpec = requireNotNull(ConfigSpecTable.specOf(ConfigKey.DisableBeforeErrorThrow))
+        val disableDefaultLine =
+            disableSpec.upperEnLabel + ":" +
+                EmueraConfigWriter.valueToString(ConfigStore().itemOf(ConfigKey.DisableBeforeErrorThrow))
+        val expectedLines = when (profile) {
+            CorpusProfile.V4_980 -> {
+                val idx = knownLines.indexOfFirst { it.startsWith("VALID EXTENSIONS FOR LOADTEXT AND SAVETEXT:") }
+                assertTrue(idx >= 0, "4.980 文件里应能定位 ValidExtension 行（DISABLE 缺省行的插入锚）")
+                knownLines.subList(0, idx) + disableDefaultLine + knownLines.subList(idx, knownLines.size)
+            }
+            CorpusProfile.V4_981 -> knownLines
+        }
         assertEquals(
-            knownLines,
+            expectedLines,
             written,
             "读进来再按原版规则写回去：原版 SaveConfig 整份重写会丢掉 configArray 之外的行（ConfigData.cs:424-464），" +
-                "4.980 语料没有未注册行 ⇒ 与原文逐字节全等；4.981 有 6 条 ⇒ 与剔除后的行序列逐字节相同" +
-                "（未知行的保留语义由 mergeInto / ConfigPreserveTest 钉）",
+                "写出器恒含 DISABLE 行（skia ConfigData.cs:149 注册）⇒ 4.980 expected 补该缺省行、" +
+                "4.981 剔除 5 条未注册行后逐字节相同（未知行的保留语义由 mergeInto / ConfigPreserveTest 钉）",
         )
 
         // ---- 显式设置簇：每条目解析结果 vs C# 默认值 ----
         val defaults = ConfigStore()
         val gameKeys = store.itemsOf(ConfigGroup.GAME).map { it.spec.key }
         assertEquals(
-            100,
+            101,
             gameKeys.size,
-            "configArray 注册 100 条（ConfigData.cs:45-151 共 107 行，ValidExtension 占 8 行；条目表是代码侧，两根同值）",
+            "configArray 注册 101 条（ConfigData.cs:45-151 共 107 行，ValidExtension 占 8 行，" +
+                "加 skia ConfigData.cs:149 的 DISABLE 1 条 —— bthook 波注册；条目表是代码侧，两根同值）",
         )
         val expectedOverridden = expectedOverridden(profile)
         val overridden = ArrayList<ConfigKey>()
@@ -218,8 +249,8 @@ class EmueraConfigGoldenTest {
             expectedOverridden.size,
             overridden.size,
             "覆盖 ${expectedOverridden.size} + 未覆盖 ${gameKeys.size - expectedOverridden.size} = ${gameKeys.size} 条" +
-                "（条目数守恒；4.980 = 34/66 —— FPS 写 5 与注册默认同值、不进覆盖表；" +
-                "4.981 = 35/65 —— MAXLOG 1500、FPS 3 都是覆盖项）",
+                "（条目数守恒；4.980 = 34/67 —— FPS 写 5 与注册默认同值、不进覆盖表；" +
+                "4.981 = 36/65 —— MAXLOG 1500、FPS 3、DISABLE YES（语料 :78，缺省 NO）都是覆盖项）",
         )
 
         // ---- 夹取簇：两份真实配置都一条都不触发 ----
@@ -333,14 +364,16 @@ class EmueraConfigGoldenTest {
 
     /**
      * 「被语料覆盖成什么」的清单，按根取列（值一律写成**配置文件的字面形状**）：
-     * 4.980 = 34 项、4.981 = 35 项。两根的差别只有两处，且都在 `when` 分支里逐条写死：
+     * 4.980 = 34 项、4.981 = 36 项。两根的差别有三处，且都在 `when` 分支里逐条写死：
      *   * `MAXLOG` 的值取自同一个 [CorpusProfile] 列（4.980 = 900、4.981 = 1500；两根同在 `:18`），
      *     两份都覆盖了注册默认 5000（`ConfigData.cs:62`）⇒ 两根都进覆盖表；
      *   * `FPS` 只有 4.981 是覆盖项（写 3、默认 5，`:72`）；4.980 写的就是默认 5 ⇒ 不在表里，
-     *     由「未覆盖」那一支断言它仍等于 `setDefault()` 的 5。
+     *     由「未覆盖」那一支断言它仍等于 `setDefault()` 的 5；
+     *   * `DisableBeforeErrorThrow` 只有 4.981 是覆盖项（语料 `:78` 写 YES、缺省 NO；
+     *     键本身是蛇版独有，bthook 波按 skia `ConfigData.cs:149` 注册）；4.980 文件没有这一行 ⇒ 不在表里。
      *
      * 每一项都能在语料行里逐字找到；没列出来的条目与 `setDefault()` 默认值相同。
-     * 尾注释格式：语料行号（两根编号不同处写两遍 —— 4.980 在前，因为 4.981 多插了 6 条未注册键行）
+     * 尾注释格式：语料行号（两根编号不同处写两遍 —— 4.980 在前，因为 4.981 多插了 6 条蛇版新键行）
      * + C# 默认值所在注册行（`ConfigData.cs`）。
      */
     private fun expectedOverridden(profile: CorpusProfile): Map<ConfigKey, String> {
@@ -383,8 +416,12 @@ class EmueraConfigGoldenTest {
         // 穷尽枚举：将来给 CorpusProfile 加一根 ⇒ 这里编译不过，逼着重落读数而不是静默漏闸。
         return when (profile) {
             // FPS:5 恰是注册默认（ConfigData.cs:72）⇒ 不进覆盖表；「未覆盖」那一支会断言它仍是 5。
+            // 4.980 文件也没有 DISABLE 行（该键是蛇版独有）⇒ 同样由「未覆盖」那一支断言缺省 NO。
             CorpusProfile.V4_980 -> common
-            CorpusProfile.V4_981 -> common + (ConfigKey.FPS to "3") // 第 28 行，默认 5（:72）
+            CorpusProfile.V4_981 ->
+                common +
+                    (ConfigKey.FPS to "3") + // 第 28 行，默认 5（:72）
+                    (ConfigKey.DisableBeforeErrorThrow to "YES") // 第 78 行（4.980 无此行），默认 NO（skia ConfigData.cs:149）
         }
     }
 

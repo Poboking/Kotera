@@ -163,11 +163,39 @@ object SaveFormat {
         emKeepKey: ((String) -> Boolean)?,
     ): SaveData = decode(bytes, keepKey, emKeepKey)
 
+    /**
+     * 流式读档（0.2.486 真机 OOM 根修）：角色块**读一块、写回一块、丢一块**，不建全量对象树。
+     *
+     * 常规 [read] 先把整份档解析成 `SaveData`（`characters: List<List<SaveEntry>>`），再
+     * `applyTo` 写回变量池 —— 168 角色档的 `SaveEntry` 值数组（`LongArray(n)`，n = 档内声明
+     * 长度，含 10 万项级的大数组）会在内存里再复制一整份变量池（真机 OOM 现场约 131 MiB），
+     * 与已驻留的 store（约 135 MiB 整数列 + 44 MiB CSTR）叠加后在 512 MiB 档贴顶。
+     *
+     * 本函数把「解析」与「写回」交织：每读出一个角色块就交给 [charaSink]（按块内 `NO` 处的
+     * 当前 store 位置写回），**不保留**该块 —— 峰值从「全量对象树」降到「单块 + 单条目」。
+     * 顶层变量与 EM 段仍按原样解析后返回（对普通档是小体量：全局系统变量 + EM 容器）。
+     *
+     * [onCharaCount] 在读出角色数、开读任何块之前回调，供调用方先 `reserve` 目标行数
+     * （避免逐块 2 倍增容时旧+新两代容量数组同驻留）。
+     *
+     * 读档语义（L15/L17/L23/L28 未认领切片、`keepKey` 丢弃、预算闸、`MAX_CHARA`）与 [read]
+     * 逐字同源：本函数只是在 [readCharacters] 处把「收集 blocks」换成「回调后丢弃」。
+     */
+    internal fun readStreaming(
+        bytes: ByteArray,
+        keepKey: ((String) -> Boolean)?,
+        emKeepKey: ((String) -> Boolean)?,
+        onCharaCount: (Int) -> Unit,
+        charaSink: (Int, List<SaveEntry>) -> Unit,
+    ): SaveData = decode(bytes, keepKey, emKeepKey, onCharaCount, charaSink)
+
     /** [read] 的唯一实现（两个重载只差「EM 段筛不筛」）。 */
     private fun decode(
         bytes: ByteArray,
         keepKey: ((String) -> Boolean)?,
         emKeepKey: ((String) -> Boolean)?,
+        onCharaCount: ((Int) -> Unit)? = null,
+        charaSink: ((Int, List<SaveEntry>) -> Unit)? = null,
     ): SaveData {
         val head = readContainer(bytes)
         val c = Cursor(head.payload)
@@ -186,6 +214,7 @@ object SaveFormat {
         val chara = readCharacters(
             c, fileType, keepKey, droppedChara,
             capture = fileType == SaveFileKind.NORMAL && keepKey != null,
+            onCharaCount = onCharaCount, charaSink = charaSink,
         )
         characters = chara.blocks
         val charaBuckets = chara.buckets
@@ -229,7 +258,9 @@ object SaveFormat {
             version = head.version,
             droppedVariables = droppedTop,
             droppedCharacterVariables = droppedChara,
-            sourceFile = bytes.copyOf(),
+            // 流式读档（LOADDATA 热路径）不回写原字节，不必留 sourceFile 副本（省一份约数 MiB 的原文）；
+            // 常规 [read]（工具/测试/LOADCHARA）语义不变，仍留副本供 [write] 逐字节短路。
+            sourceFile = if (charaSink == null) bytes.copyOf() else null,
             sourcePayload = head.payload,
         ).also {
             it.unclaimedVariables = unclaimedTop
@@ -646,14 +677,25 @@ object SaveFormat {
         keepKey: ((String) -> Boolean)?,
         dropped: MutableList<String>,
         capture: Boolean,
+        onCharaCount: ((Int) -> Unit)? = null,
+        charaSink: ((Int, List<SaveEntry>) -> Unit)? = null,
     ): CharaSection {
         if (fileType != SaveFileKind.NORMAL && fileType != SaveFileKind.CHARVAR) {
             return CharaSection(emptyList(), emptyMap(), emptyList())
         }
         val n = c.i64()
         if (n < 0 || n > MAX_CHARA) throw SaveFormatException("角色数异常：$n")
+        val rows = n.toInt()
+        // 流式读档先报总数：调用方据此一次性 reserve 行容量（消掉逐块 2 倍增容的旧+新同驻留）。
+        onCharaCount?.invoke(rows)
         val captured = if (capture) ArrayList<UnclaimedCharaBlock>() else null
-        val blocks = List(n.toInt()) { readCharacterBlock(c, keepKey, dropped, captured) }
+        // 给了 charaSink ⇒ 每块读出来就写回并丢弃，不攒 blocks（峰值 = 单块，不是全档）。
+        val blocks: List<List<SaveEntry>> = if (charaSink == null) {
+            List(rows) { readCharacterBlock(c, keepKey, dropped, captured) }
+        } else {
+            repeat(rows) { i -> charaSink(i, readCharacterBlock(c, keepKey, dropped, captured)) }
+            emptyList()
+        }
         val rejected = ArrayList<String>()
         val buckets = if (captured == null) {
             emptyMap()

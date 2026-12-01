@@ -1,6 +1,7 @@
 package com.eratw.port.modgen
 
 import com.eratw.port.core.mod.ErbModuleContainer
+import com.eratw.port.core.mod.ErbResourceInput
 import com.eratw.port.erbcc.compile.ErbModuleCompiler
 import com.eratw.port.modapi.SettingDecl
 import java.io.PrintStream
@@ -54,6 +55,15 @@ internal sealed interface ErbSource {
  * 混在一起会被导入端按源态处理：作者拿到的「成品包」实际又走了一遍编译链，本波新增的 manifest
  * （含 settings/artifact-sha256）被静默忽略。故 --with-erbm 一律剔源，并在摘要里点名剔了几条。
  *
+ * ## 内嵌资源段（EMBED v2 产线接线）
+ *
+ * `.erbm` 经 [ErbModuleContainer.encode] 的资源项重载写 v2 资源段：实参来自收集计划的
+ * `<packageId>.assets/` 条目（[resourceInputsOf]，产线恒 stored）。zip 里的资源条目**保留**
+ * （既有钉：资源条目不许被剔源带掉）—— 导入端照旧落盘 `.assets`，运行期资源面按
+ * `ModResourceStore.apiFor` 的既有路由段优先，磁盘副本是 detach / 回滚的回落源。
+ * 无资源项 = 不写段 = 产物字节与接线前逐字相同（对拍钉在 PackModWithErbmTest 与
+ * core-vm 容器测试）。格式权威 = specs 下的 erbm-format 规约 §2.3/§5。
+ *
  * ## 边缘
  *
  * - 只有 .ERH、没有 .ERB ⇒ 拒绝（没有可编的函数）；
@@ -98,17 +108,21 @@ internal object PackModErbm {
         plan: PackPlan,
         source: ErbSource.Ready,
         out: PrintStream,
-    ): ErbmArtifact =
-        when (val compiled = compileOrRefuse(source.packageId, source.files, out)) {
+    ): ErbmArtifact {
+        // EMBED v2 产线接线：包资源项（<packageId>.assets/ 收集面）随 .erbm 写进内嵌资源段。
+        val resourceInputs = resourceInputsOf(source.packageId, plan)
+        return when (val compiled = compileOrRefuse(source.packageId, source.files, resourceInputs, out)) {
             is CompileResult.Failed -> ErbmArtifact.Refused(compiled.reason)
-            is CompileResult.Ready -> readyArtifact(sources, plan, source, compiled.bytes, out)
+            is CompileResult.Ready -> readyArtifact(sources, plan, source, resourceInputs, compiled.bytes, out)
         }
+    }
 
     /** 两件套 + 摘要：.erbm 已编译好，这里钉摘要、出清单、算剔源计划。 */
     private fun readyArtifact(
         sources: List<SourceFile>,
         plan: PackPlan,
         source: ErbSource.Ready,
+        resourceInputs: List<ErbResourceInput>,
         bytes: ByteArray,
         out: PrintStream,
     ): ErbmArtifact {
@@ -120,17 +134,51 @@ internal object PackModErbm {
             GeneratedEntry(source.packageId + BuiltinManifestBuild.MANIFEST_EXTENSION, manifest),
         )
         summaryOf(source.packageId, bytes.size, manifest.size, sha, plan).forEach { out.println(it) }
+        if (resourceInputs.isNotEmpty()) out.println(EMBED_SUMMARY.format(resourceInputs.size, source.packageId))
         return ErbmArtifact.Ready(stripSources(plan), generated)
     }
 
-    /** 编译失败（零基线档吃不下这份 ERB）⇒ 原样带出编译器的拒绝文案，不猜。 */
-    private fun compileOrRefuse(packageId: String, erbFiles: List<PackEntry>, out: PrintStream): CompileResult =
-        try {
-            val spec = moduleSpecOf(packageId, erbFiles, out)
-            CompileResult.Ready(ErbModuleContainer.encode(ErbModuleCompiler.compile(spec), allowSuperCalls = true))
+    /**
+     * 包资源项 → 内嵌资源段实参（EMBED v2 产线接线的唯一映射点）：收集计划里
+     * `<packageId>.assets/` 前缀的条目，zip 内相对名剥前缀 = 资源名，文件字节 = 明文。
+     * 只收**导入端合同收得下**的条目（[PackModZip.resourceUnsafeReason] 为 null）：unsafe 条目
+     * 保持既有收集闸的拒绝路径（消息与顺序都不变），不在这里抢先改判。产线恒 stored
+     * （deflate = false）：与 modgen 既有单文件/总量闸同一口径（明文 = 落盘），字节确定性同源。
+     */
+    private fun resourceInputsOf(packageId: String, plan: PackPlan): List<ErbResourceInput> {
+        val prefix = packageId + ModResourceLimits.ASSET_DIR_SUFFIX + "/"
+        return plan.entries
+            .filter { entry -> entry.name.startsWith(prefix) && PackModZip.resourceUnsafeReason(entry.name) == null }
+            .map { entry ->
+                ErbResourceInput(
+                    name = entry.name.removePrefix(prefix),
+                    bytes = Files.readAllBytes(entry.path),
+                )
+            }
+    }
+
+    /** 编译 / 编码相位：失败即拒绝（带原文），成功才往下算摘要与清单。 */
+    private fun compileOrRefuse(
+        packageId: String,
+        erbFiles: List<PackEntry>,
+        resourceInputs: List<ErbResourceInput>,
+        out: PrintStream,
+    ): CompileResult {
+        val module = try {
+            ErbModuleCompiler.compile(moduleSpecOf(packageId, erbFiles, out))
         } catch (error: IllegalArgumentException) {
-            CompileResult.Failed("零基线编译失败（" + error.message + "）")
+            return CompileResult.Failed("零基线编译失败（" + error.message + "）")
         }
+        // 编码相位（含资源段打包闸）：名字/条数/单条/总量四类闸在 encode 期即拒（D5 双向），
+        // 拒绝文案点名实际值 vs 上限；check-mod 的资源阈值闸在前，这里只是纵深防御的第二侧。
+        return try {
+            CompileResult.Ready(
+                ErbModuleContainer.encode(module, allowSuperCalls = true, resourceInputs = resourceInputs),
+            )
+        } catch (error: IllegalArgumentException) {
+            CompileResult.Failed("成品包编码失败（" + error.message + "）")
+        }
+    }
 
     /** 多文件合一个 ModuleSpec：函数表按文件序拼接，函数名去重交给 ErbModuleCompiler.compile 判。 */
     private fun moduleSpecOf(
@@ -210,6 +258,10 @@ internal object PackModErbm {
     private const val SKIP_WARN = "pack-mod: WARN 跳过 %d 个不含 @ 函数头的 .ERB（占位/纯注释文件）"
 
     private const val FALLBACK_WARN = "pack-mod: WARN %s 不是 UTF-8，按 CP932 读回（%s）"
+
+    /** 内嵌资源段摘要行（只在真的带了资源项时出；无资源包不打印，stdout 也逐字不变）。 */
+    private const val EMBED_SUMMARY =
+        "pack-mod: 内嵌资源 %d 条进 %s.erbm 资源段（stored 直存；zip 资源条目保留，运行期路由段优先）"
 }
 
 /** 编译相位的结果：要么字节，要么拒绝理由（不抛，交给 CLI 统一出口）。 */

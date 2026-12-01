@@ -1,10 +1,14 @@
 package com.eratw.port.erbcc.compile
 
+import com.eratw.port.core.code.ErbcDecodeException
 import com.eratw.port.core.code.ErbcFormat
+import com.eratw.port.core.loader.BootMetaFormatException
 import com.eratw.port.core.loader.BootMetadata
+import com.eratw.port.core.loader.ErbcLoadException
 import com.eratw.port.core.loader.MappedErbc
 import com.eratw.port.core.loader.ProgramLoader
 import com.eratw.port.core.loader.StmtOffsetSidecar
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
@@ -26,7 +30,10 @@ enum class FreshnessIssueKind {
     /** `program.erbc` 摘要与清单不符（内容被改过）。 */
     ARTIFACT_SHA,
 
-    /** 容器头畸形：魔数/版本/段表槽数/段偏移越界（`MappedErbc.open` 的判据）。 */
+    /** 容器头 magic 不是 `ERBC`（显式判，与 kernel 五重验的 CONTAINER_MAGIC 同名同口径）。 */
+    CONTAINER_MAGIC,
+
+    /** 容器头畸形：版本/段表槽数/段偏移越界（`MappedErbc.open` 的判据）。 */
     CONTAINER_INVALID,
 
     /** 清单里的源文件在语料里已不存在。 */
@@ -113,8 +120,10 @@ class FreshnessReport(
  *
  * ## 判据（逐条对应 [FreshnessIssueKind]）
  *
- * 1. 容器：字节数 + SHA-256 必须等于清单的 `artifact` 条目；再用 [MappedErbc.open] 解一次头
- *    （魔数/版本/段表槽数/段偏移越界，`MappedErbc.kt:115-175`），挡住「半截容器」。
+ * 1. 容器：字节数 + SHA-256 必须等于清单的 `artifact` 条目；显式判一次头 magic
+ *    （[FreshnessIssueKind.CONTAINER_MAGIC]，与 freshness-parity kernel 同名同口径）；
+ *    再用 [MappedErbc.open] 解一次头（版本/段表槽数/段偏移越界，`MappedErbc.kt:115-175`），
+ *    挡住「半截容器」。
  * 2. 源文件：逐条重算 SHA-256；缺失 / 改动 / 新增都报。语料文件集与编译输入同源
  *    （[CorpusCompile.listCorpusFiles]，含 `GOLDEN_*` 排除与二进制文件口径），不另立规则。
  * 3. `program.meta`：`program-sha256` 必须等于容器摘要（`ErbcArtifactManifestTest` 锁死的配对口径）。
@@ -123,6 +132,11 @@ class FreshnessReport(
  * 5. 编译器指纹：清单 `compiler-digest` 必须等于**当前源码树**的重算值（[ErbcCompilerDigest]）。
  *    这是「语料没改、产物自洽，但编译器换了」的唯一可检出判据：真机红 J 的循环变量回写
  *    死循环（`1c1c3e0d` 修 `NEXT`/`FOR STEP`）就是被旧产物带进包的。
+ *
+ * 与 freshness-parity kernel（CONTRACT-ERBCGATE1）的对应关系：清单/容器/摘要/编译器指纹
+ * 各码位按 `code-kind-mapping.tsv` 对齐（[parityKinds] 的 KIND_MAP 是 erbcc 侧实现）；
+ * meta/stmt.idx 侧车两条判据是本闸独有（kernel 五重验不判侧车），清单格式/版本串/补丁
+ * 资产指纹是 kernel 独有（buildSrc 打包面对账），互不越界。
  *
  * 不做的：不重编、不比对指令流、不校验 `manifest.txt` 自身摘要（它没有自引用字段）。
  */
@@ -133,6 +147,78 @@ object ArtifactFreshness {
 
     /** 清单文件名（[ErbcArtifacts.write] 落盘名）。 */
     const val MANIFEST_NAME: String = "manifest.txt"
+
+    /**
+     * 容器文件名（E1 根因修复的单源常量）。
+     *
+     * manifest 的 `artifact` 行 relPath 相对 **outDir**（`erbc.v1/program.erbc`），而容器层
+     * 拿到的是 **artifactDir**（`outDir/erbc.v1`）：拿 relPath 去 resolve 会拼出
+     * `erbc.v1/erbc.v1/program.erbc` 这种不存在的两层路径，`MappedErbc.open` + 侧车对账
+     * 整层静默跳过（历史教训见 TASKBOOK-ERBCGATE3 §0 的「P2 三条红根因」）。所以容器
+     * 一律按**固定文件名**在 artifactDir 下取 —— 与 buildSrc 五重验（`File(dir,
+     * "program.erbc")`）同口径；清单 relPath 只用于文案与「条目存在性」判定。
+     */
+    const val ERBC_PROGRAM_FILE_NAME: String = "program.erbc"
+
+    /**
+     * kernel parity 码 → erbcc 侧结论集（CONTRACT-ERBCGATE1 的 code-kind 对拍，erbcc 侧
+     * 实现）。键 = freshness-parity `FreshCode` 的枚举名（字符串：erbcc 主源集不依赖
+     * freshness-parity 模块，键名以 `code-kind-mapping.tsv` + FreshnessParityMappingTest
+     * 逐字钉死）；值 = 本枚举的对应结论集，**空表 = 本闸无该判据**（清单格式/版本串/
+     * 补丁资产/buildSrc 计数这四类是 kernel 独有）。同名同形的结论逐字同名
+     * （parity 绊线「表外 code 两侧逐字相同」），名字不同的对应（mapped）只有
+     * ARTIFACT_ENTRY / SOURCE_SET / SOURCE_SIZE 三条；CONTAINER_VERSION 是 kernel 独有
+     * （erbcc 不判清单的 container-version 行，它的容器版本判定走 MappedErbc 内部）。
+     */
+    private val KIND_MAP: Map<String, List<FreshnessIssueKind>> = mapOf(
+        "MANIFEST_MISSING" to listOf(FreshnessIssueKind.MANIFEST_MISSING),
+        "MANIFEST_FORMAT" to emptyList(),
+        "VERSION_STALE" to emptyList(),
+        "BUILD_MODE" to emptyList(),
+        "COMPILER_STALE" to listOf(FreshnessIssueKind.COMPILER_STALE),
+        "PATCHES_STALE" to emptyList(),
+        "ARTIFACT_MISSING" to listOf(FreshnessIssueKind.ARTIFACT_MISSING),
+        "CONTAINER_INVALID" to listOf(FreshnessIssueKind.CONTAINER_INVALID),
+        "CONTAINER_MAGIC" to listOf(FreshnessIssueKind.CONTAINER_MAGIC),
+        "CONTAINER_VERSION" to emptyList(),
+        "ARTIFACT_ENTRY" to listOf(FreshnessIssueKind.MANIFEST_UNREADABLE),
+        "ARTIFACT_SHA" to listOf(FreshnessIssueKind.ARTIFACT_SHA),
+        "ARTIFACT_SIZE" to listOf(FreshnessIssueKind.ARTIFACT_SIZE),
+        "SOURCE_COUNT" to emptyList(),
+        "SOURCE_SET" to listOf(FreshnessIssueKind.SOURCE_MISSING, FreshnessIssueKind.SOURCE_ADDED),
+        "SOURCE_MISSING" to listOf(FreshnessIssueKind.SOURCE_MISSING),
+        "SOURCE_SIZE" to listOf(FreshnessIssueKind.SOURCE_CHANGED),
+        "SOURCE_CHANGED" to listOf(FreshnessIssueKind.SOURCE_CHANGED),
+        "VERIFIED" to emptyList(),
+        "VERSION_ONLY" to emptyList(),
+    )
+
+    /** [parityKinds] 的缺项文案（防的是 parity 表与枚举漂移，不是运行期正常分支）。 */
+    private fun kindMapMiss(kernelCode: String): Nothing =
+        throw IllegalStateException(
+            "code-kind 映射缺项：FreshCode '$kernelCode' 不在 ArtifactFreshness.KIND_MAP —— " +
+                "两边枚举或 code-kind-mapping.tsv 漂移了，按 CONTRACT-ERBCGATE1 两侧同波改",
+        )
+
+    /** parity 读数入口：kernel `FreshCode` 名 → 本闸的对应结论集；缺项即抛（E5 定稿口径）。 */
+    fun parityKinds(kernelCode: String): List<FreshnessIssueKind> =
+        KIND_MAP[kernelCode] ?: kindMapMiss(kernelCode)
+
+    /** KIND_MAP 的键全集（kernel-only 码 = 空表也占键；parity 映射闸用它钉「键集 = FreshCode 全集」）。 */
+    fun parityCodeNames(): Set<String> = KIND_MAP.keys
+
+    /**
+     * 出现即不解容器的结论名单（TASKBOOK §2「containerBlocked 名单不动」的 erbcc 侧落点）：
+     * [FreshnessIssueKind.ARTIFACT_MISSING]（文件不在，开无可开）与
+     * [FreshnessIssueKind.ARTIFACT_SIZE]（字节数不符 = 写一半/被截断，段表大概率越界，
+     * 解出来只会是重复红）。[FreshnessIssueKind.CONTAINER_MAGIC] 与
+     * [FreshnessIssueKind.ARTIFACT_SHA] **不在**名单 = 正确：不符时仍要解段表
+     * （sha 不符的容器多半仍可解头，侧车对账能给出更多定位信息）。
+     */
+    private val CONTAINER_BLOCKED: Set<FreshnessIssueKind> = setOf(
+        FreshnessIssueKind.ARTIFACT_MISSING,
+        FreshnessIssueKind.ARTIFACT_SIZE,
+    )
 
     /**
      * 检查 `<outDir>/erbc.v1` 下的产物是否对应当前 [corpusRoot] **与当前编译器源码树**。
@@ -182,77 +268,13 @@ object ArtifactFreshness {
         }
 
         // ---- 编译器指纹（先查：语料摘要对得上但编译器换了，是最容易被放行的形态）----
-        val compiler = checkCompiler(manifest, root, compilerRepoRoot, issues)
+        val compiler = compilerExpectation(manifest, root, compilerRepoRoot, issues)
 
-        // ---- 1. 容器字节 + 段表 ----
-        val artifactPath = root.resolve(artifactEntry.relPath)
-        if (!Files.isRegularFile(artifactPath)) {
-            issues += FreshnessIssue(FreshnessIssueKind.ARTIFACT_MISSING, "清单登记的 ${artifactEntry.relPath} 不存在")
-        } else {
-            val size = Files.size(artifactPath)
-            if (size != artifactEntry.bytes) {
-                issues += FreshnessIssue(
-                    FreshnessIssueKind.ARTIFACT_SIZE,
-                    "${artifactEntry.relPath} 实际 $size 字节，清单登记 ${artifactEntry.bytes} 字节（写一半或被截断）",
-                )
-            } else {
-                val sha = sha256Hex(artifactPath)
-                if (sha != artifactEntry.sha256) {
-                    issues += FreshnessIssue(
-                        FreshnessIssueKind.ARTIFACT_SHA,
-                        "${artifactEntry.relPath} 摘要 $sha，清单登记 ${artifactEntry.sha256}",
-                    )
-                }
-            }
-            val mapped = try {
-                MappedErbc.open(artifactPath)
-            } catch (e: Exception) {
-                issues += FreshnessIssue(
-                    FreshnessIssueKind.CONTAINER_INVALID,
-                    "${artifactEntry.relPath} 段表不可信: ${e::class.simpleName}: ${e.message}",
-                )
-                null
-            }
-            if (mapped != null) {
-                try {
-                    checkSidecars(artifactDir, artifactPath, artifactEntry, mapped, issues)
-                } finally {
-                    mapped.close()
-                }
-            }
-        }
+        // ---- 1. 容器字节 + 段表 + 侧车 ----
+        checkArtifactDir(artifactDir, artifactEntry, issues)
 
         // ---- 2. 源文件 ----
-        val recorded = HashSet<String>(manifest.sources.size)
-        for (s in manifest.sources) {
-            recorded += s.relPath
-            val path = corpus.resolve(s.relPath)
-            if (!Files.isRegularFile(path)) {
-                issues += FreshnessIssue(FreshnessIssueKind.SOURCE_MISSING, "清单登记的源文件已不存在: ${s.relPath}")
-                continue
-            }
-            val bytes = try {
-                Files.readAllBytes(path)
-            } catch (e: Exception) {
-                issues += FreshnessIssue(
-                    FreshnessIssueKind.SOURCE_CHANGED,
-                    "源文件读不出来（无法确认与产物同版）: ${s.relPath} ${e::class.simpleName}",
-                )
-                continue
-            }
-            if (bytes.size.toLong() != s.bytes || ErbcArtifacts.sha256Hex(bytes) != s.sha256) {
-                issues += FreshnessIssue(
-                    FreshnessIssueKind.SOURCE_CHANGED,
-                    "源文件已改动但产物未重编: ${s.relPath}（清单 ${s.bytes} 字节 / 磁盘 ${bytes.size} 字节）",
-                )
-            }
-        }
-        for (path in CorpusCompile.listCorpusFiles(corpus)) {
-            val rel = corpus.relativize(path).toString().replace('\\', '/')
-            if (rel !in recorded) {
-                issues += FreshnessIssue(FreshnessIssueKind.SOURCE_ADDED, "语料新增文件未编进产物: $rel")
-            }
-        }
+        checkSources(corpus, manifest, issues)
 
         return FreshnessReport(root, issues, compiler?.digest)
     }
@@ -267,7 +289,7 @@ object ArtifactFreshness {
      * - digest 不等 → 编译器源码改过而产物没重编；
      * - 定位不到源码树 → 无法证明产物出自当前编译器（不放行）。
      */
-    private fun checkCompiler(
+    private fun compilerExpectation(
         manifest: ParsedManifest,
         outDir: Path,
         compilerRepoRoot: Path?,
@@ -275,42 +297,161 @@ object ArtifactFreshness {
     ): ErbcCompilerDigest.Result? {
         val repoRoot = compilerRepoRoot?.toAbsolutePath()?.normalize()
             ?: ErbcCompilerDigest.locateRepoRoot(outDir)
-        val current = try {
-            repoRoot?.let { ErbcCompilerDigest.compute(it) }
-        } catch (e: Exception) {
-            issues += FreshnessIssue(
-                FreshnessIssueKind.COMPILER_STALE,
-                "无法重算编译器的 compiler-digest（$repoRoot：${e::class.simpleName}: ${e.message}）→ " +
-                    "不能证明产物出自当前编译器，必须重编：./gradlew :tools:erbcc:compileCorpus",
-            )
-            return null
-        }
-        if (current == null) {
+        val current = computeCurrent(repoRoot, outDir, issues) ?: return null
+        compilerStaleIssue(manifest, current)?.let { issues += it }
+        return current
+    }
+
+    /** 当前源码树重算指纹；定位不到 / 重算失败时记 [FreshnessIssueKind.COMPILER_STALE] 并返回 null。 */
+    private fun computeCurrent(
+        repoRoot: Path?,
+        outDir: Path,
+        issues: MutableList<FreshnessIssue>,
+    ): ErbcCompilerDigest.Result? = when (repoRoot) {
+        null -> {
             issues += FreshnessIssue(
                 FreshnessIssueKind.COMPILER_STALE,
                 "找不到编译器源码树（从 $outDir / 工作目录 / 本类 class 位置往上都没有 " +
                     ErbcCompilerDigest.MARKER_REL + "）→ 不能证明产物出自当前编译器，" +
                     "必须重编：./gradlew :tools:erbcc:compileCorpus",
             )
-            return null
+            null
         }
-        val declared = manifest.compilerDigest
-        if (declared == null) {
+        else -> try {
+            ErbcCompilerDigest.compute(repoRoot)
+        } catch (e: IllegalStateException) {
             issues += FreshnessIssue(
                 FreshnessIssueKind.COMPILER_STALE,
-                "产物由旧编译器产出（清单没有 compiler-digest 行，是旧格式/旧编译器产物），必须重编：" +
-                    "当前源码树 ${current.digest} 共 ${current.fileCount} 个源文件 → ./gradlew :tools:erbcc:compileCorpus",
+                "无法重算编译器的 compiler-digest（$repoRoot：${e::class.simpleName}: ${e.message}）→ " +
+                    "不能证明产物出自当前编译器，必须重编：./gradlew :tools:erbcc:compileCorpus",
             )
-        } else if (!declared.equals(current.digest, ignoreCase = true)) {
-            issues += FreshnessIssue(
+            null
+        }
+    }
+
+    /** 清单指纹 × 当前指纹的差异（null = 一致）。 */
+    private fun compilerStaleIssue(
+        manifest: ParsedManifest,
+        current: ErbcCompilerDigest.Result,
+    ): FreshnessIssue? {
+        val declared = manifest.compilerDigest ?: return FreshnessIssue(
+            FreshnessIssueKind.COMPILER_STALE,
+            "产物由旧编译器产出（清单没有 compiler-digest 行，是旧格式/旧编译器产物），必须重编：" +
+                "当前源码树 ${current.digest} 共 ${current.fileCount} 个源文件 → ./gradlew :tools:erbcc:compileCorpus",
+        )
+        return if (!declared.equals(current.digest, ignoreCase = true)) {
+            FreshnessIssue(
                 FreshnessIssueKind.COMPILER_STALE,
                 "产物由旧编译器产出，必须重编：清单 compiler-digest $declared" +
                     "（compiler-sources ${manifest.compilerSources ?: "(缺)"} 个），当前源码树 ${current.digest}" +
                     "（${current.fileCount} 个）→ ./gradlew :tools:erbcc:compileCorpus",
             )
+        } else {
+            null
         }
-        return current
     }
+
+    /**
+     * 容器层（E1 主体）：清单 `artifact` 条目 × [ERBC_PROGRAM_FILE_NAME] 的磁盘字节
+     * （字节数 + SHA-256），过 [CONTAINER_BLOCKED] 名单闸后解头 + 侧车对账。
+     *
+     * 容器路径是本层的根因行：**固定文件名**在 artifactDir 下 resolve（见
+     * [ERBC_PROGRAM_FILE_NAME] KDoc 的两层路径教训），不从清单 relPath 拼。
+     */
+    private fun checkArtifactDir(
+        artifactDir: Path,
+        artifactEntry: HashEntry,
+        issues: MutableList<FreshnessIssue>,
+    ) {
+        val artifactPath = artifactDir.resolve(ERBC_PROGRAM_FILE_NAME)
+        if (!Files.isRegularFile(artifactPath)) {
+            issues += FreshnessIssue(FreshnessIssueKind.ARTIFACT_MISSING, "清单登记的 ${artifactEntry.relPath} 不存在")
+            return
+        }
+        val size = Files.size(artifactPath)
+        if (size != artifactEntry.bytes) {
+            issues += FreshnessIssue(
+                FreshnessIssueKind.ARTIFACT_SIZE,
+                "${artifactEntry.relPath} 实际 $size 字节，清单登记 ${artifactEntry.bytes} 字节（写一半或被截断）",
+            )
+            return
+        }
+        val sha = sha256Hex(artifactPath)
+        if (sha != artifactEntry.sha256) {
+            issues += FreshnessIssue(
+                FreshnessIssueKind.ARTIFACT_SHA,
+                "${artifactEntry.relPath} 摘要 $sha，清单登记 ${artifactEntry.sha256}",
+            )
+        }
+        if (issues.none { it.kind in CONTAINER_BLOCKED }) {
+            containerLayer(artifactDir, artifactPath, artifactEntry, issues)
+        }
+    }
+
+    /**
+     * 容器头显式判（[FreshnessIssueKind.CONTAINER_MAGIC]）+ [MappedErbc.open] 段表 +
+     * 侧车对账（E3 提取）。
+     *
+     * magic 判红**不**短路：与 [CONTAINER_BLOCKED] 名单的口径一致 —— 不符时仍要解段表，
+     * `open` 的异常再补一条 [FreshnessIssueKind.CONTAINER_INVALID]（同名双报，parity 的
+     * S-BADMAGIC runtime 集钉的就是这一形状）；头读不出 6 字节才提前收（open 对同一份
+     * 截断容器只会重复同一条红）。
+     */
+    private fun containerLayer(
+        artifactDir: Path,
+        artifactPath: Path,
+        artifactEntry: HashEntry,
+        issues: MutableList<FreshnessIssue>,
+    ) {
+        val head = ByteArray(ERBC_HEADER_BYTES)
+        val headLen = try {
+            Files.newInputStream(artifactPath).use { input -> input.readNBytes(head, 0, head.size) }
+        } catch (e: IOException) {
+            issues += FreshnessIssue(
+                FreshnessIssueKind.CONTAINER_INVALID,
+                "${artifactEntry.relPath} 读不出 $ERBC_HEADER_BYTES 字节头" +
+                    "（${e::class.simpleName}: ${e.message}，写一半或被截断）",
+            )
+            return
+        }
+        if (headLen < head.size) {
+            issues += FreshnessIssue(
+                FreshnessIssueKind.CONTAINER_INVALID,
+                "${artifactEntry.relPath} 读不出 $ERBC_HEADER_BYTES 字节头（实际 $headLen 字节，写一半或被截断）",
+            )
+            return
+        }
+        val headMagic = String(head, 0, ERBC_MAGIC_BYTES, Charsets.US_ASCII)
+        if (headMagic != ERBC_MAGIC) {
+            issues += FreshnessIssue(
+                FreshnessIssueKind.CONTAINER_MAGIC,
+                "${artifactEntry.relPath} 头 magic 不是 $ERBC_MAGIC（实际 '${headMagic.escape()}'）",
+            )
+        }
+        val mapped = try {
+            MappedErbc.open(artifactPath)
+        } catch (e: ErbcDecodeException) {
+            issues += containerOpenIssue(artifactEntry, e)
+            null
+        } catch (e: ErbcLoadException) {
+            issues += containerOpenIssue(artifactEntry, e)
+            null
+        }
+        if (mapped != null) {
+            try {
+                checkSidecars(artifactDir, artifactPath, artifactEntry, mapped, issues)
+            } finally {
+                mapped.close()
+            }
+        }
+    }
+
+    /** `MappedErbc.open` 失败的一条 [FreshnessIssueKind.CONTAINER_INVALID]（两种 core 异常同文案）。 */
+    private fun containerOpenIssue(artifactEntry: HashEntry, e: RuntimeException): FreshnessIssue =
+        FreshnessIssue(
+            FreshnessIssueKind.CONTAINER_INVALID,
+            "${artifactEntry.relPath} 段表不可信: ${e::class.simpleName}: ${e.message}",
+        )
 
     /**
      * 两个侧车的配对校验（容器已确认可解头）。
@@ -338,10 +479,11 @@ object ArtifactFreshness {
                 if (meta.programSha256 != artifactEntry.sha256) {
                     issues += FreshnessIssue(
                         FreshnessIssueKind.META_STALE,
-                        "${BootMetaWriter.FILE_NAME} 记 ${meta.programSha256 ?: "-"}，容器摘要 ${artifactEntry.sha256}（侧车与容器不是一对）",
+                        "${BootMetaWriter.FILE_NAME} 记 ${meta.programSha256 ?: "-"}，" +
+                            "容器摘要 ${artifactEntry.sha256}（侧车与容器不是一对）",
                     )
                 }
-            } catch (e: Exception) {
+            } catch (e: BootMetaFormatException) {
                 issues += FreshnessIssue(
                     FreshnessIssueKind.META_UNREADABLE,
                     "${BootMetaWriter.FILE_NAME} 读取失败: ${e::class.simpleName}: ${e.message}",
@@ -372,6 +514,49 @@ object ArtifactFreshness {
             issues += FreshnessIssue(
                 FreshnessIssueKind.SIDECAR_STALE,
                 "${StmtOffsetSidecar.FILE_NAME} 声明 ${offsets.size} 条，容器段 3 声明 $stmtCount 条",
+            )
+        }
+    }
+
+    /** 源文件层：逐条重算 SHA-256（缺失/改动），再补「语料新增未编进产物」。 */
+    private fun checkSources(
+        corpus: Path,
+        manifest: ParsedManifest,
+        issues: MutableList<FreshnessIssue>,
+    ) {
+        val recorded = HashSet<String>(manifest.sources.size)
+        for (s in manifest.sources) {
+            recorded += s.relPath
+            val path = corpus.resolve(s.relPath)
+            if (!Files.isRegularFile(path)) {
+                issues += FreshnessIssue(FreshnessIssueKind.SOURCE_MISSING, "清单登记的源文件已不存在: ${s.relPath}")
+            } else {
+                checkSourceBytes(path, s, issues)
+            }
+        }
+        for (path in CorpusCompile.listCorpusFiles(corpus)) {
+            val rel = corpus.relativize(path).toString().replace('\\', '/')
+            if (rel !in recorded) {
+                issues += FreshnessIssue(FreshnessIssueKind.SOURCE_ADDED, "语料新增文件未编进产物: $rel")
+            }
+        }
+    }
+
+    /** 单个源文件的字节对账（读失败 / 内容变都记 [FreshnessIssueKind.SOURCE_CHANGED]）。 */
+    private fun checkSourceBytes(path: Path, s: HashEntry, issues: MutableList<FreshnessIssue>) {
+        val bytes = try {
+            Files.readAllBytes(path)
+        } catch (e: IOException) {
+            issues += FreshnessIssue(
+                FreshnessIssueKind.SOURCE_CHANGED,
+                "源文件读不出来（无法确认与产物同版）: ${s.relPath} ${e::class.simpleName}",
+            )
+            return
+        }
+        if (bytes.size.toLong() != s.bytes || ErbcArtifacts.sha256Hex(bytes) != s.sha256) {
+            issues += FreshnessIssue(
+                FreshnessIssueKind.SOURCE_CHANGED,
+                "源文件已改动但产物未重编: ${s.relPath}（清单 ${s.bytes} 字节 / 磁盘 ${bytes.size} 字节）",
             )
         }
     }
@@ -444,7 +629,7 @@ object ArtifactFreshness {
     private fun sha256Hex(path: Path): String {
         val digest = MessageDigest.getInstance("SHA-256")
         Files.newInputStream(path).use { input ->
-            val buf = ByteArray(1 shl 16)
+            val buf = ByteArray(1 shl STREAM_BUFFER_SHIFT)
             while (true) {
                 val n = input.read(buf)
                 if (n < 0) break
@@ -457,11 +642,48 @@ object ArtifactFreshness {
     private val HEX = "0123456789abcdef".toCharArray()
 
     private fun hex(bytes: ByteArray): String {
-        val sb = StringBuilder(bytes.size * 2)
+        val sb = StringBuilder(bytes.size * HEX_CHARS_PER_BYTE)
         for (b in bytes) {
-            val v = b.toInt() and 0xFF
-            sb.append(HEX[v ushr 4]).append(HEX[v and 0xF])
+            val v = b.toInt() and BYTE_MASK
+            sb.append(HEX[v ushr HEX_HIGH_NIBBLE]).append(HEX[v and HEX_LOW_NIBBLE])
         }
         return sb.toString()
     }
+
+    /** magic 文案里不可见字符的转义（与 kernel/buildSrc 的 escape 同口径）。 */
+    private fun String.escape(): String = buildString {
+        for (c in this@escape) {
+            if (c.code in ESCAPE_ASCII_MIN..ESCAPE_ASCII_MAX) append(c) else append("\\u%04x".format(c.code))
+        }
+    }
+
+    /** 容器头总字节数（magic 4 + u16 版本）。 */
+    private const val ERBC_HEADER_BYTES = 6
+
+    /** magic 段字节数。 */
+    private const val ERBC_MAGIC_BYTES = 4
+
+    /** 容器 magic 字面值。 */
+    private const val ERBC_MAGIC = "ERBC"
+
+    /** SHA-256 流式缓冲 1 MiB（位移写法）。 */
+    private const val STREAM_BUFFER_SHIFT = 20
+
+    /** hex 输出每字节字符数。 */
+    private const val HEX_CHARS_PER_BYTE = 2
+
+    /** u8 掩码。 */
+    private const val BYTE_MASK = 0xFF
+
+    /** hex 高半字节位移。 */
+    private const val HEX_HIGH_NIBBLE = 4
+
+    /** hex 低半字节掩码。 */
+    private const val HEX_LOW_NIBBLE = 0xF
+
+    /** [escape] 的可打印 ASCII 下界。 */
+    private const val ESCAPE_ASCII_MIN = 32
+
+    /** [escape] 的可打印 ASCII 上界。 */
+    private const val ESCAPE_ASCII_MAX = 126
 }

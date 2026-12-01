@@ -176,10 +176,46 @@ package com.eratw.port.modapi
  * [NestedDecisionDriver] / [NestedArbitrationCapable] / [OuterRoundDomainProvider]）：
  * 让宿主（app 壳层）经能力接口探测与转发，彻底斩断壳层对具体业务 mod 的编译期依赖。纯新增接口，
  * 按 v23 及更早编译的 mod 不实现即不受影响。
+ *
+ * `25` = 声明式渲染面（[ModContext.render]，详见 [com.eratw.port.modapi.render.RenderApi]）：
+ * 作者用 [com.eratw.port.render.api.RenderDecl] 声明「哪一屏的哪个片段由本包接管」，
+ * 节点树校验与 RT2SCREENS/1 屏声明格式由 :render-api 提供。新增能力位
+ * [ModApiCapability.RENDER]；宿主未接线时该属性是显式 fail-closed 桩（点名 packageId 抛
+ * UnsupportedOperationException），不返回静默空实现。纯新增面，按 v24 及更早编译的 mod
+ * 不调用即不受影响。
+ *
+ * `26` = 口上四级回退路由面（FAMILY-READY M2 = CONTRACT-A2-KOJO-ROUTING 实现波）：
+ * [ModContext.kojoRoute]（[KojoRouteApi]：claimCharacter / claimFunctionKey / routes /
+ * knownFunctionKeys，配套 [KojoRouteHandler] / [KojoRouteContext] / [KojoRouteDecision] /
+ * [KojoRouteRegistration] / [KojoRouteKind]）+ [ModApiCapability.KOJO_ROUTE] 能力位。
+ * 按角色 / 按函数键接管语料口上派发，让位即放行到 ①语料口上 → ③全局默认 → ④引擎静默
+ * （A2 契约 §1 语义真源）；挂点复用 hooks 同一条派发漏斗，不新增第二加载面。接口缺省
+ * fail-closed 抛 UOE（未装配口径与 [ModContext.audio] 同形）。按 v25 及更早编译的 mod
+ * 不调用本面即完全不受影响。
+ *
+ * `27` = 词库插排作者面（FAMILY-READY M3 作者面波）：[ModContext.lexicon]（[LexiconApi]：
+ * define / pick / entries / defineCsv，按包作用域投影 core LexiconRegistry 的「槽 → 加权池 +
+ * 防重复抽取」原语；随机源与 [RandomApi] 同源 Sfmt19937 缝，抽取不消耗游戏 RNG）+
+ * [ModApiCapability.LEXICON] 能力位。接口缺省 fail-closed UOE（不静默空池）。按 v26 及更早
+ * 编译的 mod 不调用本面即完全不受影响。
+ *
+ * `28` = 实体里程碑面（FAMILY-READY M5 实体里程碑波）：[ModContext.milestones]（[MilestoneApi]：
+ * onDaily 每日一次跨日实体遍历——引擎枚举已投射实体并隔离失败，阈值判断归 mod 策略）+
+ * [ModApiCapability.MILESTONES] 能力位。接口缺省 fail-closed UOE（不静默空遍历）。按 v27
+ * 及更早编译的 mod 不调用本面即完全不受影响。
+ *
+ * `29` = hook 目标键 selector 面（HOOKGLOB1 波）：[HookDecl] 新增 [HookDecl.minMatches]（命中下限，
+ * 缺省 1）与 [HookDecl.allowEmpty]（只与 `minMatches = 0` 合法共存）两个声明字段，
+ * [HookOptions] 同名透传。[HookDecl.targetKey] 含 `*` / `?` 时按整键 glob 在**装配期**展开成
+ * 命中键集合（`*` = 任意长含 0、`?` = 恰好一个 UTF-16 code unit、连续星号折叠；禁正则、禁转义）；
+ * 零命中不再静默建空槽 —— 命中数低于 [HookDecl.minMatches] 即装配期硬失败。为什么必须升：这两个
+ * 字段与展开语义都是作者可见新面，老内核不认识它们会把 selector 当精确键并在命中数为 0 时给出
+ * 与作者意图相反的结论。按 v28 及更早编译且不声明 selector 的 mod 逐位不受影响：缺省即精确键、
+ * 命中数恒为 1，manifest 产物字节不变（仍写 `RT2MANIFEST/9`，无 `hook-targets` 侧表）。
  */
 object ModApi {
     /** 本内核向 mod 作者承诺的 API 面版本（递增规则见本对象 KDoc）。 */
-    const val VERSION: Int = 24
+    const val VERSION: Int = 29
 
     /**
      * 本内核认识的全部能力位（= [ModApiCapability] 枚举全集）。

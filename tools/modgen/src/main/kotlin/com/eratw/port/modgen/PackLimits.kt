@@ -25,8 +25,14 @@ internal object PackLimits {
     /** 单条目解压后字节上限：与 `ModZipGuard.MAX_ENTRY_BYTES` 同值（8 MiB）。 */
     const val MAX_ENTRY_BYTES: Long = 8L * 1024L * 1024L
 
-    /** 整包累计解压字节上限：与 `ModZipGuard.MAX_TOTAL_BYTES` 同值（32 MiB）。 */
-    const val MAX_TOTAL_BYTES: Long = 32L * 1024L * 1024L
+    /**
+     * 整包累计解压字节上限：与 `ModZipGuard.MAX_TOTAL_BYTES` 同值。
+     *
+     * D4 起真源是**分项之和**（`ModImportLimits.ARCHIVE_TOTAL_BYTES` = 源 16 MiB + 媒体 48 MiB =
+     * 64 MiB），不再是旧估值 32 MiB。打包器不许比导入闸更严：更严会让现网能导的包在出包侧被拒，
+     * 而玩家看到的理由是「超过导入端上限」——一句与实际判据不符的话。
+     */
+    const val MAX_TOTAL_BYTES: Long = 64L * 1024L * 1024L
 
     /** 压缩比上限：与 `ModZipGuard.MAX_COMPRESSION_RATIO` 同值；解压 >[RATIO_MIN_BYTES] 才判。 */
     const val MAX_COMPRESSION_RATIO: Long = 120L

@@ -612,3 +612,65 @@ patches:
     status: 已适配（补丁 CB-036，主人 11-26 指令）——编译期应用，玩家获得适配 = 重新出包
     summary: 在 @USERCOM 加 13 行（标签 2 行 + 分支注释 4 行 + 记指令号/清信号 2 行 + 重派发判定 5 行）——函数顶插 $COM_OPTION_REPLAY（入口守卫之前），负值分支见选中信号即 RESULT = 指令号并 GOTO 该标签，重走 Add_Custom_USERCOM + KOJO_CHECK(COM_BLOCKED) + $LOOP_USERCOM 全链；取消/无变体保持原版 RETURN -1
     evidence: specs/corpus-bugs.md §1 CB-036 行；语料锚 USERCOM.ERB:15-27（入口守卫：Add_Custom_USERCOM / IF RESULT == -1 / IF TARGET + KOJO_CHECK COM_BLOCKED）、:28（$LOOP_USERCOM）、:327/:339（GOTO 函数顶先例）、:93-134（分发守卫链）；QOL_USERCOM.ERB:183-184（无变体 ID 提前返回）、:296-300（选中判据）；玩家报红 2026-11-26「点弹窗选项没有出现正确的指令效果，红茶和演奏的+号都是如此」
+  - id: CB-037
+    target: DLC/DLCEVENT.ERB
+    patch: CB-037.patch
+    bad-sha256: 3a77e49a5c8d9bc2f544d384d02a58fcdf65ff2f5cb094f3efff3cb9f8ae8116
+    fixed-sha256: 607efa62f814592d70315c941fcc1b7b5186aa1cf3bcf51c429b6d5bfdc76c89
+    # B3 链②（加速器跳日），两个 hunk：
+    # ① #DIM 块补 TEMPORARY_SAVE_2（逐日循环变量；BIT4 归育儿段复用，不借）。
+    # ② 把 TEMPORARY_SAVE_1 的**直接赋值**改成 FOR 逐日 +1 推进，每个模拟日 CALL PERCIEVE。
+    #    为什么是「逐日 +1 + PERCIEVE」而不是「逐日调 PREG_DAY_ADJUSTER」：该函数
+    #    （出産経過.ERB:350-356）语义是「当天增量跨过里程碑时把日数钉回里程碑值」，不是
+    #    按天推演器；在 +1 增量下它恒为 no-op（每个里程碑日被精确经过），而里程碑事件
+    #    要有人观察（PERCIEVE）才会触发 —— 日常路径靠 出産経過.ERB:264-265 每日 +1 后调
+    #    PERCIEVE，这里逐日等价复现，达到「当日里程碑当日触发」。
+    # 行为矩阵：RATE=0 不进本支；RATE>0 时最终日数与原版一致（TEMPORARY_SAVE_1 不变），
+    # 只把中间被跳过的里程碑日的 PERCIEVE 补上（一次跳多档时按升序逐日触发，不吞事件）。
+    # skip = 4.980 canonical 基准根（头部②类，须保持编译基准原始字节）；261017 退役根
+    # （病灶仍在、不再是出包对象，同一跳日的原版形态）。
+    skip-sha256: 2b4e489cd9dbc6519bb17015dfdafd626dbdd815f8761d92e3fe9f201224fde2, 78ccd2922b3b80f83f6a487f3c6c69b86fac290f90405f13e7a5bf294c655a6e
+    corpus: eraTW4.981-261111-EAGLOV3
+    status: 已修（补丁 CB-037，2026-11-30 B3 立项）——编译期应用，玩家获得修复 = 重新出包
+    summary: 加速器跳日改逐日 +1 推进并逐日调 PERCIEVE（20/30/40/60/71 里程碑当日触发）——原版 DLCEVENT.ERB:295-296 直接 CFLAG:LOCAL:妊娠経過日数 = TEMPORARY_SAVE_1，从 19 跳到 22/24 等会绕过 PREGNANCY.ERB 的 ==N 全等判据，TALENT:妊娠 永不置位（「已受精不显怀」）
+    evidence: specs/corpus-bugs.md §1 CB-037 行；三链锚 DLCEVENT.ERB:294-296（MIN 后直接赋值）、:108-109（每日 DLCEVENT 在 AFTERTRA:27 先于 :581 出産経過 ⇒ 跳日后再无机会命中里程碑）、出産経過.ERB:8-16（日常 +1 与 PREG_DAY_ADJUSTER 调用）、:264-265（每日 PERCIEVE 调用点）、出産経過.ERB:350-356（PREG_DAY_ADJUSTER 全文：跨过即钉住）；玩家 QQ 反馈簇 B3（2026-11-30 判读更正）
+  - id: CB-038
+    target: イベント関連/妊娠関連/PREGNANCY.ERB
+    patch: CB-038.patch
+    bad-sha256: eda1a0bdef8fe7a7a483ae3abb52d48e17f09cc52f87fd088ed8b9a2aaf88263
+    fixed-sha256: bea91eb1ed0305484c131e7adeb4408e7721920cf84689b22362c410986baf57
+    # B3 链③（里程碑全等判据），五个 hunk（头 + 71/60/40/30 各一）+ 20 档改判据：
+    # ① 函数头加 #DIM CONST CB_PREG_MILESTONE_FLAG = 985（TCVAR 空槽，见 TCVAR.csv 与
+    #    全语料 numeric TCVAR 扫描：985 未被 CSV 主名/别名或 ERB 数字下标占用），并在
+    #    计数 <20 / NESTING <60 时清零 —— 新妊娠从干净状态开始，旧档越档仍能补触发。
+    # ② ==N 全改 >=N && !GETBIT(掩码, k)，命中块内 += 1/2/4/8 置位；20 档用 TALENT:妊娠
+    #    本身当旗标（该 TALENT 在 20 档置 1，BIRTH.ERB:148 / COMMON.ERB:3532 复位），
+    #    不改任何阈值数字，只把「全等一次」放宽为「跨过一次」。
+    # ③ 60 档的 NESTING 侧同样 == → >=（卵生孵化计数）。
+    # 行为矩阵：正常逐日妊娠（+1）行为与原版逐字等价（每个 N 只命中一次）；迁移 TIMES 3.7
+    # 跳日（如 8→29）与加速器跳日（19→22）在下一/当天 PERCIEVE 补触发被越过的档；
+    # 旧档在 45 等中间日时 ELSEIF 链按 40→30→20 次日起逐日补出（每档一次，见交付覆盖矩阵）。
+    # skip = 4.980 canonical 基准根（头部②类）；261017 退役根（病灶同形）。
+    skip-sha256: 8ca9b08841b8858813bb40cc818aa262d81ebd2d697988f6d172d4aaa4aff18d, 7c300a33c7da7160a78baad8b608870cebe6ed5b9d4265d020f8b4c45d038ff3
+    corpus: eraTW4.981-261111-EAGLOV3
+    status: 已修（补丁 CB-038，2026-11-30 B3 立项）——编译期应用，玩家获得修复 = 重新出包
+    summary: 里程碑判据 == 20/30/40/60/71 全部改为 >=N + 一次性旗标（TCVAR:985 位掩码 30/40/60/71，20 用 TALENT:妊娠）——原版全等判断在日数从 19 跳到 22（迁移 TIMES 3.7 或加速器）时永不命中，TALENT:妊娠 永不置位、产休/母乳/临产事件全丢
+    evidence: specs/corpus-bugs.md §1 CB-038 行；语料锚 PREGNANCY.ERB:395-508（71/60/40/30/20 五档，:484-489 是 TALENT:妊娠=1 的唯一置位点）、:407（60 档还吃 TALENT:NESTING）；对照 出産経過.ERB:11-15（日常 +1 后调 PREG_DAY_ADJUSTER 钉里程碑）与 BIRTH.ERB:142-148（计数/妊娠 TALENT 复位）；QQ 反馈簇 B3（2026-11-30 判读更正）
+  - id: CB-039
+    target: イベント関連/妊娠関連/出産経過.ERB
+    patch: CB-039.patch
+    bad-sha256: 64f51e8af2cf2bd6f667d146c1387338befba1c90b37ce60c6994644e85fdd5e
+    fixed-sha256: 3ecba11c3349076de62f5e9e68db8b521bd2a790fdcf9427e0700324515e0b21
+    # B3 链③的卵生面：PERCIEVE 进场闸 TALENT:NESTING == 60 改 >= 60。
+    # 为什么必须与 CB-038 同波：60 档在 PREGNANCY.ERB:407 同时判「妊娠経過日数 == 60 ||
+    # TALENT:NESTING == 60」，而纯卵生角色妊娠経過日数=0 —— 若加速器（DLCEVENT.ERB:339-341
+    # 对 NESTING 的直接赋值）或旧档把 NESTING 推过 60，本闸不放行则 PERCIEVE 一次都不进场，
+    # CB-038 的 >=60 也永远执行不到。改 >=60 后由 CB-038 的一次性旗标保证只触发一次。
+    # 副作用有界：NESTING>=60 的纯卵生角色每日多一次 PERCIEVE 调用（妊娠経過日数=0 时
+    # ELSEIF 链全不命中，仅几次整数比较）。
+    # skip = 4.980 canonical 基准根（头部②类）；261017 退役根（病灶同形）。
+    skip-sha256: ff006c767eb16e4d05613682cc23cf52b1012d7be4ab5e9f1960a123c1517362, 67707d4fb86b9a0f1c53c0ddad6be71c317172f8affbfa6b46535e8059579889
+    corpus: eraTW4.981-261111-EAGLOV3
+    status: 已修（补丁 CB-039，2026-11-30 B3 立项）——编译期应用，玩家获得修复 = 重新出包
+    summary: PERCIEVE 进场闸的孵化计数判据 TALENT:NESTING == 60 改 >= 60（一次性旗标由 CB-038 保证）——纯卵生角色妊娠経過日数=0，旧全等闸在 NESTING 被跳过 60 时一次 PERCIEVE 都不调，60 日孵化事件（胸围/母乳/告知）永不触发
+    evidence: specs/corpus-bugs.md §1 CB-039 行；语料锚 出産経過.ERB:261-265（BIRTH 与 PERCIEVE 的当日闸）、:18-19（NESTING += 倍率+1）、DLCEVENT.ERB:321-341（加速器对 NESTING 的同型直接赋值）、BIRTH.ERB:141/145（NESTING 复位）；QQ 反馈簇 B3（2026-11-30 判读更正）

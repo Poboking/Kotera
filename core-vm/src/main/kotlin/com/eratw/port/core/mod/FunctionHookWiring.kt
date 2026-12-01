@@ -1,6 +1,7 @@
 package com.eratw.port.core.mod
 
 import com.eratw.port.core.vars.VariableStore
+import com.eratw.port.modapi.KojoRouteDecision
 import com.eratw.port.modapi.ModCallArg
 import com.eratw.port.modapi.ModValue
 
@@ -51,27 +52,53 @@ object FunctionHookWiring {
     private val NO_ARGS: Array<ModCallArg> = emptyArray()
 
     /**
-     * 槽内容：本会话的全链 hook 引擎 + 日志面。
+     * 槽内容：本会话的全链 hook 引擎 + 口上路由表 + COM 派发触发器 + 日志面。
      *
      * 用**可变 holder** 而不是每次新建槽：`RuntimeAux` 没有单槽删除，读档重装 = 换 holder 里的
-     * pipeline（与 `SidecarSaveWiring` 同范式）；[uninstall] 按引擎实例同一性判「是不是我这一份」。
+     * pipeline / route / comTrigger（与 `SidecarSaveWiring` 同范式）；[uninstall] 按引擎实例
+     * 同一性判「是不是我这一份」。
      */
     internal class Handle(
         var pipeline: HookPipeline?,
+        var route: KojoRouteRegistry?,
+        var comTrigger: ComDispatchTrigger?,
         var logSink: (String) -> Unit,
     )
 
-    /** 把本会话的全链引擎挂到 [store]；重复安装 = 覆盖（读档后重装同形）。 */
-    fun install(store: VariableStore, pipeline: HookPipeline, logSink: (String) -> Unit) {
-        val handle = store.aux.slot(AUX_SLOT) { Handle(pipeline, logSink) }
+    /** 把本会话的全链引擎挂到 [store]；重复安装 = 覆盖（读档后重装同形）。[kojoRoute] 缺省 null = 不装路由表（关态直通）。 */
+    fun install(
+        store: VariableStore,
+        pipeline: HookPipeline,
+        logSink: (String) -> Unit = {},
+        kojoRoute: KojoRouteRegistry? = null,
+    ) {
+        val handle = store.aux.slot(AUX_SLOT) { Handle(pipeline, kojoRoute, null, logSink) }
         handle.pipeline = pipeline
+        handle.route = kojoRoute
         handle.logSink = logSink
     }
 
+    /**
+     * 挂 COM 派发触发器（M4 COM 级 witness 缝，FAMILY-READY 批次 3）：会话内可后挂
+     * （seams 在 attach 之后建，早于页边界首拍）。触发器自带匹配键集（策略归装配），
+     * 本层只做「handle 里非空 → matches 命中 → 回调」的通用转发，**不认业务键名**。
+     */
+    fun installComTrigger(store: VariableStore, trigger: ComDispatchTrigger) {
+        val handle: Handle = store.aux.peek(AUX_SLOT) ?: return
+        handle.comTrigger = trigger
+    }
+
+    /** 按实例同一性摘除 COM 派发触发器（会话收口；不误伤后一会话）。 */
+    fun uninstallComTrigger(store: VariableStore, trigger: ComDispatchTrigger) {
+        val handle: Handle = store.aux.peek(AUX_SLOT) ?: return
+        if (handle.comTrigger === trigger) handle.comTrigger = null
+    }
+
     /** 解绑**本会话那一份**：传入别的会话的引擎时 no-op（与投射桥收口同口径）。 */
-    fun uninstall(store: VariableStore, pipeline: HookPipeline) {
+    fun uninstall(store: VariableStore, pipeline: HookPipeline, kojoRoute: KojoRouteRegistry? = null) {
         val handle: Handle = store.aux.peek(AUX_SLOT) ?: return
         if (handle.pipeline === pipeline) handle.pipeline = null
+        if (kojoRoute != null && handle.route === kojoRoute) handle.route = null
     }
 
     /**
@@ -100,18 +127,44 @@ object FunctionHookWiring {
         strRet: Boolean,
         original: (LongArray, Array<String>) -> ModValue,
     ): ModValue {
-        val handle = store.aux.peek<Handle>(AUX_SLOT)
-        val pipeline = handle?.pipeline
-        return if (handle == null || pipeline == null || !pipeline.hasHooks(key)) {
-            original(intArgs, strArgs)
-        } else {
-            val args = combine(intArgs, strArgs)
-            val outcome = pipeline.dispatch(key, args) {
-                original(intsOf(args, intArgs.size), strsOf(args, intArgs.size))
-            }
-            reportFailures(handle, outcome.failures)
-            resultOf(handle, key, outcome.returnValue, strRet)
+        val handle = store.aux.peek<Handle>(AUX_SLOT) ?: return original(intArgs, strArgs)
+        val route = handle.route
+        val nothingWired = route == null && handle.pipeline == null && handle.comTrigger == null
+        if (nothingWired) {
+            return original(intArgs, strArgs)
         }
+        // COM 派发触发（M4 COM 级 witness 缝，FAMILY-READY 批次 3）：键集命中 = 玩家刚发起一次
+        // 互动（语料 USERCOM 入口），在路由/hook/原函数**之前**给触发器一次只读观察机会——
+        // 失败隔离：触发器异常不打断调用链（mod 面错误不许掐玩家指令）。
+        val trigger = handle.comTrigger
+        if (trigger != null && trigger.matches(key)) {
+            runCatching { trigger.onComDispatch(key) }.onFailure { t ->
+                handle.logSink(
+                    "[com-trigger][WARN] COM 派发触发器异常已隔离 key=$key " +
+                        "cause=${t.javaClass.simpleName}: ${t.message}",
+                )
+            }
+        }
+        // 口上路由查表（FAMILY-READY M2，A2 契约判据 5）：关态（route == null 或无接管）零成本直通；
+        // 有接管时一次 O(1) 查表——接管 = 跳过 hook 槽与原函数（路由是「谁来讲」的裁决面，
+        // 在 hook 的「对讲述做什么」之前）；让位/异常 = 放行到下方既有 hook 链。
+        if (route != null && route.hasClaims) {
+            when (val decision = route.resolve(key, combine(intArgs, strArgs))) {
+                is KojoRouteDecision.TakeOver ->
+                    return resultOf(handle, key, decision.value, strRet)
+                else -> Unit
+            }
+        }
+        val pipeline = handle.pipeline
+        if (pipeline == null || !pipeline.hasHooks(key)) {
+            return original(intArgs, strArgs)
+        }
+        val args = combine(intArgs, strArgs)
+        val outcome = pipeline.dispatch(key, args) {
+            original(intsOf(args, intArgs.size), strsOf(args, intArgs.size))
+        }
+        reportFailures(handle, outcome.failures)
+        return resultOf(handle, key, outcome.returnValue, strRet)
     }
 
     /**

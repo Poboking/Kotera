@@ -310,18 +310,9 @@ class SaveData(
 
         var charBase = 0
         if (restoreCharacters && (fileType == SaveFileKind.NORMAL || fileType == SaveFileKind.CHARVAR)) {
-            // 先按「角色数 × 每行字节」判预算，再做任何删除/新增：角色数来自档头，
-            // 与负载大小脱钩（1e6 个空块 ≈ 1 MiB），不判就可能 OOM。
-            val rows = characters.size
-            if (rows > 0) {
-                val rowBytes = store.characters.rowBytes()
-                if (rowBytes > 0 && rows.toLong() > MAX_RESTORE_CHARACTER_BYTES / rowBytes) {
-                    throw CodeEE(
-                        "存档角色数 $rows 超过可还原上限（每角色 $rowBytes 字节，" +
-                            "预算 $MAX_RESTORE_CHARACTER_BYTES 字节）",
-                    )
-                }
-            }
+            // 先按「角色数 × 每行字节」判预算，再做任何删除/新增（口径与流式读档共用
+            // [checkCharaBudget]，见其 KDoc）。
+            checkCharaBudget(store, characters.size)
             if (fileType == SaveFileKind.NORMAL) store.deleteAllCharacters()
             charBase = store.characters.count
             repeat(characters.size) { store.characters.addBare() }
@@ -352,15 +343,38 @@ class SaveData(
         )
     }
 
-    /** 单条目写回结局（M1-2 区分「未声明」与「已声明但不符」）。 */
-    private enum class EntryOutcome {
-        APPLIED,
-        SKIPPED,
-        UNKNOWN,
-    }
+    companion object {
+
+        /** 单条目写回结局（M1-2 区分「未声明」与「已声明但不符」）。 */
+        internal enum class EntryOutcome {
+            APPLIED,
+            SKIPPED,
+            UNKNOWN,
+        }
+
+        /**
+         * 角色表还原预算闸：按「角色数 × 每行字节」判预算，超限抛 [CodeEE]（受控失败）。
+         * 检查必须发生在任何删除/新增之前 —— 角色数来自档头，与负载大小脱钩
+         * （1e6 个空块 ≈ 1 MiB），不判就可能 OOM。合法存档不受影响
+         * （真档 168 个角色约 11 MiB）。
+         *
+         * L15 单源：[applyTo] 的整表替换段与 `FileSystemOps` 流式读档共用本闸。
+         */
+        internal fun checkCharaBudget(store: VariableStore, rows: Int) {
+            if (rows <= 0) return
+            val rowBytes = store.characters.rowBytes()
+            if (rowBytes > 0 && rows.toLong() > MAX_RESTORE_CHARACTER_BYTES / rowBytes) {
+                throw CodeEE(
+                    "存档角色数 $rows 超过可还原上限（每角色 $rowBytes 字节，" +
+                        "预算 $MAX_RESTORE_CHARACTER_BYTES 字节）",
+                )
+            }
+        }
 
     /**
-     * 单条目写回变量池。
+     * 单条目写回变量池（companion = **无实例态**：流式读档在 `SaveData` 对象树尚未建成时
+     * 也能逐条写回 —— 这是把 168 角色档的 `LongArray` 对象树（真机 OOM 现场约 131 MiB）
+     * 从「一次性全建再 applyTo」压到「一次一条」的唯一接线点，见 [SaveFormat.readStreaming]）。
      *
      * 未知变量（存档里有、当前游戏没声明）与类型/维度不符一律返回 false 而不是抛错——
      * 原版 `LoadVariableBinary` 对未知键也是「读掉值再丢弃」（VariableData.cs:4081-4160）。
@@ -382,7 +396,7 @@ class SaveData(
      * 拷回 min 区域）。因此移植侧的清零必须以「各维 store ≥ 各维 file」为前提，
      * 否则会把原版会保留的旧值抹掉。
      */
-    private fun applyEntry(store: VariableStore, e: SaveEntry, charPos: Long?, floatSink: FloatSink?): EntryOutcome =
+    internal fun applyEntry(store: VariableStore, e: SaveEntry, charPos: Long?, floatSink: FloatSink?): EntryOutcome =
         when {
             e is SaveEntry.Separator || e is SaveEntry.MapValue ||
                 e is SaveEntry.XmlValue || e is SaveEntry.DataTableValue -> EntryOutcome.SKIPPED
@@ -637,6 +651,7 @@ class SaveData(
             is SaveEntry.MapValue, is SaveEntry.XmlValue, is SaveEntry.DataTableValue, SaveEntry.Separator -> false
         }
     }
+    } // companion object（checkCharaBudget / applyEntry 无实例态，流式读档直调）
 }
 
 /**

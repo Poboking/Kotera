@@ -172,11 +172,19 @@ class TemplateScaffoldParityTest {
 // 冻结账：作者面全集 / 两侧观测面 / README 能力小节在 main 侧常量。
 // ---------------------------------------------------------------------------------------------
 
-/** `ModContext` 的 24 个作者面，声明序（DH 审计范式的冻结表）。 */
+/**
+ * `ModContext` 全部作者面，声明序（DH 审计范式的冻结表）。
+ *
+ * 不写条数：条数与真源逐值对拍才是判据（[authorFacesMatchModContextSource]），写死数字只会变
+ * 成第二处要同步的「重复真相」——本表 2026-11-30 就因为只差 v25 `render` / v26 `kojoRoute`
+ * 两行而红了整天（`:app` 套件不跑 `:tools:modgen`，没人看见）。
+ */
 private val AUTHOR_FACE_ORDER: List<String> = listOf(
     "packageId", "logger", "runtime", "entities", "relationships", "roster", "events", "hooks",
-    "phases", "jobs", "interactions", "actions", "query", "functions", "storage", "gameState",
-    "rng", "timing", "settings", "services", "resources", "strings", "audio", "ui",
+    "kojoRoute", "lexicon", "milestones", "phases", "jobs", "interactions", "actions", "query",
+    "functions", "storage",
+    "gameState", "rng", "timing", "settings", "services", "resources", "strings", "audio",
+    "render", "ui",
 )
 
 /**

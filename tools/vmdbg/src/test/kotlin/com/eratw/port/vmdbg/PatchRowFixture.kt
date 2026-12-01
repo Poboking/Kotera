@@ -1,0 +1,29 @@
+package com.eratw.port.vmdbg
+
+import com.eratw.port.erbcc.compile.ErbcCompilerDigest
+import com.eratw.port.freshness.patchAssetsDigest
+import java.nio.file.Files
+import java.nio.file.Path
+
+/**
+ * 测试装置的「补丁资产指纹行」追记助手（CONTRACT-ERBCGATE1 §3）。
+ *
+ * vmdbg 的新鲜度闸已换单源五重验（`ErbcFreshnessKernel.judge`，含补丁资产判据）；真实
+ * 产线的 `corpus-patches-digest` 行由 `compileCorpus` 任务的 doLast 追记，
+ * [com.eratw.port.erbcc.compile.ErbcArtifacts.write] 本身不写。合成装置（MiniCorpus /
+ * ExploreTestCorpus / 各 Cmd* 私有夹具）若不一并追记，产物就会以「旧补丁资产产物」
+ * （PATCHES_STALE）被判红 —— 与真实产物同形是装置的义务。
+ *
+ * 追记值 = 内核 `patchAssetsDigest` 对**当前仓库**（由产物目录上溯定位）的现算，
+ * 与闸门在装配期的现算逐字节一致；仓库无 `devtools/corpus-patches` 时判据不适用（跳过）。
+ */
+internal fun appendPatchAssetsRow(outDir: Path) {
+    val repo = ErbcCompilerDigest.locateRepoRoot(outDir) ?: return
+    val digest = patchAssetsDigest(repo.toFile()) ?: return
+    val manifest = outDir.resolve("erbc.v1").resolve("manifest.txt")
+    Files.writeString(
+        manifest,
+        Files.readString(manifest, Charsets.UTF_8) + "corpus-patches-digest ${digest.first}\n",
+        Charsets.UTF_8,
+    )
+}

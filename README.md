@@ -44,12 +44,14 @@ Kotera 起源于一个朴素的需求：想在 Android 上原生地玩 EraTW，�
 |---|---|
 | `core-vm` | ERA 语义虚拟机：ERB 字节码执行、变量与角色系统、存档读写、内建函数、SFMT 随机数、补丁 / Mod 运行时 |
 | `render` | 纯 JVM 渲染层：字形缓存、文本网格、按钮命中区、显示列表、图形层 |
+| `render-api` | 渲染开放面：纯 JVM 的片段值类型与屏声明线格式（RT2SCREENS/1）；`core-vm` / `mod-api` / `render` 的共同上游，只依赖 JDK |
 | `sqlite-adapter` | `SqlDriver` 端口的 AndroidX SQLite 适配器：随包 seed 库落成可写副本、原子刷新（SQLite 真实引擎的平台接线） |
 | `mod-api` | RT2 Mod SDK 的 API 面：实体 / 事件 / 函数 / Hook 等声明与宿主上下文 |
 | `mod-family` / `mod-memory` / `mod-livingworld` | 内置官方 Mod：家族谱系、记忆、生界（随包 manifest 的真源） |
 | `mod-registry` | 内置载体注册表：扫各 `mod-*` 模块的 `@ModCarrier` 声明生成唯一名单（取代构建期/设备侧双登记） |
 | `mod-template` / `mod-testing` | Mod 作者工具链：可直接抄改的最小载体模板，与不开引擎就能验业务逻辑的单测台架 |
 | `tools/erbcc` | ERB / ERH → `erbc.v1` 字节码容器编译器；含语料编译、符号审计与 Rust 对拍接线 |
+| `tools/freshness-parity` | erbc 产物新鲜度判定内核：编译器指纹、补丁面与期望值的单源（`buildSrc` 与 `vmdbg` 挂同一份源码编译） |
 | `tools/erbcc-rs` | erbcc 的 Rust 侧实现（Cargo 工程），用于与 Kotlin 编译器做逐字节对拍 |
 | `tools/modgen` | RT2 模块 / manifest 生成器（内置 mod 与 demo 模块的构建入口） |
 | `tools/modgen-accessors` | modgen 声明 → 类型安全访问器的代码生成 |

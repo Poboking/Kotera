@@ -209,6 +209,7 @@ class SourceFileColumnTest {
         check(result.ok) { "两文件语料编译失败: ${result.failures.joinToString("; ")}" }
         val outDir = dir.resolve("erbc-two")
         ErbcArtifacts.write(outDir, result.program!!, erbDir, result.sourceFiles, result.stats, result.bootMetadata)
+        appendPatchAssetsRow(outDir)
         return TwoFileCorpus(game, outDir.resolve("erbc.v1"))
     }
 }

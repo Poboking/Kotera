@@ -538,6 +538,16 @@ internal object NewModTemplates {
         |DAY_START / DAY_END / ACTION（自定义相位要先声明，本波只有内建相位有引擎派发者）。
         |所有注册都返回 Registration，在 onDisable 里统一 unregister（生成的骨架已写好）。
         |
+        |「能钩什么、各在什么时机」（钩子发现面；时机全枚举只有两档）：
+        |  PREFIX  = 目标函数体执行前（可 Replace 短路 / SkipOriginal 跳函数体）
+        |  POSTFIX = 目标函数体执行后（原函数抛错是否仍执行看该槽的 runOnFailure）
+        |  键面 = 本局语料的非事件函数绑定（随装配变，没有静态全集名单）：
+        |    1) context.hooks.knownFunctionKeys() 查全集（前缀/子串过滤定位一族）
+        |    2) 选中键写进 manifest 的 hook(...) 声明（声明先于绑定）
+        |    3) context.hooks.register(键, 相位) { ... } 绑处理器
+        |    4) context.hooks.registrations() 查同函数全部槽（撞车=同相位同 priority 相邻两条）
+        |  详见 mod-api HookApi 类头「可挂面目录」节。
+        |
     """.trimMargin()
 
     /** 资源与打包 / 三语文案 / 图片 / 音频四节的作者口径（拆函数只为压 detekt 行数上限）。 */

@@ -438,11 +438,20 @@ class ConfigParsingTest {
 
     @Test
     fun `条目表的规模与分组是外部读数`() {
-        assertEquals(100, ConfigSpecTable.gameCount, "configArray：ConfigData.cs:45-151 共 107 行，其中 ValidExtension 占 120-127 八行 ⇒ 100 条")
+        assertEquals(
+            101,
+            ConfigSpecTable.gameCount,
+            "configArray：1.824 ConfigData.cs:45-151 共 107 行，其中 ValidExtension 占 120-127 八行 ⇒ 100 条 " +
+                "+ 蛇版 DisableBeforeErrorThrow（skia ConfigData.cs:149）= 101",
+        )
         assertEquals(7, ConfigSpecTable.debugCount, "debugArray：ConfigData.cs:152-158")
         assertEquals(16, ConfigSpecTable.replaceCount, "replaceArray：ConfigData.cs:159-174")
-        assertEquals(123, ConfigSpecTable.all.size)
-        assertEquals(124, ConfigKey.entries.size, "ConfigCode.cs:5-128 每行一个成员，共 124 个")
+        assertEquals(124, ConfigSpecTable.all.size)
+        assertEquals(
+            125,
+            ConfigKey.entries.size,
+            "1.824 ConfigCode.cs:5-128 每行一个成员共 124 个 + 蛇版 DisableBeforeErrorThrow（skia ConfigCode.cs:201）= 125",
+        )
         assertNull(ConfigSpecTable.specOf(ConfigKey.UseImageBuffer), "枚举里有、条目表里没有（ConfigCode.cs:15）")
         assertEquals(ConfigKey.IgnoreCase, ConfigKey.fromCode(0))
         assertEquals(ConfigKey.CBMinTimer, ConfigKey.fromCode(272))

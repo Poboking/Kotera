@@ -1,5 +1,6 @@
 package com.eratw.port.modgen
 
+import com.eratw.port.core.mod.HookTargetSelector
 import com.eratw.port.core.patch.ManifestCodec
 import com.eratw.port.core.patch.ModuleDescriptor
 import com.eratw.port.core.patch.SettingDeclaration
@@ -77,7 +78,7 @@ internal object PackDexDeclarationMapper {
 
     private val HOOK_KEYS = setOf(
         "targetKey", "phase", "priority", "mayMutateArgs", "mayMutateReturn",
-        "runOnFailure", "continueOnHandlerFailure",
+        "runOnFailure", "continueOnHandlerFailure", "minMatches", "allowEmpty",
     )
 
     private val INTERACTION_HOOK_KEYS = setOf("phase", "priority")
@@ -109,7 +110,7 @@ internal object PackDexDeclarationMapper {
             author = declString(root, "author", "声明 JSON 顶层") ?: "",
             description = declString(root, "description", "声明 JSON 顶层") ?: "",
             settings = settingsOf(root),
-            hooks = hooksOf(root),
+            hooks = hooksOf(root, packageId),
             interactionHooks = interactionHooksOf(root),
             phases = phasesOf(root),
             jobs = jobsOf(root),
@@ -178,7 +179,7 @@ internal object PackDexDeclarationMapper {
         return EnumSettingDecl(key, declared, candidates, title, description)
     }
 
-    private fun hooksOf(root: Map<String, Any?>): List<HookDecl> =
+    private fun hooksOf(root: Map<String, Any?>, packageId: String): List<HookDecl> =
         declObjectList(root, "hooks", "声明 JSON 顶层").map { item ->
             declKnownKeys(item, "hooks 元素", HOOK_KEYS)
             val targetKey = declString(item, "targetKey", "hooks 元素")
@@ -191,6 +192,16 @@ internal object PackDexDeclarationMapper {
                     "hooks 元素 `" + targetKey + "` 的 phase「" + phaseName + "」非法（只支持 PREFIX / POSTFIX）",
                 )
             }
+            val minMatches = declInt(item, "minMatches", "hooks 元素") ?: HookSelectorCheck.DEFAULT_MIN_MATCHES
+            val allowEmpty = declBool(item, "allowEmpty", "hooks 元素") ?: false
+            val selectorProblem = HookSelectorCheck.declarationProblem(
+                packageId = packageId,
+                targetKey = targetKey,
+                phase = phase.name,
+                minMatches = minMatches,
+                allowEmpty = allowEmpty,
+            )
+            if (selectorProblem != null) throw PackDexDeclarationException(selectorProblem)
             HookDecl(
                 targetKey = targetKey,
                 phase = phase,
@@ -200,6 +211,8 @@ internal object PackDexDeclarationMapper {
                 runOnFailure = declBool(item, "runOnFailure", "hooks 元素") ?: false,
                 continueOnHandlerFailure =
                     declBool(item, "continueOnHandlerFailure", "hooks 元素") ?: true,
+                minMatches = minMatches,
+                allowEmpty = allowEmpty,
             )
         }
 
@@ -283,6 +296,71 @@ internal object PackDexDeclarationMapper {
 }
 
 /**
+ * 打包期 hook selector 静态体检（pack-dex 与 check-dex 共用同一段判据）。
+ *
+ * ## 判据
+ *
+ * 只认 core-vm [HookTargetSelector] 的语法：归一（trim + 大写）后含 `*` 或 `?` 的才是
+ * selector，其余是精确键。精确键声明 `minMatches` / `allowEmpty` 在装配期拿不到展开语义，
+ * [com.eratw.port.core.mod.HookTargetExpansion] 必抛 `HookDeclarationException`；这里把同一
+ * 判据提前到打包期，作者不用装到机器上才发现。
+ *
+ * selector 的**展开数在打包期不可知**（没有运行时函数键目录），所以不在这里算命中数：
+ * 只校验语法与字段配伍，命中下限留给装配期按真实函数键宇宙展开。
+ */
+internal object HookSelectorCheck {
+
+    /** 与 mod-api `HookDecl.minMatches` 的缺省值一致。 */
+    const val DEFAULT_MIN_MATCHES = 1
+
+    /** selector 声明要求作者前置的内核 ABI 下限（CONTRACT-HOOKGLOB1 §3：mod-api v29 起）。 */
+    const val SELECTOR_MIN_API = 29
+
+    /** 归一后含星号或问号即 selector；语法判定全程只走 core-vm 的唯一实现。 */
+    fun isSelector(targetKey: String): Boolean =
+        HookTargetSelector.hasWildcard(HookTargetSelector.canonical(targetKey))
+
+    /**
+     * 打包期拒载原因；返回 null = 合法。
+     *
+     * 文案点名包 id、函数键、相位与实际字段值：pack-dex 把它当 [PackDexDeclarationException]
+     * 抛出，check-dex 把它当 problem 逐条列出，两侧作者看到的是同一句。
+     */
+    fun declarationProblem(
+        packageId: String,
+        targetKey: String,
+        phase: String,
+        minMatches: Int,
+        allowEmpty: Boolean,
+    ): String? {
+        val prefix = "hook 声明非法（包 " + packageId + "，相位 " + phase +
+            "，函数键「" + targetKey + "」）："
+        val syntaxProblem = syntaxProblemOf(targetKey)
+        val exactKeyMisuse = !isSelector(targetKey) &&
+            (minMatches != DEFAULT_MIN_MATCHES || allowEmpty)
+        return when {
+            syntaxProblem != null -> prefix + syntaxProblem
+            exactKeyMisuse -> prefix + "精确键不含星号/问号，不支持 minMatches/allowEmpty" +
+                "（实际 minMatches=" + minMatches + "、allowEmpty=" + allowEmpty + "）；" +
+                "selector 请写成含 * 或 ? 的形式"
+            minMatches < 0 -> prefix + "minMatches 不能为负（实际 " + minMatches + "）"
+            minMatches == 0 && !allowEmpty -> prefix + "minMatches=0 必须同时 allowEmpty=true"
+            allowEmpty && minMatches > 0 -> prefix + "allowEmpty=true 时 minMatches 必须为 0" +
+                "（实际 " + minMatches + "）"
+            else -> null
+        }
+    }
+
+    /** 空键 / 全空白键的语法判定；合法返回 null，否则返回可读原因。 */
+    private fun syntaxProblemOf(targetKey: String): String? = try {
+        HookTargetSelector.validate(targetKey)
+        null
+    } catch (error: IllegalArgumentException) {
+        error.message ?: "目标键不能为空"
+    }
+}
+
+/**
  * dims / globalDims / writeGrants 共用的 type 取值映射：未知值 fail-closed。
  */
 private fun declDimType(type: String, name: String): DimType = when (type) {
@@ -333,6 +411,8 @@ internal object PackDexManifestVerifier {
             requireEqual("hooks[$index].targetKey", pair.first.targetKey, pair.second.targetKey)
             requireEqual("hooks[$index].phase", pair.first.phase.name, pair.second.phase.name)
             requireEqual("hooks[$index].priority", pair.first.priority, pair.second.priority)
+            requireEqual("hooks[$index].minMatches", pair.first.minMatches, pair.second.minMatches)
+            requireEqual("hooks[$index].allowEmpty", pair.first.allowEmpty, pair.second.allowEmpty)
         }
     }
 

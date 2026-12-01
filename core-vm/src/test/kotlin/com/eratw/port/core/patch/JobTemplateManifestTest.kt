@@ -135,7 +135,7 @@ class JobTemplateManifestTest {
             assertTrue(m.contains("$old 已拒载"))
             // /8（write-grants）双读上线后拒载文案改成「/3 至 /8」（ManifestCodec.kt 的 magic 闸），迁移提示逐字跟改；
             // 「文案必须列全实收版本」的自证判据在 ManifestCodecTest.legacyRejectionCopyListsEveryVersionTheDecoderAccepts。
-            assertTrue(m.contains("请用 /3 至 /8 的编码器重出 Manifest"))
+            assertTrue(m.contains("请用 /3 至 /9 的编码器重出 Manifest"))
             assertTrue(m.contains("B2"))
             assertTrue(m.contains("RT2MANIFEST/3"))
         }

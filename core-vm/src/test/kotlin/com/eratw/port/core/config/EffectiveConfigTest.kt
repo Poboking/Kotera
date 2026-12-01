@@ -46,9 +46,9 @@ class EffectiveConfigTest {
         assertTrue(eff.warnFunctionOverloading)
         assertEquals(false, eff.needReduceArgumentOnLoad, "默认 NO ⇒ false（Config.cs:600-603）")
         assertFalse(eff.englishConfigOutput)
-        // 默认表写出去是 97 行：100 条减去三条不写出的（ConfigData.cs:433）
+        // 默认表写出去是 98 行：101 条减去三条不写出的（ConfigData.cs:433 + skia ConfigData.cs:149 的 DISABLE 1 条）
         val defaultLines = EmueraConfigWriter.gameLines(ConfigStore(), english = false)
-        assertEquals(97, defaultLines.size)
+        assertEquals(98, defaultLines.size)
         assertTrue(defaultLines.contains("大文字小文字の違いを無視する:YES"), "缺省用日文标签（ConfigItem.cs:86 听 Config.EnglishConfigOutput）")
         assertTrue(defaultLines.contains("履歴ログの行数:5000"))
         assertTrue(defaultLines.none { it.startsWith("DRAWLINEを常に新しい行で行う") }, "CompatiDRAWLINE 永不写出")

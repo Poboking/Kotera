@@ -23,6 +23,9 @@ import com.eratw.port.modapi.InteractionHandler
 import com.eratw.port.modapi.InteractionPhase
 import com.eratw.port.modapi.JobApi
 import com.eratw.port.modapi.JobKey
+import com.eratw.port.modapi.KojoRouteApi
+import com.eratw.port.modapi.KojoRouteHandler
+import com.eratw.port.modapi.KojoRouteRegistration
 import com.eratw.port.modapi.ModCallArg
 import com.eratw.port.modapi.ModContext
 import com.eratw.port.modapi.ModLogger
@@ -41,6 +44,7 @@ import com.eratw.port.modapi.StorageApi
 import com.eratw.port.modapi.StringsApi
 import com.eratw.port.modapi.TimingApi
 import com.eratw.port.modapi.UiApi
+import java.util.Locale
 
 /**
  * 内存版 [ModContext]：把 mod 的业务逻辑装进一个不需要引擎的上下文里跑。
@@ -220,6 +224,25 @@ class TestContext internal constructor(
             track(hooksImpl.register(targetKey, phase, handler))
     }
 
+    // 口上路由面（FAMILY-READY M2）：直接复用引擎真 KojoRouteRegistry（形状保真按构造成立），
+    // 本包装层只补「拼错闸（与生产同口径）+ track 代撤」两件事。
+    private val kojoRouteTracked = object : KojoRouteApi {
+        override fun claimCharacter(charaNo: Int, handler: KojoRouteHandler) =
+            track(world.kojoRoutes.claimCharacter(charaNo, packageId, handler))
+
+        override fun claimFunctionKey(functionKey: String, handler: KojoRouteHandler): Registration {
+            // 拼错闸与生产同构：目录非空时接管目录外的键当场拒绝——闸体收在
+            // KojoRouteRegistry.claimFunctionKey（最近候选文案单源），台架不另写一份。
+            val known = world.hookTable.knownFunctionKeysSnapshot
+            val key = functionKey.trim().uppercase(Locale.ROOT)
+            return track(world.kojoRoutes.claimFunctionKey(key, packageId, handler, known))
+        }
+
+        override fun routes(): List<KojoRouteRegistration> = world.kojoRoutes.routes()
+
+        override fun knownFunctionKeys(): Set<String> = world.hookTable.knownFunctionKeysSnapshot
+    }
+
     private val phasesTracked = object : PhaseApi by phasesImpl {
         override fun subscribe(phase: String, handler: com.eratw.port.modapi.PhaseHandler) =
             track(phasesImpl.subscribe(phase, handler))
@@ -273,6 +296,8 @@ class TestContext internal constructor(
     override val events: EventApi get() = eventsTracked
 
     override val hooks: HookApi get() = hooksTracked
+
+    override val kojoRoute: KojoRouteApi get() = kojoRouteTracked
 
     override val phases: PhaseApi get() = phasesTracked
 

@@ -1,6 +1,7 @@
 package com.eratw.port.core.mod
 
 import com.eratw.port.core.entity.ICharaSlotProjector
+import com.eratw.port.core.rand.Sfmt19937
 import com.eratw.port.core.entity.IEntityKernel
 import com.eratw.port.core.entity.KernelQueryApi
 import com.eratw.port.core.fn.NativeMethodRegistry
@@ -22,6 +23,11 @@ import com.eratw.port.modapi.HookApi
 import com.eratw.port.modapi.HookHandler
 import com.eratw.port.modapi.HookPhase
 import com.eratw.port.modapi.HookRegistration
+import com.eratw.port.modapi.KojoRouteApi
+import com.eratw.port.modapi.KojoRouteHandler
+import com.eratw.port.modapi.KojoRouteRegistration
+import com.eratw.port.modapi.LexiconApi
+import com.eratw.port.modapi.MilestoneApi
 import com.eratw.port.modapi.InteractionApi
 import com.eratw.port.modapi.InteractionContext
 import com.eratw.port.modapi.InteractionHandler
@@ -41,6 +47,7 @@ import com.eratw.port.modapi.RandomApi
 import com.eratw.port.modapi.PhaseHandler
 import com.eratw.port.modapi.QueryApi
 import com.eratw.port.modapi.Registration
+import com.eratw.port.modapi.render.RenderApi
 import com.eratw.port.modapi.RelationshipApi
 import com.eratw.port.modapi.RosterProjectionApi
 import com.eratw.port.modapi.RuntimeScheduler
@@ -111,6 +118,16 @@ class ModContextImpl(
      * 此时 [roster] 是显式 fail-closed 桩；既有构造点零改动、生命周期零行为差。
      */
     projector: ICharaSlotProjector? = null,
+    /**
+     * hook selector 展开用的可 hook 函数键目录（CONTRACT-HOOKGLOB1 S2/S9）：**构造参而非事后灌缝**，
+     * 因为 [hookPipeline] 是属性初始化器（eager），构造完就已经建过槽表 —— 事后灌目录来不及。
+     *
+     * 生产路径由 [ModRuntimeHost.install] 传宿主已就位的那份目录（时序 = 装配侧先灌
+     * [ModRuntimeHost.knownFunctionKeys] 再 install）；adopt 共享管线后本参不再消费。
+     * 缺省 null = 装配外路径（台架 / 裸构造）：含 selector 的声明在构造期按 S9 fail-closed 抛
+     * [HookDeclarationException]，精确键声明不消费目录、行为与引入 selector 前逐位一致。
+     */
+    hookUniverse: Set<String>? = null,
 ) : ModContext {
 
     init {
@@ -124,7 +141,11 @@ class ModContextImpl(
     // 暴露为可读装配产物，供宿主 dispatch 接线与测试据此验证注册命中与否；真实接线属组长。
     // hookPipeline 是 var：宿主装配时经 [adoptHookPipeline] 换成**全链共享**的那一份（§20.1 多 Mod
     // 非替换式挂钩的确定性序要求 priority 全局排序，各自一份 pipeline 会把序按 mod 分组拆散）。
-    var hookPipeline: HookPipeline = HookPipeline.of(snapshot.hookDeclarations)
+    // selector 展开目录来自构造参 [hookUniverse]（不是事后灌缝）：构造参缺省 null 时含 selector 的
+    // 声明当场抛 HookDeclarationException（S9 fail-closed —— "不知道可 hook 目录就展开"等于静默
+    // 无 hook，比装配失败更坏）；精确键声明不消费目录，行为与引入 selector 前逐位一致。
+    // 生产装配传宿主目录（ModRuntimeHost.install），随后再 adopt 全链共享管线，两者槽表同源同序。
+    var hookPipeline: HookPipeline = HookPipeline.of(snapshot.hookDeclarations, universe = hookUniverse)
         private set
     val phaseRegistry = PhaseRegistry.of(snapshot.phaseDeclarations)
     var jobScheduler = JobScheduler.of(
@@ -229,6 +250,51 @@ class ModContextImpl(
             field = value.mapTo(LinkedHashSet(value.size)) { it.trim().uppercase(Locale.ROOT) }
         }
 
+    /**
+     * 本包视角的口上路由表（FAMILY-READY M2）。internal var 而非 adopt 成员函数：本类成员
+     * 函数数已抵 detekt TooManyFunctions 阈值（与 [resourceApi] 同一分流口径）。
+     *
+     * 会话级**全链共享**：宿主装配时经 [adoptSharedFaces] 换成宿主那一份（路由是「谁来讲」的
+     * 跨 mod 裁决面，重复接管 IAE 必须在全局唯一一张表上判定，各包一份会把「同角色双接管」
+     * 拆成两处假绿）。构造期各持空表 = 关态零成本（resolve 空表直通），adopt 后写入落共享表。
+     */
+    internal var kojoRouteRegistry: KojoRouteRegistry = KojoRouteRegistry()
+
+    /**
+     * 本包视角的词库池（FAMILY-READY M3 作者面波）。会话级全链共享：宿主经
+     * [adoptSharedFaces] 换成全局那一片（随机源与 [ModRandomApi] 同源 Sfmt19937）；
+     * 构造期默认空 registry（seed 0）仅为未装配态零成本占位。
+     */
+    internal var lexiconRegistry: LexiconRegistry = LexiconRegistry(Sfmt19937(0L))
+
+    /** 本包视角的实体里程碑面（M5）：会话级全链共享，宿主经 [adoptSharedFaces] 换成宿主那一份。 */
+    internal var milestoneRegistry: MilestoneRegistry = MilestoneRegistry()
+
+    override val kojoRoute: KojoRouteApi = object : KojoRouteApi {
+        override fun claimCharacter(charaNo: Int, handler: KojoRouteHandler): Registration =
+            track(kojoRouteRegistry.claimCharacter(charaNo, packageId, handler))
+
+        override fun claimFunctionKey(functionKey: String, handler: KojoRouteHandler): Registration {
+            // 拼错闸与 hooks.register 逐字同构：函数目录非空时，接管目录外的键当场拒绝；
+            // 「M_KOJO 前缀闸 + 重复接管闸」在 KojoRouteRegistry.claimFunctionKey 内 fail-closed。
+            val known = this@ModContextImpl.knownFunctionKeys
+            val key = canonicalFunctionKey(functionKey)
+            require(known.isEmpty() || key in known) {
+                unknownHookTargetMessage(packageId, functionKey, key, known)
+            }
+            return track(kojoRouteRegistry.claimFunctionKey(key, packageId, handler, known))
+        }
+
+        override fun routes(): List<KojoRouteRegistration> = kojoRouteRegistry.routes()
+
+        /** 与 [hooks] 的同名面同源同灌缝（同一份 [knownFunctionKeys] 集合，不二记）。 */
+        override fun knownFunctionKeys(): Set<String> = this@ModContextImpl.knownFunctionKeys.toSortedSet()
+    }
+
+    override val lexicon: LexiconApi get() = LexiconApiAdapter(lexiconRegistry, packageId)
+
+    override val milestones: MilestoneApi get() = MilestoneApiAdapter(milestoneRegistry, packageId)
+
     override val hooks: HookApi = object : HookApi {
         override fun register(targetKey: String, phase: HookPhase, handler: HookHandler): Registration {
             // 拼错闸（MODDX4-B3）：函数目录非空时，bind 到目录外的键当场拒绝并给最近候选
@@ -237,8 +303,16 @@ class ModContextImpl(
             // 的既有「槽未声明」IAE —— 那是「漏声明」不是「拼错」，文案与候选都不适用。
             val known = this@ModContextImpl.knownFunctionKeys
             val key = canonicalFunctionKey(targetKey)
-            require(known.isEmpty() || key in known) {
-                unknownHookTargetMessage(packageId, targetKey, key, known)
+            if (HookTargetSelector.hasWildcard(key)) {
+                // selector（S10）不可能等于目录里的某个精确函数键，known 拼错闸对它无意义：只做语法
+                // 校验（归一后非空），零命中 / allowEmpty 放行 / 候选提示全部交给
+                // HookPipeline.bindSelector 单点判（同一 universe、同一 IAE 文案）——不在这里二次
+                // 展开，否则「零命中该放行还是拒绝」会有两套策略。
+                HookTargetSelector.validate(targetKey)
+            } else {
+                require(known.isEmpty() || key in known) {
+                    unknownHookTargetMessage(packageId, targetKey, key, known)
+                }
             }
             return track(hookAdapter.register(targetKey, phase, handler))
         }
@@ -390,6 +464,13 @@ class ModContextImpl(
     // 上限附近，装配细节收在 ModAudioWiring.kt。
     internal var audioApi: AudioApi? = null
     override val audio: AudioApi get() = audioApi ?: FailClosedAudioApi(packageId)
+
+    // 声明式渲染面（v25）：宿主在 install 里、onLoad 之前经 ModRenderWiring.adoptRender 绑上
+    // 渲染汇适配器；未接线时显式 fail-closed（declare 抛并点名 packageId，不做静默 no-op ——
+    // 那会让作者以为屏已被接管，只是没画出来）。属性 + 同包 extension 而非 adopt 成员函数：
+    // 本类成员函数数已抵 detekt TooManyFunctions 阈值。
+    internal val renderApi: RebindableRenderApi = RebindableRenderApi(FailClosedRenderApi(packageId))
+    override val render: RenderApi get() = renderApi
 
     override val ui: UiApi = object : UiApi {
         override fun registerInteraction(

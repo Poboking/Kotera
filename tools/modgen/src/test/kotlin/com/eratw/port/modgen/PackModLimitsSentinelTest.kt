@@ -3,7 +3,6 @@ package com.eratw.port.modgen
 import kotlin.io.path.readText
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -23,13 +22,14 @@ class PackModLimitsSentinelTest {
 
     @Test
     fun limitsStayInSyncWithAppGuardSource() {
-        val source = repoRoot().resolve(GUARD_SOURCE).readText()
-        assertEquals(packInt(source, ENTRIES_DEF, "MAX_ENTRIES"), PackLimits.MAX_ENTRIES)
-        assertEquals(productOf(source, ENTRY_BYTES_DEF, "MAX_ENTRY_BYTES"), PackLimits.MAX_ENTRY_BYTES)
-        assertEquals(productOf(source, TOTAL_BYTES_DEF, "MAX_TOTAL_BYTES"), PackLimits.MAX_TOTAL_BYTES)
-        assertEquals(packLong(source, RATIO_DEF, "MAX_COMPRESSION_RATIO"), PackLimits.MAX_COMPRESSION_RATIO)
-        assertEquals(productOf(source, RATIO_MIN_DEF, "RATIO_MIN_BYTES"), PackLimits.RATIO_MIN_BYTES)
-        assertEquals(productOf(source, BYTES_PER_MIB_DEF, "BYTES_PER_MIB"), PackLimits.BYTES_PER_MIB)
+        val root = repoRoot()
+        fun guard(name: String): Long = GuardSourceLimits.of(root, SOURCES, name)
+        assertEquals(guard("MAX_ENTRIES").toInt(), PackLimits.MAX_ENTRIES)
+        assertEquals(guard("MAX_ENTRY_BYTES"), PackLimits.MAX_ENTRY_BYTES)
+        assertEquals(guard("MAX_TOTAL_BYTES"), PackLimits.MAX_TOTAL_BYTES)
+        assertEquals(guard("MAX_COMPRESSION_RATIO"), PackLimits.MAX_COMPRESSION_RATIO)
+        assertEquals(guard("RATIO_MIN_BYTES"), PackLimits.RATIO_MIN_BYTES)
+        assertEquals(guard("BYTES_PER_MIB"), PackLimits.BYTES_PER_MIB)
     }
 
     @Test
@@ -54,30 +54,15 @@ class PackModLimitsSentinelTest {
         )
     }
 
-    private fun packInt(text: String, regex: Regex, label: String): Int =
-        assertNotNull(regex.find(text), "源码里找不到常量定义：$label").groupValues[1].toInt()
-
-    private fun packLong(text: String, regex: Regex, label: String): Long =
-        assertNotNull(regex.find(text), "源码里找不到常量定义：$label").groupValues[1].toLong()
-
-    private fun productOf(text: String, regex: Regex, label: String): Long {
-        val match = assertNotNull(regex.find(text), "源码里找不到常量定义：$label")
-        return match.groupValues.drop(1).map { it.toLong() }.reduce { acc, value -> acc * value }
-    }
-
     private companion object {
-        /** 待比对真源：app 侧的导入闸（只读，本波不许改）。 */
+        /** 待比对真源：导入端的闸（只读）。 */
         const val GUARD_SOURCE = "mod-host/src/main/kotlin/com/eratw/port/android/ModZipGuard.kt"
 
-        /** 类型标注在 guard 里是省略的，仍容忍显式写法，只认定义形态与数值。 */
-        private const val OPT_TYPE = """(?:: (?:Int|Long))?"""
+        /** D4 限额单一真相：guard 的 MAX_TOTAL_BYTES / BYTES_PER_MIB 是引用它的派生常量。 */
+        const val LIMITS_SOURCE = "mod-host/src/main/kotlin/com/eratw/port/android/ModImportLimits.kt"
 
-        val ENTRIES_DEF = Regex("""const val MAX_ENTRIES$OPT_TYPE = (\d+)""")
-        val ENTRY_BYTES_DEF = Regex("""const val MAX_ENTRY_BYTES$OPT_TYPE = (\d+)L \* (\d+)L \* (\d+)L""")
-        val TOTAL_BYTES_DEF = Regex("""const val MAX_TOTAL_BYTES$OPT_TYPE = (\d+)L \* (\d+)L \* (\d+)L""")
-        val RATIO_DEF = Regex("""const val MAX_COMPRESSION_RATIO$OPT_TYPE = (\d+)L""")
-        val RATIO_MIN_DEF = Regex("""const val RATIO_MIN_BYTES$OPT_TYPE = (\d+)L \* (\d+)L \* (\d+)L""")
-        val BYTES_PER_MIB_DEF = Regex("""const val BYTES_PER_MIB$OPT_TYPE = (\d+)L \* (\d+)L""")
+        /** 求值要同时读这两份源码（引用链不能断在对象前缀上）。 */
+        val SOURCES = listOf(GUARD_SOURCE, LIMITS_SOURCE)
 
         val ENTRY_COUNT_CLAUSE = Regex("""entries >= MAX_ENTRIES""")
         val ENTRY_SIZE_CLAUSE = Regex("""entryBytes > MAX_ENTRY_BYTES""")

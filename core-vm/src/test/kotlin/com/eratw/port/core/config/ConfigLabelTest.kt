@@ -10,15 +10,17 @@ import kotlin.test.assertTrue
 /**
  * 设置页标签对账表（[ConfigPageLabels]）的行为测试 —— CONFIG-I18N 的判据线。
  *
- * 断言的对象不是 PC 基准文件（本路是纯标签侧、不接生产链，语料 `emuera.config` 的 96 行键
- * 在这里只当**输入夹具**用），而是逐条指回 C# 出处的期望值：
+ * 断言的对象不是 PC 基准文件（本路是纯标签侧、不接生产链，语料 `emuera.config` 的落条目键行
+ * —— 随根 96/97，bthook 波注册 DISABLE 后 4.981 为 97 —— 在这里只当**输入夹具**用），
+ * 而是逐条指回 C# 出处的期望值：
  *   * 键形与大小写 —— `AConfigItem.cs:18-24`、`ConfigData.cs:236-248` / `:262-284` / `:298-316` /
  *     `:330-348`、读文件路径的 `Trim` 与 `ToUpper`（`ConfigData.cs:539`、`:264`）；
  *   * 页面标签（日语基准）—— `Lang.cs` 与 `ConfigDialog.resx` 的具体行（每条登记的 jaSource）；
  *   * 简体中文译文 —— `lang.emuera-zhs.xml` 的具体 tr 行（每条登记的 zhsSource）；
  *   * 控件绑定 —— `ConfigDialog.cs` 与 `DebugConfigDialog.cs` 的具体行（每条登记的 bindingSource）。
  *
- * 语料键清单取自 `emuera.config`（96 键）实测；行号注释 `// :NN` 是那份文件的行号。
+ * 语料键清单取自 `emuera.config` 落条目键（随根 96/97，两根的上页键集合相同）实测；
+ * 行号注释 `// :NN` 是那份文件的行号。
  */
 class ConfigLabelTest {
 
@@ -72,7 +74,7 @@ class ConfigLabelTest {
     }
 
     // -----------------------------------------------------------------
-    // 语料 emuera.config 的真实键（96 键里取 65 条上页键）
+    // 语料 emuera.config 的真实键（落条目键里取 65 条上页键；随根 96/97，上页集合相同）
     // -----------------------------------------------------------------
 
     @Test
@@ -261,11 +263,15 @@ class ConfigLabelTest {
     // -----------------------------------------------------------------
 
     @Test
-    fun `不在设置页上的 configArray 条目恰好是这九个`() {
+    fun `不在设置页上的 configArray 条目恰好是这十个`() {
         // 证据：ConfigDialog.cs 全文里没有这些 ConfigCode 的引用（grep）；UseLazyLoading 有一个
         // 空壳控件 checkBoxUseLazyLoading（ConfigDialog.cs:1987 挂进面板），但 .Text 全工程无人赋值
         // （resx 里也无 checkBoxUseLazyLoading.Text）、无 ConfigCode 绑定；CompatiDRAWLINE 读取期
-        // 被重定向到 CompatiLinefeedAs1739（ConfigData.cs:544-547）。
+        // 被重定向到 CompatiLinefeedAs1739（ConfigData.cs:544-547）。第 10 个 = 蛇版
+        // DisableBeforeErrorThrow（skia ConfigData.cs:149，bthook 波注册进条目表）：skia 自己的
+        // 设置页有此键控件（skia ConfigDialog.cs:416 setCheckBox），移植侧页面标签表（镜像 1.824
+        // 设置页的 98 条）尚未录入 ⇒ 本测如实钉「条目已注册但未上页」的现状。
+        // TODO(verify)：skia 设置页文案的三语录入归组长排期（本波只收口保守形，不动页面表）。
         val excluded = setOf(
             ConfigKey.SkipFrame,
             ConfigKey.AllowLongInputByMouse,
@@ -276,9 +282,10 @@ class ConfigLabelTest {
             ConfigKey.CompatiDRAWLINE,
             ConfigKey.EmueraIcon,
             ConfigKey.CBUseClipboard,
+            ConfigKey.DisableBeforeErrorThrow,
         )
         val gameKeys = ConfigSpecTable.specsOf(ConfigGroup.GAME).map { it.key }.toSet()
-        assertEquals(100, gameKeys.size)
+        assertEquals(101, gameKeys.size)
         val pageKeys = ConfigPageLabels.all.map { it.key }.toSet()
         assertEquals(excluded, gameKeys - pageKeys)
         // 未上页 ⇒ byKey 也没有。

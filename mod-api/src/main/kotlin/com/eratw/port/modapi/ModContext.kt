@@ -1,5 +1,7 @@
 package com.eratw.port.modapi
 
+import com.eratw.port.modapi.render.RenderApi
+
 /**
  * mod 的身份与服务入口（RT2 Kotlin Mod SDK，era-arch-v61u.md §18.3 的 ModContext）。
  *
@@ -51,6 +53,38 @@ interface ModContext {
 
     /** 函数 Prefix/Postfix 钩子（§20.1，ABI-9；槽声明在 Manifest，运行期只绑定处理器）。 */
     val hooks: HookApi
+
+    /**
+     * 口上四级回退路由（FAMILY-READY M2 = CONTRACT-A2-KOJO-ROUTING 实现波，2026-11-29）：
+     * 按角色 / 按函数键接管语料口上派发，让位即放行到 ①语料口上 → ③全局默认 → ④引擎静默。
+     * 挂点与 [hooks] 同一条派发漏斗，路由查表在前、hook 槽在后（语义见 [KojoRouteApi]）。
+     *
+     * 缺省实现显式 fail-closed 抛 [UnsupportedOperationException]（与 [audio] 的未装配口径
+     * 同形）：UOE = 本 context 的宿主没接路由表（台架替身 / 旧装配路径），不是「没接管」。
+     */
+    val kojoRoute: KojoRouteApi
+        get() = throw UnsupportedOperationException(
+            "口上路由面未装配：$packageId（宿主未接 KojoRouteRegistry；本会话/旧装配路径不提供路由）。" +
+                "不返回静默 no-op 兜底。",
+        )
+
+    /**
+     * 词库插排面（FAMILY-READY M3 作者面波，v27）：按包作用域的「槽 → 加权池 + 防重复
+     * 抽取」（机制在 core LexiconRegistry，本面只是投影；语义见 [LexiconApi]）。
+     *
+     * 缺省实现显式 fail-closed 抛 [UnsupportedOperationException]（不静默空池）。
+     */
+    val lexicon: LexiconApi
+        get() = LexiconApi.failClosed(packageId)
+
+    /**
+     * 实体里程碑面（FAMILY-READY M5 实体里程碑波，v28）：每日一次跨日实体遍历钩子
+     * （机制在 core MilestoneRegistry；阈值判断归 mod 策略，语义见 [MilestoneApi]）。
+     *
+     * 缺省实现显式 fail-closed 抛 [UnsupportedOperationException]（不静默空遍历）。
+     */
+    val milestones: MilestoneApi
+        get() = MilestoneApi.failClosed(packageId)
 
     /** 自定义游戏相位订阅（§20.2，ABI-10；相位名在 Manifest 声明）。 */
     val phases: PhaseApi
@@ -150,9 +184,10 @@ interface ModContext {
     /**
      * mod 自带资源面（RT2 资源注入第一刀；P1 工程契约）。
      *
-     * 作者把随包资源放在设备侧 `mods/rt2/<packageId>.assets/`，经本面按名字只读取字节
-     * （按包隔离、只读、不缓存）。名字语义、大小写结论、上限与「不做渲染/音频接线、
-     * 不做 `.erbm` 内嵌资源抽取」的边界见 [ModResourceApi]。
+     * 作者把随包资源放在设备侧 `mods/rt2/<packageId>.assets/` 或 `.erbm`（ERTM1
+     * version=2）的内嵌资源段，经本面按名字只读取字节（按包隔离、只读、不缓存；
+     * 字节源由宿主路由，mod 不可见）。名字语义、大小写结论、上限、两路路由与
+     * 「不做渲染/音频接线」的边界见 [ModResourceApi]。
      *
      * 装配状态：宿主在 `onLoad` 之前注入本包视图；**未注入时本属性是显式 fail-closed 桩** ——
      * 本属性的缺省实现直接抛 [UnsupportedOperationException]（点名 packageId），
@@ -195,6 +230,24 @@ interface ModContext {
         get() = throw UnsupportedOperationException(
             "音频面未装配：$packageId（宿主未注入 AudioApi；本会话/旧装配路径不提供音频）。" +
                 "不返回静默 false 兜底。",
+        )
+
+    /**
+     * 声明式渲染面（v25）：接管指定屏上某片段的绘制。
+     *
+     * 作者经 [com.eratw.port.modapi.render.RenderApi.declare] 声明渲染模板或自定义节点树；
+     * 节点树护栏（树深 / 节点数 / 文本长度 / key 形态）与屏声明格式由 :render-api 定义。
+     * 只在 VM 线程调用。
+     *
+     * 装配状态：宿主在 `onLoad` 之前下发本包绑定；**未接线时本属性是显式 fail-closed 桩** ——
+     * [com.eratw.port.modapi.render.RenderApi.declare] 等入口一律抛
+     * [UnsupportedOperationException]（点名 packageId），不返回静默空句柄（静默成功会让作者
+     * 以为自己的片段已经在画了）。
+     */
+    val render: RenderApi
+        get() = throw UnsupportedOperationException(
+            "渲染面未装配：$packageId（宿主未接线 ModRenderSink；本会话/旧装配路径不提供渲染面）。" +
+                "不返回静默空实现。",
         )
 
     /** 菜单/交互项/界面贡献（§6.1 互动贡献 + render；接线属 K3）。 */

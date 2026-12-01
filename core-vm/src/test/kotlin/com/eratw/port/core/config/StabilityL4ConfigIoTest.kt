@@ -113,7 +113,7 @@ class StabilityL4ConfigIoTest {
         assertFalse(merged.contains('\n'), "整份输出不应出现 LF")
         assertFalse(merged.contains("\r\r"), "末尾 CR 已结束末行，追加前不得再补一个 CR（会产生空行）")
         assertTrue(merged.endsWith("\r"), "原文以 CR 结尾，追加块也以 CR 结尾")
-        assertEquals(98, merged.split('\r').count { it.isNotEmpty() }, "2 条已有 + 96 条缺失")
+        assertEquals(99, merged.split('\r').count { it.isNotEmpty() }, "2 条已有 + 97 条缺失")
     }
 
     /** 主流行尾的多数派把 CR 也算进去：CR 多时追加块用 CR。 */

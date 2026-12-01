@@ -49,8 +49,12 @@ enum class ErbccCorpusProfile(
     V4_981(
         // 2026-11-14 语料换代 261017→261111：NOW_VERSION 随根重锚；标签数列待本机 261111 实测回填。
         nowVersion = 20261111L,
-        labelsTotal = 119_156, // 2026-11-14 语料换代 261111 实测（261017=118_527；与 corpusSmoke 切片总数 119_156 互证）
-        labelsUnique = 119_125, // 2026-11-14 语料换代 261111 实测（261017=118_497）
+        // 2026-11-30 实测（erbcc symbols CLI 独立取证 .workbuddy/symbols-261111-now.json +
+        // SymbolsTest fullCorpusSmoke 复跑同值）：口上包蕾米莉亚 v1.4.1 换版（ERB/ERH
+        // 4,324→4,307 文件，-17）后标签数 -968/-968；7 组重名明细逐组不变（同 2026-11-14
+        // 那次的形状：只有总数与去重名字数变）。旧值 119_156/119_125 对应 v1.4.0 根，已退役。
+        labelsTotal = 118_188,
+        labelsUnique = 118_157,
         dupGroups = 7,
         dupGroupCounts = mapOf(
             "EVENTFIRST" to 2,

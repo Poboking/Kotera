@@ -296,11 +296,12 @@ internal fun registerVarMethods(r: BuiltinRegistry) {
         }
         if (count == 0L) return@refStr ""
         val isStr = varIsStr(c, ref.name)
+        val slot = ScanSlot(elem, chara = false)
         (start until end).joinToString(delimiter) { i ->
             if (isStr) {
-                c.store.readStr(ref.name, elem + longArrayOf(i))
+                c.store.readStr(ref.name, slot.with(i))
             } else {
-                c.store.readInt(ref.name, elem + longArrayOf(i)).toString()
+                c.store.readInt(ref.name, slot.with(i)).toString()
             }
         }
     }
@@ -361,6 +362,32 @@ private fun elemIndices(c: BuiltinContext, ref: VarRef): LongArray =
     ref.indices.dropLast(1).map { it.getIntValue(c) }.toLongArray()
 
 /**
+ * 区间扫描的下标复用槽：把「固定下标 + 扫描值」拼在**同一个** LongArray 里，每迭代只改一格，
+ * 替代旧写法「每个扫描值一次 `elem + longArrayOf(i)`」的 `copyOf`。
+ *
+ * 为什么值得：这是热路径 —— `SHOW_USERCOM` 一类调用会按「每个命令 × 最多 168 个角色 × 每帧」
+ * 扫数组，旧写法每次调用都新建 N 个临时下标数组；上报端点的 OOM 栈正落在
+ * `VarMethodsKt.matchCount:524 → ArraysKt___ArraysJvmKt.plus → Arrays.copyOf`。
+ * 复用安全的前提是存储层只读下标、不持有引用（`VariableStore.readInt` / `readStr`
+ * 现取现算、不按数组建缓存），本文件的全部调用点都满足。
+ *
+ * @param prefix 固定下标（非角色变量 = 前几维；角色变量 = 元素维）
+ * @param chara true = 扫描值占**首格**（角色位置），false = 占**末格**（元素下标）
+ */
+private class ScanSlot(prefix: LongArray, private val chara: Boolean) {
+    private val buf = LongArray(prefix.size + 1)
+
+    init {
+        prefix.copyInto(buf, if (chara) 1 else 0)
+    }
+
+    fun with(value: Long): LongArray {
+        buf[if (chara) 0 else buf.size - 1] = value
+        return buf
+    }
+}
+
+/**
  * 变量「最后一维」的元素个数 = 原版 `VariableTerm.GetLastLength()`
  * （spec: VariableTerm.cs:268-280）：1D 取整个数组长度、2D 取 `GetLength(1)`、
  * 3D 取 `GetLength(2)`，非数组返回 0。
@@ -416,19 +443,20 @@ private fun rangeFold(
     if (end < 0 || end > len) {
         throw arrayRangeOoR(fn, 3, end, ref.name)
     }
+    val slot = ScanSlot(elem, chara = false)
     if (initial != null) {
         var acc: Long = initial
         for (i in start until end) {
-            acc = op(acc, c.store.readInt(ref.name, elem + longArrayOf(i)))
+            acc = op(acc, c.store.readInt(ref.name, slot.with(i)))
         }
         return acc
     }
     // 原版 GetMaxArray 无条件先读 start 元素（spec: VariableEvaluator.cs:637-648）：
     // start==end 与 start>end 都返回该元素，既不报错也不返回 0。
-    var acc = c.store.readInt(ref.name, elem + longArrayOf(start))
+    var acc = c.store.readInt(ref.name, slot.with(start))
     var i = start + 1
     while (i < end) {
-        acc = op(acc, c.store.readInt(ref.name, elem + longArrayOf(i)))
+        acc = op(acc, c.store.readInt(ref.name, slot.with(i)))
         i++
     }
     return acc
@@ -452,19 +480,20 @@ private fun charaRangeFold(
     if (start >= count || start < 0 || end > count || end < 0) {
         throw codeEE(fn, "角色区间 [$start,$end) 越界（角色数 $count）")
     }
+    val slot = ScanSlot(elem, chara = true)
     if (initial != null) {
         var acc: Long = initial
         for (i in start until end) {
-            acc = op(acc, c.store.readInt(ref.name, longArrayOf(i) + elem))
+            acc = op(acc, c.store.readInt(ref.name, slot.with(i)))
         }
         return acc
     }
     // 原版 GetMaxArrayChara 同样无条件先读位置 start（VariableEvaluator.cs:660），
     // start==end / start>end 都返回该角色值。
-    var acc = c.store.readInt(ref.name, longArrayOf(start) + elem)
+    var acc = c.store.readInt(ref.name, slot.with(start))
     var i = start + 1
     while (i < end) {
-        acc = op(acc, c.store.readInt(ref.name, longArrayOf(i) + elem))
+        acc = op(acc, c.store.readInt(ref.name, slot.with(i)))
         i++
     }
     return acc
@@ -494,13 +523,15 @@ private fun matchCount(c: BuiltinContext, argExprs: List<Expr?>, fn: String, cha
         if (end < 0 || end > len) throw arrayRangeOoR(fn, 4, end, ref.name)
         if (isStr) {
             val target = (argExprs[1]?.toValue(c) as? Value.StrV)?.v ?: ""
+            val slot = ScanSlot(elem, chara = false)
             for (i in start until end) {
-                if (c.store.readStr(ref.name, elem + longArrayOf(i)) == target) count++
+                if (c.store.readStr(ref.name, slot.with(i)) == target) count++
             }
         } else {
             val target = argExprs[1]?.getIntValue(c) ?: 0L
+            val slot = ScanSlot(elem, chara = false)
             for (i in start until end) {
-                if (c.store.readInt(ref.name, elem + longArrayOf(i)) == target) count++
+                if (c.store.readInt(ref.name, slot.with(i)) == target) count++
             }
         }
     } else {
@@ -515,13 +546,15 @@ private fun matchCount(c: BuiltinContext, argExprs: List<Expr?>, fn: String, cha
         }
         if (isStr) {
             val target = (argExprs[1]?.toValue(c) as? Value.StrV)?.v ?: ""
+            val slot = ScanSlot(elem, chara = true)
             for (i in start until end) {
-                if (c.store.readStr(ref.name, longArrayOf(i) + elem) == target) count++
+                if (c.store.readStr(ref.name, slot.with(i)) == target) count++
             }
         } else {
             val target = argExprs[1]?.getIntValue(c) ?: 0L
+            val slot = ScanSlot(elem, chara = true)
             for (i in start until end) {
-                if (c.store.readInt(ref.name, longArrayOf(i) + elem) == target) count++
+                if (c.store.readInt(ref.name, slot.with(i)) == target) count++
             }
         }
     }
@@ -588,6 +621,7 @@ private fun findElement(c: BuiltinContext, argExprs: List<Expr?>, fn: String, la
     if (end < 0 || end > len) throw arrayRangeOoR(fn, 4, end, ref.name)
     if (start >= end) return -1L
     val range = if (last) (end - 1 downTo start) else (start until end)
+    val slot = ScanSlot(elem, chara = false)
     if (ref.operandType == OperandType.STR) {
         val pattern = (argExprs[1]?.toValue(c) as? Value.StrV)?.v ?: ""
         val regex = try {
@@ -597,7 +631,7 @@ private fun findElement(c: BuiltinContext, argExprs: List<Expr?>, fn: String, la
             throw CodeEE("${fn}函数: 第2参数无法解析为正则表达式: ${e.message}")
         }
         for (i in range) {
-            val text = c.store.readStr(ref.name, elem + longArrayOf(i))
+            val text = c.store.readStr(ref.name, slot.with(i))
             val hit = if (exact) findElementWholeMatch(regex, text) else regex.containsMatchIn(text)
             if (hit) return i
         }
@@ -605,7 +639,7 @@ private fun findElement(c: BuiltinContext, argExprs: List<Expr?>, fn: String, la
     }
     val target = argExprs[1]?.getIntValue(c) ?: 0L
     for (i in range) {
-        if (c.store.readInt(ref.name, elem + longArrayOf(i)) == target) return i
+        if (c.store.readInt(ref.name, slot.with(i)) == target) return i
     }
     return -1L
 }
@@ -668,8 +702,9 @@ private fun inRangeCount(c: BuiltinContext, argExprs: List<Expr?>, fn: String, c
         // （spec: FunctionMethodCreator.cs:5068 + VariableData.cs:92-99；start == len ⇒ 0 个元素）
         if (start < 0 || start > len) throw arrayRangeOoR(fn, 4, start, ref.name)
         if (end < 0 || end > len) throw arrayRangeOoR(fn, 5, end, ref.name)
+        val slot = ScanSlot(elem, chara = false)
         for (i in start until end) {
-            val v = c.store.readInt(ref.name, elem + longArrayOf(i))
+            val v = c.store.readInt(ref.name, slot.with(i))
             if (v >= lo && v < hi) count++
         }
     } else {
@@ -681,8 +716,9 @@ private fun inRangeCount(c: BuiltinContext, argExprs: List<Expr?>, fn: String, c
         if (start >= charaNum || start < 0 || end > charaNum || end < 0) {
             throw CodeEE("函数 $fn 的角色范围无效（$start,$end，角色数 $charaNum）")
         }
+        val slot = ScanSlot(elem, chara = true)
         for (i in start until end) {
-            val v = c.store.readInt(ref.name, longArrayOf(i) + elem)
+            val v = c.store.readInt(ref.name, slot.with(i))
             if (v >= lo && v < hi) count++
         }
     }
@@ -730,16 +766,17 @@ private fun findCharaVar(c: BuiltinContext, argExprs: List<Expr?>, fn: String = 
     // （spec: FunctionMethodCreator.cs:3346-3359）。
     val elem = ref.indices.drop(1).map { it.getIntValue(c) }.toLongArray()
     val range = if (last) (end - 1 downTo start) else (start until end)
+    val slot = ScanSlot(elem, chara = true)
     if (varIsStr(c, ref.name)) {
         val target = (argExprs[1]?.toValue(c) as? Value.StrV)?.v ?: ""
         for (i in range) {
-            if (c.store.readStr(ref.name, longArrayOf(i) + elem) == target) return i
+            if (c.store.readStr(ref.name, slot.with(i)) == target) return i
         }
         return -1L
     }
     val target = argExprs[1]?.getIntValue(c) ?: 0L
     for (i in range) {
-        if (c.store.readInt(ref.name, longArrayOf(i) + elem) == target) return i
+        if (c.store.readInt(ref.name, slot.with(i)) == target) return i
     }
     return -1L
 }

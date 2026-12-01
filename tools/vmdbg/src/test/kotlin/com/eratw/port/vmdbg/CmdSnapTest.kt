@@ -167,6 +167,7 @@ class CmdSnapTest {
         check(r2.ok) { "mini 语料(sav folder) 编译失败: ${r2.failures.joinToString("; ")}" }
         val out2 = tmp.resolve("erbc-out2")
         ErbcArtifacts.write(out2, r2.program!!, erbDir2, r2.sourceFiles, r2.stats, r2.bootMetadata)
+        appendPatchAssetsRow(out2)
         val built2 = MiniCorpus.Built(game2, out2.resolve("erbc.v1"))
 
         val args2 = MiniCorpus.args(built2, work).toList()

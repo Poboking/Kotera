@@ -1,5 +1,6 @@
 package com.eratw.port.core.config
 
+import com.eratw.port.boot.CorpusProfile
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -12,8 +13,11 @@ import kotlin.test.assertTrue
  * 每条断言的期望形状都指回原版：跳过规则 `ConfigData.cs:433`、写出行
  * `ConfigItem.cs:53-87` / `ConfigData.cs:437-451`、读取侧键匹配 `ConfigData.cs:262-284`、
  * `:539`。最后一测直接吃语料里的真实 `emuera.config`（只读，不复制进仓）：
- * store 未修改时「读进来再合并回去」必须与原文去 BOM 后逐字符一致 —— 这条同时钉住
- * 位置保留、三条跳过规则、以及尾随空格标签（`ConfigData.cs:140`）不会被重复追加。
+ * store 未修改时「读进来再合并回去」4.981（文件本就含蛇版 DISABLE 行）与原文去 BOM 后逐字符
+ * 一致 —— 这条同时钉住位置保留、三条跳过规则、以及尾随空格标签（`ConfigData.cs:140`）
+ * 不会被重复追加；4.980 文件出自没有此键的 1.824 系 Emuera ⇒ bthook 波注册
+ * `DisableBeforeErrorThrow`（skia `ConfigData.cs:149`）后合并器按「缺失的已知键追加到末尾」
+ * 契约补一行缺省 NO —— 这正是原版 `SaveConfig` 整份重写会把新键写进旧配置的等价产物。
  */
 class ConfigPreserveTest {
 
@@ -83,7 +87,7 @@ class ConfigPreserveTest {
         val mergedNoTrailing = EmueraConfigWriter.mergeInto(noTrailing, ConfigStore(), english = true)
         assertTrue(mergedNoTrailing.startsWith("FONT SIZE:18\nIGNORE CASE:YES"), "原文没有行尾时补一个分隔符再追加")
         assertFalse(mergedNoTrailing.endsWith("\n"), "原文末尾没有换行，追加后也不补（末尾风格保持）")
-        assertEquals(97, mergedNoTrailing.split("\n").size, "1 条已有 + 96 条缺失 = 97 条（configArray 100 条减 3 条跳过）")
+        assertEquals(98, mergedNoTrailing.split("\n").size, "1 条已有 + 97 条缺失 = 98 条（configArray 101 条减 3 条跳过）")
     }
 
     @Test
@@ -157,15 +161,31 @@ class ConfigPreserveTest {
             profile.emueraConfigLineCount,
             result.records.size,
             "$profile 语料的 emuera.config 应 ${profile.emueraConfigLineCount} 行、每行各落一条记录" +
-                "（4.980 = 97 行含 1 条未知键记录；4.981 = 103 行含 7 条）—— $file",
+                "（4.980 = 97 行含 1 条未知键记录；4.981 = 103 行含 6 条 —— DISABLE 已注册转 APPLIED）—— $file",
         )
         assertEquals(0, result.warnings.size, "语料没有抛错行，合并前 store 是干净的")
         val english = EffectiveConfig.of(store).englishConfigOutput
         assertTrue(english, "语料是英文标签文件（OUTPUT ENGLISH ITEMS:YES）")
 
         val merged = EmueraConfigWriter.mergeInto(text, store, english)
-        assertEquals(text, merged, "store 未修改时保留式合并必须逐字符还原原文（含行序、行尾、尾随空格标签）")
-        println("ConfigPreserve：语料 ${lines.size} 行 / 合并后逐字符一致 —— $file")
+        // bthook 波注册 DISABLE 后注册面多一键：4.980 文件没有这一行 ⇒ mergeInto 按「缺失的已知键
+        // 按条目注册顺序追加到末尾」契约补缺省 NO 行（skia SaveConfig 整份重写的等价产物；标签经
+        // AConfigItem.cs:22-23 同型大写化、值格式 ConfigItem.cs:53-87）；4.981 文件本就含该行 ⇒ 原样逐字符。
+        // 追加块的行尾照原文件主流派（4.980 全 LF、4.981 全 CRLF）。
+        val disableLine = requireNotNull(ConfigSpecTable.specOf(ConfigKey.DisableBeforeErrorThrow)).upperEnLabel + ":" +
+            EmueraConfigWriter.valueToString(ConfigStore().itemOf(ConfigKey.DisableBeforeErrorThrow))
+        val eol = if ("\r\n" in text) "\r\n" else "\n"
+        val expected = when (profile) {
+            CorpusProfile.V4_980 -> text + disableLine + eol
+            CorpusProfile.V4_981 -> text
+        }
+        assertEquals(
+            expected,
+            merged,
+            "store 未修改时保留式合并：已知键行原位替换、未知行与行尾原样保留；$profile 期望 " +
+                "（4.980 = 原文 + 末尾追加 DISABLE 缺省行，4.981 = 与原文逐字符一致）",
+        )
+        println("ConfigPreserve：语料 ${lines.size} 行 / 合并后与按根期望一致 —— $file")
     }
 
     private fun storeWith(vararg pairs: Pair<ConfigKey, ConfigValue>): ConfigStore {

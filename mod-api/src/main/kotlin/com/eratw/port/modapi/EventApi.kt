@@ -36,7 +36,7 @@ interface EventApi {
      *
      * [eventKey] 不是自由命名：生产会话把链接期 `SymbolCatalog.events`（链接语料里定义过的
      * 事件函数；事件名全集是引擎 `Symbols.EVENT_LABEL_NAMES` 的固定标号表（1.824 基线九个；蛇版 4.981 另有
-     * `BEFORE_THROW`/`BEFORE_ERROR`，在册 B24，未进本表前不属已知事件），语料定义了其中
+     * `BEFORE_THROW`/`BEFORE_ERROR`，B24 已进本表，现共十一名），语料定义了其中
      * 哪些、哪些才进表）灌成已知事件集（app 装配 `ModRuntimeAssembly` →
      * `ModRuntimeHost.knownEventKeys` → `install` 在逐 mod onLoad 之前采纳）。已知集非空时，
      * 注册不在集内的键当场抛 [IllegalArgumentException] 并附最接近候选 —— 拦的是「拼错/自造

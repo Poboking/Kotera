@@ -30,22 +30,13 @@ class SingleDaemonSlotDrainTest {
         }
     }
 
-    private fun waitUntil(timeoutMs: Long, what: String, cond: () -> Boolean) {
-        val deadline = System.nanoTime() + timeoutMs * 1_000_000L
-        while (System.nanoTime() < deadline) {
-            if (cond()) return
-            Thread.sleep(5)
-        }
-        assertTrue(cond(), "$what：${timeoutMs}ms 内未成立")
-    }
-
     @Test
     fun `drainLastFailure 返回当代死因并立刻复位`() {
         val slot = SingleDaemonSlot<Any>("eratw-drain-once")
         val boom = RuntimeException("loop 崩了")
         try {
             assertTrue(slot.start({ Any() }, { throw boom }))
-            waitUntil(1_000, "daemon 线程被 body 异常带死") { !slot.isRunning }
+            assertTrue(slot.awaitDeath(DEATH_JOIN_MS), "daemon 线程被 body 异常带死")
             // 读数先就位（W8 刀五既有语义）
             assertSame(boom, slot.lastFailure, "非预期死亡必须记进 lastFailure")
             // 取一次：拿到同一条，并立刻清掉
@@ -76,7 +67,7 @@ class SingleDaemonSlotDrainTest {
         val boom = IllegalStateException("上一代崩了")
         try {
             assertTrue(slot.start({ Any() }, { throw boom }))
-            waitUntil(1_000, "第一代带死") { !slot.isRunning }
+            assertTrue(slot.awaitDeath(DEATH_JOIN_MS), "第一代带死")
             assertSame(boom, slot.lastFailure)
             // 不 drain，直接起第二代：start 内部必须把 lastFailure 清零（不把上一代的死带进新一代）
             assertTrue(slot.start({ Any() }, { idleLoop() }))
@@ -85,5 +76,10 @@ class SingleDaemonSlotDrainTest {
         } finally {
             slot.stop()
         }
+    }
+
+    private companion object {
+        /** `join` 上限：只兜「句柄卡死」，不承担判定（2026-11-30 去墙钟，同 `SingleDaemonSlotCaptureTest`）。 */
+        const val DEATH_JOIN_MS: Long = 10_000L
     }
 }

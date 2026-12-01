@@ -211,7 +211,7 @@ private class AuditRig(vararg pkgIds: String, val store: VariableStore = Variabl
     fun install(): List<ModRuntimeState> = host.install(packages.map { it to ScriptedMod(::defaultModScript) })
 
     fun wire() {
-        FunctionHookWiring.install(store, host.hookPipeline) { logs += it }
+        FunctionHookWiring.install(store, host.hookPipeline, logSink = { logs += it })
         ModEventWiring.install(store, host.eventHandlers, { logs += it }, timing, budget)
         ModEventTriggerWiring.install(store, triggerTarget)
         ModAudioWiring.install(store, audio, resources, { logs += it })

@@ -695,6 +695,66 @@ class DurableInteractionRuntimeTest {
     }
 
     @Test
+    fun `砍掉续体字段段重算校验和仍显式失败文案钉死且原续体不丢`() {
+        val session = Session()
+        session.install()
+        assertFailsWith<PauseForSave> { session.requireMod().run() }
+        val context = session.requireMod().context as ModContextImpl
+        val store = context.activeStorageStore
+        val saved = requireNotNull(store.apiFor("story.mod").get(DURABLE_STORY_STORAGE_KEY))
+        val outputBefore = session.console.lines.toList()
+
+        // 砍掉选择日志段（帧段保留、CRC 重算）：帧读完后撞 EOF，不许被当成合法续体静默收下。
+        val noSelections = reencodedCheckpointTail(saved) { out ->
+            out.writeInt(1)
+            out.writeInt(-1)
+            out.writeInt(0)
+            out.writeInt(1)
+        }
+        store.putReservedKey("story.mod", DURABLE_STORY_STORAGE_KEY, noSelections)
+        assertEquals(
+            "剧情续体损坏或截断",
+            assertFailsWith<IllegalArgumentException> { context.resumeDurableInteraction() }.message,
+        )
+        assertEquals(noSelections, store.apiFor("story.mod").get(DURABLE_STORY_STORAGE_KEY))
+
+        // 帧计数砍成 0（CRC 重算）：游标深度非法。
+        val zeroFrames = reencodedCheckpointTail(saved) { out -> out.writeInt(0) }
+        store.putReservedKey("story.mod", DURABLE_STORY_STORAGE_KEY, zeroFrames)
+        assertEquals(
+            "剧情游标深度非法",
+            assertFailsWith<IllegalArgumentException> { context.resumeDurableInteraction() }.message,
+        )
+        assertEquals(zeroFrames, store.apiFor("story.mod").get(DURABLE_STORY_STORAGE_KEY))
+
+        assertEquals(outputBefore, session.console.lines, "字段砍掉不得静默重建空续体或重放正文")
+        session.host.shutdown()
+    }
+
+    /**
+     * 手改续体尾部并重算 CRC。`encoded` 必须是「根游标 1 帧 + 空选择日志」的标准暂停档
+     * （尾部 = 帧计数 4B + 帧 12B + 选择计数 4B，再加 CRC 4B = 24B），与 [rewriteInitialCursor]
+     * 同一截尾口径。编码用显式 Locale.ROOT（与生产 [DurableInteractionRuntime] 同纪律）。
+     */
+    private fun reencodedCheckpointTail(encoded: String, tail: (DataOutputStream) -> Unit): String {
+        val bytes = ByteArray(encoded.length / 2) {
+            encoded.substring(it * 2, it * 2 + 2).toInt(16).toByte()
+        }
+        val prefix = bytes.copyOf(bytes.size - 24)
+        val payload = ByteArrayOutputStream()
+        payload.write(prefix)
+        DataOutputStream(payload).use(tail)
+        val checksum = ByteArrayOutputStream().also { bytesOut ->
+            DataOutputStream(bytesOut).use {
+                it.writeInt(CRC32().apply { update(payload.toByteArray()) }.value.toInt())
+            }
+        }.toByteArray()
+        return (payload.toByteArray() + checksum).joinToString("") {
+            "%02x".format(java.util.Locale.ROOT, it.toInt() and 0xFF)
+        }
+    }
+
+    @Test
     fun `缺失续体不恢复 作者不能删改保留键 越界输入不推进游标`() {
         val session = Session()
         val mod = session.install()

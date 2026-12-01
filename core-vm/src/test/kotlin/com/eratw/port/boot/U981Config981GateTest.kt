@@ -19,6 +19,7 @@ import java.nio.file.Path
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -37,11 +38,17 @@ import kotlin.test.assertTrue
  * 移植侧对应
  * [com.eratw.port.core.config.ConfigLineStatus.UNMATCHED_KEY]
  * （EmueraConfigParser.kt:178-182）。6 条新键在 1.824 原版源码中均无踪迹
- * （reference 全树 grep `Skiasharp` / `PluginAvailable` / `BeforeError` 零命中）。
+ * （reference/emuera-cs 全树 grep `Skiasharp` / `PluginAvailable` / `BeforeError` 零命中）。
+ * **bthook 波 2026-11-26 翻面**：`DISABLE BEFORE_ERROR/THROW EVENTS` 已注册进移植侧条目表
+ * （ConfigKey.kt 蛇版成员 + ConfigSpecTable GAME 尾行，锚 = skia `ConfigData.cs:149`），
+ * 该键从 UNMATCHED_KEY 转 APPLIED，见 [DISABLE 键已注册语料档 261111 行 78 落表 YES]；
+ * 余下 5 条（SKIASHARP×3 / RENDERING BACKEND / PLUGIN AVAILABLE WARNING）仍按未知键静默。
  * 4.981 语义已取证（2026-11-01，证据源 = `Emuera_skiaV16_x64.exe` .NET 单文件
  * bundle 手工解包出 `Emuera.dll` 后用 ilspycmd 8.2.0 反编译；与 fork
  * commit qirchen421/emuera.sk@48494165 的对应关系版本未对证）：
- *   - 6 条键在 4.981 是**已注册键**（`ConfigData.cs:115-118`、`:124-125`；
+ *   - 6 条键在 4.981 是**已注册键**（实测锚：Skia 渲染四键 = skia `ConfigData.cs:124-127`（
+ *     `#region EM_尊尼获加_SkiaSharp渲染设置` :123-128）、`PLUGIN AVAILABLE WARNING` = skia :146、
+ *     `DISABLE BEFORE_ERROR/THROW EVENTS` = skia :149（`#region LL_BEFORE_EVENT` :148-150）；
  *     `GetConfigItem(string)` 按 Name/Text/EngText 匹配，`ConfigData.cs:269-291`），
  *     emuera.config 里按正常键 `TryParse`（`ConfigData.cs:580`），**不是**未知键
  *     continue；移植侧「按未知键静默忽略」与原版「已注册、PC 侧消费」在解析闸
@@ -55,7 +62,11 @@ import kotlin.test.assertTrue
  *     （CSS 逐行覆盖判断）；Backend → `MainWindow.cs:330-370`（CPU=软件 SKControl，
  *     OpenGL/Auto 试建 SKGLControl，失败回退软件）；PluginAvailableWarn →
  *     `Process.cs:345-348`（装了外部插件时打一条注意行）；DisableBeforeErrorThrow →
- *     `Process.cs:586`、`:2052`（true 时 BEFORE_ERROR/BEFORE_THROW 事件不调用）。
+ *     skia `Process.cs:442-447`（`:443` = `Config.DisableBeforeErrorThrow ? null :
+ *     CallEventFunction(this, "BEFORE_ERROR", null)` 门）+ `Process.cs:424`（InBeforeThrow 收尾时
+ *     跳过 BEFORE_ERROR 的 DebugLog 位）+ `Process.ScriptProc.cs:819`（BEFORE_THROW 同门）
+ *     —— true 时两事件都不调用。旧锚 `Process.cs:586`、`:2052` 系另一反编译版次的行号，
+ *     本树实测文件总行 731，两处为死锚，2026-11-26 bthook 波按契约 §三 订正。
  *     ERB 面：`SET_SKIA_QUALITY`（FunctionIdentifier.cs:4074-4099，`:4661` 注册，
  *     运行期直改三键并 `FontFactory.ClearFont()`）与 `GET_SKIA_QUALITY`
  *     （FunctionMethodCreator.cs:12691-12717，`:13408` 注册）。
@@ -93,14 +104,17 @@ class U981Config981GateTest {
         "或 CorpusProfile.detect 判为 V4_980（NOW_VERSION 非 20261017）；" +
         "根不完整/未登记判红不跳过"
 
-    /** 4.981 新增的 6 条键（原文标签，emuera.config:68-71、:77-78）。 */
+    /**
+     * 4.981 新增键里**移植侧仍未注册**的 5 条（原文标签，emuera.config:68-71、:77）。
+     * 第 6 条 `DISABLE BEFORE_ERROR/THROW EVENTS`（:78）自 bthook 波注册（skia ConfigData.cs:149），
+     * 转 APPLIED，走 [DISABLE 键已注册语料档 261111 行 78 落表 YES] 单独钉。
+     */
     private val newKeyLines = listOf(
         "SKIASHARP IMAGE QUALITY",
         "SKIASHARP FONT HINTING",
         "SKIASHARP FONT EDGING",
         "RENDERING BACKEND",
         "PLUGIN AVAILABLE WARNING",
-        "DISABLE BEFORE_ERROR/THROW EVENTS",
     )
 
     /**
@@ -146,14 +160,14 @@ class U981Config981GateTest {
             )
         }
         assertEquals(103, load.layer(ConfigChainRole.EMUERA).lineCount, "emuera.config 层行数")
-        assertEquals(emptyList<ConfigWarning>(), load.warnings, "三层链零告警（6 条新键必须按未知键静默，不得报 level-1）")
+        assertEquals(emptyList<ConfigWarning>(), load.warnings, "三层链零告警（5 条未注册新键按未知键静默、DISABLE 键按正常键落表，都不得报 level-1）")
         assertEquals(emptyList<ConfigChainLayer>(), load.abortedLayers, "零中止（ConfigData.cs:540-543 未知键不抛）")
     }
 
     @Test
-    fun `六条 4_981 新键按未知键静默忽略`() {
+    fun `五条 4_981 未注册新键按未知键静默忽略`() {
         val root = gameRoot981OrNull()
-        assumeTrue(root != null, "跳过 <六条 4_981 新键按未知键静默忽略>：$skipCondition")
+        assumeTrue(root != null, "跳过 <五条 4_981 未注册新键按未知键静默忽略>：$skipCondition")
 
         val load = EmueraConfigParser.loadChainFromDisk(root!!, ConfigStore())
         val emuera = load.result(ConfigChainRole.EMUERA)!!
@@ -244,5 +258,38 @@ class U981Config981GateTest {
         assertTrue(store.itemOf(ConfigKey.FPS).assign(ConfigValue.IntValue(3)), "FPS 条目应可写")
         assertEquals(3, store.resolveAny("FPS")!!.int(), "config 3 经 GETCONFIG 同一条路读到")
         assertEquals(3, store.itemOf(ConfigKey.FPS).int(), "条目值随之更新")
+    }
+
+    @Test
+    fun `DISABLE 键已注册语料档 261111 行 78 落表 YES`() {
+        // bthook 波翻面钉位：该键不再是 UNMATCHED_KEY —— 261111 emuera.config:78 = YES 必须经条目表
+        // 正常载入（skia ConfigData.cs:149 注册、:580 TryParse 口径），PC 现档两钩子都不派发。
+        val root = gameRoot981OrNull()
+        assumeTrue(root != null, "跳过 <DISABLE 键已注册语料档 261111 行 78 落表 YES>：$skipCondition")
+
+        val load = EmueraConfigParser.loadChainFromDisk(root!!, ConfigStore())
+        val emuera = load.result(ConfigChainRole.EMUERA)!!
+        val record = emuera.records.firstOrNull {
+            it.rawLine.substringBefore(':').trim().uppercase(java.util.Locale.ROOT) ==
+                "DISABLE BEFORE_ERROR/THROW EVENTS"
+        }
+        assertTrue(record != null, "261111 emuera.config 应含 :78 DISABLE 行")
+        assertEquals(ConfigLineStatus.APPLIED, record!!.status, "已注册键必须走条目表（不再 UNMATCHED_KEY；ConfigData.cs:580 值解析口径）")
+        assertTrue(record.changedValue, ":78 = YES ≠ 注册缺省 false ⇒ 必须记 changedValue")
+        assertTrue(emuera.appliedKeys.contains(ConfigKey.DisableBeforeErrorThrow), "必须进 appliedKeys（并集 96→97 的增量键）")
+        assertTrue(load.store.itemOf(ConfigKey.DisableBeforeErrorThrow).bool(), "装载链后条目值 = true（钩子关）")
+        assertTrue(
+            EffectiveConfig.of(load.store).bool(ConfigKey.DisableBeforeErrorThrow),
+            "生效视图同值（lead 口径：经 EffectiveConfig.bool 消费）",
+        )
+    }
+
+    @Test
+    fun `DISABLE 键出厂缺省 false 注册侧为钩子生效档`() {
+        // 不依赖语料：注册缺省必须逐字 skia ConfigData.cs:149 的 false —— 缺省 = BEFORE_ERROR/THROW
+        // 钩子**生效**侧；目标语料靠 :78 = YES 关掉。写反了会让无 config 环境（单测/默认档）比 PC 多跑钩子。
+        val store = ConfigStore()
+        assertFalse(store.itemOf(ConfigKey.DisableBeforeErrorThrow).bool(), "注册缺省 false（skia ConfigData.cs:149 第三实参）")
+        assertFalse(EffectiveConfig.of(store).bool(ConfigKey.DisableBeforeErrorThrow), "生效视图空表同缺省")
     }
 }

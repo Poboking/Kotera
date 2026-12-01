@@ -16,6 +16,17 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
 }
 
+// CONTRACT-ERBCGATE1：五重验判据单源 = :tools:freshness-parity 的 ErbcFreshnessKernel。
+// buildSrc 拿不到跨项目产物（buildscript classpath 无该模块 jar），所以把它的 main 源码
+// 与资源目录直接挂进本构建 —— 与该模块各自编译的是同一份文件，不产生第二份拷贝；
+// parity/镜像两侧行为漂移时两侧各自编译都会红。
+sourceSets {
+    main {
+        kotlin.srcDir("../tools/freshness-parity/src/main/kotlin")
+        resources.srcDir("../tools/freshness-parity/src/main/resources")
+    }
+}
+
 kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.fromTarget("17"))
@@ -31,4 +42,8 @@ tasks.withType<Test>().configureEach {
     testLogging {
         events("passed", "failed", "skipped")
     }
+    // CMP-66 语料闸用例（CorpusPatchesRegistryTest 的 assumeTrue 族）需要真语料根；
+    // 发起方显式 export（AGENTS §5：ERATW_CORPUS 指到 .../ERB 子树），这里原样转发 ——
+    // 注意：要转发值 == 发起方值，须用 --no-daemon（daemon 是旧会话起的话拿到的是旧 env）。
+    System.getenv().filterKeys { it.startsWith("ERATW_") }.forEach { (k, v) -> environment(k, v) }
 }

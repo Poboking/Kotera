@@ -1,4 +1,4 @@
-// surface v24
+// surface v29
 // 由 ModApiSurfaceSnapshotTest 反射生成，勿手改；类名/签名/KDoc 版本表三处联动。
 // 刷新：.\gradlew.bat -Deratw.refreshApiSurface=true :mod-api:test，然后按提示 bump VERSION 并补 KDoc。
 // 行格式：<类型> | <kind> 为类型行；成员行为 [static ]fun|val|field，JVM 名原样保留。
@@ -487,13 +487,17 @@ com.eratw.port.modapi.HookDecl | fun component4(): boolean
 com.eratw.port.modapi.HookDecl | fun component5(): boolean
 com.eratw.port.modapi.HookDecl | fun component6(): boolean
 com.eratw.port.modapi.HookDecl | fun component7(): boolean
-com.eratw.port.modapi.HookDecl | fun copy(java.lang.String, com.eratw.port.modapi.HookPhase, int, boolean, boolean, boolean, boolean): com.eratw.port.modapi.HookDecl
+com.eratw.port.modapi.HookDecl | fun component8(): int
+com.eratw.port.modapi.HookDecl | fun component9(): boolean
+com.eratw.port.modapi.HookDecl | fun copy(java.lang.String, com.eratw.port.modapi.HookPhase, int, boolean, boolean, boolean, boolean, int, boolean): com.eratw.port.modapi.HookDecl
 com.eratw.port.modapi.HookDecl | fun equals(java.lang.Object): boolean
 com.eratw.port.modapi.HookDecl | fun hashCode(): int
 com.eratw.port.modapi.HookDecl | fun toString(): java.lang.String
+com.eratw.port.modapi.HookDecl | val allowEmpty: boolean
 com.eratw.port.modapi.HookDecl | val continueOnHandlerFailure: boolean
 com.eratw.port.modapi.HookDecl | val mayMutateArgs: boolean
 com.eratw.port.modapi.HookDecl | val mayMutateReturn: boolean
+com.eratw.port.modapi.HookDecl | val minMatches: int
 com.eratw.port.modapi.HookDecl | val phase: com.eratw.port.modapi.HookPhase
 com.eratw.port.modapi.HookDecl | val priority: int
 com.eratw.port.modapi.HookDecl | val runOnFailure: boolean
@@ -506,13 +510,17 @@ com.eratw.port.modapi.HookOptions | fun component2(): boolean
 com.eratw.port.modapi.HookOptions | fun component3(): boolean
 com.eratw.port.modapi.HookOptions | fun component4(): boolean
 com.eratw.port.modapi.HookOptions | fun component5(): boolean
-com.eratw.port.modapi.HookOptions | fun copy(int, boolean, boolean, boolean, boolean): com.eratw.port.modapi.HookOptions
+com.eratw.port.modapi.HookOptions | fun component6(): int
+com.eratw.port.modapi.HookOptions | fun component7(): boolean
+com.eratw.port.modapi.HookOptions | fun copy(int, boolean, boolean, boolean, boolean, int, boolean): com.eratw.port.modapi.HookOptions
 com.eratw.port.modapi.HookOptions | fun equals(java.lang.Object): boolean
 com.eratw.port.modapi.HookOptions | fun hashCode(): int
 com.eratw.port.modapi.HookOptions | fun toString(): java.lang.String
+com.eratw.port.modapi.HookOptions | val allowEmpty: boolean
 com.eratw.port.modapi.HookOptions | val continueOnHandlerFailure: boolean
 com.eratw.port.modapi.HookOptions | val mayMutateArgs: boolean
 com.eratw.port.modapi.HookOptions | val mayMutateReturn: boolean
+com.eratw.port.modapi.HookOptions | val minMatches: int
 com.eratw.port.modapi.HookOptions | val priority: int
 com.eratw.port.modapi.HookOptions | val runOnFailure: boolean
 com.eratw.port.modapi.HookPhase | enum
@@ -526,10 +534,12 @@ com.eratw.port.modapi.HookRegistration | fun component1(): java.lang.String
 com.eratw.port.modapi.HookRegistration | fun component2(): com.eratw.port.modapi.HookPhase
 com.eratw.port.modapi.HookRegistration | fun component3(): int
 com.eratw.port.modapi.HookRegistration | fun component4(): java.lang.String
-com.eratw.port.modapi.HookRegistration | fun copy(java.lang.String, com.eratw.port.modapi.HookPhase, int, java.lang.String): com.eratw.port.modapi.HookRegistration
+com.eratw.port.modapi.HookRegistration | fun component5(): java.lang.String
+com.eratw.port.modapi.HookRegistration | fun copy(java.lang.String, com.eratw.port.modapi.HookPhase, int, java.lang.String, java.lang.String): com.eratw.port.modapi.HookRegistration
 com.eratw.port.modapi.HookRegistration | fun equals(java.lang.Object): boolean
 com.eratw.port.modapi.HookRegistration | fun hashCode(): int
 com.eratw.port.modapi.HookRegistration | fun toString(): java.lang.String
+com.eratw.port.modapi.HookRegistration | val declaredTargetKey: java.lang.String
 com.eratw.port.modapi.HookRegistration | val functionKey: java.lang.String
 com.eratw.port.modapi.HookRegistration | val kind: com.eratw.port.modapi.HookPhase
 com.eratw.port.modapi.HookRegistration | val packageId: java.lang.String
@@ -701,9 +711,78 @@ com.eratw.port.modapi.JobTemplateDecl | val phase: java.lang.String
 com.eratw.port.modapi.JobTemplateDecl | val priority: int
 com.eratw.port.modapi.JobTemplateDecl | val templateKey: java.lang.String
 com.eratw.port.modapi.JobTemplateKey | class
+com.eratw.port.modapi.KojoRouteApi | interface
+com.eratw.port.modapi.KojoRouteApi | fun claimCharacter(int, com.eratw.port.modapi.KojoRouteHandler): com.eratw.port.modapi.Registration
+com.eratw.port.modapi.KojoRouteApi | fun claimFunctionKey(java.lang.String, com.eratw.port.modapi.KojoRouteHandler): com.eratw.port.modapi.Registration
+com.eratw.port.modapi.KojoRouteApi | fun knownFunctionKeys(): java.util.Set<java.lang.String>
+com.eratw.port.modapi.KojoRouteApi | fun routes(): java.util.List<com.eratw.port.modapi.KojoRouteRegistration>
+com.eratw.port.modapi.KojoRouteContext | class
+com.eratw.port.modapi.KojoRouteContext | val args: com.eratw.port.modapi.ModCallArg[]
+com.eratw.port.modapi.KojoRouteContext | val charaNo: java.lang.Integer
+com.eratw.port.modapi.KojoRouteContext | val functionKey: java.lang.String
+com.eratw.port.modapi.KojoRouteContext | val packageId: java.lang.String
+com.eratw.port.modapi.KojoRouteDecision | interface
+com.eratw.port.modapi.KojoRouteDecision.TakeOver | class
+com.eratw.port.modapi.KojoRouteDecision.TakeOver | fun component1(): com.eratw.port.modapi.ModValue
+com.eratw.port.modapi.KojoRouteDecision.TakeOver | fun copy(com.eratw.port.modapi.ModValue): com.eratw.port.modapi.KojoRouteDecision$TakeOver
+com.eratw.port.modapi.KojoRouteDecision.TakeOver | fun equals(java.lang.Object): boolean
+com.eratw.port.modapi.KojoRouteDecision.TakeOver | fun hashCode(): int
+com.eratw.port.modapi.KojoRouteDecision.TakeOver | fun toString(): java.lang.String
+com.eratw.port.modapi.KojoRouteDecision.TakeOver | val value: com.eratw.port.modapi.ModValue
+com.eratw.port.modapi.KojoRouteDecision.Yield | object
+com.eratw.port.modapi.KojoRouteDecision.Yield | fun equals(java.lang.Object): boolean
+com.eratw.port.modapi.KojoRouteDecision.Yield | fun hashCode(): int
+com.eratw.port.modapi.KojoRouteDecision.Yield | fun toString(): java.lang.String
+com.eratw.port.modapi.KojoRouteHandler | interface
+com.eratw.port.modapi.KojoRouteHandler | fun onKojoDispatch(com.eratw.port.modapi.KojoRouteContext): com.eratw.port.modapi.KojoRouteDecision
+com.eratw.port.modapi.KojoRouteKind | enum
+com.eratw.port.modapi.KojoRouteKind | static fun valueOf(java.lang.String): com.eratw.port.modapi.KojoRouteKind
+com.eratw.port.modapi.KojoRouteKind | static fun values(): com.eratw.port.modapi.KojoRouteKind[]
+com.eratw.port.modapi.KojoRouteKind | static val entries: kotlin.enums.EnumEntries<com.eratw.port.modapi.KojoRouteKind>
+com.eratw.port.modapi.KojoRouteKind | static field CHARACTER: com.eratw.port.modapi.KojoRouteKind
+com.eratw.port.modapi.KojoRouteKind | static field FUNCTION_KEY: com.eratw.port.modapi.KojoRouteKind
+com.eratw.port.modapi.KojoRouteRegistration | class
+com.eratw.port.modapi.KojoRouteRegistration | fun component1(): com.eratw.port.modapi.KojoRouteKind
+com.eratw.port.modapi.KojoRouteRegistration | fun component2(): java.lang.Integer
+com.eratw.port.modapi.KojoRouteRegistration | fun component3(): java.lang.String
+com.eratw.port.modapi.KojoRouteRegistration | fun component4(): java.lang.String
+com.eratw.port.modapi.KojoRouteRegistration | fun copy(com.eratw.port.modapi.KojoRouteKind, java.lang.Integer, java.lang.String, java.lang.String): com.eratw.port.modapi.KojoRouteRegistration
+com.eratw.port.modapi.KojoRouteRegistration | fun equals(java.lang.Object): boolean
+com.eratw.port.modapi.KojoRouteRegistration | fun hashCode(): int
+com.eratw.port.modapi.KojoRouteRegistration | fun toString(): java.lang.String
+com.eratw.port.modapi.KojoRouteRegistration | val charaNo: java.lang.Integer
+com.eratw.port.modapi.KojoRouteRegistration | val functionKey: java.lang.String
+com.eratw.port.modapi.KojoRouteRegistration | val kind: com.eratw.port.modapi.KojoRouteKind
+com.eratw.port.modapi.KojoRouteRegistration | val packageId: java.lang.String
+com.eratw.port.modapi.LexiconApi | interface
+com.eratw.port.modapi.LexiconApi | fun define(java.lang.String, java.util.List<com.eratw.port.modapi.LexiconEntryDecl>): void
+com.eratw.port.modapi.LexiconApi | fun defineCsv(java.lang.String, java.lang.String): void
+com.eratw.port.modapi.LexiconApi | fun entries(java.lang.String): java.util.List<java.lang.String>
+com.eratw.port.modapi.LexiconApi | fun pick(java.lang.String): java.lang.String
+com.eratw.port.modapi.LexiconApi.Companion | class
+com.eratw.port.modapi.LexiconApi.Companion | fun failClosed(java.lang.String): com.eratw.port.modapi.LexiconApi
+com.eratw.port.modapi.LexiconEntryDecl | class
+com.eratw.port.modapi.LexiconEntryDecl | fun component1(): java.lang.String
+com.eratw.port.modapi.LexiconEntryDecl | fun component2(): int
+com.eratw.port.modapi.LexiconEntryDecl | fun copy(java.lang.String, int): com.eratw.port.modapi.LexiconEntryDecl
+com.eratw.port.modapi.LexiconEntryDecl | fun equals(java.lang.Object): boolean
+com.eratw.port.modapi.LexiconEntryDecl | fun hashCode(): int
+com.eratw.port.modapi.LexiconEntryDecl | fun toString(): java.lang.String
+com.eratw.port.modapi.LexiconEntryDecl | val text: java.lang.String
+com.eratw.port.modapi.LexiconEntryDecl | val weight: int
+com.eratw.port.modapi.MilestoneApi | interface
+com.eratw.port.modapi.MilestoneApi | fun onDaily(com.eratw.port.modapi.MilestoneHandler): com.eratw.port.modapi.Registration
+com.eratw.port.modapi.MilestoneApi.Companion | class
+com.eratw.port.modapi.MilestoneApi.Companion | fun failClosed(java.lang.String): com.eratw.port.modapi.MilestoneApi
+com.eratw.port.modapi.MilestoneContext | class
+com.eratw.port.modapi.MilestoneContext | val charaNo: int
+com.eratw.port.modapi.MilestoneContext | val day: long
+com.eratw.port.modapi.MilestoneContext | val entity-vmlZJTY: long
+com.eratw.port.modapi.MilestoneHandler | interface
+com.eratw.port.modapi.MilestoneHandler | fun onDaily(com.eratw.port.modapi.MilestoneContext): void
 com.eratw.port.modapi.ModApi | object
 com.eratw.port.modapi.ModApi | val ALL_CAPABILITIES: java.util.Set<com.eratw.port.modapi.ModApiCapability>
-com.eratw.port.modapi.ModApi | static field VERSION: int = 24
+com.eratw.port.modapi.ModApi | static field VERSION: int = 29
 com.eratw.port.modapi.ModApiCapability | enum
 com.eratw.port.modapi.ModApiCapability | static fun valueOf(java.lang.String): com.eratw.port.modapi.ModApiCapability
 com.eratw.port.modapi.ModApiCapability | static fun values(): com.eratw.port.modapi.ModApiCapability[]
@@ -715,6 +794,10 @@ com.eratw.port.modapi.ModApiCapability | static field DURABLE_STORY: com.eratw.p
 com.eratw.port.modapi.ModApiCapability | static field EVENTS: com.eratw.port.modapi.ModApiCapability
 com.eratw.port.modapi.ModApiCapability | static field HOOKS: com.eratw.port.modapi.ModApiCapability
 com.eratw.port.modapi.ModApiCapability | static field INTERACTIONS: com.eratw.port.modapi.ModApiCapability
+com.eratw.port.modapi.ModApiCapability | static field KOJO_ROUTE: com.eratw.port.modapi.ModApiCapability
+com.eratw.port.modapi.ModApiCapability | static field LEXICON: com.eratw.port.modapi.ModApiCapability
+com.eratw.port.modapi.ModApiCapability | static field MILESTONES: com.eratw.port.modapi.ModApiCapability
+com.eratw.port.modapi.ModApiCapability | static field RENDER: com.eratw.port.modapi.ModApiCapability
 com.eratw.port.modapi.ModApiCapability | static field RESOURCES: com.eratw.port.modapi.ModApiCapability
 com.eratw.port.modapi.ModApiCapability | static field ROSTER: com.eratw.port.modapi.ModApiCapability
 com.eratw.port.modapi.ModApiCapability | static field SERVICES: com.eratw.port.modapi.ModApiCapability
@@ -745,11 +828,15 @@ com.eratw.port.modapi.ModContext | val gameState: com.eratw.port.modapi.GameStat
 com.eratw.port.modapi.ModContext | val hooks: com.eratw.port.modapi.HookApi
 com.eratw.port.modapi.ModContext | val interactions: com.eratw.port.modapi.InteractionApi
 com.eratw.port.modapi.ModContext | val jobs: com.eratw.port.modapi.JobApi
+com.eratw.port.modapi.ModContext | val kojoRoute: com.eratw.port.modapi.KojoRouteApi
+com.eratw.port.modapi.ModContext | val lexicon: com.eratw.port.modapi.LexiconApi
 com.eratw.port.modapi.ModContext | val logger: com.eratw.port.modapi.ModLogger
+com.eratw.port.modapi.ModContext | val milestones: com.eratw.port.modapi.MilestoneApi
 com.eratw.port.modapi.ModContext | val packageId: java.lang.String
 com.eratw.port.modapi.ModContext | val phases: com.eratw.port.modapi.PhaseApi
 com.eratw.port.modapi.ModContext | val query: com.eratw.port.modapi.QueryApi
 com.eratw.port.modapi.ModContext | val relationships: com.eratw.port.modapi.RelationshipApi
+com.eratw.port.modapi.ModContext | val render: com.eratw.port.modapi.render.RenderApi
 com.eratw.port.modapi.ModContext | val resources: com.eratw.port.modapi.ModResourceApi
 com.eratw.port.modapi.ModContext | val rng: com.eratw.port.modapi.RandomApi
 com.eratw.port.modapi.ModContext | val roster: com.eratw.port.modapi.RosterProjectionApi

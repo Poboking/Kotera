@@ -121,7 +121,12 @@ class ConfigChainTest {
         assertEquals(listOf(2, 2, 1), load.perLayerKeys.map { it.size }, "default 2 / emuera 2 / fixed 1")
         assertEquals(4, load.touchedKeys.size, "并集 = WindowX, FontSize, UseMouse, ShowMenu")
         assertEquals(setOf(ConfigKey.WindowX, ConfigKey.FontSize, ConfigKey.UseMouse, ConfigKey.UseMenu), load.touchedKeys)
-        assertEquals(123, load.store.items.size, "条目表本身 123 条（configArray 100 + debugArray 7 + replaceArray 16）")
+        assertEquals(
+            124,
+            load.store.items.size,
+            "条目表本身 124 条（configArray 101=100+蛇版 DISABLE + debugArray 7 + replaceArray 16；" +
+                "bthook 波 skia ConfigData.cs:149）",
+        )
         assertEquals(1, load.result(ConfigChainRole.DEFAULT)!!.unmatchedKeys.size, "NOT A KEY 那行静默丢弃（ConfigData.cs:540-543）")
         assertEquals(5, load.result(ConfigChainRole.DEFAULT)!!.records.size, "每行都留一条记录")
         assertTrue(load.warnings.isEmpty(), "未知键/无冒号行都不告警（ConfigData.cs:535-543 的静默 continue）")
@@ -384,10 +389,19 @@ class ConfigChainTest {
         )
         assertEquals(8, load.fixedLineCount, "CSV/_fixed.config 8 行（末行无换行符，两根同值）")
 
-        // 落到条目上的键数两根同值：4.981 多出来的 6 行**全是**条目表里没有的未知键，
-        // 只加行数、不加落点数（103 − 7 = 97 − 1 = 96）。这笔交叉验证不是巧合。
-        assertEquals(listOf(17, 96, 8), load.perLayerKeys.map { it.size }, "三层各自落到条目上的键数（两根同值）")
-        assertEquals(96, load.touchedKeys.size, "并集 96：default 的 17 键与 fixed 的 8 键都包含在 emuera 的 96 键里（两根同值）")
+        // bthook 波 2026-11-26 起两根不再同值：4.981 的 `DISABLE BEFORE_ERROR/THROW EVENTS`（:78）
+        // 注册进条目表（skia ConfigData.cs:149）后，4.981 层落点 96→97（103 − 6 = 97），
+        // 4.980 仍 96（97 − 1 = 96）—— 差额正是这一枚键。读数按 profile 取列。
+        assertEquals(
+            listOf(17, profile.emueraConfigTouchedKeyCount, 8),
+            load.perLayerKeys.map { it.size },
+            "三层各自落到条目上的键数（emuera 层按根取列 96/97）",
+        )
+        assertEquals(
+            profile.emueraConfigTouchedKeyCount,
+            load.touchedKeys.size,
+            "并集 = emuera 层键数：default 的 17 键与 fixed 的 8 键都包含在内（4.980=96、4.981=97，bthook 波注册 DISABLE 后）",
+        )
 
         // 匹配不上条目表的行 —— 逐根断言**数量 + 内容**。
         // 旧注释把这里拆成「CLIPBOARD / ANYKEY / WAIT / TRIGGER」四枚再加 4.981 六枚 = 10，
@@ -396,8 +410,10 @@ class ConfigChainTest {
         //     它的英文标签在 ConfigData.cs:140 注册时就带尾随空格（"Clipboard- AnyKey Wait Trigger "），
         //     而 ConfigData.cs:539 查表前对读到的键做了 `array[0].Trim()` ⇒ 永远少一个空格、永远不命中，
         //     值回落到注册默认 false。官方缺陷，原样复刻（ADR-005），不许「顺手修好」。
-        //   * 4.981 另有 6 枚 —— 该版 emuera.config 新增、而 configArray（ConfigData.cs:45-151）
-        //     还没注册的引擎键行。4.980 的语料里压根没有这 6 行。
+        //   * 4.981 另有 5 枚 —— 该版 emuera.config 新增、而移植侧条目表还没注册的引擎键行
+        //     （SKIASHARP×3 / RENDERING BACKEND / PLUGIN AVAILABLE WARNING；渲染/插件面另波，有意未录）。
+        //     第 6 枚 `DISABLE BEFORE_ERROR/THROW EVENTS`（:78）自 bthook 波注册（skia ConfigData.cs:149）
+        //     转 APPLIED，见下方钉位断言。4.980 的语料里压根没有这些行。
         val unmatched = load.result(ConfigChainRole.EMUERA)!!.unmatchedKeys.map { it.rawLine }
         assertEquals(
             profile.emueraConfigUnmatchedKeyCount,
@@ -415,7 +431,6 @@ class ConfigChainTest {
             "SKIASHARP FONT EDGING:SubpixelAntiAlias",
             "RENDERING BACKEND:Auto",
             "PLUGIN AVAILABLE WARNING:YES",
-            "DISABLE BEFORE_ERROR/THROW EVENTS:YES",
         )
         when (profile) {
             // 穷尽枚举：将来给 CorpusProfile 加一根 ⇒ 这里编译不过，逼着重落读数而不是静默漏闸。
@@ -427,7 +442,15 @@ class ConfigChainTest {
             CorpusProfile.V4_981 -> assertEquals(
                 newKeys981 + trailingSpaceKey,
                 unmatched.toSet(),
-                "4.981 语料应恰好是 6 条新键行 + 尾随空格那枚；行内容以 emuera.config:68-71、:77-78、:92 实读为准",
+                "4.981 语料应恰好是 5 条未注册新键行 + 尾随空格那枚；行内容以 emuera.config:68-71、:77、:92 实读为准（DISABLE 行 :78 已注册转 APPLIED）",
+            )
+        }
+        if (profile == CorpusProfile.V4_981) {
+            // bthook 波注册钉位（skia ConfigData.cs:149）：261111 emuera.config:78 = YES ⇒ 装载后落条目，
+            // PC 现档两钩子都不派发（UPSTREAM-BUG-PR B24 / verify-notes §38）。键值本身是 B24 的档位口径，不是装饰。
+            assertTrue(
+                load.store.itemOf(ConfigKey.DisableBeforeErrorThrow).bool(),
+                "DISABLE BEFORE_ERROR/THROW EVENTS 必须经条目表载入为 true（语料 :78 = YES）",
             )
         }
         // 上面两枚 4.981 新键行不许出现在 4.980 根，反向也钉一次（防止认根认错后仍绿）。

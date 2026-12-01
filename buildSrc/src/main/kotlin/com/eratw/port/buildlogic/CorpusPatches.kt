@@ -8,6 +8,7 @@ import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import com.eratw.port.freshness.patchAssetsDigest
 import org.gradle.api.GradleException
 import org.gradle.api.logging.Logger
 
@@ -114,33 +115,11 @@ const val CORPUS_PATCHES_DIGEST_LINE = "corpus-patches-digest"
  * 为什么必须进新鲜度判据：只改 corpus-patches 的提交不动 `.kt` 树（compiler-digest 不变）
  * 也不动语料树（mtime 不变），旧判据会判「新鲜、复用」——`:tools:erbcc:compileCorpus`
  * 压根不跑，[planCorpusPatches] 不执行，补丁从来没进过包（2026-11-20 CB-020/021/022 事故）。
+ *
+ * 计算实现已收敛到 freshness-parity 的 [patchAssetsDigest]（CONTRACT-ERBCGATE1：单源判据；
+ * vmdbg 的 ArtifactFreshnessGate 复用同一实现）。本函数只做 buildSrc 侧的稳定入口名。
  */
-fun corpusPatchesDigest(repoRoot: File): Pair<String, Int>? {
-    val base = File(repoRoot, "devtools/corpus-patches")
-    if (!base.isDirectory) return null
-    val root = repoRoot.absoluteFile.toPath().normalize()
-    val files = base.walkTopDown()
-        .filter { it.isFile }
-        .map { f -> root.relativize(f.absoluteFile.toPath().normalize()).toString().replace('\\', '/') to f }
-        .sortedBy { it.first }
-        .toList()
-    val sha = MessageDigest.getInstance("SHA-256")
-    for ((rel, f) in files) {
-        val relBytes = rel.toByteArray(Charsets.UTF_8)
-        val body = f.readBytes()
-        sha.update(byteArrayOf(
-            (relBytes.size ushr 24).toByte(), (relBytes.size ushr 16).toByte(),
-            (relBytes.size ushr 8).toByte(), relBytes.size.toByte(),
-        ))
-        sha.update(relBytes)
-        sha.update(byteArrayOf(
-            (body.size ushr 24).toByte(), (body.size ushr 16).toByte(),
-            (body.size ushr 8).toByte(), body.size.toByte(),
-        ))
-        sha.update(body)
-    }
-    return sha.digest().hexLower() to files.size
-}
+fun corpusPatchesDigest(repoRoot: File): Pair<String, Int>? = patchAssetsDigest(repoRoot)
 
 /** 必填字段（缺一判红）。 */
 private val INDEX_REQUIRED_FIELDS =

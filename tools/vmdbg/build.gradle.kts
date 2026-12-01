@@ -34,6 +34,10 @@ dependencies {
     // 对 manifest 的 compiler-digest 做重算比对（STALE 静默跑完是明确缺口，探查确认 vmdbg
     // 全 main 源集零判定点）。erbcc(main) 本就是 vmdbg(test) 依赖，提到 main 无新环。
     implementation(project(":tools:erbcc"))
+    implementation(project(":tools:freshness-parity"))
+    // CONTRACT-ERBCGATE1 §3：新鲜度闸判据单源 = freshness-parity 的 ErbcFreshnessKernel.judge
+    // （与 buildSrc verifyErbcFreshness 同一份五重验）；依赖方向单向（freshness-parity 主源集
+    // 零依赖，不构成环）。
 }
 
 tasks.withType<Test>().configureEach {

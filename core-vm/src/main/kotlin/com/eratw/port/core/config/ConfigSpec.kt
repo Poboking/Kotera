@@ -90,7 +90,13 @@ data class ConfigSpec(
 
 /**
  * 全量条目表 —— `ConfigData.setDefault()`（spec: `ConfigData.cs:43-175`）的镜像，
- * 注册顺序即列表顺序（`configArray` 100 条 + `debugArray` 7 条 + `replaceArray` 16 条，共 123 条）。
+ * 注册顺序即列表顺序（`configArray` 100 条 + `debugArray` 7 条 + `replaceArray` 16 条，共 123 条），
+ * 另 +1 蛇版独有键 `DisableBeforeErrorThrow`（skia `ConfigData.cs:149`，`#region LL_BEFORE_EVENT` 段
+ * `ConfigData.cs:148-150`；B24 配套，共 124 条）。蛇版键按 skia 原生位序注册 —— 落在
+ * `ReplaceContinuationBR`（1.824 `:119`）之后、`ValidExtension`（1.824 `:120-127`）之前，与 skia 原版
+ * `configArray` :149 的相对位置一致（其前 :146 `PluginAvailableWarn` 有意未录）⇒ 默认档写出行序与
+ * 4.981 语料实档一致（261111 `:76`/`:78`/`:79` 段），golden 反向还原闸逐字节成立；键数 123→124
+ * 是唯一有意偏离，登记 docs/UPSTREAM-BUG-PR.md B24 处置列。键匹配/默认值/类型逐字照 skia :149 原文。
  *
  * 每行尾的 `// :NN` 是 `ConfigData.cs` 里的注册行号，逐条对应；默认值、日英标签、类型
  * 都取那一行的实参。`ConfigCode.UseImageBuffer`（spec: `ConfigCode.cs:15`）没有注册行，
@@ -180,6 +186,14 @@ object ConfigSpecTable {
         bool(ConfigKey.VarsizeDimConfig, "VARSIZEの次元指定をERD機能に合わせる", "Imitate ERD to VARSIZE dimension specification", false), // :117
         bool(ConfigKey.CheckDuplicateIdentifier, "ERDで定義した識別子とローカル変数の重複を確認する", "Check duplicate ERD identifier and private variablea", false), // :118 —— 原文 "variablea" 是拼写错误，照抄
         str(ConfigKey.ReplaceContinuationBR, "行連結の改行コードの置換文字列", "String of replacing new line code inside continuation", "\" \""), // :119 —— 默认值本身含两个半角引号字符
+        bool(
+            ConfigKey.DisableBeforeErrorThrow,
+            "BEFORE_ERROR/THROWイベントを無効化する",
+            "Disable BEFORE_ERROR/THROW events",
+            false,
+        ), // skia ConfigData.cs:149（LL_BEFORE_EVENT 段 :148-150）—— 三标签逐字照原文；
+        // 默认 false = 钩子生效侧；261111 emuera.config:78 = YES（PC 现档两钩子都不派发）；
+        // 位序照 skia 原生（ReplaceContinuationBR 与 ValidExtension 之间）保写出行序与 4.981 文件一致
         strList(ConfigKey.ValidExtension, "LOADTEXTとSAVETEXTで使える拡張子", "Valid extensions for LOADTEXT and SAVETEXT", listOf("txt")), // :120-127 —— 保存走专门拼接分支（ConfigData.cs:437-447）
         bool(ConfigKey.ZipSaveData, "セーブデータを圧縮して保存する", "Compress save data", false), // :128
         bool(ConfigKey.EnglishConfigOutput, "CONFIGファイルの内容を英語で保存する", "Output English items in the config file", false), // :129
@@ -257,7 +271,8 @@ object ConfigSpecTable {
     /** 条目查找 —— `ConfigData.GetItem(ConfigCode)` 的三条查找合写（spec: `ConfigData.cs:222-234`）。 */
     fun specOf(key: ConfigKey): ConfigSpec? = byKeyMap[key]
 
-    /** `configArray` 的条数（本路 golden 判据的分母基线；C# 侧 spec: `ConfigData.cs:45-151`，共 107 行、ValidExtension 一项占 120-127 八行 ⇒ 100 条）。 */
+    /** `configArray` 的条数（本路 golden 判据的分母基线；C# 侧 spec: `ConfigData.cs:45-151`，
+     *  共 107 行、ValidExtension 一项占 120-127 八行 ⇒ 100 条，另 +1 蛇版 `ConfigData.cs:149` ⇒ 101）。 */
     val gameCount: Int = gameSpecs.size
 
     val debugCount: Int = debugSpecs.size

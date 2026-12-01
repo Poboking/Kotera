@@ -49,10 +49,12 @@ EraTW をネイティブに遊びたい。[eratw-pocket](https://github.com/Pobo
 |---|---|
 | `core-vm` | ERA セマンティック VM：ERB バイトコード実行、変数・キャラクター、セーブ I/O、組み込み関数、SFMT 乱数、パッチ / Mod ランタイム |
 | `render` | 純 JVM レンダリング：グリフキャッシュ、テキストグリッド、ボタン当たり判定、ディスプレイリスト、グラフィックレイヤー |
+| `render-api` | レンダリング公開面：純 JVM のフラグメント値型と画面宣言ワイヤ形式（RT2SCREENS/1）。`core-vm` / `mod-api` / `render` の共通上流で JDK のみに依存 |
 | `sqlite-adapter` | `SqlDriver` ポートの AndroidX SQLite アダプタ：同梱 seed DB を書き込み可能なコピーに落とし、原子リフレッシュ（SQLite 実エンジンのプラットフォーム接続） |
 | `mod-api` | RT2 Mod SDK の API 面：エンティティ / イベント / 関数 / Hook などの宣言とホストコンテキスト |
 | `mod-family` / `mod-memory` / `mod-livingworld` | 内蔵公式 Mod：家族系譜・記憶・生界（同梱 manifest の真のソース） |
 | `tools/erbcc` | ERB / ERH → `erbc.v1` バイトコードコンテナコンパイラ。コーパスコンパイル・シンボル監査・Rust 対拍接続を含む |
+| `tools/freshness-parity` | erbc 成果物の鮮度判定カーネル：コンパイラ指紋・パッチ面・期待値の単一ソース（`buildSrc` と `vmdbg` が同一ソースを compile） |
 | `tools/erbcc-rs` | erbcc の Rust 側実装（Cargo プロジェクト）。Kotlin コンパイラとのバイト単位対拍用 |
 | `tools/modgen` | RT2 モジュール / manifest ジェネレータ（内蔵 Mod とデモモジュールのビルド入口） |
 | `tools/modgen-accessors` | modgen 宣言 → 型安全アクセサのコード生成 |

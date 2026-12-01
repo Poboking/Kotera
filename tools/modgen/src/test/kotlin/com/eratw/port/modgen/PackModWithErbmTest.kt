@@ -6,8 +6,11 @@ import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -124,6 +127,43 @@ class PackModWithErbmTest {
             entryBytes(zip, TEST_PACKAGE_ID + BuiltinManifestBuild.MANIFEST_EXTENSION),
         )
         assertTrue(descriptor.settings.isEmpty(), "半份设置不许写进清单：${descriptor.settings}")
+    }
+
+    /** EMBED v2 产线接线：包资源项随 .erbm 写进内嵌资源段（name = 前缀后相对路径，明文逐字节）。 */
+    @Test
+    fun `带资源模块的产物把资源项写进内嵌段且zip条目保留`() {
+        val module = packableModule(tmp)
+        val nested = "eratw.mymod.assets/data/sub.bin"
+        val nestedBytes = "nested-payload".toByteArray()
+        writeModuleFile(module, nested, nestedBytes.decodeToString())
+        val zip = outZip(tmp)
+        val run = runPack(module.toString(), "--out", zip.toString(), "--with-erbm")
+        assertEquals(0, run.exit, "out=${run.out} err=${run.err}")
+        val container = ErbModuleContainer.decode(entryBytes(zip, TEST_PACKAGE_ID + ".erbm"))
+        val resources = assertNotNull(container.resources, "带资源项的产物必须带资源段")
+        assertEquals(listOf("README.txt", "data/sub.bin"), resources.keys(), "资源名 = 前缀后相对路径（升序）")
+        val readme = module.resolve(TEST_ASSET_DIR).resolve("README.txt")
+        assertContentEquals(Files.readAllBytes(readme), resources.open("README.txt"), "README 明文逐字节 = 磁盘文件")
+        assertContentEquals(nestedBytes, resources.open("data/sub.bin"), "嵌套资源逐字节一致")
+        // zip 资源条目保留（既有钉）：导入端 .assets 通道照旧落盘，运行期路由段优先、磁盘副本是回落源。
+        assertTrue(TEST_ASSET_README in entryNames(zip), "资源条目不许被内嵌带掉")
+        assertTrue(
+            run.out.contains("内嵌资源 2 条进"),
+            "带段打包要打一行摘要：${run.out}",
+        )
+    }
+
+    /** 判据 2（产线对拍）：无资源项 = 不写段 = 产物与接线前同形（resources null + 无摘要行）。 */
+    @Test
+    fun `无资源模块的 with-erbm 产物不写资源段`() {
+        val module = packableModule(tmp)
+        module.resolve(TEST_ASSET_DIR).toFile().deleteRecursively()
+        val zip = outZip(tmp)
+        val run = runPack(module.toString(), "--out", zip.toString(), "--with-erbm")
+        assertEquals(0, run.exit, "out=${run.out} err=${run.err}")
+        val container = ErbModuleContainer.decode(entryBytes(zip, TEST_PACKAGE_ID + ".erbm"))
+        assertNull(container.resources, "无资源项 = 不写段（v2 无段合法形态）")
+        assertFalse(run.out.contains("内嵌资源"), "无段产物不打内嵌摘要行：${run.out}")
     }
 
     /** 骨架之外的额外声明源（样例设置面：一条 int + 一条 str，含 const val 端点与字面量）。 */

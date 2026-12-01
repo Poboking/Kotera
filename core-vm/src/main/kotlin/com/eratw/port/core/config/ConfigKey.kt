@@ -23,8 +23,18 @@ package com.eratw.port.core.config
  * 读配置时命中不了（等价于 C# 的 `GetConfigItem(ConfigCode.UseImageBuffer) == null`，
  * spec: `ConfigData.cs:250-260`）。
  *
+ * 蛇版补注册一枚：[DisableBeforeErrorThrow]（skia `ConfigCode.cs:201`，B24 配套键，见
+ * [com.eratw.port.core.frontend.Symbols] 的 BEFORE_THROW/BEFORE_ERROR 名单注释）。本枚举因此不再是
+ * 1.824 `ConfigCode.cs:5-128` 的纯镜像 = 1.824 全 124 成员 + 蛇版 1 = 125 名；
+ * skia 独有的其余成员（PluginAvailableWarn(168) `ConfigCode.cs:198`、Skia 渲染面四键等）
+ * 有意**不录** —— 渲染/插件面另波，登记 docs/UPSTREAM-BUG-PR.md B24 处置列。
+ *
  * 纯 JVM：无 Android API、无 `kotlin.random`、无可变静态状态（伴生索引是只读 `Map`）。
  */
+
+/** 蛇版 `ConfigCode.DisableBeforeErrorThrow` 的显式序值（skia `ConfigCode.cs:201`；跳号缘由见枚举体内注释）。 */
+private const val DISABLE_BEFORE_ERROR_THROW_CODE = 169
+
 enum class ConfigKey(val code: Int) {
     IgnoreCase(0), // ConfigCode.cs:5
     UseRenameFile(1), // ConfigCode.cs:6
@@ -125,6 +135,11 @@ enum class ConfigKey(val code: Int) {
     VarsizeDimConfig(165), // ConfigCode.cs:101
     CheckDuplicateIdentifier(166), // ConfigCode.cs:102
     ReplaceContinuationBR(167), // ConfigCode.cs:103
+    // 蛇版独有成员（1.824 ConfigCode.cs 无）；区域 #region LL_BEFORE_EVENT :200-202。隐式值实测锚链：
+    // UseKeyMacro=162（skia :180）→ ForbidUpdateCheck 163 / UseERD 164 / VarsizeDimConfig 165 /
+    // CheckDuplicateIdentifier 166 / ReplaceContinuationBR 167 → PluginAvailableWarn 168（skia :198，
+    // 移植侧有意未录）→ 本枚 169 → ValidExtension=200（skia :205）。
+    DisableBeforeErrorThrow(DISABLE_BEFORE_ERROR_THROW_CODE), // skia ConfigCode.cs:201
     ValidExtension(200), // ConfigCode.cs:104
     ZipSaveData(201), // ConfigCode.cs:105
     RikaiEnabled(250), // ConfigCode.cs:106

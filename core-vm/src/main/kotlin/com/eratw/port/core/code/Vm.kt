@@ -2246,6 +2246,19 @@ class VirtualMachine(
                 Opcode._RET -> {
                     result = if (SlotAddr.isNone(a)) 0L else getInt(a)
                     if (depth == 0) {
+                        // B24 重投链（4.981 Process.State.cs:470）的端口偏离说明：原版
+                        // Return 的快路守卫是 `IsFunctionMethod && !(IsEvent &&
+                        // (BEFORE_THROW || BEFORE_ERROR))` —— 排除位让 BEFORE_* 事件帧
+                        // 结束时不走 `currentLine = ReturnAddress`（retAddress = THROW 指令
+                        // 行，Process.CalledFunction.cs:154），改走函数终止分支的 pending
+                        // 重投（Process.State.cs:528-563）。端口帧模型里 BEFORE_* 成员是
+                        // 独立（嵌套）run 的根帧（ProcessRuntime.dispatchEventBucketMembers
+                        // 的每成员一次 run 形状）：成员 RETURN 到达这里即结束本次 run，
+                        // 「成员 RETURN 不回 THROW 指令行」由「独立 run 天然不回」承载，
+                        // pending 重投判定在 ProcessRuntime.throwCommandHook 的派发返回点。
+                        // 可观测后果 = 无：原版排除位本身就不回 retAddress（要么重投
+                        // throw、要么理论不可达死路），两代宿主一致 = THROW 后续指令不执行、
+                        // 重投异常以 THROW 行为位置。故此处不加逻辑位，只留本注释锚。
                         executedSteps = runSteps
                         return result
                     }

@@ -1663,7 +1663,14 @@ class ProcessRuntime(
         val result = try {
             exec()
         } catch (e: CodeEE) {
-            throw stampPosition(e, env)
+            if (code != FunctionCode.THROW) throw stampPosition(e, env)
+            // B24 重投链：THROW 命令的钩子分派（4.981 `Process.ScriptProc.cs:784-832` 同位体，
+            // 原版位置 = runScriptProc 的语句分发层；本层即其移植同位）。返回 null = 打印后
+            // 吞掉（BEFORE_* 帧内 THROW 的 break 语义），否则抛出返回的异常（YES 档 = 原样，
+            // 与 bthook 保守形验收行为逐字同）。
+            val thrown = throwCommandHook(e, env)
+            if (thrown != null) throw thrown
+            ExecResult.Normal
         } catch (e: ExprEvalException) {
             // 原版表达式错误本身就是 CodeEE（如 MultStrInt 的「负数(N)不能与字符串相乘」，
             // OperatorMethodManager.cs:99-101），由 Process 显示时携带当前行；移植侧
@@ -1740,6 +1747,12 @@ class ProcessRuntime(
      * `EmueraConsole.cs:849` → `Process.cs:487-491`）。
      */
     override fun yieldBoundaryCount(): Long = statementExecutor.yieldBoundaryCount
+
+    /**
+     * 装配转发：把同一让出信号注入宿主等待型方法（C 档 `CALLSHARP "ANDROID_UI"` 的
+     * [com.eratw.port.core.fn.NativeUiMethod]），语义见 [StatementExecutor.noteYieldBoundary]。
+     */
+    fun noteYieldBoundary() = statementExecutor.noteYieldBoundary()
 
     /** 见 [VmHost.askInfiniteLoop]；宿主回调缺席或抛异常时一律按「没有可用 UI」走。 */
     override fun askInfiniteLoop(alert: InfiniteLoopAlert): InfiniteLoopAnswer =
@@ -4565,6 +4578,423 @@ class ProcessRuntime(
         quitRequested || handoff?.systemState?.let { it != handoffAtEntry } == true
 
     // ------------------------------------------------------------------
+    // B24 重投链（BEFORE_THROW / BEFORE_ERROR —— 4.981 蛇版专属事件钩子）
+    // ------------------------------------------------------------------
+
+    // 以下三状态位与五枚暂存是 4.981 执行相位的错误传播/事件重投状态机
+    // （`Process.State.cs:188-199` 的属性族），1.824 全树无此三维（其 `Process.cs:438-478`
+    // 的 DoScript catch 是单段直接分派）⇒ 按复刻目标 4.981 取，属有意偏离 1.824（代际差）。
+    // 端口承载点 = 本类实例字段（事件派发与脚本泵都是本类职责，会话生命周期同 store），
+    // 禁静态可变全局（铁律 4）。
+
+    /**
+     * 「BEFORE_THROW 事件帧在执行栈上」（原版 `Process.State.cs:195` 属性；置位
+     * `Process.ScriptProc.cs:830` + `Process.State.cs:532-538`，清位 `Process.cs:425`）。
+     * 原版语义 = functionList 里存在 `IsEvent && FunctionName == "BEFORE_THROW"` 帧；
+     * 端口事件成员是独立（嵌套）VM run（[dispatchBucketMembers] 同形），位在派发前置于
+     * 派发出口（含异常穿出时保持）清/读 —— 覆盖窗口与栈扫描判定等价（含成员内 CALL 的
+     * 函数执行期）。读点 = [throwCommandHook] 的嵌套判定（`Process.ScriptProc.cs:795-804`）
+     * 与 [scriptCatchGuarded] 的段 3 分派（`Process.cs:422`）。
+     */
+    private var inBeforeThrow = false
+
+    /**
+     * 「BEFORE_ERROR 事件帧在执行栈上」（`Process.State.cs:193`；置位 `Process.cs:441`，
+     * 正常派发完成后**保持 true** `Process.State.cs:547`）。读点 = [scriptCatchGuarded]
+     * 段 1 分派（`Process.cs:386`）。
+     */
+    private var inBeforeError = false
+
+    /**
+     * 「BEFORE_THROW 重投后跳过 BEFORE_ERROR」一次性位（`Process.State.cs:194`；置位
+     * `Process.State.cs:535`，清位 `Process.cs:408`）。读点 = [scriptCatchGuarded] 段 2
+     * （`Process.cs:405`）：THROW 的重投异常以此报告并终止，**不再派发 BEFORE_ERROR**
+     * —— 这是契约 §2-④ 两条独立开关规则之外的第二处「不叠」语义（原版位驱动，非键驱动）。
+     */
+    private var skipBeforeError = false
+
+    /** THROW 消息暂存（`Process.ScriptProc.cs:817` 写；`Process.State.cs:190` ClearPendingThrow）。 */
+    private var pendingThrowMessage: String? = null
+
+    /**
+     * THROW 指令行暂存（`Process.ScriptProc.cs:818` 写 `func` = THROW 指令行）。
+     * 原版形状是 `InstructionLine`；端口存轻量位置四元组（[ThrowSite]）——[StmtEnv] 是
+     * VM 内部可复用可变对象、不得跨语句持有（其 KDoc 约定），重投盖章时经
+     * [rebuildCodeEEWithPosition] 复制进新异常。消费点 = 重投位置（`Process.State.cs:539`）、
+     * 段 2/段 3 的 throwLine（`Process.cs:409`/`:427`）。
+     */
+    private var pendingThrowLine: ThrowSite? = null
+
+    /** 派发 BEFORE_ERROR 时暂存的原始异常（`Process.cs:449` 写；`Process.State.cs:559-561` 消费）。 */
+    private var pendingErrorException: CodeEE? = null
+
+    /** 派发 BEFORE_ERROR 时暂存的出错行（`Process.cs:450` 写；`Process.cs:389` 段 1 消费）。 */
+    private var pendingErrorCurrentLine: ThrowSite? = null
+
+    /**
+     * 派发 BEFORE_ERROR 时暂存的「出错时是否系统 proc 期」（`Process.cs:451` 写；
+     * `Process.cs:396` 段 1 消费，决定 handleExceptionInSystemProc / handleException 文案差）。
+     * 端口系统 handler 与脚本同泵（[BeginFlow] 一步一停，没有独立 systemProc 泵），本位
+     * 恒 false = 报错文案一律走脚本路径变体。TODO(verify)：若将来宿主错误面要区分
+     * 「函数结束后发生错误」（FuncEndError）文案，位面接线点在 [scriptCatchGuarded] 段 4。
+     */
+    private var pendingErrorSystemProc = false
+
+    /** `Process.State.cs:190` `ClearPendingThrow()` 的同形。 */
+    private fun clearPendingThrow() {
+        pendingThrowMessage = null
+    }
+
+    /**
+     * 暂存的「脚本行位置」（原版 `LogicalLine`/`InstructionLine` 的端口最小面）：
+     * 报错盖章只用这五元（[stampPosition] 同一判据），不持有行对象。
+     */
+    private class ThrowSite(
+        val funcName: String?,
+        val functionKey: String,
+        val line: Int,
+        val pc: Int,
+        val scriptFile: String?,
+    )
+
+    /** [StmtEnv] 现场快照（[throwCommandHook] 的 `PendingThrowLine = func` 写点形状）。 */
+    private fun siteOfEnv(env: StmtEnv): ThrowSite = ThrowSite(
+        env.functionName,
+        env.functionKey,
+        env.line,
+        env.pc,
+        scriptFileOfIndex(activeVm.currentFunctionIndex, env.functionKey),
+    )
+
+    /** 异常自带位置读出（`line`/`pc` 的无值哨兵 = -1，[stampPosition] 同判据）；无位置 → null。 */
+    private fun siteOfCodeEE(e: CodeEE): ThrowSite? {
+        if (e.funcName == null && e.line < 0 && e.pc < 0) return null
+        return ThrowSite(e.funcName, e.funcName ?: "", e.line, e.pc, e.scriptFile)
+    }
+
+    /** 按暂存位置给异常盖章（消息与元数据原样保留，只换位置维度）。 */
+    private fun repositioned(e: CodeEE, site: ThrowSite?): CodeEE {
+        site ?: return e
+        return rebuildCodeEEWithPosition(e, site.funcName, site.line, site.pc, site.scriptFile)
+    }
+
+    /**
+     * THROW 命令的钩子分派（4.981 `Process.ScriptProc.cs:784-832` 逐步同构；此处 `e` 就是
+     * 语句层抛出的 `CodeEE(throwMessage)`，`e.message` 在 [stampPosition] 之前 = 原始消息）。
+     *
+     * 1. 嵌套判定（`:795-812` 扫 functionList）：BEFORE_* 帧内 THROW → `console.PrintSingleLine`
+     *    + break（继续下一条指令）⇒ 端口打印后返回 null（吞掉 = [ExecResult.Normal]）。
+     * 2. 暂存（`:817-818`）+ 开关门（`:819`，规则 B：`DisableBeforeErrorThrow` 只掐
+     *    BEFORE_THROW 取用）+ 事件解析（`CallEventFunction` 的 null/throw 二态，
+     *    `Process.CalledFunction.cs:133-157`）。
+     * 3. 无钩子（YES 档 / 无 BEFORE_THROW 事件定义）→ `ClearPendingThrow()`（`:822`）+
+     *    原样盖章重抛（`:823`）＝ bthook 保守形（开关 YES、零派发）行为逐字不变。
+     * 4. 有钩子 → `InBeforeThrow = true`（`:830`）+ 行泵执行 BEFORE_THROW 体（`:831` break）
+     *    ⇒ 端口 = [dispatchBeforeEventMembers] 嵌套 VM 同步派发（`Process.State.cs:598-614`
+     *    isBeforeEvent 豁免嵌套事件闸的同位：不走 [executeEvent] 的 eventActive 闸）。
+     *    成员体执行中抛错（THROW 派发体内新错）**不在此接**：`inBeforeThrow` 保持 true
+     *    穿出，交 [scriptCatchGuarded] 段 3 报原始 THROW 消息（`Process.cs:426` 的
+     *    `PendingThrowMessage ?? ec.Message`）。
+     * 5. 派发正常返回 = BEFORE_THROW 帧结束（`Process.State.cs:528-540` Return 同位体）：
+     *    pending 在 → 清 pending + `skipBeforeError = true`（`:534`）+ 以 THROW 行为位置
+     *    重投 CodeEE（`:539`），它穿出本语句、穿出整条调用栈，交 [scriptCatchGuarded] 段 2。
+     *
+     * @return null = 打印后吞掉（继续下一条指令）；非 null = 抛出该异常。
+     */
+    private fun throwCommandHook(e: CodeEE, env: StmtEnv): CodeEE? {
+        val throwMessage = e.message ?: ""
+        if (inBeforeThrow || inBeforeError) {
+            // Process.ScriptProc.cs:808-816 —— BEFORE_* 帧内 THROW：打印消息、继续。
+            execContext.console.printSingleLine(throwMessage)
+            return null
+        }
+        pendingThrowMessage = throwMessage
+        val site = siteOfEnv(env)
+        pendingThrowLine = site
+        val order = if (configBool(ConfigKey.DisableBeforeErrorThrow)) {
+            null
+        } else {
+            resolveBeforeEventOrder("BEFORE_THROW")
+        }
+        // 单出口形状（detekt ReturnCount）：无钩子分支与重投分支各自算出要抛的异常。
+        val out: CodeEE = if (order == null) {
+            // Process.ScriptProc.cs:822-823 —— YES 档 / 无钩子 / 非事件同名：原行为。
+            throwWithoutHook(e, env)
+        } else {
+            inBeforeThrow = true
+            dispatchBeforeEventMembers(order)
+            // Process.State.cs:528-540 —— BEFORE_THROW 帧结束（Return 同位体；嵌套 run 的
+            // depth==0 _RET 即成员/整链 RETURN）。inBeforeThrow = false 同时覆盖 pending
+            // 分支（`:532`）与 fall-through 分支（`:537-538`）。
+            inBeforeThrow = false
+            // `:531` 清 pendingThrowMessage；`:534` 置跳过位；`:539` 重投（位置 = THROW 行）。
+            // pendingThrowLine 就此清空：位置已由重投异常携带，段 2（`:409-410`）的
+            // `PendingThrowLine ?? currentLine` 消费侧拿到同值，可观测等价。
+            val msg = pendingThrowMessage
+            clearPendingThrow()
+            pendingThrowLine = null
+            if (msg != null) {
+                skipBeforeError = true
+                rebuildCodeEEWithPosition(CodeEE(msg), site.funcName, site.line, site.pc, site.scriptFile)
+            } else {
+                // pending 为空的 fall-through（`:537-538` → `currentLine = ReturnAddress`）
+                // 理论不可达：THROW 派发必先设 pending（`:817`），端口路径无第二处清写点。
+                // 保底按无钩子语义抛原异常，可观测行为 = 与 YES 档一致。
+                throwWithoutHook(e, env)
+            }
+        }
+        return out
+    }
+
+    /** 无钩子出口（`:822-823`）：清暂存 + 原异常盖语句位置章重抛（开关 YES 档的原行为）。 */
+    private fun throwWithoutHook(e: CodeEE, env: StmtEnv): CodeEE {
+        clearPendingThrow()
+        pendingThrowLine = null
+        return stampPosition(e, env)
+    }
+
+    /**
+     * BEFORE_* 事件成员序解析（`CallEventFunction` 的 null/throw 二态同位，
+     * `Process.CalledFunction.cs:133-157`）：有成员 → 返回成员序；非事件同名命中 →
+     * `CalleventToNonEventFunc`（`CalledFunction.cs:143-149` 在 `return null` 之前 throw）
+     * ⇒ 走 [nonEventAsEventError] 同一条文案源（契约 §2-⑥：YES/NO 两档同路——YES 档
+     * 根本不进解析（开关短路在 [throwCommandHook]/[scriptCatchGuarded]），NO 档走这里）；
+     * 两表皆无 → null（无钩子）。
+     */
+    private fun resolveBeforeEventOrder(name: String): List<EventMemberRef>? =
+        resolveEventMembers(name) ?: run {
+            nonEventMeta(name)?.let { throw nonEventAsEventError(name, it) }
+            null
+        }
+
+    /**
+     * BEFORE_* 成员泵（`IntoFunction` + 行泵 continue 的端口同位）：桶序 = ONLY → PRI →
+     * NORMAL → LATER（`resolveEventMembers` 已展开并列加桶），#ONLY 执行完即终止整链
+     * （`ProcessState.cs:326-333`），#SINGLE 返回 1 只截断本桶（`:306-310`），
+     * QUIT/读档整链终止读数与 [dispatchBucketMembers] 同一判据。成员用 [runBeforeEventMember]
+     * 的嵌套 VM 独立 run 执行（外层 [runEntry] 的 inRun 闸不可用），不走
+     * FunctionHookWiring —— mod 域事件钩子不覆盖引擎内部错误事件（无 C# 对应物，忠实保守）。
+     */
+    private fun dispatchBeforeEventMembers(order: List<EventMemberRef>) {
+        val handoff = SaveLoadHandoff.of(store)
+        val handoffAtEntry = handoff?.systemState
+        if (order.isNotEmpty() && order.first().bucket == EventBucket.ONLY.index) {
+            runBeforeEventMember(order.first().physicalIndex)
+            return
+        }
+        // 单层游标：成员已按桶展开（resolveEventMembers 单源，桶位单调不减），
+        // 桶位切换即重置截断；被截断桶的余下成员只推游标不跑（跳转语句零 continue）。
+        var i = 0
+        var bucket = EventBucket.PRI.index
+        var truncated = false
+        while (i < order.size) {
+            val member = order[i]
+            i++
+            if (member.bucket != bucket) {
+                bucket = member.bucket
+                truncated = false
+            }
+            if (!truncated) {
+                val ret = runBeforeEventMember(member.physicalIndex)
+                if (chainAborted(handoff, handoffAtEntry)) return
+                truncated = member.isSingle && ret == 1L
+            }
+        }
+    }
+
+    /**
+     * 单个 BEFORE_* 成员的独立 run（[invokeUserMethod] 嵌套通道同形：借 [nestedVmPool]
+     * 的派生 VM、切 [activeVm]、`run(memberIndex)` 从成员函数直接起跑、finally 成对归还）。
+     * 事件成员零实参（`CallEventFunction` 不绑 ARG，`Process.CalledFunction.cs:133-157`），
+     * 引擎级函数屏蔽与根级短路同口径（被屏蔽成员按空体 `RETURN 0`）。
+     */
+    private fun runBeforeEventMember(memberIndex: Int): Long {
+        if (stubTable.hit(memberIndex)) return 0L
+        val nested = nestedVmPool.removeFirstOrNull() ?: vm.deriveNestedVm(this, vmConfig)
+        val prevActive = activeVm
+        activeVm = nested
+        try {
+            pendingRoot = null
+            pendingRootBind = false
+            return nested.run(memberIndex)
+        } finally {
+            activeVm = prevActive
+            pendingRoot = null
+            pendingRootBind = false
+            nestedVmPool.addFirst(nested)
+        }
+    }
+
+    /**
+     * BEFORE_ERROR 帧正常结束的重投读数（`Process.State.cs:541-563` 三出口同构）。
+     * `inBeforeError` 保持 true（`:547`）——由 [scriptCatchGuarded] 段 1 消费后终局清。
+     * `:562` 的「BEFORE_ERROR finished but no pending error」是取证面文案（端口盘上
+     * 0 命中核对过），不进三语文案表（契约 §2-②）。
+     */
+    private fun beforeErrorReturnThrow(): CodeEE {
+        val throwMsg = pendingThrowMessage
+        val err = pendingErrorException
+        // 单出口形状（detekt ReturnCount）：三分支各自算出要重投的异常，副作用就地清。
+        val out: CodeEE = when {
+            throwMsg != null -> {
+                // `:551-557`：BEFORE_ERROR 期间挂着的 THROW 暂存优先（端口路径上不可达——
+                // BEFORE_* 帧内 THROW 被 [throwCommandHook] 打印吞掉、不再写 pending；
+                // 防御性同形保留，保证两代宿主对同一暂存状态的出口一致）。
+                val pos = pendingThrowLine
+                pendingThrowMessage = null
+                pendingThrowLine = null
+                pendingErrorException = null
+                if (pos != null) {
+                    rebuildCodeEEWithPosition(CodeEE(throwMsg), pos.funcName, pos.line, pos.pc, pos.scriptFile)
+                } else {
+                    CodeEE(throwMsg)
+                }
+            }
+            err != null -> {
+                // `:558-562`：位置 = 原异常自带 Position（`ec is EmueraException ee` 分支）
+                // 优先，否则 `pendingErrorCurrentLine`；消息 = 原异常 message。
+                pendingErrorException = null
+                repositioned(CodeEE(err.message ?: ""), siteOfCodeEE(err) ?: pendingErrorCurrentLine)
+            }
+            else -> {
+                pendingErrorException = null
+                CodeEE("BEFORE_ERROR finished but no pending error")
+            }
+        }
+        return out
+    }
+
+    /**
+     * DoScript catch 的端口同位体（4.981 `Process.cs:365-459` 四段分派；1.824
+     * `Process.cs:438-478` 是单段直接分派，无此链——段数差表见
+     * `.workbuddy/GAP-BTCHAIN1.md` §1，按 4.981 形实现）。包住 [beginFlow.step] 的三处
+     * 宿主驱动入口（[beginStep] / [resumeSystem] / [gotoTitle]）。
+     *
+     * while 循环复刻原版行泵 continue：段 4 派发 BEFORE_ERROR 后，帧结束重投
+     * （[beforeErrorReturnThrow]）或成员体内新错回到段 1 终局收口（`Process.cs:386-403`）。
+     * 「handleException 同位」= 报错异常穿出本方法交宿主终局展示（壳层只做终局展示，
+     * 契约 §1；重投链本身全部落在本执行相位）。`ClearFunctionListPreserveTrace`
+     * （`Process.cs:401`/`:418`/`:437`）端口 = no-op：CodeEE 穿出 run 时 finally
+     * unwindScopes 已拆整栈，trace 面端口无此维度。终局清位（[finishScriptErrorFace]）
+     * 是端口附加语义：原版 DoScript 返回后位面随下次 BeginTitle 换 state 重建，端口
+     * [ProcessRuntime] 实例跨局复用，抛出前显式清 = 等价重建（位无读者）。
+     *
+     * 开关 YES 档可观测性不变：三位皆否进段 4，`DisableBeforeErrorThrow` 短路解析 →
+     * 原异常原样穿出（`Process.cs:443` 规则 A 的 null 分支 + `:457-459`）。
+     */
+    private fun scriptCatchGuarded(step: () -> StateStep): StateStep {
+        val first = try {
+            return step()
+        } catch (e: CodeEE) {
+            e
+        }
+        var ec: CodeEE = first
+        while (true) {
+            // 段 1-3（Process.cs:386-439）：BEFORE_* 位驱动的终局分派；命中即收口抛出。
+            val terminal = terminalOfBeforeSegments(ec)
+            if (terminal != null) throw terminal
+            // 段 4 Normal path（Process.cs:441-459）：null = 无钩子 → 原异常原样穿出
+            //（:457-459，YES 档零派发的逐字保证）。
+            val next = dispatchBeforeErrorSegment(ec) ?: throw ec
+            // Process.cs:455 continue 行泵：帧结束重投或体内新错回环到段 1（原版再进
+            // catch 的等价形状）。
+            ec = next
+        }
+    }
+
+    /**
+     * 段 1-3 终局分派（[scriptCatchGuarded] 的循环体前半）：命中某段则完成终局清位并
+     * 返回要抛出的报错异常；三位皆否返回 null（交段 4）。
+     */
+    private fun terminalOfBeforeSegments(ec: CodeEE): CodeEE? {
+        // 三位互斥（同一时刻至多一段活跃）；单出口形状（detekt ReturnCount）。
+        val out: CodeEE? = when {
+            // 段 1（Process.cs:386-403）：BEFORE_ERROR 帧期出错 —— 报最新错、原出错行。
+            //（`:396` 的 pendingErrorSystemProc 分派在端口恒 false，见位 KDoc；文案差
+            // 归宿主错误面，分派异常本身两路同形 = 穿出。）
+            inBeforeError -> {
+                val errorLine = pendingErrorCurrentLine ?: siteOfCodeEE(ec)
+                val out = repositioned(ec, errorLine)
+                finishScriptErrorFace()
+                out
+            }
+            // 段 2（Process.cs:405-419）：BEFORE_THROW 重投异常 —— 报该异常 + THROW 行。
+            skipBeforeError -> {
+                skipBeforeError = false
+                val throwLine = pendingThrowLine ?: siteOfCodeEE(ec)
+                pendingThrowLine = null
+                val out = repositioned(ec, throwLine)
+                finishScriptErrorFace()
+                out
+            }
+            // 段 3（Process.cs:422-439）：BEFORE_THROW 帧期出错 —— 报原始 THROW 消息
+            // （不叠 BEFORE_ERROR；契约 §2-④ 的位驱动规则）。
+            inBeforeThrow -> {
+                inBeforeThrow = false
+                val throwMsg = pendingThrowMessage ?: (ec.message ?: "")
+                val throwLine = pendingThrowLine ?: siteOfCodeEE(ec)
+                pendingThrowMessage = null
+                pendingThrowLine = null
+                val out = rebuildCodeEEWithPosition(
+                    CodeEE(throwMsg),
+                    throwLine?.funcName,
+                    throwLine?.line ?: -1,
+                    throwLine?.pc ?: -1,
+                    throwLine?.scriptFile,
+                )
+                finishScriptErrorFace()
+                out
+            }
+            else -> null
+        }
+        return out
+    }
+
+    /**
+     * 段 4 Normal path（Process.cs:441-459）：置 BEFORE_ERROR 位 + 暂存三枚 + 派发 +
+     * 帧结束重投。返回值 = 下一轮循环进段 1 的异常（重投读数或成员体内新错）；
+     * null = 无钩子（YES 档 / 无 BEFORE_ERROR 定义），调用方按 `:457-459` 原样抛出
+     * 现异常。`resolveBeforeEventOrder` 的 CalleventToNonEventFunc 抛出照原版穿出
+     * DoScript catch 面。
+     */
+    private fun dispatchBeforeErrorSegment(ec: CodeEE): CodeEE? {
+        inBeforeError = true
+        val order = if (configBool(ConfigKey.DisableBeforeErrorThrow)) {
+            null
+        } else {
+            resolveBeforeEventOrder("BEFORE_ERROR")
+        }
+        if (order == null) {
+            inBeforeError = false
+            return null
+        }
+        pendingErrorException = ec
+        pendingErrorCurrentLine = siteOfCodeEE(ec)
+        pendingErrorSystemProc = false
+        return try {
+            dispatchBeforeEventMembers(order)
+            beforeErrorReturnThrow()
+        } catch (inner: CodeEE) {
+            inner
+        }
+    }
+
+    /**
+     * 终局清位（端口附加，见 [scriptCatchGuarded] KDoc）：等价原版「DoScript 返回后
+     * state 随 BeginTitle 重建」的位面复位。pendingThrow 两枚在段 2/段 3 已清，这里兜底。
+     */
+    private fun finishScriptErrorFace() {
+        inBeforeThrow = false
+        inBeforeError = false
+        skipBeforeError = false
+        clearPendingThrow()
+        pendingThrowLine = null
+        pendingErrorException = null
+        pendingErrorCurrentLine = null
+        pendingErrorSystemProc = false
+    }
+
+    // ------------------------------------------------------------------
     // GOTOFORM / TRYGOTOFORM（$ 标签运行期解析）
     // ------------------------------------------------------------------
 
@@ -5058,7 +5488,7 @@ class ProcessRuntime(
         // （Process.cs:445-452），而 `state.SystemState` 已是 LoadData_DataLoaded（`:1861`）。
         adoptHandoffState()?.let { return it }
         beginFlow.select(type)
-        return beginFlow.step()
+        return scriptCatchGuarded { beginFlow.step() }
     }
 
     /**
@@ -5068,7 +5498,7 @@ class ProcessRuntime(
      */
     fun resumeSystem(): StateStep {
         adoptHandoffState()?.let { return it }
-        return beginFlow.step()
+        return scriptCatchGuarded { beginFlow.step() }
     }
 
     /**
@@ -5213,7 +5643,7 @@ class ProcessRuntime(
         beginFlow.resetToBootState()
         beginFlow.select(BeginType.TITLE)
         // EmueraConsole.cs:2578-2579 ReadAnyKey() + RunEmueraProgram("") —— 一步系统 handler
-        val step = beginFlow.step()
+        val step = scriptCatchGuarded { beginFlow.step() }
         // EmueraConsole.cs:2580 RefreshStrings(force_Paint: true)
         consoleBridge.publishFrame()
         return step

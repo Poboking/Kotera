@@ -381,7 +381,32 @@ fn report(
         // 本函数首条语句在局部池里的下标（池序是全局的，每个函数有各自的起点）。
         let local_base = cb.stmt_count() as i32;
         let predicted = match family::emit_unit(u, ops, calls, decls, &mut cb) {
-            Ok(c) => c,
+            Ok((c, labels)) => {
+                // `$标签` 表对账（d-8b-1）：构造侧局部 pc + start 换算成绝对 pc 后，
+                // 与基线 `functions[pos].labels` **逐条**比（名 + 绝对 pc；插入序 = 语句序，
+                // CMP-26）。基线无标签且构造也无 ⇒ 全零成本路径。
+                let base_labels: &[(String, i32)] = prog
+                    .functions
+                    .get(pos)
+                    .map(|f| f.labels.as_slice())
+                    .unwrap_or(&[]);
+                let lifted: Vec<(String, i32)> =
+                    labels.iter().map(|(n, pc)| (n.clone(), pc + start as i32)).collect();
+                if lifted != base_labels {
+                    t.note(
+                        &u.name,
+                        Diff {
+                            hard: true,
+                            kind: "标签表",
+                            what: format!(
+                                "构造 {:?}（+{} 起换算） vs 基线 {:?}",
+                                lifted, start, base_labels
+                            ),
+                        },
+                    );
+                }
+                c
+            }
             Err(e) => {
                 t.note(&u.name, Diff { hard: true, kind: "池写入失败", what: e });
                 continue;
@@ -521,14 +546,17 @@ fn report(
             }
             stmt_k += 1;
         }
-        let want = u.pooled() + usize::from(!u.is_method);
+        // 期望 = 预测流自身声称的 marker 数（d-8a 起 FOR 的合成 `[FOR INIT]` / `[FOR STEP]`
+        // 与 BREAK 的补步 marker 由发射期状态机决定条数，源侧静态数会造出与 emit 平行的
+        // 第二份块栈模拟 —— 判据改为「构造流 marker 数 vs 基线段 marker 数」的直接对账）。
+        let want = predicted.iter().filter(|p| is_marker(p.inst.op)).count();
         if stmt_k != want {
             t.note(
                 &u.name,
                 Diff {
                     hard: true,
                     kind: "语句数",
-                    what: format!("marker 条数 {stmt_k} vs 期望 {want}（族语句 + 合成收尾）"),
+                    what: format!("marker 条数 {stmt_k} vs 期望 {want}（构造流 marker 数）"),
                 },
             );
         }

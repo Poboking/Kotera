@@ -176,6 +176,17 @@ object Cli {
       {"seq","tag","event","payload"} 落 --out（缺省 <work>/dbg-log.jsonl）。三个挂点
       （函数进出 / RNG 出号 / watch 名单命中写入）全部 core 侧可空观察口，缺省零行为。
       --max 缺省 1000000 条截断；--tags var 必须带 --watch 名单。
+  moddiag <jsonl 文件>
+      失败归因摘要（只读）：读 RuntimeDiagnostics.exportJsonLines 的落盘文件，按
+      (domain, package, outcome) 聚合出 mod.diag.summary 行（只 FAILED/REJECTED，
+      count 降序 + key 字典序；聚合口径与引擎同一个函数）。坏路径/坏行折退出码 1。
+  modlist <gameRoot>
+      按包声明清单（只读）：解码 <gameRoot>/mods/rt2 下的全部 manifest（生产同一个
+      ManifestCodec.decode），逐包输出 mod.decl.* 行 —— 身份/版本/minApi、各声明域计数、
+      hook 槽（target/phase/priority/权限位）、任务槽与模板、全局/私有变量、实体原型与
+      schema、设置项、chara 路由、写授权、宏、覆盖函数、CSV 补丁、依赖与外部调用。
+      坏 manifest 只上 mod.decl.error 一行，不中断其余包。这是「作者写了什么」的静态面，
+      与 moddiag 的「跑起来哪失败了」互补。
   explore ... --boot-only
       只引导不跑局（obs-compat512）：引导到落 <out>/seed.dbg 即收工，不跑任何局；
       与 --soak-min 互斥。缺省关 = 既有行为
@@ -209,6 +220,7 @@ object Cli {
                 "restore" -> CmdSnap.runRestore(parsed, out, err)
                 "heap" -> CmdHeap.run(out)
                 "moddiag" -> CmdModDiag.run(parsed, out)
+                "modlist" -> CmdModList.run(parsed, out)
                 "log" -> CmdLog.run(args, out, err)
                 "explore" -> run {
                     CmdExplore.policyFactory = CmdExplore.PolicyFactory { name, seed -> createExplorePolicy(name, seed) }

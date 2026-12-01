@@ -24,8 +24,8 @@ import kotlin.io.path.name
  *     另一条路径 `SortLabels()`（LabelDictionary.cs:154-241，按 FileIndex→行号取 [0]，即先装载者胜）
  *     **没有任何调用点**（ErbLoader.cs:568-575 的私有 `setLabelsArg()` 是死代码），故不采用。
  *
- *  2. 事件函数（EVENTFIRST/EVENTTRAIN/EVENTLOAD/EVENTSHOP/EVENTBUY/EVENTCOM/EVENTEND/
- *     EVENTTURNEND/EVENTCOMEND）不作覆盖：全部注册到 `eventLabelDic[name]` 的 4 个桶
+ *  2. 事件函数（名单 = [EVENT_LABEL_NAMES]，见其注释：1.824 系九名 + 蛇版独有 BEFORE_THROW/
+ *     BEFORE_ERROR 共 11 名）不作覆盖：全部注册到 `eventLabelDic[name]` 的 4 个桶
  *     （LabelDictionary.cs:70-105），调用时按 ONLY(0) → PRI(1) → 普通(2) → LATER(3) 顺序
  *     逐个执行（CalledFunction.cs:228-243）。`#ONLY` 命中一个即终止后续（ProcessState.cs:326-333）。
  *     `CompatiCallEvent=false`（本游戏 emuera.config:ALLOW CALL ON EVENT FUNCTIONS:NO）时
@@ -61,10 +61,27 @@ import kotlin.io.path.name
  */
 object Symbols {
 
-    // spec: IdentifierDictionary.cs:72-89
+    /**
+     * 事件标签名白名单 —— spec: IdentifierDictionary.cs:72-89（1.824 九名）+ 4.981 skia
+     * `reference/emuera-skia-4.981/Emuera/Runtime/Script/Data/IdentifierDictionary.cs:55-73`
+     * （`IsEventLabelName`，:68 `BEFORE_THROW`、:69 `BEFORE_ERROR`）—— **按复刻目标 4.981 取 11 名**。
+     *
+     * 档位口径（lead 裁决 2026-11-26，B24）：不新建静态可变档位（铁律 4），1.824 系语料若出现
+     * 同名标签将被分类为事件成员，属有意取舍 —— 登记 specs/verify-notes.md §38 与
+     * docs/UPSTREAM-BUG-PR.md B24 处置列。
+     *
+     * KNOWN-GAP(wave/btchain1) 已收口（2026-11-29）：本名单只管**分类**（标号当事件成员
+     * 而非普通函数）；BEFORE_THROW/BEFORE_ERROR 的调用与重投（skia Process.cs:422-447、
+     * Process.ScriptProc.cs:816-832、Process.State.cs:528-563）已在 wave/btchain1 落入
+     * `core/proc/ProcessRuntime.kt` 的事件重投区块（THROW 钩子分派 + DoScript catch 四段
+     * 守卫 + 嵌套 VM 成员派发），门控键 `DISABLE BEFORE_ERROR/THROW EVENTS`（ConfigKey
+     * 蛇版成员，默认 false = 生效侧）在键消费点现读；目标语料 261111 emuera.config:78 =
+     * YES ⇒ PC 现档两钩子同样不派发，YES 档零派发与端口逐字一致。
+     */
     val EVENT_LABEL_NAMES: Set<String> = setOf(
         "EVENTFIRST", "EVENTTRAIN", "EVENTLOAD", "EVENTSHOP", "EVENTBUY",
         "EVENTCOM", "EVENTEND", "EVENTTURNEND", "EVENTCOMEND",
+        "BEFORE_THROW", "BEFORE_ERROR", // skia IdentifierDictionary.cs:68-69（B24）
     )
 
     // spec: IdentifierDictionary.cs:91-135

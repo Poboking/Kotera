@@ -1,0 +1,22 @@
+# code-kind 映射表（kernel FreshCode ↔ erbcc FreshnessIssueKind 的对应字典）
+# 列：kernel_code <TAB> erbcc_kind <TAB> relation（same = 两侧逐字同名；mapped = 名不同需登记）
+# 绊线（TASKBOOK §5）：表内每行两侧都有实现（两侧枚举 + erbcc KIND_MAP 落点，由
+# FreshnessParityMappingTest 钉死）；表外（有对应关系但不进本表）的 code 两侧逐字相同。
+# 单侧独有的码位（kernel：MANIFEST_FORMAT/VERSION_STALE/BUILD_MODE/PATCHES_STALE/
+# SOURCE_COUNT/VERIFIED/VERSION_ONLY；erbcc：MANIFEST_UNREADABLE/META_*/SIDECAR_*）
+# 是判据面差异（五重验不判 meta/侧车，erbcc 不判清单格式/版本/补丁资产），不进本表，
+# 由映射测试钉「无同名撞车」。
+kernel_code	erbcc_kind	relation
+MANIFEST_MISSING	MANIFEST_MISSING	same
+ARTIFACT_MISSING	ARTIFACT_MISSING	same
+ARTIFACT_SIZE	ARTIFACT_SIZE	same
+ARTIFACT_SHA	ARTIFACT_SHA	same
+CONTAINER_INVALID	CONTAINER_INVALID	same
+CONTAINER_MAGIC	CONTAINER_MAGIC	same
+COMPILER_STALE	COMPILER_STALE	same
+SOURCE_MISSING	SOURCE_MISSING	same
+SOURCE_CHANGED	SOURCE_CHANGED	same
+ARTIFACT_ENTRY	MANIFEST_UNREADABLE	mapped
+SOURCE_SET	SOURCE_MISSING	mapped
+SOURCE_SET	SOURCE_ADDED	mapped
+SOURCE_SIZE	SOURCE_CHANGED	mapped

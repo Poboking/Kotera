@@ -8,6 +8,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
 
@@ -40,13 +41,28 @@ import java.util.Locale
  * 越界长度 / 摘要不符 / 尾部多余字节）一律抛 `IllegalArgumentException` 整包拒，
  * 不返回半成品、不静默跳过坏记录。容器是 RT2 自研（原版 Emuera 无 Mod 代码容器可比），
  * `TODO(verify)`：语义权威 = 蓝图 §16.1 / §10 / §12.1 与 `LinkableModule` 契约。
+ *
+ * ## version=2 内嵌资源段（EMBED v2）
+ *
+ * 写侧恒产出本版（[VERSION] = 2）；读侧同时收 [LEGACY_VERSION]（v1 旧包逐字节现行为，
+ * 签名区之后必须为空）与本版。v2 容器在签名记录之后、尾摘要之前可携带资源段
+ * （[ErbResourceSection]：R0 条数 → R1 定长记录 → R2 名字串表 → R3 资源体），段字节
+ * 计入尾部摘要覆盖（D2a）；无段 = v2 合法形态，资源面走磁盘 `.assets` 通道。
+ * 版本/档位与资源段闸值的兼容矩阵、升级顺序见 specs 下的 erbm-format 规约。
  */
 object ErbModuleContainer {
 
     /** 5 字节 ASCII；前 4 字节刻意不等于 legacy `ERBM` / `ERBC`。 */
     const val MAGIC: String = "ERTM1"
 
-    const val VERSION: Int = 1
+    /**
+     * 写侧恒产出的容器版本（EMBED v2：写侧不再产 version=1）。读侧同时收
+     * [LEGACY_VERSION]（旧包逐字节现行为）与本版，其余整包拒。
+     */
+    const val VERSION: Int = 2
+
+    /** 旧包（v1）版本：读侧兼容收下；资源面走磁盘 `.assets` 通道，容器内无资源段。 */
+    const val LEGACY_VERSION: Int = 1
 
     /** 编译档位位：Mod 包编译档（`allowSuperCalls=true`）。 */
     const val FLAG_ALLOW_SUPER_CALLS: Int = 0x1
@@ -61,7 +77,9 @@ object ErbModuleContainer {
     private const val HEX_RADIX = 16
     private const val MAX_CONTAINER_BYTES = 512 * 1024 * 1024
     private const val MAX_PROGRAM_BYTES = 256 * 1024 * 1024
-    private const val MAX_STRING_BYTES = 1024 * 1024
+
+    /** 单串上界（资源段串表的单名闸也用它；internal 供 ErbResourceSection 复用单源）。 */
+    internal const val MAX_STRING_BYTES = 1024 * 1024
     private const val MAX_FUNCTIONS = 1 shl 20
     private const val MAX_SIGNATURES = 1 shl 20
     private const val MAX_PACKAGE_ID_BYTES = 256
@@ -83,6 +101,12 @@ object ErbModuleContainer {
         val program: Program,
         val functions: List<FuncMeta>,
         val signatures: Map<String, String>,
+        /**
+         * v2 内嵌资源索引（null = 无资源段；既有调用点零改动）。decode 产物带它时
+         * 资源面只读容器段（ModResourceStore.attachEmbeddedResources 注入后经
+         * [ModResourceStore.apiFor] 路由），写侧经 [ErbResourceSection.pack] 构造。
+         */
+        val resources: ErbResourceIndex? = null,
     ) {
         fun toCompiledModule(): CompiledModule =
             CompiledModule(packageId, program, functions, signatures)
@@ -107,6 +131,13 @@ object ErbModuleContainer {
                 writeString(out, key)
                 writeString(out, hash)
             }
+            // v2 资源段：插在签名记录之后、flush 之前 ⇒ 段字节落在 body 内，sha256(body)
+            // 自动覆盖（D2a 写侧；读侧摘要比对同一覆盖面）。无段（resources null 或空）不写。
+            val resources = module.resources
+            if (resources != null && resources.count > 0) {
+                ErbResourceSection.validateForWrite(resources)
+                ErbResourceSection.write(out, resources, buf.size())
+            }
             out.flush()
             buf.toByteArray()
         }
@@ -114,9 +145,32 @@ object ErbModuleContainer {
         return body + digest
     }
 
-    /** 便捷写入：由 [CompiledModule] + 编译档位构造模型。 */
-    fun encode(module: CompiledModule, allowSuperCalls: Boolean): ByteArray =
-        encode(ErbModule(module.packageId, allowSuperCalls, module.program, module.functions, module.signatures))
+    /**
+     * 便捷写入：由 [CompiledModule] + 编译档位构造模型。[resourceInputs] 非空时为 EMBED v2
+     * 产线接线面：先经 [ErbResourceSection.pack] 打包（名字合法性 + 四类闸在 encode 期即拒，
+     * 抛 [IllegalArgumentException] 整包拒）再写资源段；为空（含缺省）⇒ 不写段，产物字节与
+     * 接线前的两参形态逐字相同（无资源包对拍钉在 ModResourceEmbedWireTest）。crc32 / sha16
+     * 都由 pack 内部派生，产线只给明文名与字节，不重复算第二份校验值。
+     */
+    fun encode(
+        module: CompiledModule,
+        allowSuperCalls: Boolean,
+        resourceInputs: List<ErbResourceInput> = emptyList(),
+    ): ByteArray =
+        encode(
+            ErbModule(
+                module.packageId,
+                allowSuperCalls,
+                module.program,
+                module.functions,
+                module.signatures,
+                resources = if (resourceInputs.isEmpty()) {
+                    null
+                } else {
+                    ErbResourceSection.pack(module.packageId, resourceInputs)
+                },
+            ),
+        )
 
     /** 生产读取：摘要 → 头部 → 记录区，全套读侧 fail-closed 校验。 */
     fun decode(bytes: ByteArray): ErbModule {
@@ -138,7 +192,9 @@ object ErbModuleContainer {
             ".erbm magic 不符（期望 $MAGIC）—— 整包拒绝；注意 legacy `ERBM` 属 M2-4 转码面"
         }
         val version = inStream.readUnsignedShort()
-        require(version == VERSION) { ".erbm 版本不符（期望 $VERSION，实为 $version）—— 整包拒绝" }
+        require(version == VERSION || version == LEGACY_VERSION) {
+            ".erbm 版本不符（期望 $LEGACY_VERSION 或 $VERSION，实为 $version）—— 整包拒绝"
+        }
         val flags = inStream.readUnsignedShort()
         require(flags and KNOWN_FLAGS.inv() == 0) {
             ".erbm 含未知档位位 0x${flags.toString(HEX_RADIX)} —— 整包拒绝"
@@ -173,8 +229,35 @@ object ErbModuleContainer {
                 ".erbm 签名键重复（$norm）—— 整包拒绝"
             }
         }
+        // v2 资源段：签名记录之后、记录区收口闸之前解析（段后余字节仍是「多余字节」）。
+        // v1 旧包不解析段（签名区之后必须空，逐字节现行为）。
+        var resources: ErbResourceIndex? = null
+        if (version == VERSION && inStream.available() > 0) {
+            val sectionStart = bodyLen - inStream.available()
+            resources = ErbResourceSection.read(inStream, bytes, bodyLen, sectionStart)
+        }
         require(inStream.available() == 0) { ".erbm 记录区之后有多余字节 —— 整包拒绝" }
-        return ErbModule(packageId, flags and FLAG_ALLOW_SUPER_CALLS != 0, program, functions, signatures)
+        return ErbModule(
+            packageId,
+            flags and FLAG_ALLOW_SUPER_CALLS != 0,
+            program,
+            functions,
+            signatures,
+            resources,
+        )
+    }
+
+    /**
+     * 文件式读取：整读一次建索引（短时峰值 = 容器尺寸），索引建成后取件走 pread
+     * （[ErbResourceIndex.rebindFile]，每次取件新开 FileChannel 即读即关）。
+     */
+    fun decodeFile(file: File): ErbModule {
+        require(file.length() <= MAX_CONTAINER_BYTES) {
+            ".erbm 容器超过上界 $MAX_CONTAINER_BYTES 字节（实为 ${file.length()}）—— 整包拒绝"
+        }
+        val module = decode(file.readBytes())
+        module.resources?.rebindFile(file.toPath())
+        return module
     }
 
     // ------------------------------------------------------------------

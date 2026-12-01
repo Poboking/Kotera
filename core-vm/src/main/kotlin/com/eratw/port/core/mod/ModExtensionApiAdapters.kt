@@ -40,8 +40,16 @@ class HookApiAdapter(
      */
     private val knownKeysProvider: () -> Set<String> = { emptySet() },
 ) : HookApi {
-    override fun register(targetKey: String, phase: HookPhase, handler: HookHandler): Registration =
-        pipeline.bind(targetKey, phase, packageId, handler)
+    override fun register(targetKey: String, phase: HookPhase, handler: HookHandler): Registration {
+        // selector（S10）走绑定期展开：同一 universe、同一 L1 匹配器，逐个展开键 bind 并整体回滚；
+        // 精确键路径与引入 selector 前逐位一致（判形态只多一次 trim + 扫一遍通配字符）。
+        val canonical = HookTargetSelector.canonical(targetKey)
+        return if (HookTargetSelector.hasWildcard(canonical)) {
+            pipeline.bindSelector(targetKey, phase, packageId, handler)
+        } else {
+            pipeline.bind(targetKey, phase, packageId, handler)
+        }
+    }
 
     /** 只读投影：与 [register] 同一条共享槽表的单源投影（序口径见 [HookPipeline.registrations]）。 */
     override fun registrations(): List<HookRegistration> = pipeline.registrations()

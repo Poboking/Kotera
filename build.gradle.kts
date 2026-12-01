@@ -71,6 +71,7 @@ val externalInputTestClasses = listOf(
     "com.eratw.port.e2e.InternedArgsE2ETest",
     "com.eratw.port.core.e2e.EventInteractionRealCorpusE2ETest",
     "com.eratw.port.core.e2e.HookRealCorpusE2ETest",
+    "com.eratw.port.core.e2e.KojoRouteRealCorpusE2ETest",
     "com.eratw.port.l3.L3HashChainTest",
     "com.eratw.port.perf.PerfGoldenInternedEquivalenceTest",
     // 跨仓哨兵：要读姊妹仓 app / platform 源码或 reference 树

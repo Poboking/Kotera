@@ -58,6 +58,29 @@ data class FragmentSurfaceStats(
 )
 
 /**
+ * 单包读数（诊断与包级管控用）。
+ *
+ * 计数从该包最近一次声明起累计；[suspend] 与 [resume] 只切换参与状态，不清计数、不动墓碑。
+ *
+ * @property packageId 包标识。
+ * @property suspended 该包当前是否处于暂停态。
+ * @property claims 该包当前声明的片段数。
+ * @property delivered 该包累计成功交付的片段数。
+ * @property failures 该包累计因异常被摘除的片段数。
+ * @property conflicts 该包在仲裁中丢失的片段数。
+ * @property timeouts 该包累计因超时被摘除的片段数。
+ */
+data class PackageSurfaceStats(
+    val packageId: String,
+    val suspended: Boolean,
+    val claims: Int,
+    val delivered: Long,
+    val failures: Int,
+    val conflicts: Int,
+    val timeouts: Long,
+)
+
+/**
  * 一次片段交付的结果。
  *
  * @property enabled 交付发生时总开关是否打开。
@@ -190,6 +213,7 @@ class FragmentSurfaceRegistry(
     private val lock = Any()
     private val entries = LinkedHashMap<String, Entry>()
     private val dead = LinkedHashSet<DeadKey>()
+    private val suspendedPackages = LinkedHashSet<String>()
     private var deliveredTotal = 0L
     private var failureTotal = 0
     private var conflictTotal = 0
@@ -242,6 +266,7 @@ class FragmentSurfaceRegistry(
     fun release(packageId: String): Boolean = synchronized(lock) {
         val removed = entries.remove(packageId) != null
         dead.removeAll { it.packageId == packageId }
+        suspendedPackages.remove(packageId)
         removed
     }
 
@@ -257,9 +282,57 @@ class FragmentSurfaceRegistry(
     /** 当前声明包数。 */
     fun claimCount(): Int = synchronized(lock) { entries.size }
 
-    /** 当前全部声明（锁内快照，供诊断与命中闸重建）。 */
+    /** 当前全部声明（锁内快照，供诊断与命中闸重建）。暂停包不在其中：暂停期间不参与命中。 */
     fun activeClaims(): List<LayerClaim> = synchronized(lock) {
-        entries.values.flatMap { it.claims }
+        entries.values.filter { it.packageId !in suspendedPackages }.flatMap { it.claims }
+    }
+
+    /** 当前在册包标识（按首次声明序的锁内快照，含暂停包）。 */
+    fun registeredPackages(): List<String> = synchronized(lock) {
+        entries.keys.toList()
+    }
+
+    /**
+     * 单包读数；该包未在册时返回 null。
+     *
+     * @param packageId 包标识。
+     */
+    fun statsOf(packageId: String): PackageSurfaceStats? = synchronized(lock) {
+        val entry = entries[packageId] ?: return null
+        PackageSurfaceStats(
+            packageId = packageId,
+            suspended = packageId in suspendedPackages,
+            claims = entry.claims.size,
+            delivered = entry.delivered,
+            failures = entry.failures,
+            conflicts = entry.conflicts,
+            timeouts = entry.timeouts,
+        )
+    }
+
+    /**
+     * 暂停某包：暂停期间它不参与交付、不参与命中，也不清墓碑、不改任何计数。
+     *
+     * @param packageId 包标识。
+     * @return true = 该包在册且此前未暂停。
+     */
+    fun suspend(packageId: String): Boolean = synchronized(lock) {
+        packageId in entries && suspendedPackages.add(packageId)
+    }
+
+    /**
+     * 恢复某包参与交付与命中。
+     *
+     * @param packageId 包标识。
+     * @return true = 该包此前处于暂停态，本次确实恢复。
+     */
+    fun resume(packageId: String): Boolean = synchronized(lock) {
+        suspendedPackages.remove(packageId)
+    }
+
+    /** 该包是否处于暂停态（未在册的包恒为 false）。 */
+    fun isSuspended(packageId: String): Boolean = synchronized(lock) {
+        packageId in suspendedPackages
     }
 
     /** 累计读数。 */
@@ -295,15 +368,23 @@ class FragmentSurfaceRegistry(
         frame: FragmentFrameSpec = FragmentFrameSpec(),
     ): FragmentDeliveryReport {
         if (!enabled) return FragmentDeliveryReport(false, 0, 0, 0, emptyList())
-        val snapshot = synchronized(lock) { Snapshot(entries.values.toList(), dead.toSet()) }
+        val snapshot = synchronized(lock) {
+            Snapshot(entries.values.filter { it.packageId !in suspendedPackages }, dead.toSet())
+        }
         val groups = groupCandidates(snapshot, fragments)
         var conflicts = 0
         val winners = mutableListOf<Candidate>()
+        val losers = mutableListOf<Candidate>()
         for (group in groups.values) {
             conflicts += group.size - 1
-            winners += group.minWith(CLAIM_BEST_FIRST)
+            val winner = group.minWith(CLAIM_BEST_FIRST)
+            winners += winner
+            for (candidate in group) if (candidate !== winner) losers += candidate
         }
-        synchronized(lock) { conflictTotal += conflicts }
+        synchronized(lock) {
+            conflictTotal += conflicts
+            for (loser in losers) loser.entry.conflicts += 1
+        }
         val context = DeliveryContext(
             epoch = epoch,
             screenKey = screenKey,
@@ -363,6 +444,7 @@ class FragmentSurfaceRegistry(
             when {
                 failure != null -> {
                     failures += 1
+                    synchronized(lock) { candidate.entry.failures += 1 }
                     markDead(candidate)
                     // 审查 R2 继承：OOM/StackOverflow 等 Error 摘除墓碑并落账后原样上抛，
                     // 不把 JVM 致命崩溃伪装成「这一帧没画出来」。
@@ -377,10 +459,12 @@ class FragmentSurfaceRegistry(
                 }
                 fragmentTimeoutMs > 0L && elapsed > fragmentTimeoutMs -> {
                     timeouts += 1
+                    synchronized(lock) { candidate.entry.timeouts += 1 }
                     markDead(candidate)
                 }
                 else -> {
                     delivered += 1
+                    synchronized(lock) { candidate.entry.delivered += 1 }
                     resolved += ResolvedFragmentClaim(candidate.claim, candidate.fragment)
                 }
             }
@@ -508,12 +592,21 @@ class FragmentHitGate internal constructor(
  * 类内函数数因此收敛到阈值以内；类型本身仍是本文件独占的实现细节。
  */
 
-/** 一个在册声明包（包标识 + 接管口 + 该包的片段声明）。 */
-private data class Entry(
+/**
+ * 一个在册声明包（包标识 + 接管口 + 该包的片段声明 + 该包的累计读数）。
+ *
+ * 计数可变且只在注册表锁内更新；声明被替换时随旧 Entry 一起丢弃（读数从新声明重新累计）。
+ */
+private class Entry(
     val packageId: String,
     val surface: FragmentSurface,
     val claims: List<LayerClaim>,
-)
+) {
+    var delivered: Long = 0L
+    var failures: Int = 0
+    var conflicts: Int = 0
+    var timeouts: Long = 0L
+}
 
 /**
  * 已摘除的「包 + 稳定片段身份」键（只失去该片段，包内其余片段继续）。

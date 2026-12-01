@@ -55,6 +55,7 @@ class CmdLogTest {
         check(result.ok) { "mini 语料编译失败: ${result.failures.joinToString("; ")}" }
         val outDir = tmp.resolve("erbc-out")
         ErbcArtifacts.write(outDir, result.program!!, erbDir, result.sourceFiles, result.stats, result.bootMetadata)
+        appendPatchAssetsRow(outDir)
         built = MiniCorpus.Built(game, outDir.resolve("erbc.v1"))
         work = tmp.resolve("work")
     }

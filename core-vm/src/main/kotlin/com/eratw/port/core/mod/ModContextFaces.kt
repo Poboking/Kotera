@@ -24,11 +24,21 @@ internal fun adoptSharedFaces(
     interactionPipeline: InteractionPipeline,
     eventRegistry: EventDispatchRegistry,
     services: ModServiceRegistryImpl,
+    kojoRouteRegistry: KojoRouteRegistry,
+    lexiconRegistry: LexiconRegistry,
+    milestoneRegistry: MilestoneRegistry,
 ) {
     context.adoptHookPipeline(hookPipeline)
     context.adoptInteractionPipeline(interactionPipeline)
     context.adoptEventRegistry(eventRegistry)
     context.adoptServices(services)
+    // 口上路由表（FAMILY-READY M2）：「谁来讲」的跨 mod 裁决面，重复接管 IAE 必须落在
+    // 全局唯一一张表上；internal var 直赋（本类成员函数数已抵 detekt TooManyFunctions 阈值）。
+    context.kojoRouteRegistry = kojoRouteRegistry
+    // 词库池（FAMILY-READY M3 作者面）：会话级一份，作者面经按包适配器投影。
+    context.lexiconRegistry = lexiconRegistry
+    // 实体里程碑遍历器（FAMILY-READY M5）：会话级一份，作者面经按包适配器投影。
+    context.milestoneRegistry = milestoneRegistry
 }
 
 /**

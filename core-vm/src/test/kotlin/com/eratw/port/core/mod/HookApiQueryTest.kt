@@ -58,7 +58,9 @@ class HookApiQueryTest {
     fun `注册后投影序确定 functionKey字典序_priority_声明序`() {
         val pipeline = HookPipeline.of(
             listOf(
-                decl("pkgA", target = "COM300", priority = 5),
+                // 同包同函数同相位的槽只许一条（HookTargetExpansion 的槽唯一性闸）：同包两条
+                // COM300/PREFIX 会判红，所以 priority 5 的那条槽挂在 pkgC 上。
+                decl("pkgC", target = "COM300", priority = 5),
                 // COM100 的 priority 故意比 COM300 大：字典序压过 priority，投影序第一段必须是
                 // functionKey（只按 priority 排会把 COM100 沉底 —— 反向证明的敏感性钉在这里）。
                 decl("pkgB", target = "COM100", priority = 9),
@@ -74,7 +76,7 @@ class HookApiQueryTest {
             Triple("COM100", 9, "pkgB"),
             Triple("COM300", 1, "pkgA"), // priority 1：pkgA 的槽先声明
             Triple("COM300", 1, "pkgB"), // priority 1：pkgB 的 POSTFIX 槽后声明
-            Triple("COM300", 5, "pkgA"), // priority 5 的槽未绑定，仍在投影里
+            Triple("COM300", 5, "pkgC"), // priority 5 的槽未绑定，仍在投影里
         )
         assertEquals(
             expected,
@@ -88,9 +90,10 @@ class HookApiQueryTest {
     fun `prefix_postfix 区分 kind各归其位_序不带相位偏置`() {
         val pipeline = HookPipeline.of(
             listOf(
+                // 同包同函数同相位只许一条槽：三条声明分散到三个包，序仍只由 priority + 声明序定。
                 decl("pkgA", target = "COM300", phase = HookPhase.POSTFIX, priority = 1),
-                decl("pkgA", target = "COM300", phase = HookPhase.PREFIX, priority = 1),
-                decl("pkgA", target = "COM300", phase = HookPhase.POSTFIX, priority = 0),
+                decl("pkgB", target = "COM300", phase = HookPhase.PREFIX, priority = 1),
+                decl("pkgC", target = "COM300", phase = HookPhase.POSTFIX, priority = 0),
             ),
         )
         val rows = HookApiAdapter(pipeline, "pkgA").registrations()
@@ -105,7 +108,8 @@ class HookApiQueryTest {
             ),
             rows.map { it.kind to it.priority },
         )
-        assertTrue(rows.all { it.functionKey == "COM300" && it.packageId == "pkgA" })
+        assertEquals(listOf("pkgC", "pkgA", "pkgB"), rows.map { it.packageId })
+        assertTrue(rows.all { it.functionKey == "COM300" })
     }
 
     @Test

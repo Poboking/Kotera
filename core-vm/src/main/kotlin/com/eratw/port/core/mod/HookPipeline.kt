@@ -59,11 +59,31 @@ import com.eratw.port.modapi.HookPhase as ModHookPhase
  * ## 旁路
  *
  * 无声明槽或无已绑定处理器时，[dispatch] 直接调用原函数并原样返回（golden 零变化）。
+ *
+ * ## selector 展开（CONTRACT-HOOKGLOB1）
+ *
+ * 槽表仍在**装配期**定型：[of] 把展开全部委托给 [HookTargetExpansion]，本类只把展开行映射成
+ * [HookSlot]，运行期派发仍是 O(1) 查表、**不做任何逐调用匹配**。含通配符的声明在展开后每个命中
+ * 键各占一行槽，全部共享同一条声明的相位/优先级/声明序与权限位；[HookSlot.declaredTargetKey]
+ * 保留原始声明串（精确键时与 [HookSlot.targetKey] 相等），供只读投影用 [declaredTargetKeyOf] 反查。
  */
 class HookPipeline private constructor(
     private val slotsByTarget: Map<String, List<HookSlot>>,
     private val diagnostics: RuntimeDiagnostics? = null,
     maxDepth: Int = DEFAULT_HOOK_MAX_DEPTH,
+    /**
+     * 绑定期 selector 展开用的**同一 universe**（契约 S10）：[of] 在装配期把宿主目录按 S2 归一
+     * （逐键 trim + 大写、空串剔除）并排成字典序后定格在这里，与 [HookTargetExpansion] 消费的
+     * 是同一份输入的同一口径（防宿主那侧集合事后被原地改）。为 null = 根本没注入目录（与 S9 同
+     * 一条边界）：此时 [bindSelector] 一律按「零命中」判，也只报 selector 声明缺失。
+     */
+    internal val selectorCatalog: List<String>? = null,
+    /**
+     * 声明了 `allowEmpty` 的 selector（S4/S10）：零命中绑定据此答 no-op [Registration] 而不是抛。
+     * 只记**声明**（包 + 相位 + 归一 selector），不随展开结果增减——零命中声明在槽表里没有痕迹，
+     * 这是 binder 唯一还需要知道的装配期知识。
+     */
+    internal val emptySelectorClaims: Set<SelectorClaim> = emptySet(),
 ) {
     private data class BindingKey(val targetKey: String, val phase: HookPhase, val packageId: String)
 
@@ -136,6 +156,19 @@ class HookPipeline private constructor(
     fun isSlotRetired(targetKey: String, phase: ModHookPhase, packageId: String): Boolean =
         BindingKey(canonical(targetKey), toEnginePhase(phase), packageId) in retiredSlots
 
+    /**
+     * 只读反查：该 [targetKey] 上 [packageId] 的 [phase] 槽**由哪条原声明展开而来**
+     * （返回 [HookSlot.declaredTargetKey]；精确键声明 = 归一后的函数键，selector 声明 = 作者原文）。
+     *
+     * 用途 = 只读投影面（mod-api `HookApi.registrations` 的引擎侧单源，契约 S11 的
+     * `declaredTargetKey` 字段）：展开后一个键一行，作者面需要能看出「这行槽来自哪条声明」。
+     * 与 [slotsOf] 同源同归一（键 trim + 大写 ROOT），不建登记表、不改槽表。
+     *
+     * @return 原声明串；该键上没有这一「包 × 相位」的槽时返回 null（未声明 / 拼错键）
+     */
+    fun declaredTargetKeyOf(targetKey: String, phase: HookPhase, packageId: String): String? =
+        slotsOf(targetKey).firstOrNull { it.phase == phase && it.packageId == packageId }?.declaredTargetKey
+
     /** 该函数键是否有声明的 hook 槽（大写归一）。 */
     fun hasHooks(targetKey: String): Boolean = slotsOf(targetKey).isNotEmpty()
 
@@ -162,6 +195,8 @@ class HookPipeline private constructor(
                     kind = toModPhase(slot.phase),
                     priority = slot.priority,
                     packageId = slot.packageId,
+                    // S11：逐槽带原始声明串（精确键 == 归一函数键；selector 声明 = 作者原文）。
+                    declaredTargetKey = slot.declaredTargetKey,
                 )
             }
 
@@ -408,7 +443,13 @@ class HookPipeline private constructor(
         }
     }
 
-    /** 一条 hook 槽（确定性序：priority 升序 + 声明序）。 */
+    /**
+     * 一条 hook 槽（确定性序：priority 升序 + 声明序）。
+     *
+     * [declaredTargetKey] = 该槽由**哪一条原声明**展开而来（契约 S11）：精确键声明时与 [targetKey]
+     * 逐位相同，selector 声明时是作者写在 manifest 里的原文（大小写/空白未归一）。缺省值 = [targetKey]，
+     * 因此构造点少给一个实参时行为与引入该字段前逐位一致；语义字段（相位/优先级/权限位）一个都没变。
+     */
     data class HookSlot(
         val targetKey: String,
         val packageId: String,
@@ -419,6 +460,7 @@ class HookPipeline private constructor(
         val mayMutateReturn: Boolean,
         val runOnFailure: Boolean,
         val continueOnHandlerFailure: Boolean,
+        val declaredTargetKey: String = targetKey,
     )
 
     /** 一个处理器的失败记录（PackageId 归属，供降级报告）。 */
@@ -447,38 +489,51 @@ class HookPipeline private constructor(
         /**
          * 从声明事务快照的 hook 声明构建（链接序 = 声明序）。
          *
+         * 槽表在**这里**（装配期）定型：精确键声明原样一行，含通配符（`*` / `?`）的 selector 声明
+         * 按 [universe] 展开成每个命中键一行，全部委托 [HookTargetExpansion.expand]（不复制它的
+         * 排序/分组/冲突判定）。返回的槽表键已按字典序、键内已按 `priority` 升序 → 声明序排好，
+         * 本函数不再重排、不再丢 [HookSlot.declaredTargetKey]。
+         *
+         * **失败形态（S8/S9）**：展开期的 [HookDeclarationException] **原样上抛**，绝不 catch 成警告
+         * 或空表——装配期失败 = 启动失败。selector 声明要求 [universe] 先就位：为 null 或空集时
+         * selector 一律抛（fail-closed），精确键声明不消费 [universe]、行为与引入 selector 前逐位一致。
+         *
          * @param maxDepth 派发深度上界（缺省 [DEFAULT_HOOK_MAX_DEPTH]；单测给小子即可验越界）
+         * @param universe 可 hook 函数键目录（宿主 `knownFunctionKeys`：函数键 ∪ 事件键）；只在
+         *   selector 展开时消费。**时序契约**：调用方必须在本函数求值前灌好它——selector 声明与
+         *   目录缺席同时成立即抛，不存在「先建空槽表、后补展开」的路径
+         * @throws HookDeclarationException selector 展开失败（缺目录 / 命中不足或超限 / 同包槽冲突）
          */
         fun of(
             declarations: List<DeclaredHook>,
             diagnostics: RuntimeDiagnostics? = null,
             maxDepth: Int = DEFAULT_HOOK_MAX_DEPTH,
+            universe: Set<String>? = null,
         ): HookPipeline {
-            val grouped = LinkedHashMap<String, MutableList<HookSlot>>()
-            declarations.forEachIndexed { index, declared ->
-                val d = declared.declaration
-                val slot = HookSlot(
-                    targetKey = d.normalizedTargetKey(),
-                    packageId = declared.packageId,
-                    phase = d.phase,
-                    priority = d.priority,
-                    order = index,
-                    mayMutateArgs = d.mayMutateArgs,
-                    mayMutateReturn = d.mayMutateReturn,
-                    runOnFailure = d.runOnFailure,
-                    continueOnHandlerFailure = d.continueOnHandlerFailure,
-                )
-                grouped.getOrPut(slot.targetKey) { ArrayList() } += slot
+            // 空声明 = 零额外分配：不建展开累加器、不碰 universe（与引入 selector 前同一条旁路）。
+            if (declarations.isEmpty()) return HookPipeline(emptyMap(), diagnostics, maxDepth)
+            val expansion = HookTargetExpansion.expand(
+                declarations = declarations,
+                universe = universe,
+                maxMatches = HookTargetExpansion.DEFAULT_MAX_MATCHES,
+                diagnostics = diagnostics,
+            )
+            val grouped = LinkedHashMap<String, List<HookSlot>>(expansion.slotsByTarget.size)
+            for ((targetKey, rows) in expansion.slotsByTarget) {
+                grouped[targetKey] = rows.map { it.toHookSlot() }
             }
-            for (list in grouped.values) {
-                list.sortWith(compareBy({ it.priority }, { it.order }))
-            }
-            return HookPipeline(grouped.mapValues { (_, v) -> v.toList() }, diagnostics, maxDepth)
+            return HookPipeline(
+                slotsByTarget = grouped,
+                diagnostics = diagnostics,
+                maxDepth = maxDepth,
+                selectorCatalog = selectorCatalogOf(universe),
+                emptySelectorClaims = emptySelectorClaimsOf(declarations),
+            )
         }
 
         private fun canonical(key: String): String = key.trim().uppercase(Locale.ROOT)
 
-        private fun toEnginePhase(phase: ModHookPhase): HookPhase = when (phase) {
+        internal fun toEnginePhase(phase: ModHookPhase): HookPhase = when (phase) {
             ModHookPhase.PREFIX -> HookPhase.PREFIX
             ModHookPhase.POSTFIX -> HookPhase.POSTFIX
         }
@@ -491,9 +546,173 @@ class HookPipeline private constructor(
     }
 }
 
+/**
+ * 把一个处理器按 selector 原文绑到它展开出的**全部**槽（CONTRACT-HOOKGLOB1 S10）。
+ *
+ * 展开用的是装配期同一 universe（本类构造时定格的那份目录）与同一个 L1 匹配器
+ * （[HookTargetSelector.matches]），因此绑定期命中集与装配期槽表**逐键相同**——不引入第二套
+ * glob、不重新编译选择器、不逐调用匹配。
+ *
+ * ## 绑定语义（S10 逐条）
+ *
+ * - 展开非空 ⇒ 逐键 [HookPipeline.bind]；返回的 [Registration.unregister] 撤销**全部**展开键的
+ *   绑定（幂等）；
+ * - 任一展开键在本包本相位没有**由该 selector 声明出**的槽 ⇒ 整次失败（IAE，附首个缺失键），
+ *   **不做部分绑定**：先整轮校验再动手，中途 bind 抛错则把本次已绑的全部撤销后原样上抛（原子性）；
+ * - 展开 0 命中 + 该 selector 声明过 `allowEmpty` ⇒ 返回 no-op [Registration]（幂等空操作）；
+ * - 展开 0 命中 + 未声明 `allowEmpty` ⇒ IAE，文案点名 selector / 相位 / 包与「Manifest.hooks
+ *   未声明该 selector」，并给 ≤3 个相近候选（口径同装配期 S8）。
+ *
+ * 落成文件级扩展而非成员函数：本类成员函数数已抵 detekt `TooManyFunctions` 阈值（见类 KDoc 与
+ * [HookPipeline.retiredSlotCount]），再加成员即红；扩展只读 `internal` 的装配期知识，不改槽表结构。
+ */
+fun HookPipeline.bindSelector(
+    selector: String,
+    phase: ModHookPhase,
+    packageId: String,
+    handler: HookHandler,
+): Registration {
+    HookTargetSelector.validate(selector)
+    val canonicalSelector = HookTargetSelector.canonical(selector)
+    val hits = selectorHits(canonicalSelector, selectorCatalog.orEmpty())
+    if (hits.isEmpty()) {
+        val enginePhase = HookPipeline.toEnginePhase(phase)
+        if (SelectorClaim(packageId, enginePhase, canonicalSelector) in emptySelectorClaims) {
+            return object : Registration {
+                override fun unregister() = Unit
+            }
+        }
+        throw IllegalArgumentException(selectorUnboundMessage(selector, phase, packageId, selectorCatalog))
+    }
+    requireSelectorSlots(this, selector, phase, packageId, hits)
+    val bound = ArrayList<Registration>(hits.size)
+    try {
+        for (key in hits) bound += bind(key, phase, packageId, handler)
+    } catch (failure: IllegalArgumentException) {
+        // [bind] 的失败面只有 IAE（槽缺失 / 重复绑定）；只回滚这一档，Error 与其它异常不在此兜底。
+        for (i in bound.indices.reversed()) bound[i].unregister()
+        throw failure
+    }
+    return object : Registration {
+        override fun unregister() {
+            for (registration in bound) registration.unregister()
+        }
+    }
+}
+
+/** 一条 `allowEmpty` 的 selector 声明身份（绑定期零命中放行的唯一判据，S4/S10）。 */
+internal data class SelectorClaim(
+    val packageId: String,
+    val phase: HookPhase,
+    val selector: String,
+)
+
+/** selector 命中集：字面前缀剪枝 + 整键匹配，口径与 [HookTargetExpansion] 的候选收集逐位一致。 */
+private fun selectorHits(selector: String, catalog: List<String>): List<String> {
+    val prefix = HookTargetSelector.literalPrefix(selector)
+    return catalog.filter { it.startsWith(prefix) && HookTargetSelector.matches(selector, it) }
+}
+
+/**
+ * 逐展开键认领槽：必须存在 (包, 键, 相位) 槽 —— 判据只看**槽三键**（S7 保证同包同键同相位唯一），
+ * 不看该槽由哪条声明产出。契约 S10 只要求「展开键有槽」，槽可能由精确键声明、也可能由本 selector
+ * 声明；两者都合法可绑（同包同键同相位的槽语义相同）。
+ *
+ * 先整轮校验再动手：[bind] 中途抛错（例如与既有注册重复绑定）时由 [bindSelector] 的调用点做回滚，
+ * 本函数只负责把「首轮就不该过」的场景在改任何状态前拒掉，并让文案点名首个缺失键。
+ */
+private fun requireSelectorSlots(
+    pipeline: HookPipeline,
+    selector: String,
+    phase: ModHookPhase,
+    packageId: String,
+    hits: List<String>,
+) {
+    val enginePhase = HookPipeline.toEnginePhase(phase)
+    for (key in hits) {
+        val hasSlot = pipeline.slotsOf(key).any { it.phase == enginePhase && it.packageId == packageId }
+        if (!hasSlot) throw IllegalArgumentException(selectorSlotMessage(selector, phase, packageId, key))
+    }
+}
+
+/**
+ * 装配期把 universe 归一 + 字典序定格成绑定期目录（S2/S5）：只要有目录就定一份快照（防宿主侧
+ * 集合事后被原地改，绑定期命中集必须与装配期槽表逐键同源）；null = 未注入目录。
+ */
+private fun selectorCatalogOf(universe: Set<String>?): List<String>? {
+    if (universe == null) return null
+    val catalog = sortedSetOf<String>()
+    for (raw in universe) {
+        val key = HookTargetSelector.canonical(raw)
+        if (key.isNotEmpty()) catalog += key
+    }
+    return catalog.toList()
+}
+
+/** 声明了 `allowEmpty` 的 selector 身份集（S4）：零命中声明在槽表里无痕迹，绑定期靠它放行。 */
+private fun emptySelectorClaimsOf(declarations: List<DeclaredHook>): Set<SelectorClaim> =
+    declarations.mapNotNullTo(LinkedHashSet<SelectorClaim>()) { declared ->
+        val key = declared.declaration.normalizedTargetKey()
+        if (declared.declaration.allowEmpty && HookTargetSelector.hasWildcard(key)) {
+            SelectorClaim(declared.packageId, declared.declaration.phase, key)
+        } else {
+            null
+        }
+    }
+
+/**
+ * 零命中且未声明 `allowEmpty` 的拒绝消息（S10）：点名 selector 原文 / 相位 / 包 + 声明缺失提示
+ * + ≤3 个相近候选。 [catalog] 为 null = 本管线没有任何 selector 目录（声明也没有），只报声明缺失。
+ */
+private fun selectorUnboundMessage(
+    selector: String,
+    phase: ModHookPhase,
+    packageId: String,
+    catalog: List<String>?,
+): String {
+    val hint = if (catalog == null) {
+        ""
+    } else {
+        val nearest = HookTargetSelector.suggest(selector, catalog)
+        if (nearest.isEmpty()) "" else "；最接近的候选：" + nearest.joinToString(", ")
+    }
+    return "hook selector 未绑定：\"$selector\"（来自 $packageId，相位 $phase）：" +
+        "Manifest.hooks 未声明该 selector（同一 universe 下展开命中 0 个键；" +
+        "零命中要合法须声明 allowEmpty=true，否则先按 S3 声明它）$hint"
+}
+
+/** 某个展开键在本包本相位没有声明槽（S10「不做部分绑定」的首个缺失键文案）。 */
+private fun selectorSlotMessage(
+    selector: String,
+    phase: ModHookPhase,
+    packageId: String,
+    key: String,
+): String =
+    "hook 槽未声明：$key/$phase/$packageId（selector \"$selector\" 的展开键在本包该相位" +
+        "没有由它声明出的槽；先经 Manifest 声明该 selector）"
+
 /** 失败归因只记异常类名（空名回退全限定名），不拼栈。 */
 private fun exceptionName(t: Throwable): String =
     t.javaClass.simpleName.ifEmpty { t.javaClass.name }
+
+/**
+ * 展开行 → 本类槽行的唯一映射点（契约 S11：`declaredTargetKey` 逐行带过来）。
+ *
+ * 逐字段一对一，**不加任何判定、不重排**：分组与键内序已由 [HookTargetExpansion] 定好
+ * （键字典序、每键 `priority` 升序 → 声明序），本函数只换类型。
+ */
+private fun ExpandedHookSlot.toHookSlot(): HookPipeline.HookSlot = HookPipeline.HookSlot(
+    targetKey = targetKey,
+    packageId = packageId,
+    phase = phase,
+    priority = priority,
+    order = order,
+    mayMutateArgs = mayMutateArgs,
+    mayMutateReturn = mayMutateReturn,
+    runOnFailure = runOnFailure,
+    continueOnHandlerFailure = continueOnHandlerFailure,
+    declaredTargetKey = declaredTargetKey,
+)
 
 /** 未授权 `mayMutateArgs` 时逐槽克隆实参，避免处理器改到调用方数组。 */
 private fun isolatedArgs(slot: HookPipeline.HookSlot, args: Array<ModCallArg>): Array<ModCallArg> =

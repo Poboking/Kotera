@@ -1,0 +1,31 @@
+--- a/DLC/DLCEVENT.ERB
++++ b/DLC/DLCEVENT.ERB
+@@ -266,6 +266,7 @@
+ #DIM DYNAMIC TEMPORARY_SAVE_BIT2
+ #DIM DYNAMIC TEMPORARY_SAVE_BIT3
+ #DIM DYNAMIC TEMPORARY_SAVE_BIT4
++#DIM DYNAMIC TEMPORARY_SAVE_2
+ 
+ FOR LOCAL, 0, CHARANUM
+     TEMPORARY_SAVE_0 = 999
+@@ -292,8 +293,18 @@
+             ENDIF
+         ENDIF
+         TEMPORARY_SAVE_1 = MIN(TEMPORARY_SAVE_0, TEMPORARY_SAVE_BIT1, TEMPORARY_SAVE_BIT2, TEMPORARY_SAVE_BIT3)
+-        SIF TEMPORARY_SAVE_1 < 999
+-            CFLAG:LOCAL:妊娠経過日数 = TEMPORARY_SAVE_1
++        ; 【CB-037】加速跳日改为逐日 +1 推进：原版直接赋值会跳过 20/30/40/60/71 五个里程碑日，
++        ; @PERCIEVE 的里程碑判据只在这些日数成立（PREGNANCY.ERB:395-508）⇒ 跳过即永不触发，
++        ; TALENT:妊娠 永不置位 = 玩家报「已受精不显怀/无剧情」。逐日 +1 步进下每个里程碑日都被
++        ; 精确经过，与 @PREG_DAY_ADJUSTER（出産経過.ERB:350-356：跨过里程碑时把日数钉在里程碑）
++        ; 在 +1 增量下等价（不会出现需要钉住的跨档），故不逐日调该函数；改为每个模拟日调 @PERCIEVE，
++        ; 与日常调用点 出産経過.ERB:264-265（每日 +1 后调 PERCIEVE）同语义 —— 当日里程碑当日触发。
++        IF TEMPORARY_SAVE_1 < 999
++            FOR TEMPORARY_SAVE_2, CFLAG:LOCAL:妊娠経過日数 + 1, TEMPORARY_SAVE_1 + 1
++                CFLAG:LOCAL:妊娠経過日数 = TEMPORARY_SAVE_2
++                CALL PERCIEVE(LOCAL)
++            NEXT
++        ENDIF
+     ELSEIF CFLAG:LOCAL:妊娠経過日数 < 0 && !GETBIT(DEBUG_INGNOREANCE_CHARACTER_VALUE_SAVE:LOCAL:0, 0)
+         DRAWLINE
+         SETCOLOR C_RED

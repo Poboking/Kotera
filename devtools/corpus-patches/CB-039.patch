@@ -1,0 +1,15 @@
+--- a/イベント関連/妊娠関連/出産経過.ERB
++++ b/イベント関連/妊娠関連/出産経過.ERB
+@@ -261,7 +261,11 @@
+ ;Moved to make child growth stage length settings accurate, added egg laying check.
+ SIF CFLAG:ARG:妊娠経過日数 > 100 || TALENT:ARG:NESTING > 100
+ 	CALL BIRTH(ARG)
+-SIF CFLAG:ARG:妊娠経過日数 > 1 || TALENT:ARG:NESTING == 60
++; 【CB-039】孵化里程碑「跨过即触发」：加速器（DLCEVENT.ERB:339-341 对 NESTING 的直接赋值）或
++; 旧档可把 NESTING 推过 60，原全等闸会让 @PERCIEVE 永不进场（PREGNANCY.ERB 的 60 日事件永不
++; 触发；纯卵生角色妊娠経過日数=0，没有本闸就一次 PERCIEVE 都调不到）。改 >=60 后由 PREGNANCY.ERB
++; 的一次性旗标保证只触发一次；日后每日多一次廉价调用（ELSEIF 链在妊娠経過日数=0 时全不命中）。
++SIF CFLAG:ARG:妊娠経過日数 > 1 || TALENT:ARG:NESTING >= 60
+ 	CALL PERCIEVE(ARG)
+ 
+ ;bug fix
