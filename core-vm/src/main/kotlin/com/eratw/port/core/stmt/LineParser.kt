@@ -1,5 +1,8 @@
 package com.eratw.port.core.stmt
 
+import com.eratw.port.core.compat.CapabilityStatus
+import com.eratw.port.core.compat.EngineFamily
+import com.eratw.port.core.compat.EngineProfileData
 import com.eratw.port.core.expr.Expr
 import com.eratw.port.core.expr.ExprParser
 import com.eratw.port.core.expr.FloatLiteral
@@ -137,8 +140,59 @@ class LineParser(
      * 带进装载报告。
      */
     private val consts: ParamConsts = ParamConsts.EMPTY,
+    /**
+     * 目标引擎档位（erbcc `--engine-profile` 的家族；`null` = 未指定档，**逐字节现行为**）。
+     *
+     * 只门控两条**已取证**的方言面，数据单源 = 生成物
+     * [EngineProfileData.capabilitiesOf]（本类不抄名单；core-vm 内直读 internal 生成物
+     * 是 SCHEMA-CONTRACT §0/§5 允许的口径，跨模块才必须走 `proc.EngineProfiles` ——
+     * 这里不引 `proc` 以免 stmt→proc 反向包依赖）：
+     *
+     * 1. `#DIM`/`#DIMS`/`#DIMF` 的声明名：本档 `variableReservations[name]` 为
+     *    `FREE` ⇒ 放行（v24/em 的 LOCALF/ARGF/RESULTF；锚 = v24
+     *    `GameData/IdentifierDictionary.cs:360-409` 的 nameDic 查表 + v24/em/cs 三棵参考树
+     *    全谱零命中）；为 `RESERVED` ⇒ 按系统变量名拒（snake
+     *    `Runtime/Script/VariableDescriptor.cs:154/155/108`）。未宣称 / `null` ⇒ 维持
+     *    既有全局表判定（I7 零干扰）。
+     * 2. `#LOCALFSIZE`：本档 `syntaxExtensions["LOCALFSIZE"]` 为 `MISSING` ⇒ **不解释**
+     *    （v24 `GameProc/LogicalLineParser.cs:198-199` 的 switch 只列 LOCALSIZE/LOCALSSIZE
+     *    → `:264-266` default；em `Runtime/Script/Parser/LogicalLineParser.cs:194-195`
+     *    → `:265-267` default），按既有「未知 # 行」路径丢弃（不告警：原版 level-1
+     *    「解釈できない#行です」的上屏收口见交付 TODO(verify)）；snake 为 `SUPPORTED`
+     *    （`Runtime/Script/Parser/LogicalLineParser.cs:202-204` + `:257-266`）⇒ 仍生效。
+     */
+    private val engineFamily: EngineFamily? = null,
 ) {
     private val lexer = ErbLexer(lexerConfig)
+
+    /**
+     * 本档**已核实不保留**（capability `FREE`）的系统变量名（大写归一）；空 = 不门控
+     * （`engineFamily == null` 或该档未宣称）。命中即允许作私有用户变量名。
+     */
+    private val capabilityFreeVarNames: Set<String> =
+        engineFamily?.let { fam ->
+            EngineProfileData.capabilitiesOf(fam).variableReservations
+                .filterValues { it.status == CapabilityStatus.FREE }.keys
+        } ?: emptySet()
+
+    /** 本档**已核实保留**（capability `RESERVED`）的变量名；空 = 不门控。 */
+    private val capabilityReservedVarNames: Set<String> =
+        engineFamily?.let { fam ->
+            EngineProfileData.capabilitiesOf(fam).variableReservations
+                .filterValues { it.status == CapabilityStatus.RESERVED }.keys
+        } ?: emptySet()
+
+    /**
+     * 本档**已核实不具备**的语法扩展 id（capability `MISSING`）；空 = 不门控。
+     *
+     * 当前只有 `LOCALFSIZE` 同时是 `#` 声明关键字，故 [parseSharpLine] 直接用大写
+     * 关键字比对（其余 id 形如 `DIMS_VARS`/`ARG_SUBSCRIPT_ONLY_CONST`，不与 `#` 关键字同名）。
+     */
+    private val capabilityMissingSyntaxIds: Set<String> =
+        engineFamily?.let { fam ->
+            EngineProfileData.capabilitiesOf(fam).syntaxExtensions
+                .filterValues { it.status == CapabilityStatus.MISSING }.keys
+        } ?: emptySet()
 
     /**
      * 符号解析器（构造入参原样持有）。
@@ -1160,7 +1214,10 @@ class LineParser(
         val values = mutableListOf<Long>()
         var name: String? = null
         when (kw) {
-            "LOCALSIZE", "LOCALSSIZE", "LOCALFSIZE" -> {
+            "LOCALSIZE", "LOCALSSIZE", "LOCALFSIZE" -> if (kw !in capabilityMissingSyntaxIds) {
+                // lane-17 按档门控：本档 capability 已核实**不具备**该 # 声明（MISSING）⇒
+                // 不解释，按既有「未知 # 行」路径丢弃（values 空、不告警）。锚见构造参数
+                // [engineFamily] 的 KDoc；snake 是 SUPPORTED、无档位 = 不门控，两条都仍生效。
                 // T5（挖虫波第三批）：原版对 `#LOCALSIZE` 的值走
                 // `ExpressionParser.ReduceIntegerTerm(wordCollection, EoL).Restructure(null)`
                 // 必须是 `SingleLongTerm`（spec: LogicalLineParser.cs:232-239）——
@@ -1249,6 +1306,32 @@ class LineParser(
     }
 
     /**
+     * `#DIM`/`#DIMS`/`#DIMF` 的声明名撞系统保留名时的 CodeEE 文案（CORE-06）；null = 合法。
+     *
+     * 文案取 `lang.emuera-zhs.xml`：:872 VarContainsOtherThanUnderline（词法层已挡）、
+     * :873 VarConflictReservedWord、:874 VarNameAlreadyUsedInternalInstruction、
+     * :875 VarNameAlreadyUsedInternalVariable。
+     *
+     * 按档门控（lane-17）：capability 的 `FREE` 优先放行、`RESERVED` 直接拒 —— 两者都只
+     * 对本档**已宣称**的名字生效（未宣称保持既有全局表判定）；`engineFamily == null` 时两个
+     * 集合都空 ⇒ 与门控前逐字节同结论（I7）。锚见构造参数 [engineFamily] 的 KDoc。
+     */
+    private fun reservedVarMessage(rawName: String): String? {
+        val name = rawName.uppercase(Locale.ROOT)
+        // capability 优先：FREE 放行 / RESERVED 拒（两者只对本档已宣称的名字生效）。
+        return when {
+            name in capabilityFreeVarNames -> null
+            name in capabilityReservedVarNames -> "变量名\"$rawName\"为Emuera所使用的变量名"
+            name in RESERVED_VAR_NAMES -> "变量名\"$rawName\"为Emuera的保留字"
+            name in BuiltinSymbols.methods || name in FunctionCode.BY_NAME ->
+                "变量名\"$rawName\"为Emuera所使用的变量或者命令名"
+            name in BuiltinSymbols.systemVariableNames ->
+                "变量名\"$rawName\"为Emuera所使用的变量名"
+            else -> null
+        }
+    }
+
+    /**
      * `#` 行的声明体：去掉行首 `#`、前导空白与关键字本身，余下原样交声明层。
      *
      * 只给 [DimParser.parse] 的 `#DIMF` 通道用（[parseSharpLine] 里 `DIM`/`DIMS` 走的是
@@ -1306,25 +1389,6 @@ class LineParser(
             "IS", "TO", "INT", "STR", "REFFUNC", "STATIC", "DYNAMIC", "GLOBAL",
             "PRIVATE", "SAVEDATA", "CHARADATA", "REF", "__DEBUG__", "__SKIP__", "_",
         )
-
-        /**
-         * `#DIM` 名撞系统保留名时的 CodeEE 文案（CORE-06）；null = 合法。
-         *
-         * 文案取 `lang.emuera-zhs.xml`：:872 VarContainsOtherThanUnderline（词法层已挡）、
-         * :873 VarConflictReservedWord、:874 VarNameAlreadyUsedInternalInstruction、
-         * :875 VarNameAlreadyUsedInternalVariable。
-         */
-        fun reservedVarMessage(rawName: String): String? {
-            val name = rawName.uppercase(Locale.ROOT)
-            return when {
-                name in RESERVED_VAR_NAMES -> "变量名\"$rawName\"为Emuera的保留字"
-                name in BuiltinSymbols.methods || name in FunctionCode.BY_NAME ->
-                    "变量名\"$rawName\"为Emuera所使用的变量或者命令名"
-                name in BuiltinSymbols.systemVariableNames ->
-                    "变量名\"$rawName\"为Emuera所使用的变量名"
-                else -> null
-            }
-        }
 
         /** PRINTDATA 家族（数据节）。spec: FunctionIdentifier.cs:3902-3910 */
         val PRINT_DATA_CODES: Set<FunctionCode> = setOf(

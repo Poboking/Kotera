@@ -71,6 +71,7 @@ import com.eratw.port.erbcc.LoadWarning
 import com.eratw.port.erbcc.EngineProfileView
 import com.eratw.port.erbcc.EngineReportRow
 import com.eratw.port.erbcc.LabelTable
+import com.eratw.port.erbcc.SymbolConfig
 import com.eratw.port.erbcc.Symbols
 import com.erbcc.bridge.DimDrop
 import com.erbcc.bridge.buildExprCallTable
@@ -553,7 +554,13 @@ object CorpusCompile {
 
         // 1) 全量符号表（装载序 = LabelTable.loadOrder；含 ERH 宏/常量）
         //    `#DIM CONST` 求值留在本模块：注入 `::sizeConsts`（core 侧 `build` 无缺省值，ADR-010）
-        val symbolTable = LabelTable.build(root, sizeConsts = ::sizeConsts)
+        // lane-17：带 --engine-profile 时把目标档家族注入符号层（#DIM 保留名 / #LOCALFSIZE
+        // 按档门控；null = 零门控，I7）。只做参数转发，名单/判据在 core-vm 生成物里。
+        val symbolTable = LabelTable.build(
+            root,
+            SymbolConfig(engineFamily = engineProfile?.family),
+            sizeConsts = ::sizeConsts,
+        )
         val allDefs = symbolTable.nameKeys.flatMap { symbolTable.defsOf(it) }.sortedBy { it.defIndex }
 
         // 装载期告警（非致命；段序见 [CompileResult.warnings]）
@@ -716,6 +723,9 @@ object CorpusCompile {
                 // 供 `@F(#DIMF 形参 = X)` 的省略位折叠。PC 判词见 ParamConsts.floats 的 KDoc。
                 floats = foldErhFloatConsts(symbolTable.erhDimConsts),
             ),
+            // lane-17：语句层同款按档门控（#DIM/#DIMS/#DIMF 保留名 + #LOCALFSIZE）；
+            // null = 零门控，与门控前逐字节一致（I7）。
+            engineFamily = engineProfile?.family,
         )
         // ENGC-3b：行首预识别的词法器（与 LineParser 内部同款配置；与 parseCodeLine 的分派
         // 同构：trimStart + readSingleIdentifier，识别失败交给 parser 自身既有错误路径）。

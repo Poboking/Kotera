@@ -1,5 +1,8 @@
 package com.eratw.port.core.frontend
 
+import com.eratw.port.core.compat.CapabilityStatus
+import com.eratw.port.core.compat.EngineFamily
+import com.eratw.port.core.compat.EngineProfileData
 import com.eratw.port.core.lexer.LangKey
 import com.eratw.port.core.lexer.LogicalLineReader
 import com.eratw.port.core.proc.SystemVariableBootstrap
@@ -258,10 +261,23 @@ object Symbols {
         name: String,
         userMacros: Set<String> = emptySet(),
         userGlobals: Set<String> = emptySet(),
+        /**
+         * 本档**已核实不保留**（capability `FREE`）的系统变量名（大写归一）；空 = 不门控。
+         *
+         * 命中即跳过 nameDic 查表那半（该名字在本档不是系统变量 ⇒ 可作用户变量名）。
+         * 缺省空集 = 与门控前逐字节同结论（I7）；`RESERVED` 的档（snake）不在集合里，
+         * 落下方既有拒绝。锚见 [SymbolConfig.engineFamily]。
+         */
+        freeVarNames: Set<String> = emptySet(),
     ): String? {
         if (name.isEmpty()) return "没有标签名"                                        // zhs:861 LabelNameMissing
         if (hasBadSymbol(name)) return "变量名\"$name\"包含\"_\"以外的符号"            // zhs:872
         if (name[0].isDigit()) return LangKey.VarStartedHalfDigit.renderZhs(name)     // zhs:879
+        // capability 优先（SCHEMA-CONTRACT §5）：本档已核实 FREE 的系统变量名可作私有用户
+        // 变量名（v24/em 的 LOCALF/ARGF/RESULTF，锚 = v24 GameData/IdentifierDictionary.cs:360-409
+        // 的 nameDic 查表 + 三棵参考树全谱零命中）；snake 同名为 RESERVED，落下方既有拒绝
+        // （Runtime/Script/VariableDescriptor.cs:154/155/108）。
+        if (name.uppercase(Locale.ROOT) in freeVarNames) return null
         // nameDic 查表半（spec: IdentifierDictionary.cs:360-390）。原版对 Reserved/SystemMethod/
         // SystemInstrument 三类 `return`、对 SystemVariable/UserMacro/UserGlobalVariable 三类
         // `break` 后仍 `privateDimList.Add(varName)`（:391）——但此刻 errMes 已置、warnLevel=2，
@@ -397,6 +413,24 @@ data class SymbolConfig(
      * 标识符形态回落为「不可解 → 0」（与旧口径一致）。
      */
     val constValues: Map<String, Long> = emptyMap(),
+    /**
+     * 目标引擎档位（erbcc `--engine-profile` 的家族；`null` = 未指定档，**逐字节现行为**）。
+     *
+     * 只门控两条**已取证**的方言面，数据单源 = 生成物
+     * [EngineProfileData.capabilitiesOf]（本文件不抄名单；SCHEMA-CONTRACT §0/§5 允许 core-vm
+     * 内直读 internal 生成物）。调用链：`LabelTable.build(...)` 的 `config` 原样经
+     * `config.copy(...)` 流到 [LabelTable.scanLabels]。
+     *
+     * 1. 私有 `#DIM`/`#DIMS`/`#DIMF` 声明名：本档 `variableReservations[name]` 为
+     *    `FREE` ⇒ 放行（v24/em 的 LOCALF/ARGF/RESULTF）；`RESERVED` ⇒ 维持 nameDic 查表
+     *    的既有拒绝（snake `Runtime/Script/VariableDescriptor.cs:154/155/108`）。
+     * 2. `#LOCALFSIZE`：本档 `syntaxExtensions["LOCALFSIZE"]` 为 `MISSING` ⇒ 不解释
+     *    （floatLocalSize 保持 0；v24 `GameProc/LogicalLineParser.cs:198-199` → `:264-266`
+     *    default；em `Runtime/Script/Parser/LogicalLineParser.cs:194-195` → `:265-267`）。
+     *
+     * `null` = 不门控（I7：无 `--engine-profile` 路径逐字节不变）。
+     */
+    val engineFamily: EngineFamily? = null,
 )
 
 /**
@@ -944,6 +978,16 @@ class LabelTable(val config: SymbolConfig) {
             val out = ArrayList<RawLabel>()
             var curPos = -1                             // out 中当前标签的下标
             val pp = ErbPreprocessor(config.debugMode, config.macros.keys, file)
+            // lane-17 按档能力门控（数据单源 = EngineProfileData.capabilitiesOf；空集 = 不门控，
+            // 即 engineFamily == null 时逐字节现行为，I7）。每条只求一次，避免逐行重算。
+            val freeVarNames: Set<String> = config.engineFamily?.let { fam ->
+                EngineProfileData.capabilitiesOf(fam).variableReservations
+                    .filterValues { it.status == CapabilityStatus.FREE }.keys
+            } ?: emptySet()
+            val missingSyntaxIds: Set<String> = config.engineFamily?.let { fam ->
+                EngineProfileData.capabilitiesOf(fam).syntaxExtensions
+                    .filterValues { it.status == CapabilityStatus.MISSING }.keys
+            } ?: emptySet()
             // D.6.1：同函数内 #DIM 重名（OrdinalIgnoreCase，spec: FunctionLabelLine.cs:17 privateVar
             // 用 Config.StrComper 构建）先到者胜——AddPrivateVariable 对后到者返回 false
             // （FunctionLabelLine.cs:98-101，LogicalLineParser.cs:284-287 告警 VarNameAlreadyUsed 丢弃）。
@@ -1035,9 +1079,11 @@ class LabelTable(val config: SymbolConfig) {
                         }
                         // 4.981 fork 的 `#LOCALFSIZE`（LogicalLineParser.cs:257-266）与上面两条同形：
                         // 事件函数忽略、不可解/非正不生效，值进 FuncMeta.floatLocalSize。
-                        "LOCALFSIZE" -> {
+                        "LOCALFSIZE" -> if (kw !in missingSyntaxIds) {
                             val v = evalSharpInt(arg, config)
                             if (v != null && !Symbols.isEventLabelName(c.name)) c.copy(floatLocalSize = v) else c
+                        } else {
+                            c
                         }
                         // spec: LogicalLineParser.cs:279-288 —— #DIM/#DIMS → UserDefinedVariableData.Create
                         //（UserDefinedVariableData.cs:44-477，isPrivate=true）→ label.AddPrivateVariable。
@@ -1076,8 +1122,11 @@ class LabelTable(val config: SymbolConfig) {
                                     c
                                 }
                                 else -> {
-                                    val nameReject =
-                                        Symbols.checkUserPrivateVarName(spec.name, config.macros.keys)
+                                    val nameReject = Symbols.checkUserPrivateVarName(
+                                        spec.name,
+                                        config.macros.keys,
+                                        freeVarNames = freeVarNames,
+                                    )
                                     if (nameReject != null) {
                                         // 原版 CodeEE（warnLevel 2）→ 该行无效、变量不注册。
                                         // `file` 口径：原版位置是 `ScriptPosition(filename, lineNo)`
