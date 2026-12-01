@@ -161,4 +161,51 @@ class LineParserParamSubscriptTest {
         }
         assertContains(e.message ?: "", "函数定义的参数下标必须指定为一个常量", message = "实际=${e.message}")
     }
+    // ------------------------------------------------------------------
+    // 6. 括号整体包住**单个**形参项：对齐参考树 Restructure 剥括号
+    //    （eraMaouEx 侵略/GROUP_BATTLE.ERB:4 `@GROUP_BATTLE, (ARG:0)` 的真实写法）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `逗号形参整体带括号时按剥离后的变量项接受`() {
+        // 参考：形参项整体按表达式归约后 Restructure（em ErbLoader.cs:591-618 / v24:533-560 /
+        // snake:664-691 / cs:714-726）——括号在表达式层不产生节点 ⇒ `@F, (OUT:0)` ≡ `@F(OUT:0)`。
+        val f = label("@F, (OUT:0)")
+        assertEquals(listOf("OUT"), f.paramNames)
+        assertEquals(listOf("OUT:0"), f.paramRefs)
+        assertEquals(listOf<ParamDefault?>(null), f.paramDefaults)
+    }
+
+    @Test
+    fun `多重外层括号逐层剥离`() {
+        assertEquals(listOf("OUT:1"), label("@F, ((OUT:1))").paramRefs)
+    }
+
+    @Test
+    fun `多个形参各自带括号时逐项剥离且不误并`() {
+        val f = label("@F, (OUT:0), OUT:1")
+        assertEquals(listOf("OUT", "OUT"), f.paramNames)
+        assertEquals(listOf("OUT:0", "OUT:1"), f.paramRefs)
+    }
+
+    @Test
+    fun `括号内非法形参仍按原口径拒绝`() {
+        // 剥括号后仍不是「变量项 + 编译期常量下标」⇒ 维持原有拒绝（fail-closed）。
+        assertContains(
+            assertFailsWith<StmtParseException> { label("@F, (OUT:0+1)") }.message ?: "",
+            "函数定义的参数下标必须指定为一个常量",
+        )
+        assertContains(
+            assertFailsWith<StmtParseException> { label("@F, (1)") }.message ?: "",
+            "函数形参只能是可赋值变量",
+        )
+    }
+
+    @Test
+    fun `无括号路径逐位不变`() {
+        // 回归护栏：不加括号的逗号式多形参逐位保持不变。
+        val f = label("@F, OUT:1, OUT:0")
+        assertEquals(listOf("OUT", "OUT"), f.paramNames)
+        assertEquals(listOf("OUT:1", "OUT:0"), f.paramRefs)
+    }
 }

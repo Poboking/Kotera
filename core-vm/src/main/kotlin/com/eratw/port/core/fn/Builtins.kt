@@ -1216,22 +1216,29 @@ open class BuiltinEvalContext(
      * ENGC-3：有目标档时内建面按 [surface] 过滤（被裁名返回 null ⇒ 调用点报
      * 「未定义的函数」同一条路径）；无档保持全量注册表。
      */
-    fun resolveFunctionType(name: String): OperandType? =
-        if (userFunctionTypes.isEmpty()) builtinReturnType(name)
-        else userFunctionTypes[userFuncKey(name)] ?: builtinReturnType(name)
+    fun resolveFunctionType(name: String): OperandType? {
+        if (userFunctionTypes.isNotEmpty()) {
+            userFunctionTypes[userFuncKey(name)]?.let { return it }
+        }
+        // 宿主表达式函数（lane-07b）：空表 = 一次只读 peek → null，与改动前逐位一致。
+        return builtinReturnType(name) ?: hostMethod(name)?.retType
+    }
 
     private fun builtinReturnType(name: String): OperandType? =
         if (surface == null) Builtins.registry.returnType(name) else surface.builtinLookup(name)?.retType
 
     /**
      * 按名派发结果（PERF 2026-10-30）。优先级固定：用户 #FUNCTION 遮蔽同名内建
-     * （spec: IdentifierDictionary.cs:548-586）。[Undefined] 不是终态错误，只是
-     * 记忆化的「查无此函数」——在调用点抛「未定义的函数 $name」，文案与记忆化
-     * 之前逐字一致（不重复查表≠不报错）。
+     * （spec: IdentifierDictionary.cs:548-586），两者皆空才落到宿主表达式函数（lane-07b）。
+     * [Undefined] 不是终态错误，只是「查无此函数」——在调用点抛「未定义的函数 $name」，
+     * 文案与原路径逐字一致；它**不入** [dispatchMemo]（宿主表可运行期长出同名函数）。
      */
     private sealed class FnDispatch {
         class UserFn(val fn: (List<Value?>) -> Value) : FnDispatch()
         class BuiltinFn(val m: BuiltinMethod) : FnDispatch()
+
+        /** 宿主表达式函数（lane-07b）：载荷同内建描述符，arity/eval 口径一致。 */
+        class HostFn(val m: BuiltinMethod) : FnDispatch()
         object Undefined : FnDispatch()
     }
 
@@ -1244,26 +1251,61 @@ open class BuiltinEvalContext(
      * 失效前提（KDoc 契约，与 [userFuncKeys] 记忆同一姿势）：[userFunctions]
      * 是构造期注入的只读表；[Builtins.registry] 只在类初始化（buildRegistry）
      * 期间写入、运行期只读；VM 单线程（ADR-003），同一进程的 EvalContext 只被
-     * 同一线程触碰。若未来引入运行期注销/重注册内建或按调用更换用户函数表，
-     * 必须先失效本表。
+     * 同一线程触碰。**宿主表达式函数表**（[HostExpressionFunctionRegistry]，lane-07b）
+     * 是唯一的运行期可变注册面：记忆命中时只比较 [hostRegistryGen]（一次 Int 比较；
+     * 从未见过宿主表时连这次比较都跳过），代数变化即整表作废重查。未定义
+     * （[FnDispatch.Undefined]）**不入记忆**——宿主表可在运行期长出同名函数，
+     * 缓存 Undefined 会把「后注册」永久判死；未定义是错误路径，重复查找不构成热点。
      */
     private val dispatchMemo = HashMap<String, FnDispatch>(32)
 
+    /** 已发现的宿主注册表引用；null = 本上下文还没见过任何宿主表达式函数（空表快路）。 */
+    private var hostRegistry: HostExpressionFunctionRegistry? = null
+
+    /** [dispatchMemo] 建立时的宿主注册面代数；与当前代数不等即作废。 */
+    private var hostRegistryGen: Int = 0
+
+    /**
+     * 现读宿主注册表（只查不建）：空表返回 null 且不分配；一旦发现即缓存引用，此后热路径
+     * 只比代数、不再碰 aux 槽表。注册表本体挂每 VM 的 aux（铁律 4：禁静态可变全局）。
+     */
+    private fun hostRegistryNow(): HostExpressionFunctionRegistry? {
+        val found = hostRegistry ?: hostExpressionFunctionsOrNull(store.aux) ?: return null
+        hostRegistry = found
+        hostRegistryGen = found.generation()
+        return found
+    }
+
+    /** 宿主函数查表；未注册 / 空表 → null，调用点走原「未定义的函数」路径。 */
+    private fun hostMethod(name: String): BuiltinMethod? = hostRegistryNow()?.find(name)
+
     private fun dispatchFor(name: String): FnDispatch {
-        val hit = dispatchMemo[name]
-        if (hit != null) return hit
-        // 用户 #FUNCTION 覆盖同名内建。spec: IdentifierDictionary.cs:548-586
-        val resolved: FnDispatch =
-            if (userFunctions.isNotEmpty()) {
-                userFunctions[userFuncKey(name)]?.let { FnDispatch.UserFn(it) }
-                    ?: builtinMethod(name)?.let { FnDispatch.BuiltinFn(it) }
-                    ?: FnDispatch.Undefined
-            } else {
-                // 空用户表：绝大多数语料走这条，名字归一与用户表查找整个跳过
-                builtinMethod(name)?.let { FnDispatch.BuiltinFn(it) } ?: FnDispatch.Undefined
-            }
-        dispatchMemo[name] = resolved
+        dispatchMemo[name]?.let { hit ->
+            // 空表快路：从没见过宿主表 ⇒ 常驻记忆直接命中（零 aux 查询、零分配）。
+            val registry = hostRegistry
+            if (registry == null || registry.generation() == hostRegistryGen) return hit
+            // 宿主注册面变了（注册/撤销/clear）：整表作废重查。
+            dispatchMemo.clear()
+            hostRegistryGen = registry.generation()
+        }
+        val resolved: FnDispatch = resolveDispatch(name)
+        // 宿主表可运行期长出同名函数 ⇒ Undefined 不入记忆（见 dispatchMemo KDoc）。
+        if (resolved !== FnDispatch.Undefined) dispatchMemo[name] = resolved
         return resolved
+    }
+
+    /**
+     * 单次解析，优先级 = 用户 #FUNCTION > 内建 > 宿主表达式函数 > Undefined
+     * （用户遮蔽内建见 IdentifierDictionary.cs:548-586；宿主只补两者的空缺）。
+     */
+    private fun resolveDispatch(name: String): FnDispatch {
+        // 空用户表：绝大多数语料走这条，名字归一与用户表查找整个跳过（零归一/零查表）
+        if (userFunctions.isNotEmpty()) {
+            userFunctions[userFuncKey(name)]?.let { return FnDispatch.UserFn(it) }
+        }
+        return builtinMethod(name)?.let { FnDispatch.BuiltinFn(it) }
+            ?: hostMethod(name)?.let { FnDispatch.HostFn(it) }
+            ?: FnDispatch.Undefined
     }
 
     /**
@@ -1298,6 +1340,13 @@ open class BuiltinEvalContext(
                 // 走到这说明该函数需要引用参数（evalRef），但调用方没有走引用路径
                 throw CodeEE("函数 $name 的第 1 个参数必须是变量引用")
             }
+            is FnDispatch.HostFn -> {
+                val m = d.m
+                m.checkArity(args.size)
+                // 注册时已校验 eval 非空（HostExpressionFunctionRegistry.register）；此处兜底=不可达防御
+                val fn = m.eval ?: throw CodeEE("宿主表达式函数 $name 缺少函数体")
+                return fn(this, args)
+            }
             FnDispatch.Undefined -> throw CodeEE("未定义的函数 $name")
         }
     }
@@ -1315,6 +1364,13 @@ open class BuiltinEvalContext(
                 m.checkArity(argExprs.size)
                 m.evalRef?.let { return it(this, argExprs) }
                 val fn = m.eval ?: throw CodeEE("未定义的函数 $name")
+                return fn(this, evalArgs(argExprs))
+            }
+            is FnDispatch.HostFn -> {
+                val m = d.m
+                m.checkArity(argExprs.size)
+                // v1 宿主函数不声明 evalRef（注册期拒绝）⇒ 引用路径按值求值，与内建无 evalRef 支一致。
+                val fn = m.eval ?: throw CodeEE("宿主表达式函数 $name 缺少函数体")
                 return fn(this, evalArgs(argExprs))
             }
             FnDispatch.Undefined -> throw CodeEE("未定义的函数 $name")

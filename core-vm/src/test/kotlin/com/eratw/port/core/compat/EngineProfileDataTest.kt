@@ -356,6 +356,121 @@ class EngineProfileDataTest {
         }
     }
 
+    // ------------------------------------------------------------------
+    // schema v2 能力面（lane-04；契约 = C:/DSH/compat-series/research/SCHEMA-CONTRACT.md）
+    // 能力事实按**引擎**手写（engines.<id>.capabilities），档位化访问唯一入口 =
+    // EngineProfileData.capabilitiesOfProfile(profileId) / capabilitiesOf(family)；
+    // 未知 id/family 返回空能力（不抛、不改旧行为）。
+    // 生成器 --check / 连跑两次哈希不变由 devtools/gen_engine_profiles.py 侧保证（本用例只对拍产物）。
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `B2 能力面 三档各自解析到对应引擎且四轴齐备`() {
+        val yaml = parseCapabilities(specText)
+        assertEquals(
+            setOf("v24", "em_ee", "snake", "cs_reference"), yaml.keys,
+            "capabilities 必须覆盖四棵参考树（cs_reference 也不可省）",
+        )
+        assertEquals(EngineFamily.values().toSet(), EngineProfileData.TARGETS.map { it.family }.toSet())
+        for (target in EngineProfileData.TARGETS) {
+            val byEngine = EngineProfileData.CAPABILITIES.getValue(target.engine)
+            assertEquals(byEngine, EngineProfileData.capabilitiesOfProfile(target.profileId), target.profileId)
+            assertEquals(byEngine, EngineProfileData.capabilitiesOf(target.family), target.family.name)
+            assertEquals(
+                setOf("commands", "syntax_extensions", "variable_reservations", "native_functions"),
+                yaml.getValue(target.engine).keys,
+                "capabilities.${target.engine} 四轴必须齐备",
+            )
+            // 档位化投影的前提：档位 id 与 family 都一一对应（重复会让 capabilitiesOf* 歧义）。
+            assertEquals(1, EngineProfileData.TARGETS.count { it.family == target.family })
+            assertEquals(1, EngineProfileData.TARGETS.count { it.profileId == target.profileId })
+        }
+    }
+
+    @Test
+    fun `B2 能力面 与 yaml 逐条状态与锚一致`() {
+        val yaml = parseCapabilities(specText)
+        assertEquals(
+            setOf("snake", "em_ee", "v24"), EngineProfileData.CAPABILITIES.keys,
+            "Kotlin 只投影带 kotlin 键的三棵引擎；cs_reference 只进 yaml",
+        )
+        for ((engine, axes) in yaml) {
+            if (engine == "cs_reference") continue
+            val kotlin = EngineProfileData.CAPABILITIES[engine] ?: fail("Kotlin CAPABILITIES 缺引擎 $engine")
+            assertEquals(kotlinRows(kotlin.commands), axes.getValue("commands"), "capabilities.$engine.commands")
+            assertEquals(
+                kotlinRows(kotlin.syntaxExtensions), axes.getValue("syntax_extensions"),
+                "capabilities.$engine.syntax_extensions",
+            )
+            assertEquals(
+                kotlinRows(kotlin.variableReservations), axes.getValue("variable_reservations"),
+                "capabilities.$engine.variable_reservations",
+            )
+            assertEquals(
+                kotlinRows(kotlin.nativeFunctions), axes.getValue("native_functions"),
+                "capabilities.$engine.native_functions",
+            )
+        }
+        for (family in EngineFamily.values()) {
+            val caps = EngineProfileData.capabilitiesOf(family)
+            assertTrue(caps.commands.isNotEmpty(), "$family commands 空（生成器静默丢段？）")
+            assertTrue(caps.syntaxExtensions.isNotEmpty(), "$family syntaxExtensions 空")
+            assertTrue(caps.variableReservations.isNotEmpty(), "$family variableReservations 空")
+            assertTrue(
+                caps.commands.values.all { it.anchor != null },
+                "$family commands 有非 todo 条目缺 anchor",
+            )
+        }
+    }
+
+    @Test
+    fun `B2 能力面 未知档位返回空能力而不抛`() {
+        val unknown = EngineProfileData.capabilitiesOfProfile("no_such_profile")
+        assertEquals(EngineCapabilities(), unknown, "未知档位必须退化到空能力，不得抛异常")
+        assertTrue(
+            unknown.commands.isEmpty() && unknown.syntaxExtensions.isEmpty() &&
+                unknown.variableReservations.isEmpty() && unknown.nativeFunctions.isEmpty(),
+            "空能力四轴全空",
+        )
+        // family 是封闭 enum（未知值类型上不可构造）；防回归：每个 family 都必须有档位登记且能解析。
+        for (family in EngineFamily.values()) {
+            assertTrue(
+                EngineProfileData.TARGETS.any { it.family == family },
+                "family $family 无档位登记，capabilitiesOf 会走空能力兜底",
+            )
+            EngineProfileData.capabilitiesOf(family)
+        }
+    }
+
+    @Test
+    fun `B2 v2 只增不改 顶层次序为 v1 段序加末尾 capabilities`() {
+        val topKeys = specText.lineSequence()
+            .filter { it.isNotBlank() && !it.startsWith(" ") && !it.startsWith("#") }
+            .map { it.substringBefore(':').trim() }
+            .toList()
+        assertEquals(
+            listOf(
+                "schema", "meta", "sources", "profiles", "deltas", "feature_groups",
+                "port_extensions", "registration", "dialect", "probe", "v24_changelog",
+                "runtime_axes", "gate_design", "todo_verify", "targets", "corpora", "capabilities",
+            ),
+            topKeys,
+            "v2 只许在 v1 段序尾部追加 capabilities（append-only）",
+        )
+        assertEquals("'eratw.engine-profiles/v2'", yamlRoot(specText).scalar("schema"))
+    }
+
+    @Test
+    fun `B2 能力面无副作用 既有四段仍按旧口径可解析`() {
+        val parsed = parseSpec(specText)
+        assertEquals(engineIds.toSet(), parsed.profiles.keys)
+        assertEquals(3, parseTargets(specText).size, "targets 仍恰三条（能力面不得改动档位）")
+        assertEquals(3, parseCorpora(specText).size, "corpora 仍三档")
+        assertEquals(listOf("NAME", "CALLNAME", "RELATION"), parseKeywords(specText).first)
+        // 能力面不改变 I6 注册面闸：PORT_EXTENSIONS 仍与活注册表逐名对拍。
+        assertExtensions(Builtins.registry.names(), EngineProfileData.PORT_EXTENSIONS, parsed)
+    }
+
     private fun assertSurface(id: String, surface: String, generated: Set<String>, selected: Set<String>) {
         val expected = spec.surface(id, surface)
         assertNames("$id.$surface 生成常量", expected.names, generated)
@@ -415,7 +530,11 @@ class EngineProfileDataTest {
      */
     private fun parseSpec(text: String): Spec {
         val root = yamlRoot(text)
-        assertEquals("'eratw.engine-profiles/v1'", root.scalar("schema"), "schema 不支持")
+        assertEquals(
+            "'eratw.engine-profiles/v2'",
+            root.scalar("schema"),
+            "schema 不支持（v2 = capabilities 能力面，见 SCHEMA-CONTRACT §3）",
+        )
         val profiles = root.section("profiles")
         val counts = root.section("meta").section("counts")
         val parsed = engineIds.associateWith { id ->
@@ -569,6 +688,154 @@ class EngineProfileDataTest {
             item.removePrefix("- ")
         }
         return names("routed") to names("gated")
+    }
+
+    /** 生成物 capabilities 段的一条事实：状态 + 证据锚（todo 可无锚，非 todo 必须有锚）。 */
+    private data class YamlCap(val status: CapabilityStatus, val anchor: String?)
+
+    private fun kotlinRows(entries: Map<String, CapabilityEntry>): Map<String, YamlCap> =
+        entries.mapValues { YamlCap(it.value.status, it.value.anchor) }
+
+    /**
+     * 只解析生成物的 `capabilities:` 段（schema v2）：引擎(缩进 2) / 轴(4) / 条目(6) / 字段(8)
+     * 四级块格式。状态词表按轴校验；非 todo 必须有 anchor，todo 必须有 note；空轴写 []。
+     * 与 [parseSpec] 一样不支持通用 YAML，形状漂移必须 fail，不能过滤后拿空 map 继续比较。
+     */
+    private fun parseCapabilities(text: String): Map<String, Map<String, Map<String, YamlCap>>> {
+        val rows = text.lineSequence().mapIndexed { i, line -> Row(i + 1, line) }
+            .filter { it.text.isNotBlank() }.toList()
+        val head = rows.indexOfFirst { it.indent == 0 && it.text == "capabilities:" }
+        check(head >= 0) { "生成物缺 capabilities 段（schema v2）" }
+        val cursor = CapabilityCursor()
+        rows.drop(head + 1).forEach(cursor::onRow)
+        cursor.flush()
+        assertTrue(cursor.result.isNotEmpty(), "capabilities 空段")
+        return cursor.result
+    }
+
+    /**
+     * `capabilities:` 段的四级块游标（引擎 2 / 轴 4 / 条目 6 / 字段 8）。
+     *
+     * 状态词表按轴校验；非 todo 必须有 anchor，todo 必须有 note；空轴写 []。
+     * 与 [parseSpec] 一样不支持通用 YAML，形状漂移必须 fail，不能过滤后拿空 map 继续比较。
+     */
+    private val capabilityAllowedStatus = mapOf(
+        "commands" to setOf("supported", "missing"),
+        "syntax_extensions" to setOf("supported", "missing", "todo"),
+        "variable_reservations" to setOf("reserved", "free"),
+        "native_functions" to setOf("host", "missing", "todo"),
+    )
+
+    private inner class CapabilityCursor {
+        val result = linkedMapOf<String, MutableMap<String, MutableMap<String, YamlCap>>>()
+        private var engine: String? = null
+        private var axis: String? = null
+        private var name: String? = null
+        private var fields = linkedMapOf<String, String>()
+
+        fun onRow(row: Row) {
+            when (row.indent) {
+                2 -> engineRow(row)
+                4 -> axisRow(row)
+                6 -> nameRow(row)
+                8 -> fieldRow(row)
+                else -> fail("capabilities 不支持的缩进 " + row.indent + "：" + row.text)
+            }
+        }
+
+        private fun engineRow(row: Row) {
+            flush()
+            assertTrue(row.text.endsWith(":"), "capabilities 引擎行格式非法：" + row.text)
+            val id = row.text.removeSuffix(":").trim()
+            assertTrue(id.isNotEmpty(), "capabilities 空引擎名")
+            assertTrue(result.put(id, linkedMapOf()) == null, "capabilities 重复引擎 " + id)
+            engine = id
+            axis = null
+        }
+
+        private fun axisRow(row: Row) {
+            flush()
+            val e = engine ?: fail("capabilities 轴行出现在引擎之前：" + row.text)
+            val trimmed = row.text.trim()
+            val id = if (trimmed.endsWith("[]")) {
+                val ax = trimmed.removeSuffix("[]").trim().removeSuffix(":")
+                result.getValue(e)[ax] = linkedMapOf()
+                ax
+            } else {
+                assertTrue(trimmed.endsWith(":"), "capabilities." + e + " 轴行格式非法：" + trimmed)
+                val ax = trimmed.removeSuffix(":")
+                assertTrue(result.getValue(e).put(ax, linkedMapOf()) == null, "capabilities." + e + " 重复轴 " + ax)
+                ax
+            }
+            assertTrue(id in capabilityAllowedStatus, "capabilities." + e + " 未知轴 " + id)
+            axis = id
+        }
+
+        private fun nameRow(row: Row) {
+            flush()
+            val e = engine ?: fail("capabilities 条目出现在引擎之前：" + row.text)
+            val a = axis ?: fail("capabilities 条目出现在轴之前：" + row.text)
+            val trimmed = row.text.trim()
+            name = if (trimmed.startsWith("- ")) {
+                listEntry(e, a, trimmed)
+            } else {
+                assertTrue(trimmed.endsWith(":"), "capabilities." + e + "." + a + " 名称行格式非法：" + trimmed)
+                trimmed.removeSuffix(":")
+            }
+            assertTrue(name!!.isNotEmpty(), "capabilities." + e + "." + a + " 空名字")
+        }
+
+        private fun listEntry(e: String, a: String, trimmed: String): String {
+            val body = trimmed.removePrefix("- ")
+            val sep = body.indexOf(": ")
+            assertTrue(sep > 0, "capabilities." + e + "." + a + " 列表项格式非法：" + trimmed)
+            val key = body.substring(0, sep)
+            assertTrue(key == "id" || key == "name", "capabilities." + e + "." + a + " 列表项键非法：" + key)
+            return body.substring(sep + 2).trim()
+        }
+
+        private fun fieldRow(row: Row) {
+            val n = name ?: fail("capabilities 字段出现在条目之前：" + row.text)
+            val trimmed = row.text.trim()
+            val sep = trimmed.indexOf(": ")
+            assertTrue(sep > 0, "capabilities 字段行格式非法：" + trimmed)
+            val key = trimmed.substring(0, sep)
+            assertTrue(key == "status" || key == "anchor" || key == "note", "capabilities 未知字段 " + key)
+            assertTrue(
+                fields.put(key, trimmed.substring(sep + 2)) == null,
+                "capabilities." + n + " 重复字段 " + key,
+            )
+        }
+
+        fun flush() {
+            val n = name ?: return
+            val a = axis ?: fail("capabilities 条目 " + n + " 缺少所属轴")
+            val captured = fields
+            name = null
+            fields = linkedMapOf()
+            val statusRaw = captured["status"] ?: fail("capabilities." + a + "." + n + " 缺 status")
+            assertTrue(
+                statusRaw in capabilityAllowedStatus.getValue(a),
+                "capabilities." + a + "." + n + " 状态越轴：" + statusRaw,
+            )
+            val anchorRaw = captured["anchor"]
+            assertTrue(
+                if (statusRaw == "todo") captured["note"] != null else anchorRaw != null,
+                "capabilities." + a + "." + n + " status=" + statusRaw + " 的 anchor/note 不满足规则",
+            )
+            val anchor = anchorRaw?.let { unquote(it) }
+            assertTrue(anchor == null || anchor.isNotEmpty(), "capabilities." + a + "." + n + " 空 anchor")
+            result.getValue(engine!!).getValue(a)[n] = YamlCap(capabilityStatus(statusRaw), anchor)
+        }
+
+        private fun capabilityStatus(raw: String): CapabilityStatus = when (raw) {
+            "supported" -> CapabilityStatus.SUPPORTED
+            "missing" -> CapabilityStatus.MISSING
+            "todo" -> CapabilityStatus.TODO
+            "reserved" -> CapabilityStatus.RESERVED
+            "free" -> CapabilityStatus.FREE
+            else -> CapabilityStatus.HOST
+        }
     }
 
     private class YamlBlock(val path: String, val indent: Int, val rows: List<Row>) {

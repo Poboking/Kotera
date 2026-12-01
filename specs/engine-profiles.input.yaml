@@ -4,13 +4,22 @@
 # core-vm/src/main/kotlin/com/eratw/port/core/compat/EngineProfileData.kt 都是**生成物**，
 # 由 `python devtools/gen_engine_profiles.py --emit-kotlin <kt>` 投影，禁止手改。
 #
+# schema v2（2026-12-01）在每个 engines.<id> 下加**可选** capabilities 段（命令 / 语法扩展 /
+# 变量保留名 / 原生函数）；段形状、状态词表、anchor 规则与生成物投影见
+# C:/DSH/compat-series/research/SCHEMA-CONTRACT.md。缺该段 = 四轴全空（未宣称）。
+#
+# 能力面只收「引擎事实」：reference-tree 可锚的事实。探针推断 / exe 字符串 / 运行时实测
+# 都不得当 C# 锚写进来（信度分级见 SCHEMA-CONTRACT.md §11）。例：IM 四树全谱零命中，
+# 但 Eremuera 是 unknown-fork(0.22, 无公开源码) —— 「IM 是某引擎扩展」属未证实叙事，
+# 因此 IM 不进任何引擎的 capabilities 轴（只进 docs/compat-matrix.md 的「非事实区」）。
+#
 # 加一家 era 引擎 = 这里加一段 engines + 把参考树放到 <ERATW_ROOT>/reference/ 下；
 # 换一份语料 = 改 corpora 段。两者都不需要改 python/Kotlin 源码。
 # 例外只有「产物里的段序」：engines 段的文件内顺序决定 references/registration 段的行序，
 # 不属于引擎身份事实；新增引擎若要落在非末尾位置，须同时登记
 # devtools/gen_engine_profiles.py 里的 _SOURCES_ORDER / _KOTLIN_ORDER 元组
 # （这两个元组只排段序，不含任何语义，事实一律在本文件）。
-schema: eratw.engine-profiles-input/v1
+schema: eratw.engine-profiles-input/v2
 
 # 引擎身份：一家引擎一段。字段：
 #   reference_dir  相对 <ERATW_ROOT>/reference/ 的 C# 树根
@@ -33,6 +42,37 @@ engines:
       runtime: '.NET Framework v4.8'
       branch: 'private-edition bugfix fork'
 
+    # 能力面（v2）：见 SCHEMA-CONTRACT.md；未列名的名字 = 未宣称（不门控）。
+    capabilities:
+      commands:
+        PLAYBGM:
+          status: missing
+          anchor: 'reference/Emuera1824+v24/src1824/Emuera/GameProc/Function/FunctionIdentifier.cs（全文件零命中）'
+        STOPBGM:
+          status: missing
+          anchor: 'reference/Emuera1824+v24/src1824/Emuera/GameProc/Function/FunctionIdentifier.cs（全文件零命中）'
+      syntax_extensions:
+        - id: ARG_SUBSCRIPT_ONLY_CONST
+          status: missing
+          anchor: 'reference/Emuera1824+v24/src1824/Emuera（全谱 ArgSubscriptOnlyConst 零命中）'
+        - id: DIMS_VARS
+          status: missing
+          anchor: 'reference/Emuera1824+v24/src1824/Emuera/GameProc/Function/FunctionIdentifier.cs（无 UseScopedVariableInstruction 分支）'
+        - id: LOCALFSIZE
+          status: missing
+          anchor: 'reference/Emuera1824+v24/src1824/Emuera（全谱 LOCALFSIZE 零命中）'
+      variable_reservations:
+        - name: ARGF
+          status: free
+          anchor: 'reference/Emuera1824+v24/src1824/Emuera（全谱 ARGF 零命中）'
+        - name: LOCALF
+          status: free
+          anchor: 'reference/Emuera1824+v24/src1824/Emuera（全谱 LOCALF 零命中）'
+        - name: RESULTF
+          status: free
+          anchor: 'reference/Emuera1824+v24/src1824/Emuera（全谱 RESULTF 零命中）'
+      native_functions: []
+
   cs_reference:
     reference_dir: emuera-cs
     registry:
@@ -44,6 +84,37 @@ engines:
       runtime: netcoreapp8.0
       version: '1.824 label (EvilMask EM+EE-lineage decompile)'
       note: 'The tree specs were built from; NOT a target engine.'
+
+    # 能力面（v2）：见 SCHEMA-CONTRACT.md；未列名的名字 = 未宣称（不门控）。
+    capabilities:
+      commands:
+        PLAYBGM:
+          status: supported
+          anchor: 'reference/emuera-cs/MinorShift.Emuera.GameProc.Function/FunctionIdentifier.cs:4101'
+        STOPBGM:
+          status: supported
+          anchor: 'reference/emuera-cs/MinorShift.Emuera.GameProc.Function/FunctionIdentifier.cs:4102'
+      syntax_extensions:
+        - id: ARG_SUBSCRIPT_ONLY_CONST
+          status: supported
+          anchor: 'reference/emuera-cs/MinorShift.Emuera.Runtime.Script.Loader/ErbLoader.cs:775'
+        - id: DIMS_VARS
+          status: supported
+          anchor: 'reference/emuera-cs/MinorShift.Emuera.GameProc.Function/FunctionIdentifier.cs:4123-4126'
+        - id: LOCALFSIZE
+          status: missing
+          anchor: 'reference/emuera-cs（全谱 LOCALFSIZE 零命中）'
+      variable_reservations:
+        - name: ARGF
+          status: free
+          anchor: 'reference/emuera-cs（全谱 ARGF 零命中）'
+        - name: LOCALF
+          status: free
+          anchor: 'reference/emuera-cs（全谱 LOCALF 零命中）'
+        - name: RESULTF
+          status: free
+          anchor: 'reference/emuera-cs（全谱 RESULTF 零命中）'
+      native_functions: []
 
   em_ee:
     reference_dir: emuera-em/Emuera
@@ -61,6 +132,37 @@ engines:
       runtime: net10.0-windows
       branch: 'EM+EE master'
 
+    # 能力面（v2）：见 SCHEMA-CONTRACT.md；未列名的名字 = 未宣称（不门控）。
+    capabilities:
+      commands:
+        PLAYBGM:
+          status: supported
+          anchor: 'reference/emuera-em/Emuera/Runtime/Script/Statements/FunctionIdentifier.cs:410'
+        STOPBGM:
+          status: supported
+          anchor: 'reference/emuera-em/Emuera/Runtime/Script/Statements/FunctionIdentifier.cs:411'
+      syntax_extensions:
+        - id: ARG_SUBSCRIPT_ONLY_CONST
+          status: supported
+          anchor: 'reference/emuera-em/Emuera/Runtime/Script/Loader/ErbLoader.cs:617'
+        - id: DIMS_VARS
+          status: supported
+          anchor: 'reference/emuera-em/Emuera/Runtime/Script/Statements/FunctionIdentifier.cs:437-441'
+        - id: LOCALFSIZE
+          status: missing
+          anchor: 'reference/emuera-em/Emuera（全谱 LOCALFSIZE 零命中）'
+      variable_reservations:
+        - name: ARGF
+          status: free
+          anchor: 'reference/emuera-em/Emuera（全谱 ARGF 零命中）'
+        - name: LOCALF
+          status: free
+          anchor: 'reference/emuera-em/Emuera（全谱 LOCALF 零命中）'
+        - name: RESULTF
+          status: free
+          anchor: 'reference/emuera-em/Emuera（全谱 RESULTF 零命中）'
+      native_functions: []
+
   snake:
     reference_dir: emuera-skia-4.981/Emuera
     registry:
@@ -74,6 +176,37 @@ engines:
       runtime: net8.0-windows
       branch: 'eratw 4.981 snake (SkiaSharp)'
       version_anchor: 'reference/emuera-skia-4.981/CHANGELOG.md:11'
+
+    # 能力面（v2）：见 SCHEMA-CONTRACT.md；未列名的名字 = 未宣称（不门控）。
+    capabilities:
+      commands:
+        PLAYBGM:
+          status: supported
+          anchor: 'reference/emuera-skia-4.981/Emuera/Runtime/Script/Statements/FunctionIdentifier.cs:429'
+        STOPBGM:
+          status: supported
+          anchor: 'reference/emuera-skia-4.981/Emuera/Runtime/Script/Statements/FunctionIdentifier.cs:430'
+      syntax_extensions:
+        - id: ARG_SUBSCRIPT_ONLY_CONST
+          status: supported
+          anchor: 'reference/emuera-skia-4.981/Emuera/Runtime/Script/Loader/ErbLoader.cs:690'
+        - id: DIMS_VARS
+          status: supported
+          anchor: 'reference/emuera-skia-4.981/Emuera/Runtime/Script/Statements/FunctionIdentifier.cs:456-460'
+        - id: LOCALFSIZE
+          status: supported
+          anchor: 'reference/emuera-skia-4.981/Emuera/Runtime/Script/Parser/LogicalLineParser.cs:204'
+      variable_reservations:
+        - name: ARGF
+          status: reserved
+          anchor: 'reference/emuera-skia-4.981/Emuera/Runtime/Script/VariableDescriptor.cs:155'
+        - name: LOCALF
+          status: reserved
+          anchor: 'reference/emuera-skia-4.981/Emuera/Runtime/Script/VariableDescriptor.cs:154'
+        - name: RESULTF
+          status: reserved
+          anchor: 'reference/emuera-skia-4.981/Emuera/Runtime/Script/VariableDescriptor.cs:108'
+      native_functions: []
 
 # 档位：印章（assets/engine-profile.json）可写的三串 + 解析结果。
 #   stamp_version 是对外版本号（印章里的 version），不必等于 engines.<id>.meta.version ——

@@ -838,6 +838,15 @@ class LineParser(
                     }
                 }
             }
+            // 参考树把形参项**整体当表达式**归约后再 `Restructure`（em ErbLoader.cs:591-618 的
+            // `term.Restructure(exm) is VariableTerm` 判定；同形 v24 :533-560 / snake :664-691 /
+            // cs :714-726）：表达式层的括号不产生节点，故 `@F, (ARG:0)` 与 `@F(ARG:0)` 等价
+            // （eraMaouEx 侵略/GROUP_BATTLE.ERB:4 的真实写法）。这里只剥「完整包住**本形参项**」
+            // 的外层成对括号；不是单一项就原样交给下面的校验（fail-closed，绝不拼接多个项）。
+            while (outerParenWrapped(head)) {
+                head.removeAt(head.size - 1)
+                head.removeAt(0)
+            }
             val id = head.firstOrNull() as? Token.Identifier
                 ?: throw StmtParseException(
                     lineNo, 0, labelName, "函数形参只能是可赋值变量（ArgCanOnlyAssignableVar）",
@@ -1060,6 +1069,33 @@ class LineParser(
             "函数\"@$labelName\"的参数错误:函数定义的参数下标必须指定为一个常量" +
                 "（ArgSubscriptOnlyConst）：'$item'",
         )
+    }
+
+    /**
+     * [tokens] 是否被**一对完整的外层括号**包住（`(ARG:0)` / `((ARG:0))`）。
+     *
+     * 口径来自参考树的形参归约：函数定义形参项整体是表达式，`Restructure` 后括号被剥掉
+     * （em ErbLoader.cs:591-618 的 `term.Restructure(exm) is VariableTerm`；同形 v24 :533-560 /
+     * snake :664-691 / cs :714-726；括号在表达式归约里直接返回内层表达式，不产生节点）。
+     *
+     * **fail-closed**：只有「第一个 token 是 `(` 且与之配对的 `)` 恰好是最后一个 token」才返回 true；
+     * `(A), (B)` / `(A) (B)` / 悬空括号一律 false，调用方维持原有 `ArgCanOnlyAssignableVar` 校验。
+     */
+    private fun outerParenWrapped(tokens: List<Token>): Boolean {
+        val first = tokens.firstOrNull()
+        var invalid = tokens.size < 2 || first !is Token.Symbol || first.char != '('
+        var depth = 0
+        var i = 0
+        while (i < tokens.size && !invalid) {
+            val ch = (tokens[i] as? Token.Symbol)?.char
+            if (ch == '(') depth++
+            if (ch == ')') {
+                depth--
+                if (depth < 0 || (depth == 0 && i != tokens.lastIndex)) invalid = true
+            }
+            i++
+        }
+        return !invalid && depth == 0
     }
 
     /**

@@ -120,16 +120,22 @@ class EngineProfileArgsTest {
         assertTrue("\"engine\": \"v24\"" in json, "engine 字段：\n$json")
         assertTrue("\"version\": \"1824+v24\"" in json, "version 字段：\n$json")
         assertTrue("\"corpus\": " in json, "corpus 字段：\n$json")
+        // 旧五项（files/compiled/parseFailures/unknownCommands/unknownFunctions）字段名与顺序
+        // 原样保留，扩展计数 unsupported/nativeFunctions 只追加在尾（只增不改，旧消费者不受影响）。
         assertTrue(
             "\"counts\": {\"files\": 2, \"compiled\": 2, \"parseFailures\": 1, " +
-                "\"unknownCommands\": 1, \"unknownFunctions\": 0}" in json,
-            "counts 五项必须齐全且与数组条数一致：\n$json",
+                "\"unknownCommands\": 1, \"unknownFunctions\": 0, " +
+                "\"unsupported\": 0, \"nativeFunctions\": 0}" in json,
+            "counts 旧五项顺序不变、扩展两项追加在尾：\n$json",
         )
         assertTrue(
             "\"name\": \"SETBGIMAGE\", \"file\": \"ERB/snake_only.erb\", \"line\": 2" in json,
             "unknownCommands 条目形状 name+file+line：\n$json",
         )
         assertTrue("\"unknownFunctions\": [" in json, "unknownFunctions 数组恒在：\n$json")
+        // 扩展段恒在（空表写 []）：消费者不必区分「缺字段」与「零缺口」。
+        assertTrue("\"unsupported\": []" in json, "扩展 unsupported 段恒在（空表）：\n$json")
+        assertTrue("\"nativeFunctions\": []" in json, "扩展 nativeFunctions 段恒在（空表）：\n$json")
     }
 
     @Test

@@ -114,6 +114,12 @@ compile 选项（全量语料 → .erbc 产物 + 确定性 manifest，规约见 
                 输出目标档缺口报告（形状契约见 ENGCOMPAT §8.0.3；必须与 --engine-profile
                 同用，否则退出码 2）。即使 compile 按 strict 模式解析失败退出非零，
                 报告也完整写出已收集的全部 unknown 命中（先写报告、后取退出码）。
+                报告 v1.1 起追加 unsupported（构造/命令/函数缺口）与 nativeFunctions
+                （缺失/宿主/可用）两段，旧字段名与顺序不变（见 docs/compat-report.md）。
+  --engine-report-md <md 路径>
+                把同一份报告渲染成 Markdown（人类可读；段与取值口径见 docs/compat-report.md）。
+                必须与 --engine-profile 同用；可与 --engine-report 同给或单独给，
+                缺省不落盘（旧命令行行为零变化）。
   退出码        0 = 成功并落盘；1 = 编译/构建失败（stderr 逐条给 文件:行号，不落盘）；2 = 参数错误
   侧车          program.meta 是装载期元数据（函数元数据 / #DIM / 标签 / 数据节 / 宏表），
                 与 program.erbc 成对分发；装载侧用 ProgramLoader + BootMetadata.read 一起读。
@@ -427,6 +433,8 @@ internal fun cmdCompile(args: List<String>): Int {
     var foreignCorpus = false
     var engineProfile: String? = null
     var engineReport: Path? = null
+    /** Markdown 渲染落点（可选；与 [engineReport] 同一份内存报告的另一个人读出口）。 */
+    var engineReportMd: Path? = null
     var i = 0
     while (i < args.size) {
         when (args[i]) {
@@ -442,6 +450,8 @@ internal fun cmdCompile(args: List<String>): Int {
             "--foreign-corpus" -> foreignCorpus = true
             "--engine-profile" -> engineProfile = args.getOrNull(++i) ?: err("--engine-profile 需要参数")
             "--engine-report" -> engineReport = Path(args.getOrNull(++i) ?: err("--engine-report 需要参数"))
+            "--engine-report-md" ->
+                engineReportMd = Path(args.getOrNull(++i) ?: err("--engine-report-md 需要参数"))
             else -> err("无法识别的 compile 参数: ${args[i]}")
         }
         i++
@@ -451,7 +461,10 @@ internal fun cmdCompile(args: List<String>): Int {
     if (mode == "strict" && allowList != null) {
         err("strict 档不接受容错清单（要容错请用 --mode compat --allow-parse-failures <清单>）")
     }
-    engineReportArgError(reportGiven = engineReport != null, profileGiven = engineProfile != null)
+    engineReportArgError(
+        reportGiven = engineReport != null || engineReportMd != null,
+        profileGiven = engineProfile != null,
+    )
         ?.let { err(it) }
     val profileArg = parseEngineProfileArg(engineProfile)
     if (profileArg is EngineProfileArg.Bad) err(profileArg.message)
@@ -479,29 +492,50 @@ internal fun cmdCompile(args: List<String>): Int {
         return 1
     }
     val st = result.stats
-    // --engine-report：先写报告、后取退出码（strict 解析失败也要完整落盘已收集的命中）。
-    // unknownCommands / unknownFunctions 由 CorpusCompile 的目标档视图收集（行首预识别 +
-    // builtinUnknownSink），此处只做形状契约的写出端。
-    profile?.let { view ->
-        EngineReport(
-            profile = view.target.profileId,
-            engine = view.target.engine,
-            version = view.target.version,
+    // --engine-report / --engine-report-md：先写报告、后取退出码（strict 解析失败也要完整落盘
+    // 已收集的命中）。unknownCommands / unknownFunctions 由 CorpusCompile 的目标档视图收集
+    // （行首预识别 + builtinUnknownSink）；扩展段由既有数据面二次投影（装配单点 =
+    // EngineReportCompat）：构造缺口来自 result.failures，原生函数定性查 Builtins 注册表。
+    val reportRequested = engineReport != null || engineReportMd != null
+    if (profile != null && reportRequested) {
+        // 能力面按档位单点取（SCHEMA-CONTRACT §5：唯一入口 = EngineProfiles 公开门面；
+        // 未知档返回空能力，不抛）。报告只读不门控，不改变编译行为。
+        val capabilities = EngineProfiles.capabilitiesOfProfile(profile.target.profileId)
+        val report = EngineReport(
+            profile = profile.target.profileId,
+            engine = profile.target.engine,
+            version = profile.target.version,
             corpusRoot = root,
             files = st.corpusFiles,
             compiled = st.compiled,
             parseFailures = st.parseFailures,
             unknownCommands = result.unknownCommands,
             unknownFunctions = result.unknownFunctions,
-        ).let { report ->
-            engineReport?.let { out ->
-                report.writeJson(out)
-                System.err.println(
-                    "[engine-profile] 报告已写出: ${out.toAbsolutePath().normalize()}" +
-                        "（unknownCommands ${result.unknownCommands.size} 条 / " +
-                        "unknownFunctions ${result.unknownFunctions.size} 条）",
-                )
-            }
+            unsupported = EngineReportCompat.unsupported(
+                result.unknownCommands,
+                result.unknownFunctions,
+                result.failures,
+                capabilities,
+            ),
+            nativeFunctions = EngineReportCompat.nativeFunctions(
+                result.unknownFunctions,
+                capabilities = capabilities,
+            ),
+        )
+        engineReport?.let { out ->
+            report.writeJson(out)
+            System.err.println(
+                "[engine-profile] 报告已写出: ${out.toAbsolutePath().normalize()}" +
+                    "（unknownCommands ${result.unknownCommands.size} 条 / " +
+                    "unknownFunctions ${result.unknownFunctions.size} 条 / " +
+                    "unsupported ${report.unsupported.size} 条 / " +
+                    "nativeFunctions ${report.nativeFunctions.size} 条）",
+            )
+        }
+        engineReportMd?.let { out ->
+            out.parent?.let { Files.createDirectories(it) }
+            Files.writeString(out, EngineReportMarkdown.render(report))
+            System.err.println("[engine-profile] Markdown 报告已写出: ${out.toAbsolutePath().normalize()}")
         }
     }
     System.err.println("编译档：$mode")

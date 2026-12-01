@@ -1808,6 +1808,143 @@ internal object EngineProfileData {
         ),
     )
 
+    val CAPABILITIES: Map<String, EngineCapabilities> = mapOf(
+        "snake" to EngineCapabilities(
+            commands = mapOf(
+                "PLAYBGM" to CapabilityEntry(
+                    CapabilityStatus.SUPPORTED,
+                    "reference/emuera-skia-4.981/Emuera/Runtime/Script/Statements/FunctionIdentifier.cs:429",
+                ),
+                "STOPBGM" to CapabilityEntry(
+                    CapabilityStatus.SUPPORTED,
+                    "reference/emuera-skia-4.981/Emuera/Runtime/Script/Statements/FunctionIdentifier.cs:430",
+                ),
+            ),
+            syntaxExtensions = mapOf(
+                "ARG_SUBSCRIPT_ONLY_CONST" to CapabilityEntry(
+                    CapabilityStatus.SUPPORTED,
+                    "reference/emuera-skia-4.981/Emuera/Runtime/Script/Loader/ErbLoader.cs:690",
+                ),
+                "DIMS_VARS" to CapabilityEntry(
+                    CapabilityStatus.SUPPORTED,
+                    "reference/emuera-skia-4.981/Emuera/Runtime/Script/Statements/FunctionIdentifier.cs:456-460",
+                ),
+                "LOCALFSIZE" to CapabilityEntry(
+                    CapabilityStatus.SUPPORTED,
+                    "reference/emuera-skia-4.981/Emuera/Runtime/Script/Parser/LogicalLineParser.cs:204",
+                ),
+            ),
+            variableReservations = mapOf(
+                "ARGF" to CapabilityEntry(
+                    CapabilityStatus.RESERVED,
+                    "reference/emuera-skia-4.981/Emuera/Runtime/Script/VariableDescriptor.cs:155",
+                ),
+                "LOCALF" to CapabilityEntry(
+                    CapabilityStatus.RESERVED,
+                    "reference/emuera-skia-4.981/Emuera/Runtime/Script/VariableDescriptor.cs:154",
+                ),
+                "RESULTF" to CapabilityEntry(
+                    CapabilityStatus.RESERVED,
+                    "reference/emuera-skia-4.981/Emuera/Runtime/Script/VariableDescriptor.cs:108",
+                ),
+            ),
+            nativeFunctions = emptyMap(),
+        ),
+        "em_ee" to EngineCapabilities(
+            commands = mapOf(
+                "PLAYBGM" to CapabilityEntry(
+                    CapabilityStatus.SUPPORTED,
+                    "reference/emuera-em/Emuera/Runtime/Script/Statements/FunctionIdentifier.cs:410",
+                ),
+                "STOPBGM" to CapabilityEntry(
+                    CapabilityStatus.SUPPORTED,
+                    "reference/emuera-em/Emuera/Runtime/Script/Statements/FunctionIdentifier.cs:411",
+                ),
+            ),
+            syntaxExtensions = mapOf(
+                "ARG_SUBSCRIPT_ONLY_CONST" to CapabilityEntry(
+                    CapabilityStatus.SUPPORTED,
+                    "reference/emuera-em/Emuera/Runtime/Script/Loader/ErbLoader.cs:617",
+                ),
+                "DIMS_VARS" to CapabilityEntry(
+                    CapabilityStatus.SUPPORTED,
+                    "reference/emuera-em/Emuera/Runtime/Script/Statements/FunctionIdentifier.cs:437-441",
+                ),
+                "LOCALFSIZE" to CapabilityEntry(
+                    CapabilityStatus.MISSING,
+                    "reference/emuera-em/Emuera（全谱 LOCALFSIZE 零命中）",
+                ),
+            ),
+            variableReservations = mapOf(
+                "ARGF" to CapabilityEntry(
+                    CapabilityStatus.FREE,
+                    "reference/emuera-em/Emuera（全谱 ARGF 零命中）",
+                ),
+                "LOCALF" to CapabilityEntry(
+                    CapabilityStatus.FREE,
+                    "reference/emuera-em/Emuera（全谱 LOCALF 零命中）",
+                ),
+                "RESULTF" to CapabilityEntry(
+                    CapabilityStatus.FREE,
+                    "reference/emuera-em/Emuera（全谱 RESULTF 零命中）",
+                ),
+            ),
+            nativeFunctions = emptyMap(),
+        ),
+        "v24" to EngineCapabilities(
+            commands = mapOf(
+                "PLAYBGM" to CapabilityEntry(
+                    CapabilityStatus.MISSING,
+                    "reference/Emuera1824+v24/src1824/Emuera/GameProc/Function/FunctionIdentifier.cs（全文件零命中）",
+                ),
+                "STOPBGM" to CapabilityEntry(
+                    CapabilityStatus.MISSING,
+                    "reference/Emuera1824+v24/src1824/Emuera/GameProc/Function/FunctionIdentifier.cs（全文件零命中）",
+                ),
+            ),
+            syntaxExtensions = mapOf(
+                "ARG_SUBSCRIPT_ONLY_CONST" to CapabilityEntry(
+                    CapabilityStatus.MISSING,
+                    "reference/Emuera1824+v24/src1824/Emuera（全谱 ArgSubscriptOnlyConst 零命中）",
+                ),
+                "DIMS_VARS" to CapabilityEntry(
+                    CapabilityStatus.MISSING,
+                    "reference/Emuera1824+v24/src1824/Emuera/GameProc/Function/FunctionIdentifier.cs（" +
+                        "无 UseScopedVariableInstruction 分支）",
+                ),
+                "LOCALFSIZE" to CapabilityEntry(
+                    CapabilityStatus.MISSING,
+                    "reference/Emuera1824+v24/src1824/Emuera（全谱 LOCALFSIZE 零命中）",
+                ),
+            ),
+            variableReservations = mapOf(
+                "ARGF" to CapabilityEntry(
+                    CapabilityStatus.FREE,
+                    "reference/Emuera1824+v24/src1824/Emuera（全谱 ARGF 零命中）",
+                ),
+                "LOCALF" to CapabilityEntry(
+                    CapabilityStatus.FREE,
+                    "reference/Emuera1824+v24/src1824/Emuera（全谱 LOCALF 零命中）",
+                ),
+                "RESULTF" to CapabilityEntry(
+                    CapabilityStatus.FREE,
+                    "reference/Emuera1824+v24/src1824/Emuera（全谱 RESULTF 零命中）",
+                ),
+            ),
+            nativeFunctions = emptyMap(),
+        ),
+    )
+
+    // family -> 该档引擎的能力面；未登记的 family 返回空能力（不抛、不改旧行为）。
+    fun capabilitiesOf(family: EngineFamily): EngineCapabilities =
+        TARGETS.firstOrNull { it.family == family }?.let { CAPABILITIES[it.engine] }
+            ?: EngineCapabilities()
+
+    // 档位 id -> 能力面（按档位字符串访问的唯一入口）；未登记的 id 同样返回空能力。
+    fun capabilitiesOfProfile(profileId: String): EngineCapabilities =
+        TARGETS.firstOrNull { it.profileId == profileId }?.let { CAPABILITIES[it.engine] }
+            ?: EngineCapabilities()
+
 }
 // 档位：印章可写的三串 + 解析结果。family 直接用同包的 EngineFamily；
 // corpusVersionId 是字符串（如 V4_981），由 proc 侧 CorpusVersion 收口 ——
@@ -1827,4 +1964,20 @@ data class CorpusSpec(
     val rootDir: String,
     val markerFile: String?,
     val retired: Boolean,
+)
+
+// 能力面（schema v2）：四轴都是 名字->CapabilityEntry。
+// 键不存在 = 本档未宣称（unknown，不门控、不报红）；MISSING 只表示已核实不具备。
+enum class CapabilityStatus { SUPPORTED, MISSING, TODO, RESERVED, FREE, HOST }
+
+data class CapabilityEntry(
+    val status: CapabilityStatus,
+    val anchor: String?,
+)
+
+data class EngineCapabilities(
+    val commands: Map<String, CapabilityEntry> = emptyMap(),
+    val syntaxExtensions: Map<String, CapabilityEntry> = emptyMap(),
+    val variableReservations: Map<String, CapabilityEntry> = emptyMap(),
+    val nativeFunctions: Map<String, CapabilityEntry> = emptyMap(),
 )

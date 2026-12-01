@@ -1851,6 +1851,8 @@ internal fun storeResolver(c: BuiltinContext): IdentifierResolver = object : Ide
 
     override fun resolveFunction(name: String): OperandType? =
         Builtins.registry.returnType(name)
+            // 宿主表达式函数（lane-07b）：空表 = 一次只读 peek → null，原路径逐位不变。
+            ?: hostExpressionFunctionsOrNull(c.store.aux)?.find(name)?.retType
 
     /** `POWER` 一类实参浮点晋升（spec: FunctionMethodTerm.cs:44-56）：与语句层同口径。 */
     override fun canReturnFloat(name: String): Boolean = BuiltinSymbols.canReturnFloat(name)

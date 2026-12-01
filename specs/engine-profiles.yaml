@@ -1,7 +1,7 @@
-schema: 'eratw.engine-profiles/v1'
+schema: 'eratw.engine-profiles/v2'
 meta:
   generated_by: 'devtools/gen_engine_profiles.py'
-  generated_at: '2026-11-12'
+  generated_at: '2026-12-01'
   purpose: 'Machine-readable engine capability + bug-dialect profiles to drive the eratw-android compatibility layer (feature gates + dialect switches).'
   extraction_method: 'Comments and disabled #if text stripped first (string literals kept). Functions: the single methodList Dictionary collection initializer in each engine''s FunctionMethodCreator static ctor; every top-level entry consumed, unknown RHS/duplicate/dangling-alias rejected. Commands: addFunction/addPrintFunction/addPrintDataFunction(FunctionCode.NAME) inside static FunctionIdentifier(), with enclosing if-conditions recorded (VARI/VARS gated on UseScopedVariableInstruction); registrations inside loops/else rejected. FunctionCode enum cross-checked: registered subset of enum, enum-minus-registered pinned to {SET,__NULL__}. Statement face = commands union functions (METHOD fallback). Independently verified name-for-name against a Roslyn syntax-tree parse (build/b0-registry-roslyn.json, 2026-11-10).'
   counts:
@@ -3411,3 +3411,120 @@ corpora:
     root_dir: 'eratw-画蛇添足版eratw4.980'
     marker_file: null
     retired: true
+capabilities:
+  v24:
+    commands:
+      PLAYBGM:
+        status: missing
+        anchor: 'reference/Emuera1824+v24/src1824/Emuera/GameProc/Function/FunctionIdentifier.cs（全文件零命中）'
+      STOPBGM:
+        status: missing
+        anchor: 'reference/Emuera1824+v24/src1824/Emuera/GameProc/Function/FunctionIdentifier.cs（全文件零命中）'
+    syntax_extensions:
+      - id: ARG_SUBSCRIPT_ONLY_CONST
+        status: missing
+        anchor: 'reference/Emuera1824+v24/src1824/Emuera（全谱 ArgSubscriptOnlyConst 零命中）'
+      - id: DIMS_VARS
+        status: missing
+        anchor: 'reference/Emuera1824+v24/src1824/Emuera/GameProc/Function/FunctionIdentifier.cs（无 UseScopedVariableInstruction 分支）'
+      - id: LOCALFSIZE
+        status: missing
+        anchor: 'reference/Emuera1824+v24/src1824/Emuera（全谱 LOCALFSIZE 零命中）'
+    variable_reservations:
+      - name: ARGF
+        status: free
+        anchor: 'reference/Emuera1824+v24/src1824/Emuera（全谱 ARGF 零命中）'
+      - name: LOCALF
+        status: free
+        anchor: 'reference/Emuera1824+v24/src1824/Emuera（全谱 LOCALF 零命中）'
+      - name: RESULTF
+        status: free
+        anchor: 'reference/Emuera1824+v24/src1824/Emuera（全谱 RESULTF 零命中）'
+    native_functions: []
+  em_ee:
+    commands:
+      PLAYBGM:
+        status: supported
+        anchor: 'reference/emuera-em/Emuera/Runtime/Script/Statements/FunctionIdentifier.cs:410'
+      STOPBGM:
+        status: supported
+        anchor: 'reference/emuera-em/Emuera/Runtime/Script/Statements/FunctionIdentifier.cs:411'
+    syntax_extensions:
+      - id: ARG_SUBSCRIPT_ONLY_CONST
+        status: supported
+        anchor: 'reference/emuera-em/Emuera/Runtime/Script/Loader/ErbLoader.cs:617'
+      - id: DIMS_VARS
+        status: supported
+        anchor: 'reference/emuera-em/Emuera/Runtime/Script/Statements/FunctionIdentifier.cs:437-441'
+      - id: LOCALFSIZE
+        status: missing
+        anchor: 'reference/emuera-em/Emuera（全谱 LOCALFSIZE 零命中）'
+    variable_reservations:
+      - name: ARGF
+        status: free
+        anchor: 'reference/emuera-em/Emuera（全谱 ARGF 零命中）'
+      - name: LOCALF
+        status: free
+        anchor: 'reference/emuera-em/Emuera（全谱 LOCALF 零命中）'
+      - name: RESULTF
+        status: free
+        anchor: 'reference/emuera-em/Emuera（全谱 RESULTF 零命中）'
+    native_functions: []
+  snake:
+    commands:
+      PLAYBGM:
+        status: supported
+        anchor: 'reference/emuera-skia-4.981/Emuera/Runtime/Script/Statements/FunctionIdentifier.cs:429'
+      STOPBGM:
+        status: supported
+        anchor: 'reference/emuera-skia-4.981/Emuera/Runtime/Script/Statements/FunctionIdentifier.cs:430'
+    syntax_extensions:
+      - id: ARG_SUBSCRIPT_ONLY_CONST
+        status: supported
+        anchor: 'reference/emuera-skia-4.981/Emuera/Runtime/Script/Loader/ErbLoader.cs:690'
+      - id: DIMS_VARS
+        status: supported
+        anchor: 'reference/emuera-skia-4.981/Emuera/Runtime/Script/Statements/FunctionIdentifier.cs:456-460'
+      - id: LOCALFSIZE
+        status: supported
+        anchor: 'reference/emuera-skia-4.981/Emuera/Runtime/Script/Parser/LogicalLineParser.cs:204'
+    variable_reservations:
+      - name: ARGF
+        status: reserved
+        anchor: 'reference/emuera-skia-4.981/Emuera/Runtime/Script/VariableDescriptor.cs:155'
+      - name: LOCALF
+        status: reserved
+        anchor: 'reference/emuera-skia-4.981/Emuera/Runtime/Script/VariableDescriptor.cs:154'
+      - name: RESULTF
+        status: reserved
+        anchor: 'reference/emuera-skia-4.981/Emuera/Runtime/Script/VariableDescriptor.cs:108'
+    native_functions: []
+  cs_reference:
+    commands:
+      PLAYBGM:
+        status: supported
+        anchor: 'reference/emuera-cs/MinorShift.Emuera.GameProc.Function/FunctionIdentifier.cs:4101'
+      STOPBGM:
+        status: supported
+        anchor: 'reference/emuera-cs/MinorShift.Emuera.GameProc.Function/FunctionIdentifier.cs:4102'
+    syntax_extensions:
+      - id: ARG_SUBSCRIPT_ONLY_CONST
+        status: supported
+        anchor: 'reference/emuera-cs/MinorShift.Emuera.Runtime.Script.Loader/ErbLoader.cs:775'
+      - id: DIMS_VARS
+        status: supported
+        anchor: 'reference/emuera-cs/MinorShift.Emuera.GameProc.Function/FunctionIdentifier.cs:4123-4126'
+      - id: LOCALFSIZE
+        status: missing
+        anchor: 'reference/emuera-cs（全谱 LOCALFSIZE 零命中）'
+    variable_reservations:
+      - name: ARGF
+        status: free
+        anchor: 'reference/emuera-cs（全谱 ARGF 零命中）'
+      - name: LOCALF
+        status: free
+        anchor: 'reference/emuera-cs（全谱 LOCALF 零命中）'
+      - name: RESULTF
+        status: free
+        anchor: 'reference/emuera-cs（全谱 RESULTF 零命中）'
+    native_functions: []

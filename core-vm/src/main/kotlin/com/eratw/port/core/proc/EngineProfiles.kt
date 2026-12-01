@@ -1,6 +1,8 @@
 package com.eratw.port.core.proc
 
 import com.eratw.port.core.code.ResolverPolicy
+import com.eratw.port.core.compat.CapabilityStatus
+import com.eratw.port.core.compat.EngineCapabilities
 import com.eratw.port.core.compat.EngineFamily
 import com.eratw.port.core.compat.EngineProfileData
 import com.eratw.port.core.compat.TargetSpec
@@ -106,6 +108,52 @@ object EngineProfiles {
      */
     fun legalStatementNames(family: EngineFamily): Set<String> =
         CompatCommandAudit.allowedNames(family)
+
+    // ------------------------------------------------------------------
+    // 能力面（schema v2，SCHEMA-CONTRACT §4/§5）：只读门面
+    // ------------------------------------------------------------------
+
+    /**
+     * 按**档位 id** 查该档的只读能力面（compat 生成物 `EngineProfileData.CAPABILITIES` 的
+     * 公开门面，供 erbcc / 报告侧等跨模块消费方引用 —— 生成物本身是 internal）。
+     *
+     * 未登记 id 返回**空能力面**（不抛）：缺键 = 「本档未宣称」，消费方保持现行为；
+     * 不在这里发明「未知档」的第二套语义。
+     *
+     * 本波（lane-05）只提供查询，**没有消费点** ⇒ 零行为变化；门控接线在后续波次。
+     */
+    fun capabilitiesOfProfile(profileId: String): EngineCapabilities =
+        EngineProfileData.capabilitiesOfProfile(profileId)
+
+    /** 按引擎家族查只读能力面；未登记家族返回空能力面（不抛，语义同 [capabilitiesOfProfile]）。 */
+    fun capabilitiesOf(family: EngineFamily): EngineCapabilities =
+        EngineProfileData.capabilitiesOf(family)
+
+    /**
+     * 本档**已核实为保留名**（`variable_reservations` 里 status = RESERVED）的变量名集合。
+     *
+     * 口径（SCHEMA-CONTRACT §5）：缺键 = 未宣称、FREE = 已核实不保留，两者都**不在**集合里。
+     * 只读查询；本波无消费点。后续「保留名校验按档」的接线应以本集合为准，
+     * 不得在消费点手抄 LOCALF/ARGF 名单（I2 一个事实一个出处）。
+     */
+    fun reservedVariableNames(family: EngineFamily): Set<String> =
+        capabilitiesOf(family).variableReservations
+            .filterValues { it.status == CapabilityStatus.RESERVED }
+            .keys
+
+    /** 本档对某语法扩展（`syntax_extensions` 的 id）的**已取证**状态；缺键 = 未宣称（null）。 */
+    fun syntaxExtensionStatus(family: EngineFamily, id: String): CapabilityStatus? =
+        capabilitiesOf(family).syntaxExtensions[id]?.status
+
+    /**
+     * 本档是否**已取证支持**某语法扩展（仅 `SUPPORTED` 为 true）。
+     *
+     * 注意：`MISSING` / `TODO` / 未宣称一律 false，但只有 **MISSING 是可门控的「不具备」**；
+     * TODO 与未宣称必须保持现行为（SCHEMA-CONTRACT §2.1/§5）。需要判门控时请直接用
+     * [syntaxExtensionStatus] 比对 MISSING，不要把本方法当唯一判据。
+     */
+    fun supportsSyntax(family: EngineFamily, id: String): Boolean =
+        syntaxExtensionStatus(family, id) == CapabilityStatus.SUPPORTED
 
     /**
      * 家族 + 语料版本 → 档案。家族的三条 `when` 分支由生成物提供（加家族先改生成器与
