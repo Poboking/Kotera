@@ -1,0 +1,33 @@
+; lane-02 合成夹具：ExpressionsArgument「类型表 / 项表长度不一致」形态（EA-C 回归）
+;
+; 上游锚（emuera-skia-4.981）：
+;   ArgumentParser.cs:2277  INPUTMOUSEKEY_Instruction 用 GetNormalArgumentBuilder("I", 0)
+;                           ⇒ minArg = 0，空实参是合法形态
+;   ArgumentBuilder.cs:60-73 空实参通过；实参多于类型槽只 level-1 告警「参数过多」，
+;                           且仅把类型检查长度截到 argumentTypeArray.Length，实参列表原样保留
+;   ArgumentParser.cs:2512-2519 Expressions_ArgumentBuilder.CreateArgument 直接
+;                           new ExpressionsArgument(argumentTypeArray, list)
+;   ExpressionsArgument.cs:13-17 构造器不校验两表长度
+;   Instraction.Child.cs:2283-2296 INPUTMOUSEKEY 执行侧显式判 ArgumentArray.Count > 0
+;                           ⇒ 空实参是有意支持形态，不得在解析期拒载
+;
+; 真语料触发点（只读参考，不进仓库）：C:/game/eraAWT 的
+;   ERB/05_SHOP_主要/05_SHOP_04_PCACT_01_QV_メイン.ERB:65 等三处裸参 INPUTMOUSEKEY；
+;   全量编译 2394 文件 / 5606 切片、0 解析失败后，落盘时抛
+;   ErbcEncodeException: ExpressionsArgument 的类型表与项表长度不一致（ErbcWriter.kt:900）。
+;
+; 三个函数分别覆盖 terms 数 0 / 1 / 2 对 types 长度 1：
+;   裸参      → types=[INT], terms=[]       （1 vs 0，eraAWT 真实形态）
+;   一个实参  → types=[INT], terms=[100]    （一致，回归对照）
+;   两个实参  → types=[INT], terms=[0, 1]   （1 vs 2，参数过多告警但仍进 AST）
+@ERBC_ENCODE_IMK_BARE
+    INPUTMOUSEKEY
+    RETURN 0
+
+@ERBC_ENCODE_IMK_ONE
+    INPUTMOUSEKEY 100
+    RETURN 0
+
+@ERBC_ENCODE_IMK_EXTRA
+    INPUTMOUSEKEY 0, 1
+    RETURN 0

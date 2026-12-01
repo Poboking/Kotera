@@ -601,6 +601,9 @@ internal fun checkedSectionEndOffset(sectionId: Int, offset: Int, bodySize: Int)
     return end.toInt()
 }
 
+/** 落盘诊断里语句原文的最大展示字符数（超长行的原文不整行塞进报错）。 */
+private const val DIAG_RAW_PREVIEW_CHARS = 120
+
 /**
  * 记录编码器（表达式节点表 + 语句/参数记录）。
  *
@@ -616,6 +619,24 @@ private class RecordSink(
 
     /** 已发出的节点数 == memo 大小；后序发射保证「子节点下标 < 父节点下标」。 */
     val nodeCount: Int get() = memo.size
+
+    /**
+     * 正在编码的语句（[writeStatement] 每条开头更新）。
+     *
+     * 落盘期失败必须带「哪一条语句」的坐标：Program 只带行号、不带源文件名
+     * （行表无文件段，specs/erbc-format.md §5.7），文件级定位归编译期诊断；这里补
+     * 语句名 / 行号 / 原文 / 参数形态，足以在 11.7 万条语句（eraTW 4.981 实测）的产物里唯一定位。
+     */
+    private var currentStatement: Statement? = null
+
+    /** 带语句坐标的编码失败 —— 见 [currentStatement]。 */
+    private fun fail(message: String): Nothing {
+        val s = currentStatement ?: throw ErbcEncodeException(message)
+        throw ErbcEncodeException(
+            "$message（语句 ${s.code.name}，行 ${s.line}，" +
+                "原文「${s.raw.take(DIAG_RAW_PREVIEW_CHARS)}」，参数形态 ${s.args.shape}）",
+        )
+    }
 
     fun str(s: String): Int = strings.intern(s)
 
@@ -648,6 +669,19 @@ private class RecordSink(
         OperandType.INT -> WireEnum.OPERAND_INT
         OperandType.STR -> WireEnum.OPERAND_STR
         OperandType.FLOAT -> WireEnum.OPERAND_FLOAT
+    }
+
+    /**
+     * [ExpressionsArgument.types] 的元素 → 线值。
+     *
+     * `null` = 「该槽没有声明类型」：`ExpressionsArgument` 的类型表可比项表**短**（实参多于声明槽，
+     * spec: `ArgumentBuilder.cs:69-73` 只告警不截断），声明槽之外的项按无类型落盘。
+     */
+    private fun expressionTypeWire(t: ArgValueType?): Int = when (t) {
+        null -> WireEnum.TYPE_NULL
+        ArgValueType.INT -> WireEnum.TYPE_INT
+        ArgValueType.STR -> WireEnum.TYPE_STR
+        ArgValueType.VOID -> WireEnum.TYPE_VOID
     }
 
     private fun operatorWire(op: com.eratw.port.core.expr.OperatorCode): Int = strings.intern(op.name)
@@ -895,19 +929,24 @@ private class RecordSink(
             is ExpressionArgument -> record(out, ArgTag.EXPRESSION, a) { it.u32(internOpt(a.term)) }
             is ExpressionArrayArgument -> record(out, ArgTag.EXPRESSION_ARRAY, a) { exprListOptWire(it, a.terms) }
             is ExpressionsArgument -> record(out, ArgTag.EXPRESSIONS, a) {
-                it.u32(a.types.size)
-                if (a.types.size != a.terms.size) {
-                    throw ErbcEncodeException("ExpressionsArgument 的类型表与项表长度不一致")
-                }
-                for (i in a.types.indices) {
-                    it.u8(
-                        when (a.types[i]) {
-                            null -> WireEnum.TYPE_NULL
-                            ArgValueType.INT -> WireEnum.TYPE_INT
-                            ArgValueType.STR -> WireEnum.TYPE_STR
-                            ArgValueType.VOID -> WireEnum.TYPE_VOID
-                        },
-                    )
+                // 计数口径 = terms（上游类型是 `ArgumentArray`），**不是** types —— 两表长度可以不等，
+                // 且这是上游合法 AST，不是坏数据：
+                // spec: `Argument.cs:114-118`「引数の型(ArgumentArrayよりもLengthが大きい可能性があるので
+                // 見るのはArgumentArrayにすること)」= 类型表可比项表长，读面以项表为准；
+                // `ArgumentBuilder.cs:69-73` 实参多于声明槽只发 level-1「参数过多」告警（types 只用于
+                // **截断后**的类型检查）并原样保留实参表；`Expressions_ArgumentBuilder.CreateArgument`
+                // （spec: `ArgumentParser.cs:2561-2567`）直接 `new ExpressionsArgument(argumentTypeArray, terms)`。
+                // 故 eraAWT 的 `INPUTMOUSEKEY` 裸参（terms=0 / types=[INT]）与多实参（2 / 1）都是合法输入。
+                //
+                // 线格式每项 = 1 字节类型槽 + 4 字节表达式槽，但整个记录只有**一个**计数
+                // （specs/erbc-format.md §5.4）⇒ 计数只能取项表长度；声明槽之外的项落 TYPE_NULL。
+                // 执行层不消费类型槽（`sem/StatementExecutor.kt:1469-1497` 逐项跳过），INPUTMOUSEKEY
+                // 执行侧只读 `ArgumentArray[0]`（spec: `Instraction.Child.cs:2283-2296`），不丢语义。
+                // 两表等长的既有输入逐字节不变：旧实现写 u32(types.size)，这里写 u32(terms.size)，等长同值。
+                val n = a.terms.size
+                it.u32(n)
+                for (i in 0 until n) {
+                    it.u8(expressionTypeWire(a.types.getOrNull(i)))
                     it.u32(internOpt(a.terms[i]))
                 }
             }
@@ -1187,6 +1226,7 @@ private class RecordSink(
         out: ErbcSink,
         s: Statement,
     ) {
+        currentStatement = s
         when (s) {
             is PrintStmt -> stmtHead(out, StmtTag.PRINT, s) { o -> printSpec(o, s.print) }
             is PrintDataStmt -> stmtHead(out, StmtTag.PRINT_DATA, s) { }
@@ -1241,7 +1281,7 @@ private class RecordSink(
 
             is SharpStmt -> stmtHead(out, StmtTag.SHARP, s) { o ->
                 if (s.tokens.isNotEmpty()) {
-                    throw ErbcEncodeException(
+                    fail(
                         "SharpStmt 携带词法 Token（${s.tokens.size} 个）：v1 未定稿词法层落盘，" +
                             "见 specs/erbc-format.md §9「v1 未覆盖」",
                     )
@@ -1283,7 +1323,7 @@ private class RecordSink(
         p: PrintSpec,
     ) {
         if (p.name != p.code.name) {
-            throw ErbcEncodeException("PrintSpec.name(${p.name}) 与 code.name(${p.code.name}) 不一致，v1 无法表达")
+            fail("PrintSpec.name(${p.name}) 与 code.name(${p.code.name}) 不一致，v1 无法表达")
         }
         out.u32(strings.intern(p.argType.name))
         var bits = 0

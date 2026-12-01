@@ -101,6 +101,9 @@ import com.eratw.port.core.stmt.WhileStmt
 import com.eratw.port.core.stmt.WendStmt
 import java.util.IdentityHashMap
 
+/** 落盘诊断里语句原文的最大展示字符数（与 [ErbcWriter] 同口径）。 */
+private const val DIAG_RAW_PREVIEW_CHARS = 120
+
 /**
  * T2-64 波次 A：语句池扁平化 —— `Statement` 对象树 ⇄ int 流的双向编解码。
  *
@@ -638,7 +641,25 @@ class FlatStatements private constructor(
             for ((idx, e) in exprPool.withIndex()) exprIndex[e] = idx
         }
 
+        /**
+         * 正在压扁的语句（[statement] 每条开头更新）。
+         *
+         * 诊断口径与 [ErbcWriter] 的 `RecordSink` 一致：语句名 / 行号 / 原文 / 参数形态。
+         * 扁平层不落 raw（见类 KDoc），但诊断在**编码当时**读原件的 raw，故能带原文。
+         */
+        private var currentStatement: Statement? = null
+
+        /** 带语句坐标的压扁失败 —— 见 [currentStatement]。 */
+        private fun fail(message: String): Nothing {
+            val s = currentStatement ?: throw ErbcEncodeException(message)
+            throw ErbcEncodeException(
+                "$message（语句 ${s.code.name}，行 ${s.line}，" +
+                    "原文「${s.raw.take(DIAG_RAW_PREVIEW_CHARS)}」，参数形态 ${s.args.shape}）",
+            )
+        }
+
         fun statement(s: Statement) {
+            currentStatement = s
             val tag = tagOf(s)
             sink.add(tag)
             sink.add(s.code.ordinal)
@@ -701,7 +722,7 @@ class FlatStatements private constructor(
                 is VarDeclStmt -> {}
                 // 纯 InstructionStmt 兜底（无专属字段）：必须排在全部子类分支之后
                 is InstructionStmt -> {}
-                else -> throw ErbcEncodeException("扁平化不支持的语句类: ${s.javaClass.name}")
+                else -> fail("扁平化不支持的语句类: ${s.javaClass.name}")
             }
             argument(s.args)
         }
@@ -750,7 +771,7 @@ class FlatStatements private constructor(
         is GotoLabelStmt -> StmtTag.GOTO_LABEL
         is SharpStmt -> StmtTag.SHARP
         is DataStmt -> StmtTag.DATA
-        else -> throw ErbcEncodeException("扁平化不支持的语句类: ${s.javaClass.name}")
+        else -> fail("扁平化不支持的语句类: ${s.javaClass.name}")
     }
 
         private fun printBits(p: PrintSpec): Int {
@@ -786,13 +807,18 @@ class FlatStatements private constructor(
                     childOptList(a.terms)
                 }
                 is ExpressionsArgument -> {
+                    // 与 ErbcWriter.writeArgument 的 EXPRESSIONS 分支**同口径**：计数取项表长度
+                    // （上游权威是 `ArgumentArray`，spec: `Argument.cs:114-118`；实参多于声明槽时
+                    // 上游只发 level-1 告警并原样保留实参表，spec: `ArgumentBuilder.cs:69-73`），
+                    // 第 i 槽类型取 types.getOrNull(i)（-1 = 无声明类型，与读侧 `argValueType` 的 -1→null 对偶）。
+                    // 旧实现按 types.size 计数并 `check` 两表等长 ⇒ eraAWT 的 `INPUTMOUSEKEY`
+                    // 裸参（0/1）/多实参（2/1）在扁平化路径硬崩（IllegalStateException）。
                     sink.add(ArgTag.EXPRESSIONS)
                     header(a)
-                    val n = a.types.size
-                    check(n == a.terms.size) { "ExpressionsArgument types/terms 长度不一致" }
+                    val n = a.terms.size
                     sink.add(n)
                     repeat(n) {
-                        val t = a.types[it]
+                        val t = a.types.getOrNull(it)
                         sink.add(if (t == null) -1 else t.ordinal)
                         addExprOpt(a.terms[it])
                     }
@@ -1096,7 +1122,7 @@ class FlatStatements private constructor(
                     addExprOpt(a.term)
                     sink.addDouble(a.doubleValue)
                 }
-                else -> throw ErbcEncodeException("扁平化不支持的参数类: ${a.javaClass.name}")
+                else -> fail("扁平化不支持的参数类: ${a.javaClass.name}")
             }
         }
 
