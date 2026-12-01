@@ -1790,9 +1790,15 @@ internal object EngineProfileData {
     val CORPORA: Map<String, CorpusSpec> = mapOf(
         "V4_981" to CorpusSpec(
             id = "V4_981",
-            rootDir = "eraTW4.981-261111-EAGLOV3",
+            rootDir = "eraTW4.981-261116-EAGLOV3",
             markerFile = "ERB/DLC/AI对话补丁/对话调用.erb",
             retired = false,
+        ),
+        "V4_981_261111" to CorpusSpec(
+            id = "V4_981_261111",
+            rootDir = "eraTW4.981-261111-EAGLOV3",
+            markerFile = "ERB/DLC/AI对话补丁/对话调用.erb",
+            retired = true,
         ),
         "V4_981_261017" to CorpusSpec(
             id = "V4_981_261017",

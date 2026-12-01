@@ -14,7 +14,12 @@ import com.eratw.port.core.vars.VariableStore
  * 在负载里只占 1 字节（EOC）；若照单全收地逐行扩容，1e6 个空块（约 1 MiB 档）会要求
  * 数十 GB 的角色列内存（默认 84 列 × 100 元素）—— `OutOfMemoryError` 是 Error，读档链
  * 接不住。预算取与 `SaveFormat.MAX_TOTAL_BYTES` 同量级；超限抛 [CodeEE]（受控失败），
- * 且检查发生在任何角色被删除/新增之前。合法存档不受影响（真档 168 个角色约 11 MiB）。
+ * 且检查发生在任何角色被删除/新增之前。
+ *
+ * 合法档读数（2026-12-01 语料 261116、取消整合露米娅 Moe茗 扩展包后）：
+ * 168 角色 × 约 278,860 B ≈ **45 MiB**（删包前为 1,194,700 B/角色 ≈ 191 MiB；
+ * 差额来自该包的 `MOE_RUMIA_COM_RECORD` 100,000 格字符串与 6 条 `RUMIA_*` 日记数组）。
+ * 预算仍保留 256 MiB —— 它防的是「1e6 个空角色块」这类坏档，不是给语料留的额度。
  */
 private const val MAX_RESTORE_CHARACTER_BYTES: Long = 256L * 1024 * 1024
 
@@ -355,8 +360,9 @@ class SaveData(
         /**
          * 角色表还原预算闸：按「角色数 × 每行字节」判预算，超限抛 [CodeEE]（受控失败）。
          * 检查必须发生在任何删除/新增之前 —— 角色数来自档头，与负载大小脱钩
-         * （1e6 个空块 ≈ 1 MiB），不判就可能 OOM。合法存档不受影响
-         * （真档 168 个角色约 11 MiB）。
+         * （1e6 个空块 ≈ 1 MiB），不判就可能 OOM。合法档读数见
+         * [MAX_RESTORE_CHARACTER_BYTES] 的 KDoc（261116 取消整合露米娅扩展包后是
+         * 168 × 约 278,860 B ≈ 45 MiB；含该包时曾达 191 MiB）。
          *
          * L15 单源：[applyTo] 的整表替换段与 `FileSystemOps` 流式读档共用本闸。
          */

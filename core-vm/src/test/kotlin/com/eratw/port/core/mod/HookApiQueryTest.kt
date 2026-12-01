@@ -90,7 +90,6 @@ class HookApiQueryTest {
     fun `prefix_postfix 区分 kind各归其位_序不带相位偏置`() {
         val pipeline = HookPipeline.of(
             listOf(
-                // 同包同函数同相位只许一条槽：三条声明分散到三个包，序仍只由 priority + 声明序定。
                 decl("pkgA", target = "COM300", phase = HookPhase.POSTFIX, priority = 1),
                 decl("pkgB", target = "COM300", phase = HookPhase.PREFIX, priority = 1),
                 decl("pkgC", target = "COM300", phase = HookPhase.POSTFIX, priority = 0),

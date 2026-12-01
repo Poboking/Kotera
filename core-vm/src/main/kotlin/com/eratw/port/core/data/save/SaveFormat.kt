@@ -10,7 +10,7 @@ import java.util.zip.GZIPInputStream
 /**
  * Emuera 二进制存档编解码（`EraBinaryDataReader1808` / `EraBinaryDataWriter` 的 Kotlin 复刻）。
  *
- * ## 实测结构（`sample-backup/sav-20261018-110513/save00.sav`，60151 字节）
+ * ## 实测结构（`sav-backup/sav-20261018-110513/save00.sav`，60151 字节）
  *
  * | 偏移 | 内容 | 实测值 | 证据 |
  * |---|---|---|---|
@@ -690,10 +690,14 @@ object SaveFormat {
         onCharaCount?.invoke(rows)
         val captured = if (capture) ArrayList<UnclaimedCharaBlock>() else null
         // 给了 charaSink ⇒ 每块读出来就写回并丢弃，不攒 blocks（峰值 = 单块，不是全档）。
+        // 块边界清一次分配计数：峰值口径 = 单块（见 [Cursor.resetAllocation]）。
         val blocks: List<List<SaveEntry>> = if (charaSink == null) {
             List(rows) { readCharacterBlock(c, keepKey, dropped, captured) }
         } else {
-            repeat(rows) { i -> charaSink(i, readCharacterBlock(c, keepKey, dropped, captured)) }
+            repeat(rows) { i ->
+                c.resetAllocation()
+                charaSink(i, readCharacterBlock(c, keepKey, dropped, captured))
+            }
             emptyList()
         }
         val rejected = ArrayList<String>()
@@ -1426,10 +1430,25 @@ object SaveFormat {
     private const val MAX_ENTRY_BYTES: Long = 64L * 1024 * 1024
 
     /**
-     * 一次读档的累计分配预算（256 MiB）。单个条目 64 MiB 的上限挡不住「很多条目各要
+     * 一次读档的**常驻**分配预算（256 MiB）。单个条目 64 MiB 的上限挡不住「很多条目各要
      * 几十 MB」：解压上限是 256 MiB，一个条目头只要几字节 ⇒ 同一个小文件能声明出
      * 上千个巨型数组。累计预算把整次解码的分配钉在 [MAX_PAYLOAD_BYTES] 同量级。
-     * 参照：6 个实机样本里最大的 save00.sav 解压后 571 KB，解码出的数组约 7 MiB。
+     *
+     * 「常驻」是口径关键（2026-12-01 随语料 261116 复核）：
+     * - [read]（全量读）把每条都留在 `SaveData` 里 ⇒ 累计和 = 峰值，本闸按累计判；
+     * - [readStreaming] 逐块「读—写—丢」 ⇒ 累计和 ≠ 峰值，块边界处由
+     *   [Cursor.resetAllocation] 清零，本闸退化成「单块预算」。
+     *
+     * 刻度沿革：2026-12-01 换代时曾因本仓补入的第三方口上包「露米娅~宵暗之花（Moe茗）」
+     * 把角色级声明量抬到 1,594,698 B/角色（168 角色档实测 267,909,360 B ≈ 255.5 MiB），
+     * 差 0.3 MiB 就顶穿本闸，故临时上调 384 MiB；同日主人裁定**取消整合**该包并删掉其
+     * 23 个文件后，同一档回落到 50,174,640 B ≈ 47.9 MiB ⇒ 恢复原 256 MiB 刻度，
+     * 不靠放宽预算掩盖语料问题（见 `CONTRACT-MEMBUDGET-1`）。
+     * 仍能挡住「1e6 空块」与「上千个巨型数组」两类小文件炸法
+     * （单条目另有 [MAX_ENTRY_BYTES] 64 MiB 硬顶）。
+     *
+     * 边界：本闸是**坏档防护阀**（「这个小文件最多能逼我分配多少」），不是资源预算 ——
+     * 运行期的内存额度归 `CONTRACT-MEMBUDGET-1` 的统一账本，两者不许互相顶账。
      */
     private const val MAX_TOTAL_BYTES: Long = 256L * 1024 * 1024
 
@@ -1451,6 +1470,20 @@ object SaveFormat {
 
         /** 已申报的分配字节数（[claim] 累加）。 */
         private var allocated = 0L
+
+        /**
+         * 块边界清零（[readStreaming] 专用）。
+         *
+         * [MAX_TOTAL_BYTES] 判的是**常驻**字节。全量读把每条都留在 `SaveData` 里 ⇒ 累计和
+         * 就是峰值，不能清；流式读在 [charaSink] 返回后立刻丢掉整块 ⇒ 累计和是「历史总量」
+         * 而非峰值，照累计判会把「168 角色档累计 255.5 MiB、峰值 1.6 MiB」误判成超限
+         * （2026-12-01 语料 261116 实测：LOADDATA 走的就是流式，真机读档会被自己的闸拦下）。
+         *
+         * 清零后本闸退化成「单块预算」——恰好是流式路径真实的峰值口径。
+         */
+        fun resetAllocation() {
+            allocated = 0L
+        }
 
         /**
          * 分配预算：声明 [elements] 个元素、每个 [width] 字节。

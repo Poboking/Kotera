@@ -3400,9 +3400,13 @@ targets:
     corpus: V4_981
 corpora:
   V4_981:
-    root_dir: 'eraTW4.981-261111-EAGLOV3'
+    root_dir: 'eraTW4.981-261116-EAGLOV3'
     marker_file: 'ERB/DLC/AI对话补丁/对话调用.erb'
     retired: false
+  V4_981_261111:
+    root_dir: 'eraTW4.981-261111-EAGLOV3'
+    marker_file: 'ERB/DLC/AI对话补丁/对话调用.erb'
+    retired: true
   V4_981_261017:
     root_dir: 'eraTW4.981-261017-EAGLOV3'
     marker_file: 'ERB/DLC/AI对话补丁/对话调用.erb'

@@ -1114,9 +1114,9 @@ class SaveBinaryRoundTripAudit3Test {
             }
         }
         val repo = sequenceOf(
-            File("../../docs/agent/sample-backup/sav-20261018-110513"),
-            File("../docs/agent/sample-backup/sav-20261018-110513"),
-            File("docs/agent/sample-backup/sav-20261018-110513"),
+            File("../../docs/agent/sav-backup/sav-20261018-110513"),
+            File("../docs/agent/sav-backup/sav-20261018-110513"),
+            File("docs/agent/sav-backup/sav-20261018-110513"),
         ).firstOrNull { it.isDirectory } ?: return emptyList()
         return (repo.listFiles { f: File -> f.isFile && f.name.endsWith(".sav") }?.toList() ?: emptyList()).sortedBy { it.name }
     }
@@ -1132,7 +1132,7 @@ class SaveBinaryRoundTripAudit3Test {
     @Test
     fun `真档正文与 C# 转写逐字节一致并统计标记族`() {
         val files = sampleFiles()
-        Assumptions.assumeTrue(files.isNotEmpty(), "既无 ERATW_GAMEDIR/sav 也无仓内 sample-backup 样本，跳过真档判据")
+        Assumptions.assumeTrue(files.isNotEmpty(), "既无 ERATW_GAMEDIR/sav 也无仓内 sav-backup 样本，跳过真档判据")
 
         val rows = ArrayList<String>()
         val diffs = ArrayList<String>()
