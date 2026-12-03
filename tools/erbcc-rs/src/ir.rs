@@ -1711,10 +1711,7 @@ fn encode_stmt_pool(pool: &StmtPool) -> Result<Vec<u8>, String> {
             strings.items.len()
         ));
     }
-    let mut entries = Out::new();
-    for (i, st) in pool.stmts.iter().enumerate() {
-        write_stmt(&mut entries, st).map_err(|e| format!("段 3 第 {i}/{} 条语句：{e}", pool.stmts.len()))?;
-    }
+    let (entries, _) = encode_stmt_records(pool)?;
     let mut out = Out::new();
     out.u32(pool.nodes.len() as u32);
     out.u32(pool.stmts.len() as u32);
@@ -1722,6 +1719,28 @@ fn encode_stmt_pool(pool: &StmtPool) -> Result<Vec<u8>, String> {
     out.extend(nodes.as_slice());
     out.extend(entries.as_slice());
     Ok(out.into_vec())
+}
+
+/// 段 3 **记录区**的字节 + 每条记录相对记录区起点的偏移（`program.stmt.idx` 的数据源）。
+///
+/// 偏移的取法 = Kotlin 写侧 `ErbcWriter.writeStatements` 里「写每条记录前 `entries.size`」，
+/// 这正是 `StmtOffsetSidecar.kt:24-27` 所说的「构建期就已知的常量」。因此本函数与
+/// [encode_stmt_pool] 必须出自**同一段** [write_stmt] 循环：偏移是记录区字节的投影，
+/// 两份各自编码会让侧车与产物在「某条记录长度算错」时悄悄错位。
+///
+/// 返回 `(记录区字节, 偏移表)`；偏移表长度 == `pool.stmts.len()`，首条恒 0，
+/// 记录区长度即 `StmtOffsetSidecar.kt:42` 的 `recordBytes`。
+pub fn encode_stmt_records(pool: &StmtPool) -> Result<(Vec<u8>, Vec<u32>), String> {
+    let mut entries = Out::new();
+    let mut offsets = Vec::with_capacity(pool.stmts.len());
+    for (i, st) in pool.stmts.iter().enumerate() {
+        let at = u32::try_from(entries.len())
+            .map_err(|_| format!("段 3 记录区超过 4 GiB（第 {i} 条前已写 {} 字节）", entries.len()))?;
+        offsets.push(at);
+        write_stmt(&mut entries, st)
+            .map_err(|e| format!("段 3 第 {i}/{} 条语句：{e}", pool.stmts.len()))?;
+    }
+    Ok((entries.into_vec(), offsets))
 }
 
 /// 段 3 正文「模型 → 字节 → 模型」自证（前端池写入的过程判据）。

@@ -686,3 +686,86 @@ patches:
     status: 已修（补丁 CB-039，2026-11-30 B3 立项）——编译期应用，玩家获得修复 = 重新出包
     summary: PERCIEVE 进场闸的孵化计数判据 TALENT:NESTING == 60 改 >= 60（一次性旗标由 CB-038 保证）——纯卵生角色妊娠経過日数=0，旧全等闸在 NESTING 被跳过 60 时一次 PERCIEVE 都不调，60 日孵化事件（胸围/母乳/告知）永不触发
     evidence: specs/corpus-bugs.md §1 CB-039 行；语料锚 出産経過.ERB:261-265（BIRTH 与 PERCIEVE 的当日闸）、:18-19（NESTING += 倍率+1）、DLCEVENT.ERB:321-341（加速器对 NESTING 的同型直接赋值）、BIRTH.ERB:141/145（NESTING 复位）；QQ 反馈簇 B3（2026-11-30 判读更正）
+  - id: CB-040
+    target: fromEN/QOL/QoL_COM490_ITEMMENU.ERB
+    patch: CB-040.patch
+    bad-sha256: 025a960af823ec0c3726c3f1232cb33db6c4db56e0db617a149415da24495d84
+    fixed-sha256: 0a80e0dc5474b17f72ede1f0dd480bd54a7c995eeb23ec70fe63b9f6fb0e989d
+    # 2026-12-02 立项：真机 0.2.487「打开背包一片黑、物品行看不见，但只是查看物品又能显示」。
+    # 病灶：内容区被 CALL EQUATE_LINE, LOCAL:7 + nPageSize 强制垫到写死的 nPageSize=40 行
+    # （EQUATE_LINE = COMMON.ERB:4093 的 WHILE LINECOUNT < ARG: PRINTL，纯补空行），
+    # 叠加 16 行固定尾部（空 1 + 翻页 1 + 空 1 + DRAWLINE 1 + 7 筛选 + 空 1 + DRAWLINE 1
+    # + 虫笼 0~1 + 胖次开关 1 + 目标 0~1 + 算了 1）= 整页 56 行。
+    # 原版 PC 窗口 54 行（ConsoleScreen.kt:771 的 DEFAULT_HEIGHT_LINES = 955/18+1）滚 2 行即全见，
+    # 无观测面；安卓可见 28 行（CanvasConsoleView.kt:2703-2711）贴底只显示内容区尾部 12 行
+    # 补出来的空行 + 按钮区，道具行全在窗口上方。反证：原生同功能路径
+    # COMF490 アイテム.ERB:21-37 无垫行、页高随道具数走，手机上可见 —— 病灶在垫行，
+    # 不在渲染层（渲染层滚动语义为原版逐字复刻）。
+    # 修法：删 LOCAL:7 = LINECOUNT 与 CALL EQUATE_LINE 两行，页高随实际内容走；
+    # 残余清屏仍由 :34-36 的 CLEARLINE LINECOUNT - nLineCnt_Head 负责，不产生残影。
+    # 分页粒度不变（nPageSize=40 仍限制每页最多 40 条，仅不再撑高版面）。
+    # 261111 与 261116 本文件同 sha（病灶同形），自动同链。
+    # skip = 4.980 canonical 基准根（②类，须保持原始字节）；261017 退役对拍根（病灶同形但字节不同）。
+    skip-sha256: 41465fa99da921cfa9938baed7f1c1776d735a32675b5828eb83b8e54804397d, 8887a991ee43aaa708a1198cf10b3bde2a56c921fad60e2d6d7102d326f8d484
+    corpus: eraTW4.981-261116-EAGLOV3
+    status: 已修（补丁 CB-040，2026-12-02 立项）——编译期应用，玩家获得修复 = 重新出包
+    summary: 道具菜单内容区被 EQUATE_LINE 垫到写死的 40 行、叠加 16 行固定尾部 = 56 行页高，安卓 28 行窗口贴底只见空行与按钮区（「打开背包一片黑」）→ 删固定垫行让页高随内容走
+    evidence: specs/corpus-bugs.md §1 CB-040 行；语料锚 QoL_COM490_ITEMMENU.ERB:6,49,63,77 / COMMON.ERB:4093（EQUATE_LINE 定义）/ COMF490 アイテム.ERB:21-37（原生无垫行反证）；渲染锚 CanvasConsoleView.kt:2703-2711（真机 28 行）、ConsoleScreen.kt:771（PC 54 行）；真机 0.2.487 玩家反馈（2026-12-02）
+  - id: CB-041
+    target: fromEN/QOL/QoL_ALCOHOLMENU.ERB
+    patch: CB-041.patch
+    bad-sha256: c6dd81fbf84ce48ccef9c783b7b36cfc297d8c85d080f70dbe0ab779af5cc327
+    fixed-sha256: 8ba87ef25af41bb029063e8808c61788494f496e99b4c50eddc32f84045dff6f
+    # 与 CB-040 同构（酒精菜单，QoL_490_ITEMMENU 的姊妹实现）：同样的 nPageSize=40 +
+    # CALL EQUATE_LINE, LOCAL:7 + nPageSize 把内容区垫到 40 行，安卓 28 行窗口下道具/酒品行被顶出屏外。
+    # 修法同 CB-040（删 LOCAL:7 = LINECOUNT 与 CALL EQUATE_LINE）。
+    # 注意 sha 面：261116/261111/261017 三根本文件同 sha（均为病灶版）⇒ 它们自动同链套用;
+    # 只有 4.980 canonical 是不同字节（②类，保持原始）。
+    skip-sha256: 882b6fe6a2a2ab5afc0212ab343a945842d5b44a75acc85c3184d2f524a717c2
+    corpus: eraTW4.981-261116-EAGLOV3
+    status: 已修（补丁 CB-041，2026-12-02 立项）——编译期应用，玩家获得修复 = 重新出包
+    summary: 酒精菜单同 CB-040：内容区被 EQUATE_LINE 垫到写死 40 行、叠加固定尾部超出安卓 28 行窗口 → 删固定垫行让页高随内容走
+    evidence: specs/corpus-bugs.md §1 CB-041 行；语料锚 QoL_ALCOHOLMENU.ERB:7,50,64 / QoL_COM490_ITEMMENU.ERB:6,63,77（同构对照）/ COMMON.ERB:4093；真机 0.2.487 玩家反馈（2026-12-02）
+  - id: CB-042
+    target: SHOP関連/OPTION_COM_FILTER.ERB
+    patch: CB-042.patch
+    bad-sha256: fca6068b8e04321dfbfab93e1596365c724c397a80301357bf33ea39285a6ddd
+    fixed-sha256: eccf7c3e970f7ba8d6392c2620f5dc36586489322d0491527ba437bdb7598fc9
+    # AI 对话补丁的**原生插件化收口**（属平台装配层，非语料缺陷）：行动列表里
+    # [AI对话:关闭/单次/持续] 按钮的显示判据是 AI对话补丁 —— 它是 SAVEDATA 变量
+    # （AI返回参数.ERH:12），只由 DLC 70 的开关镜像（Addition_DLC_70.ERB:31/33），
+    # 默认 0 ⇒ 插件已编译进包、CALLSHARP 方法也已注入，玩家在行动列表里却看不到任何
+    # 入口（原生插件装配层的「编进来了但用不上」缺口）。
+    # 修法不碰 DLC 语义、不改任何既有变量值：判据 OR 一个**编译期哨兵**
+    # 模型API == "native:ai-chat"。该值只由 erbcc -PeratwNativePlugins=ai-chat 的
+    # constOverrides（foldErhStringConsts，见 HANDOFF-NATIVE-PLUGIN.md §2）注入；
+    # 未启用档 模型API 仍是上游的 DeepSeek URL ⇒ 本补丁在默认档是**严格 no-op**，
+    # 逐字节等价、零行为差。
+    # 全语料只有两处 AI对话补丁 判据（本文件 :76 显示、USERCOM.ERB:35 分派），
+    # 两处必须同批开，故配 CB-043（链在 CB-036 之后）成对在册。
+    # 261111 与 261116 本文件同 sha（病灶同形），自动同链套用；
+    # 注意 261111 的 USERCOM.ERB 走 CB-036 链头 skip（该根已退役）⇒ 该根上会出现
+    # 「按钮显示但按下无分派」的半截态 —— 退役根不作出包对象，故不额外登记 skip。
+    # skip = 4.980 canonical 基准根（头部②类，须保持原始字节）+ 261017 退役对拍根。
+    skip-sha256: 63bec9aea85ca8dc34eb268c0cb82f469b7cd7edc7c99d9ecfaaef6b4d4ca476,4f294125f45c1438a3ebad231737b1fe0edd1279127676b84d8249fe33e44a35
+    corpus: eraTW4.981-261116-EAGLOV3
+    status: 已适配（补丁 CB-042，2026-12-02 玩家可用化收口）——编译期应用，玩家获得适配 = 重新出包
+    summary: 行动列表 [AI对话] 按钮的显示判据 IF AI对话补丁 改为 IF AI对话补丁 || 模型API == "native:ai-chat"——哨兵只在 -PeratwNativePlugins=ai-chat 档存在，默认档判据与原版逐字节等价
+    evidence: specs/corpus-bugs.md §1 CB-042 行；语料锚 OPTION_COM_FILTER.ERB:76-89（按钮显示 + AI对话开关 三态）、USERCOM.ERB:35-42（按下后的 8955 分派）、AI返回参数.ERH:6（模型API 是 #DIMS CONST，constOverrides 的折叠面）、Addition_DLC_70.ERB:31/33（AI对话补丁 只由 DLC_Toggle:70 镜像）；Kotlin 锚 CorpusCompile.foldErhStringConsts → ParamConsts.strs；真机 0.2.487 玩家侧读数「装了插件但行动列表没有 AI 对话入口」（2026-12-02）
+  - id: CB-043
+    target: コマンド関連/USERCOM.ERB
+    patch: CB-043.patch
+    # 与 CB-042 成对（同一次收口的第二个判据点）。本条**串在 CB-036 之后**成链：
+    # bad-sha256 == CB-036 的 fixed-sha256（同 target 顺序补丁链，见 CorpusPatches.kt
+    # buildPatchChains/orderChain）。因此本补丁正文的上下文是「CB-036 已套完」的中间态
+    # 字节 —— 直接拿真语料（9c64af81…）套本补丁必然逐字匹配失败，这是链的预期行为，
+    # 不是资产错；套用阶段会先套 CB-036、再逐环校验本条的 bad-sha256。
+    bad-sha256: 98f1e6d6b4b0a22505da3432608414436d7a0c33b11a699bab28437946fd2de0
+    fixed-sha256: c90edd65c290463f12c5fd9af3bdc19c98ce650fcd53fe0a307da50167fcf49f
+    # skip-sha256 不重复登记：判定只读**链头**（CB-036）的 skip 表
+    # （planCorpusPatches:412-413），其已覆盖 4.980 canonical f8d61ca2… 与
+    # 261111 退役根 7c99e5a7…，整链一并跳过。
+    corpus: eraTW4.981-261116-EAGLOV3
+    status: 已适配（补丁 CB-043，2026-12-02 玩家可用化收口）——编译期应用，玩家获得适配 = 重新出包
+    summary: RESULT == 8955 的分派判据 ELSEIF RESULT == 8955 && AI对话补丁 改为 && (AI对话补丁 || 模型API == "native:ai-chat")——与 CB-042 同哨兵，保证按钮出现后按下真的进入 AI对话开关 三态循环
+    evidence: specs/corpus-bugs.md §1 CB-043 行；语料锚 USERCOM.ERB:35-42（8955 分派 + AI对话开关 0→1→2→0 循环）；同 target 前置补丁 CB-036（$COM_OPTION_REPLAY 重派发，与 8955 分派同一分发守卫链）；默认档 模型API 仍是上游 DeepSeek URL ⇒ 判据等价于原版

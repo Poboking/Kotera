@@ -1,0 +1,19 @@
+--- a/fromEN/QOL/QoL_ALCOHOLMENU.ERB
++++ b/fromEN/QOL/QoL_ALCOHOLMENU.ERB
+@@ -47,7 +47,6 @@
+ 		nPage = 0
+ 
+ 	nPrintCount = 0
+-	LOCAL:7 = LINECOUNT
+ 	FOR ITEM_ID, 0, VARSIZE("ITEM")
+ 		;SIF !SPLIT_CHECK(strPrintRange, ITEM_ID) ;show only those who are in the list
+ 		SIF !Printed_ITEM:ITEM_ID ;性能优化：用标记数组替代字符串模拟链表，提高渲染速度
+@@ -61,7 +60,7 @@
+ 		ENDIF
+ 		CALL PRINT_ITEM_EXPLANATION2(ITEM_ID)
+ 	NEXT
+-	CALL EQUATE_LINE, LOCAL:7 + nPageSize
++	; 【CB-041】页高随实际内容走：原 EQUATE_LINE 把内容区垫到 nPageSize=40 行，安卓 28 行窗口下道具行被顶出屏外
+ 
+ 	;controls
+ 	IF nPageLength != 0

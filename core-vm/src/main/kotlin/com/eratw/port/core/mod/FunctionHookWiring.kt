@@ -76,6 +76,12 @@ object FunctionHookWiring {
         handle.pipeline = pipeline
         handle.route = kojoRoute
         handle.logSink = logSink
+        // 槽是**跨会话复用**的 holder：上一会话若在收口前被换掉（读档重装 / 会话重建），
+        // 它的 comTrigger 会留在 holder 里。新会话若挂触发器之前先跑到旧触发器，就会
+        // 拿上一会话的交互 wire 跑帧；而旧会话 shutdown 的 `uninstallComTrigger` 按实例
+        // 同一性摘除，摘不到新触发器，于是「后挂的被前一会话误摘」的窗口一直开着。
+        // 安装 = 会话换代，触发器必须归零，由新会话的 bindHostSeams 重新挂。
+        handle.comTrigger = null
     }
 
     /**

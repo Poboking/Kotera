@@ -14,6 +14,7 @@ import com.eratw.port.core.code.SlotAddr
 import com.eratw.port.core.code.SymbolCatalog
 import com.eratw.port.core.code.VmConfig
 import com.eratw.port.core.code.VmHost
+import com.eratw.port.core.mod.ModChainRuntimePlan
 import com.eratw.port.modapi.ModValue
 import com.eratw.port.core.code.VirtualMachine
 import com.eratw.port.core.compile.CallDefaults
@@ -184,7 +185,7 @@ import java.util.IdentityHashMap
  * `_CALL_BY_NAME`，经 [resolveFunctionIndex] 在 VM 帧模型内完成（不重入 run()）。
  */
 class ProcessRuntime(
-    val program: Program,
+    program: Program,
     val store: VariableStore,
     functionTable: FunctionTable,
     config: VmConfig = VmConfig(),
@@ -243,7 +244,7 @@ class ProcessRuntime(
      * catalog.bindings 的逻辑胜者，再映射到
      * catalog.dispatch 的最终执行入口；无 catalog 时才消费本参数直通表。
      */
-    val functionDispatch: IntArray? = null,
+    functionDispatch: IntArray? = null,
     /**
      * 语句层输入 sink 注入点（sem 契约：直接成为 [ExecContext.input]）。缺省
      * [NoopInputSink] = 等待立即返回请求默认值（`InputSink.kt:55-58`），既有装置
@@ -338,7 +339,7 @@ class ProcessRuntime(
      * **在场即接管，不静默回落**：表在场但事件名为空时按「事件不存在」处理（含非事件名
      * 负控），绝不退回旧表造出第二套派发源。
      */
-    val eventRegistry: EventRegistry? = null,
+    eventRegistry: EventRegistry? = null,
     /**
      * 装载期形参默认值表（函数键大写 → 逐位默认值，[CallDefaults]）：**被调侧**的
      * `Def[i]`，由 [GameSession] 从侧车 `BootMetadata.paramDefaults` 单路注入。
@@ -358,10 +359,57 @@ class ProcessRuntime(
      */
     private val callDefaults: CallDefaults = emptyMap(),
     /** 链接期符号真源；null 仅用于未接线的既有装置，名字通道保持 FunctionTable 回退。 */
-    val symbolCatalog: SymbolCatalog? = null,
+    symbolCatalog: SymbolCatalog? = null,
 ) : VmHost {
 
-    private val table: FunctionTable = functionTable
+    /** 引擎级屏蔽表名单（热换装重建屏蔽位图时复用，不再从构造参数读）。 */
+    private val disabledFunctionsSet: Set<String> = disabledFunctions
+
+    /**
+     * 一次热换装后**原子发布**的引擎视图快照。
+     *
+     * 五视图（program / FunctionTable / dispatch / catalog / eventRegistry）与从 program
+     * 派生的屏蔽位图放在同一个不可变对象里：换装只有一次引用赋值，不会出现「换了
+     * program 忘了重建 [StubTable]」或「五个视图只换了四个」的半发布。[generation]
+     * 每次成功发布单调 +1，作为派生缓存按代失效的发布身份。
+     */
+    private class EngineView(
+        val generation: Int,
+        val views: LinkedViews,
+        val stubTable: StubTable,
+    ) {
+        val program: Program get() = views.program
+        val functionTable: FunctionTable get() = views.functionTable
+        val dispatch: IntArray? get() = views.dispatch
+        val catalog: SymbolCatalog? get() = views.catalog
+        val eventRegistry: EventRegistry? get() = views.eventRegistry
+    }
+
+    private var view: EngineView = EngineView(
+        generation = 0,
+        views = LinkedViews(program, functionTable, functionDispatch, symbolCatalog, eventRegistry),
+        stubTable = StubTable.of(program, disabledFunctionsSet),
+    )
+
+    /**
+     * 当前程序。口上包热换装（[installHotViews]）后换成 base+链接模块的产物；
+     * 只在会话页边界替换，base 段指令与函数下标逐位不变。
+     */
+    val program: Program get() = view.program
+
+    /** 当前物理下标 → 执行入口分派表；与 [program] 同源替换。 */
+    val functionDispatch: IntArray? get() = view.dispatch
+
+    /** 当前事件四桶表；热追加后换成扩展后的同源视图。 */
+    val eventRegistry: EventRegistry? get() = view.eventRegistry
+
+    /** 当前链接期符号真源；热追加后换成扩展后的同源视图。 */
+    val symbolCatalog: SymbolCatalog? get() = view.catalog
+
+    private val table: FunctionTable get() = view.functionTable
+
+    /** 当前视图代次（每次成功热换装 +1；同代派生缓存才可复用）。 */
+    internal val engineGeneration: Int get() = view.generation
 
     private fun nonEventMeta(name: String): FuncMeta? {
         val catalog = symbolCatalog ?: return table.nonEvent(name)
@@ -383,10 +431,255 @@ class ProcessRuntime(
      * 位图是一次 `BooleanArray` 读 + 一次比较，且只在构造期算一次
      * （110,072 个函数 × 1~2 个名字的 `equals(ignoreCase)`，毫秒级）。
      */
-    private val stubTable: StubTable = StubTable.of(program, disabledFunctions)
+    private val stubTable: StubTable get() = view.stubTable
 
     /** 实际被屏蔽的函数名（大小写按 `Program.functions` 里的原名；空 = 一个都没命中）。 */
     val stubbedFunctionNames: List<String> get() = stubTable.names
+
+    /** 当前函数元数据快照（口上包热追加链接器的 baseMetas 供给面）。 */
+    internal fun currentFunctionMetas(): List<FuncMeta> = table.all()
+
+    /**
+     * 一次热换装要换上的五视图（链接产物，或摘到空时的 base 回退产物）。
+     *
+     * 不直接复用 [ModChainRuntimePlan]：摘到空没有链接计划（plan 为 null），但仍要换回
+     * base 视图——这个轻量载体让两种来源走同一条换装路径，避免两套近乎重复的换装实现。
+     */
+    class LinkedViews(
+        val program: Program,
+        val functionTable: FunctionTable,
+        val dispatch: IntArray?,
+        val catalog: SymbolCatalog?,
+        val eventRegistry: EventRegistry?,
+    ) {
+        companion object {
+            /** 从链接计划取五视图。 */
+            fun of(plan: ModChainRuntimePlan): LinkedViews = LinkedViews(
+                program = plan.program,
+                functionTable = plan.functionTable,
+                dispatch = plan.functionDispatch,
+                catalog = plan.catalog,
+                eventRegistry = plan.eventRegistry,
+            )
+        }
+    }
+
+    /**
+     * 口上包热换装（追加 / 链重建）的视图原子替换。
+     *
+     * 五视图与派生屏蔽位图打包成一个不可变快照（EngineView），校验全部通过后只做一次
+     * 引用发布；快照代次随成功换装单调 +1。任一步先决条件不满足都抛
+     * [IllegalArgumentException]，旧快照与 VM 都保持原样（fail-closed）。
+     *
+     * 模式见 [HotViewChange]：
+     * - [HotViewChange.Append]：只许扩尾段；替换前为新函数注册局部长度（含事件组聚合）；
+     * - [HotViewChange.Rebuild]：允许回缩；替换前强制执行帧守卫——任何活跃帧下标 ≥
+     *   [HotViewChange.Rebuild.preservedFunctions]（仍然有效的函数数）即拒绝，一个视图
+     *   都不换。
+     *
+     * 两种模式共同约束：只在 VM 线程的会话页边界、无嵌套执行时调用（[activeVm] 必须是
+     * 主 VM）；[LinkedViews.program] 是「同一 base + 链接模块」的产物，base 段指令与
+     * 下标逐位不变；全局槽数不变（新增系统变量的包走冷启动，链接前置闸已拒）。
+     *
+     * 尾段旧函数的局部长度不回滚（`VariableStore.defineLocalLengths` 只抬不降）：条目按
+     * 函数名挂在 store 上，不再被调用即无副作用；同包重装取 max 仍安全。
+     */
+    fun installHotViews(views: LinkedViews, change: HotViewChange) {
+        require(activeVm === vm) {
+            "口上包热换装只能在主 VM 页边界、无嵌套执行时进行"
+        }
+        require(views.program.globalSlots == program.globalSlots) {
+            "热换装程序全局槽（${views.program.globalSlots}）与当前会话（${program.globalSlots}）不同长"
+        }
+        val oldCount = program.functions.size
+        val newCount = views.program.functions.size
+        when (change) {
+            HotViewChange.Append -> require(newCount >= oldCount) {
+                "热追加程序函数表（$newCount）短于当前会话（$oldCount）"
+            }
+            is HotViewChange.Rebuild -> {
+                require(newCount >= change.preservedFunctions) {
+                    "热重建程序函数表（$newCount）短于仍有效的 base 段（${change.preservedFunctions}）"
+                }
+                require(!hasActiveFramesAtOrAbove(change.preservedFunctions)) {
+                    "热重建的尾段仍有活跃帧：等下一个页边界再摘"
+                }
+            }
+        }
+        val newMetas = views.functionTable.all()
+        require(newMetas.size == newCount) {
+            "热换装元数据（${newMetas.size}）与新程序函数表（$newCount）不同长"
+        }
+        for ((offset, m) in newMetas.withIndex()) {
+            require(m.index == offset) {
+                "热换装元数据下标不稠密：位置 $offset 上是 ${m.index}"
+            }
+        }
+        if (views.dispatch != null) {
+            require(views.dispatch.size == newCount) {
+                "热换装 dispatch（${views.dispatch.size}）必须等于新函数表长度（$newCount）"
+            }
+        }
+        if (change is HotViewChange.Append) {
+            registerHotLocalLengths(views.program, views.functionTable, oldCount)
+        }
+        // 先建好完整快照再动 VM：StubTable 派生失败时旧视图与 VM 都保持原样。
+        val newView = EngineView(
+            generation = view.generation + 1,
+            views = views,
+            stubTable = StubTable.of(views.program, disabledFunctionsSet),
+        )
+        vm.installLinkedProgram(
+            newProgram = newView.program,
+            newDispatch = newView.dispatch,
+            allowShrink = change is HotViewChange.Rebuild,
+        )
+        view = newView
+    }
+
+    /**
+     * 热换装模式：
+     * - [Append] = 热启用（只扩尾段）；
+     * - [Rebuild] = 热摘除/链重建（允许回缩，按 [Rebuild.preservedFunctions] 做帧守卫）。
+     */
+    sealed interface HotViewChange {
+        data object Append : HotViewChange
+        data class Rebuild(val preservedFunctions: Int) : HotViewChange
+    }
+
+    /**
+     * 活跃帧安全判据（热摘除用）：有任一帧的函数下标 ≥ [functionIndex] 即 true；
+     * 嵌套 VM 占着执行权（[activeVm] 不是主 VM）同样按 true（不安全）处理。
+     */
+    fun hasActiveFramesAtOrAbove(functionIndex: Int): Boolean {
+        if (activeVm !== vm) return true
+        return vm.hasActiveFrameAtOrAbove(functionIndex)
+    }
+
+    /**
+     * 只为热追加的尾段函数注册局部长度（与构造期 init 同口径），并对被触及的事件名
+     * 重算组内 max + 档位下限后回写全体成员。旧函数已注册的值不重复计算；事件组回写
+     * 复用 [VariableStore.defineLocalLengths] 的 arg/args 取 max 语义。
+     */
+    private fun registerHotLocalLengths(
+        newProgram: Program,
+        newTable: FunctionTable,
+        oldCount: Int,
+    ) {
+        val all = newTable.all()
+        if (oldCount >= all.size) return
+        val newMetas = all.subList(oldCount, all.size)
+        val lengths = computeHotLocalLengths(newProgram, newMetas)
+        val touched = applyHotEventGroupLengths(newTable, newMetas, lengths, oldCount)
+        applyHotFunctionLengths(newMetas, lengths, touched)
+    }
+
+    /** 尾段函数的局部长度计算；全零（无局部/无声明形参）返回 null 表示不必注册。 */
+    private fun computeHotLocalLengths(
+        newProgram: Program,
+        newMetas: List<FuncMeta>,
+    ): Array<VariableStore.LocalLengths?> {
+        val peekNames = newProgram.hasAnyParamNames()
+        val lengths = arrayOfNulls<VariableStore.LocalLengths>(newMetas.size)
+        for ((offset, m) in newMetas.withIndex()) {
+            lengths[offset] = hotLengthOf(newProgram, m, peekNames)
+        }
+        return lengths
+    }
+
+    private fun hotLengthOf(
+        newProgram: Program,
+        meta: FuncMeta,
+        peekNames: Boolean,
+    ): VariableStore.LocalLengths? {
+        val refs = if (peekNames) newProgram.paramNamesPeek(meta.index) else emptyList()
+        val arg = VariableStore.LocalLengths.declaredLength(refs, ARG_VAR, meta.argIntCount)
+        val args = VariableStore.LocalLengths.declaredLength(refs, ARGS_VAR, meta.argStrCount)
+        val floatArg = if (peekNames) {
+            VariableStore.LocalLengths.declaredLength(refs, ARGF_VAR, 0)
+        } else {
+            0
+        }
+        val integerFacesZero = meta.localSize == 0 && meta.localsSize == 0 &&
+            meta.floatLocalSize == 0
+        val argFacesZero = arg == 0 && args == 0 && floatArg == 0
+        if (integerFacesZero && argFacesZero) return null
+        return VariableStore.LocalLengths(
+            local = meta.localSize,
+            locals = meta.localsSize,
+            arg = arg,
+            args = args,
+            floatLocal = meta.floatLocalSize,
+            floatArg = floatArg,
+        )
+    }
+
+    /**
+     * 被新包触及的事件名：重算组内 max + 档位下限后回写全体成员（旧成员只抬不降；
+     * `defineLocalLengths` 对 arg/args 取 max）。
+     */
+    private fun applyHotEventGroupLengths(
+        newTable: FunctionTable,
+        newMetas: List<FuncMeta>,
+        lengths: Array<VariableStore.LocalLengths?>,
+        oldCount: Int,
+    ): Set<String> {
+        val touched = newMetas.asSequence()
+            .filter { it.isEvent }
+            .map { it.key }
+            .toCollection(LinkedHashSet())
+        for (key in touched) {
+            val members = newTable.eventCallOrder(key) ?: continue
+            val sizes = hotEventGroupSizes(members)
+            for (m in members) {
+                val offset = m.index - oldCount
+                val own = lengths.getOrNull(offset)
+                store.defineLocalLengths(
+                    m.key,
+                    VariableStore.LocalLengths(
+                        local = sizes.local,
+                        locals = sizes.locals,
+                        arg = own?.arg ?: 0,
+                        args = own?.args ?: 0,
+                        floatLocal = sizes.floatLocal,
+                        floatArg = own?.floatArg ?: 0,
+                    ),
+                )
+            }
+        }
+        return touched
+    }
+
+    private fun hotEventGroupSizes(members: List<FuncMeta>): HotGroupSizes {
+        var local = 0
+        var locals = 0
+        var floatLocal = 0
+        for (m in members) {
+            if (m.localSize > local) local = m.localSize
+            if (m.localsSize > locals) locals = m.localsSize
+            if (m.floatLocalSize > floatLocal) floatLocal = m.floatLocalSize
+        }
+        return HotGroupSizes(
+            local = maxOf(local, store.localDefaultSize("LOCAL")),
+            locals = maxOf(locals, store.localDefaultSize("LOCALS")),
+            floatLocal = maxOf(floatLocal, store.localDefaultSize("LOCALF")),
+        )
+    }
+
+    /** 非事件新函数直接注册；事件成员已在组回写里处理。 */
+    private fun applyHotFunctionLengths(
+        newMetas: List<FuncMeta>,
+        lengths: Array<VariableStore.LocalLengths?>,
+        touched: Set<String>,
+    ) {
+        for ((offset, m) in newMetas.withIndex()) {
+            if (m.isEvent && m.key in touched) continue
+            lengths[offset]?.let { store.defineLocalLengths(m.key, it) }
+        }
+    }
+
+    /** 事件组归一后的局部长度三元组。 */
+    private data class HotGroupSizes(val local: Int, val locals: Int, val floatLocal: Int)
 
     /**
      * 文字流累计镜像（测试便捷）。**契约 C6：单一出口是 [consoleBridge]**——

@@ -246,7 +246,12 @@ class HookPipeline private constructor(
      *
      * 无槽/无绑定 = 直接调用 [original]（完全旁路）。任何处理器失败都被隔离进
      * [HookOutcome.failures]；原函数异常不被吞。
+     *
+     * `TooGenericExceptionCaught`：处理器是**第三方 mod 代码**，没有可枚举的异常类型；
+     * `Exception` 已是「能安全降级成一条 HANDLER_THREW 诊断」的最窄类型（`Error` 不在此列，
+     * 见 [handleHandlerFailure] 的 KDoc）。
      */
+    @Suppress("TooGenericExceptionCaught")
     fun dispatch(
         targetKey: String,
         args: Array<ModCallArg>,
@@ -307,7 +312,7 @@ class HookPipeline private constructor(
                     )
                     HookResult.SkipOriginal -> skipOriginal = true
                 }
-            } catch (t: Throwable) {
+            } catch (t: Exception) {
                 handleHandlerFailure(slot, t, failures)
             }
         }
@@ -319,7 +324,7 @@ class HookPipeline private constructor(
             try {
                 returnValue = original()
                 originalRan = true
-            } catch (t: Throwable) {
+            } catch (t: Exception) {
                 runFailurePostfix(bound, args, failures)
                 throw t
             }
@@ -349,13 +354,15 @@ class HookPipeline private constructor(
                     }
                     HookResult.SkipOriginal -> Unit
                 }
-            } catch (t: Throwable) {
+            } catch (t: Exception) {
                 handleHandlerFailure(slot, t, failures)
             }
         }
         return HookOutcome(current, originalRan, replaced, failures)
     }
 
+    /** 原函数抛错后补跑的失败后缀；口径与 [dispatch] 同一套（含 `Exception` 的收窄理由）。 */
+    @Suppress("TooGenericExceptionCaught")
     private fun runFailurePostfix(
         bound: List<Pair<HookSlot, HookHandler>>,
         args: Array<ModCallArg>,
@@ -374,7 +381,7 @@ class HookPipeline private constructor(
             try {
                 invokeHandler(slot, handler, context, handlerBudget, timingLedger)
                 recordHook(slot.targetKey, slot.packageId, DiagnosticOutcome.OK, "OK")
-            } catch (t: Throwable) {
+            } catch (t: Exception) {
                 handleHandlerFailure(slot, t, failures)
             }
         }
@@ -383,10 +390,15 @@ class HookPipeline private constructor(
     /**
      * 处理器异常的统一收尾：记失败 + 记一条 `HANDLER_THREW` 诊断；声明
      * `continueOnHandlerFailure=false` 的槽在此撤销，撤销本身只记一条诊断（不随派发重复刷）。
+     *
+     * **只接 [Exception]**（四处 catch 同口径）：`OutOfMemoryError` / `StackOverflowError` /
+     * `AssertionError` 这类 VM 级 Error 不能降级成「某个处理器抛异常」继续跑——此时状态可能
+     * 已经损坏，继续执行只会把一次可诊断的崩溃变成不可解释的数据错乱。旧实现 catch
+     * `Throwable` 与 [ModHandlerBudget]「异常原样抛」的 KDoc 直接矛盾，这里收窄到 Exception。
      */
     private fun handleHandlerFailure(
         slot: HookSlot,
-        cause: Throwable,
+        cause: Exception,
         failures: MutableList<HookFailure>,
     ) {
         // 深度越界不是「某个处理器坏了」，而是调用链本身失控：原样抛出、不进失败清单，

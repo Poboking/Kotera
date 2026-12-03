@@ -59,3 +59,8 @@ path = "src/cmd/irreplay.rs"
 [[bin]]
 name = "family-cmp"
 path = "src/cmd/familycmp.rs"
+
+# program.stmt.idx 的生产侧（R-8）：段 3 模型 → 偏移表 + 记录区 CRC，可与基线侧车逐字节对账。
+[[bin]]
+name = "stmt-idx"
+path = "src/cmd/stmtidx.rs"

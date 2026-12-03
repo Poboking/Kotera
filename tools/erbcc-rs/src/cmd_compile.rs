@@ -1,6 +1,6 @@
 use crate::digest;
 use crate::kernel::{self, KernelOutput};
-use crate::manifest::{self, ProgramStats};
+use crate::manifest::{self, ManifestExtras, ProgramStats};
 use crate::types::{
     absolutize, current_dir, erbcc_version, find_repo_root, kotlin_path_text, ErbccError, HashEntry,
     Outcome, EXIT_OK,
@@ -42,6 +42,7 @@ pub struct Deps {
         &[HashEntry],
         &[HashEntry],
         Option<&ProgramStats>,
+        &ManifestExtras,
     ) -> Outcome<String>,
     pub atomic_write: fn(&Path, &[u8]) -> Outcome<()>,
 }
@@ -137,9 +138,14 @@ pub fn orchestrate(
              不是本次 kernel 落的清单，拒绝拿别处的读数拼清单"
         ))
     })?;
+    let extras = manifest::extras_from_manifest(&kernel_manifest)?;
     let build_mode = manifest_field(&kernel_manifest, "build-mode")?
         .ok_or_else(|| ErbccError::Io(format!("{manifest_path:?} 缺 build-mode 行（清单格式不是 manifest-format 2）")))?;
     let file_limit = manifest_u64(&kernel_manifest, "file-limit").ok().flatten();
+    // 尾部四段（`degraded-slices`/`disabled-erb`/`native-plugins`/`const-overrides`，
+    // `ErbcArtifacts.kt:336-367`）：同样是**编译期**统计（容错档逐条失败、补丁整体禁载、
+    // 插件装配），Rust 侧无源可算，照 `binary-skipped` 的口径从 kernel 刚落的清单里原样抠出；
+    // 块头计数与条目数对不上、或出现表外键 ⇒ 当场报红（不静默丢段）。
     // ---- Rust 侧内容寻址（清单行由这些值组成）----
     let sources = (deps.source_entries)(Path::new(&parsed.corpus_root))?;
     // 生效档与 Rust 侧语料文件集必须同一结论（`CorpusCompile.kt:268` 的判据吃的就是这个文件数）：
@@ -195,6 +201,7 @@ pub fn orchestrate(
         &sources,
         &artifacts,
         Some(&stats),
+        &extras,
     )?;
     (deps.atomic_write)(&manifest_path, text.as_bytes())?;
 
@@ -390,6 +397,18 @@ pub fn stdout_line_starting_with<'a>(stdout: &'a str, prefix: &str) -> Option<&'
 /// 规模读数行的标签序 = `Main.kt:378-380` 的字段序，也是清单 `program …` 八行的序
 /// （`ErbcArtifacts.kt:280-287`）。按标签校验后再取值，禁止「按位置猜数字」。
 pub const STATS_LABELS: [&str; 8] = ["指令", "语句", "函数", "串池", "常量", "表达式", "全局槽", "入口"];
+
+// ---------------------------------------------------------------------------
+// program.stmt.idx 的生产侧：**薄转发**（实现已迁出，见 `sidecars.rs`）
+// ---------------------------------------------------------------------------
+//
+// 同一份格式的两个方向（写侧 [crate::sidecars::stmt_idx_bytes]、读侧
+// [crate::sidecars::rewrite_stmt_idx]）必须同住一个模块，否则「布局改了只改一半」
+// 这类漂移没人拦（铁律 11：语义收敛在拥有它的模块）。这里只做名字转发，不复制实现、
+// 不额外加闸——调用点仍是 `cmd_compile::stmt_idx_*`（`cmd/stmtidx.rs` 已直接引用
+// `sidecars`），既有 API 路径不被打断。
+
+pub use crate::sidecars::{stmt_idx_bytes, stmt_idx_from_container, stmt_idx_from_program};
 
 /// `指令 1351  语句 1077  函数 45  串池 1  常量 8  表达式 32  全局槽 0  入口 0`
 /// → 八个数（顺序 = 上面的标签序）。

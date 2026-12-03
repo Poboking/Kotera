@@ -179,7 +179,7 @@ package com.eratw.port.modapi
  *
  * `25` = 声明式渲染面（[ModContext.render]，详见 [com.eratw.port.modapi.render.RenderApi]）：
  * 作者用 [com.eratw.port.render.api.RenderDecl] 声明「哪一屏的哪个片段由本包接管」，
- * 节点树校验与 RT2SCREENS/1 屏声明格式由 :render-api 提供。新增能力位
+ * 节点树校验与 RT2SCREENS 屏声明格式（声明了根级 \`theme=\` 的包写 /2，其余仍写 /1）由 :render-api 提供。新增能力位
  * [ModApiCapability.RENDER]；宿主未接线时该属性是显式 fail-closed 桩（点名 packageId 抛
  * UnsupportedOperationException），不返回静默空实现。纯新增面，按 v24 及更早编译的 mod
  * 不调用即不受影响。
@@ -212,10 +212,18 @@ package com.eratw.port.modapi
  * 字段与展开语义都是作者可见新面，老内核不认识它们会把 selector 当精确键并在命中数为 0 时给出
  * 与作者意图相反的结论。按 v28 及更早编译且不声明 selector 的 mod 逐位不受影响：缺省即精确键、
  * 命中数恒为 1，manifest 产物字节不变（仍写 `RT2MANIFEST/9`，无 `hook-targets` 侧表）。
+ *
+ * `30` = ERB 可见物面（MOD-OWN-1 B）：manifest 里的 `#DIM ... GLOBAL` 声明（`globalDims`）从
+ * 「只进 `DeclarationRegistry` 快照」变成**装配期真声明** —— 内核在 `install` 内、`onLoad` 之前
+ * 按包序把每条声明落进 `VariableStore`，于是 mod 的 ERB 脚本可以按裸名读写这些变量；同包任一条
+ * 声明失败即整包 fail-closed（`active = false`，拒绝装载而不是带病运行，冲突在声明相位判死）。
+ * 为什么必须升：v29 及更早内核只登记不消费，同一份 manifest 在旧内核上变量面**静默缺失** ——
+ * 脚本读到未声明变量得到的 `CodeEE` 会被作者误判成自己写错，无法与「内核不支持」区分。
+ * 按 v29 及更早编译且不使用 `#DIM ... GLOBAL` 的 mod 逐位不受影响。
  */
 object ModApi {
     /** 本内核向 mod 作者承诺的 API 面版本（递增规则见本对象 KDoc）。 */
-    const val VERSION: Int = 29
+    const val VERSION: Int = 30
 
     /**
      * 本内核认识的全部能力位（= [ModApiCapability] 枚举全集）。

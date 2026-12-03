@@ -8,11 +8,28 @@
 //!
 //! 未移植（本版明确跳过，夹具落 `K` 行不计入判据）：
 //! - FORM_STRING（`FormStringTerm.kt` 34 KB，属 P2-2c 后续版）；
-//! - `constantKeywordLookup`（解析期常量下标折叠，生产符号层注入；宽松档为 null）；
 //! - `resolveIndexKeyword` 的三态（宽松档一律按「无关键字表」放行 → `StrLiteral`）。
+//!
+//! 解析期常量下标折叠（`constantKeywordLookup`）已接线：名表由 [`crate::keywords::KeywordTables`]
+//! 供给（CSV + `.als` + ERD），`family-cmp` 在收集前 `set_keyword_tables` 注入。
 use crate::lexer::{flag, CharStream, ErbLexer, LexEnd, LexerConfig, OperatorCode, StrForm, SubWord, TokKind, Token};
 
+use std::sync::{Arc, OnceLock};
+
+use crate::keywords::KeywordTables;
 use crate::stmt::FunctionTables;
+
+/// 关键字名表（CSV/`.als`/ERD）。未注入时为 `None`，宽松档行为与接线前一致。
+static KEYWORD_TABLES: OnceLock<Arc<KeywordTables>> = OnceLock::new();
+
+/// 装配关键字名表（进程级一次；重复调用只保留首次）。
+pub fn set_keyword_tables(t: KeywordTables) {
+    let _ = KEYWORD_TABLES.set(Arc::new(t));
+}
+
+pub fn keyword_tables() -> Option<&'static Arc<KeywordTables>> {
+    KEYWORD_TABLES.get()
+}
 
 // ---------------------------------------------------------------------------
 // 类型 / 节点
@@ -61,6 +78,46 @@ pub trait Resolver {
     }
     fn can_be_referenced_bare(&self, _name: &str) -> bool {
         true
+    }
+    /// **登记过**返回型的用户函数（`#FUNCTION` / `#FUNCTIONS` / `#FUNCTIONF`）；未登记返 None。
+    ///
+    /// 与 [Self::resolve_function] 的分工：后者对未知名**折 INT 兜底**（宽松档语义，
+    /// `expr.rs` 的 `LooseTables::resolve_function`），拿它无法区分「名字真的登记过」
+    /// 与「兜底值」；裸标识符的解析顺序恰恰需要这个区分 ——Kotlin `Parser.kt:484-524`
+    /// 先 `resolveVariable`（未知返 null）再 `resolveFunction`，宽松档
+    /// `resolve_variable` 对未知名无条件兜底成 1 维 INT，不在入口先问「登记过没有」，
+    /// `%F%`（`#FUNCTIONS` 声明的零参引用）就会被编成 VarRef(Int)：
+    /// `%F%` 判非字符串型整条 PRINTFORM* 丢弃、`{F}` 位发射成 VarRef 而非 `_CALL`。
+    fn declared_func_type(&self, _name: &str) -> Option<OperandType> {
+        None
+    }
+    /// 名字是否在变量表里（内建 / ERH 全局 / 函数私有）。
+    ///
+    /// 只服务下标位关键字回落：C# 的回落序是「变量 → 零参函数 → ConstantData.isDefined
+    /// → 用户变量 → 报错」（ExpressionParser.cs:395-445），而宽松档 resolve_variable
+    /// 对未知名**无条件**兜底成 1 维 INT，不在入口区分「真变量 / 关键字名」就永远走不到
+    /// ConstantData.isDefined 那一跳。默认 true = 不做回落（严格档语义）。
+    fn is_declared_var(&self, _name: &str) -> bool {
+        true
+    }
+    /// 下标位常量名的折叠（ConstantKeywordResolver.resolve：系统 CSV 表 / ERD 表）。
+    ///
+    /// pos = 该下标在变量引用里的 0 基位置（CDFLAG 用它选 CDFLAG1/CDFLAG2）。
+    /// 返回 None = 折不进（保留 KeywordIndexArg 运行期查表）。
+    fn fold_keyword(&self, _var_name: &str, _pos: i32, _keyword: &str) -> Option<i64> {
+        None
+    }
+    /// 调用点缺省实参补位表（`callDefaults`，`ErbProgramCompiler.kt:2126`）。
+    ///
+    /// 键大写、与形参等长；`None` = 该位没有**可注入**默认值（浮点 / 复合表达式 / 折不开的
+    /// 常量名一律记 `None`，口径 = family.rs 的 `default_of_param` + `injectable_default`）。
+    /// 返回 `None` = 这个名字不在补位面（非用户方法），调用点保持原样的省略实参。
+    ///
+    /// 补在**解析期**的理由：Kotlin 的 `padRuntimeCalls`（`:2307-2420`）在 AST 落池前把省略位
+    /// 换成默认值；Rust 侧 AST 落池的唯一漏斗是 family.rs 的 `lower_node`，那里只有
+    /// `cb/e/line`、拿不到 `Calls`/`DeclTypes`，补齐只能前移到解析点。
+    fn call_defaults(&self, _name: &str) -> Option<&Vec<Option<Expr>>> {
+        None
     }
 }
 
@@ -554,10 +611,23 @@ fn to_expr_tokens(tokens: &[Token]) -> Vec<ETok> {
 // 宽松档符号器（`DumpStmt.kt` / `LooseResolver.kt` 的对偶）
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 pub struct LooseTables {
     vars: std::collections::BTreeMap<String, (String, OperandType, i32, bool, bool)>,
     funcs: std::collections::BTreeMap<String, (OperandType, bool)>,
+    /// 用户 `#FUNCTION` / `#FUNCTIONS` / `#FUNCTIONF` 声明的**返回型**（名字大写 → 类型）。
+    ///
+    /// 与 `funcs`（内建表）分开存：`funcs` 同时参与 `can_be_referenced_bare` 的
+    /// 「内建方法必须带括号」判据，用户函数不该改变那条判据（Kotlin 侧 `SymbolTable.methods`
+    /// 与 `funcTypes` 也是两张表，见 `CorpusScan.kt:52` / `CorpusScan.kt:169-186`）。
+    user_funcs: std::collections::BTreeMap<String, OperandType>,
     methods: std::collections::BTreeSet<String>,
+    /// 调用点缺省实参补位表（`callDefaults`）：名字大写 → 与形参等长的默认值位。
+    ///
+    /// 值**已折成可注入字面量**（`IntLiteral`/`StrLiteral`），折不了的位是 `None`；
+    /// 只有用户方法（`#FUNCTION`/`#FUNCTIONS`，非 FLOAT）会进表 —— 口径见
+    /// [`Resolver::call_defaults`] 与 family.rs 的 `prescan_defaults`。
+    call_defaults: std::sync::Arc<std::collections::BTreeMap<String, Vec<Option<Expr>>>>,
 }
 
 impl LooseTables {
@@ -573,11 +643,153 @@ impl LooseTables {
         for (k, (ty, cref)) in t.func_rows().iter() {
             funcs.insert(k.clone(), (OperandType::from_name(ty), *cref));
         }
-        LooseTables { vars, funcs, methods: t.method_names().clone() }
+        LooseTables {
+            vars,
+            funcs,
+            user_funcs: std::collections::BTreeMap::new(),
+            methods: t.method_names().clone(),
+            call_defaults: std::sync::Arc::new(std::collections::BTreeMap::new()),
+        }
     }
 
     fn norm(name: &str) -> String {
         name.to_uppercase()
+    }
+
+    /// 追加**函数私有** `#DIM` / `#DIMS` / `#DIMF` 声明（宽松档原本只有内建变量表）。
+    ///
+    /// 只在语句层用：`#DIMS L_CALL` 这类私有串变量若不进表，`L_CALL '= "…"` 会被判
+    /// 「不能把字符串赋给整数变量」、`TRYCALLSTR L_CALL` 会被判「参数不是字符串型」——
+    /// 整族函数因此掉出判红面（d-8b-3 实测 4/9 探针函数被误判）。私有声明**覆盖**同名内建
+    /// （原版作用域同样是「函数私有优先」）。`dim` 口径同 `VarInfo.dimension`：0=标量、1..3=维数。
+    pub fn with_local_decls(&self, decls: &[(String, OperandType, i32)]) -> LooseTables {
+        let full: Vec<(String, OperandType, i32, bool)> =
+            decls.iter().map(|(n, t, d)| (n.clone(), *t, *d, false)).collect();
+        self.with_decls(&full)
+    }
+
+    /// 同 [`Self::with_local_decls`]，但每条声明另带 **`char_data`**（`VarInfo.char_data`）。
+    ///
+    /// 只有**全局** `#DIM CHARADATA` 声明走这一支：私有声明带 CHARADATA 是装载期错误
+    /// （C# `UserDefinedVariableData.cs:231-233`「CHARADATA 不能用于函数内的变量声明」）。
+    /// 该标志决定收几个冒号下标 —— CHARADATA 变量在显式维之外多一维 chara 下标
+    /// （C# `:437` 的 `Dimension` 只数显式维、`:442-445` 限制 `Dimension > 2`），
+    /// 见 [`Self::build_variable_term`] 的 `info.char_data` 分支。
+    pub fn with_var_decls(&self, decls: &[(String, OperandType, i32, bool)]) -> LooseTables {
+        self.with_decls(decls)
+    }
+
+    pub fn with_decls(&self, decls: &[(String, OperandType, i32, bool)]) -> LooseTables {
+        let mut t = LooseTables {
+            vars: self.vars.clone(),
+            funcs: self.funcs.clone(),
+            user_funcs: self.user_funcs.clone(),
+            methods: self.methods.clone(),
+            call_defaults: std::sync::Arc::clone(&self.call_defaults),
+        };
+        for (name, ty, dim, char_data) in decls {
+            t.vars.insert(Self::norm(name), (name.clone(), *ty, *dim, *char_data, false));
+        }
+        t
+    }
+
+    /// 同 with_decls，但每条声明另带 **is_const**（`#DIM CONST`）。
+    ///
+    /// C# 的 CONST 修饰词落在 UserDefinedVariableData.IsConst（ErbLoader.cs 的 #DIM 分支），
+    /// 引用点 VarRef.is_const 由它决定；字面量折叠另走 DeclTypes::konst。
+    pub fn with_decls_konst(&self, decls: &[(String, OperandType, i32, bool, bool)]) -> LooseTables {
+        let mut t = LooseTables {
+            vars: self.vars.clone(),
+            funcs: self.funcs.clone(),
+            user_funcs: self.user_funcs.clone(),
+            methods: self.methods.clone(),
+            call_defaults: std::sync::Arc::clone(&self.call_defaults),
+        };
+        for (name, ty, dim, char_data, konst) in decls {
+            t.vars.insert(Self::norm(name), (name.clone(), *ty, *dim, *char_data, *konst));
+        }
+        t
+    }
+
+    /// 函数私有声明（带 is_const）：私有声明恒覆盖同名内建声明。
+    pub fn with_local_decls_konst(&self, decls: &[(String, OperandType, i32, bool)]) -> LooseTables {
+        let full: Vec<(String, OperandType, i32, bool, bool)> =
+            decls.iter().map(|(n, t, d, k)| (n.clone(), *t, *d, false, *k)).collect();
+        self.with_decls_konst(&full)
+    }
+
+    /// 注入**调用点缺省实参补位表**（`callDefaults`）：名字大写 → 与形参等长的默认值位。
+    ///
+    /// 值必须已折成可注入字面量（`IntLiteral` / `StrLiteral`），折不开的位填 `None`。
+    /// 折叠在装载期做（family.rs 的 `prescan_defaults` 复用 `default_of_param` 与
+    /// `injectable_default` 的同一套判据），解析期只负责「补位」这一件事。
+    pub fn with_call_defaults(
+        &self,
+        defaults: &std::collections::BTreeMap<String, Vec<Option<Expr>>>,
+    ) -> LooseTables {
+        let mut t = LooseTables {
+            vars: self.vars.clone(),
+            funcs: self.funcs.clone(),
+            user_funcs: self.user_funcs.clone(),
+            methods: self.methods.clone(),
+            call_defaults: std::sync::Arc::clone(&self.call_defaults),
+        };
+        let mut m = (*t.call_defaults).clone();
+        for (k, v) in defaults {
+            m.insert(Self::norm(k), v.clone());
+        }
+        t.call_defaults = std::sync::Arc::new(m);
+        t
+    }
+    /// 追加**语料级**符号（ERH 全局 `#DIM/#DIMS/#DIMF` + 用户 `#FUNCTION[S/F]` 返回类型）。
+    ///
+    /// 只在**原本查不到**的名字上生效：内建变量表与函数私有 `#DIM`（[`Self::with_local_decls`]）
+    /// 恒优先，故本方法不会改写既有语句通道的解析结果，只补宽松档的空位。
+    /// 用途 = FORM 子词的类型定向（`{}` 要数值型、`%…%` 要 STR），见 `crate::form_brace`。
+    pub fn with_global_symbols(
+        &self,
+        vars: &[(String, OperandType, i32, bool, bool)],
+        funcs: &[(String, OperandType, bool)],
+    ) -> LooseTables {
+        let mut t = LooseTables {
+            vars: self.vars.clone(),
+            funcs: self.funcs.clone(),
+            user_funcs: self.user_funcs.clone(),
+            methods: self.methods.clone(),
+            call_defaults: std::sync::Arc::clone(&self.call_defaults),
+        };
+        for (name, ty, dim, chara, konst) in vars {
+            t.vars
+                .entry(Self::norm(name))
+                .or_insert((name.clone(), *ty, *dim, *chara, *konst));
+        }
+        for (name, ty, can_float) in funcs {
+            t.funcs.entry(Self::norm(name)).or_insert((*ty, *can_float));
+        }
+        t
+    }
+
+    /// 追加用户 `#FUNCTION` / `#FUNCTIONS` / `#FUNCTIONF` 声明的返回型（宽松档原本只有内建表）。
+    ///
+    /// 原版的方法返回型来自装载期标签声明（4.981 fork `LogicalLineParser.cs:173-180`：
+    /// `#FUNCTION` → EraType.Integer、`#FUNCTIONS` → EraType.String、`#FUNCTIONF` →
+    /// EraType.Float），Kotlin 预扫描把同一张表收在 `CorpusScan.kt:178-183` 的 `funcTypes`。
+    /// 宽松档缺这张表时 `resolve_function` 把**所有**未知函数折成 INT，于是
+    /// `CALL F(@"%USER_STR(...)%")` 被判「% % 内的表达式不是字符串型」、
+    /// `USER_STR(A) + "…"` 被判「数值型 + 字符串型」——整族 CALL 掉出判红面。
+    /// 同批收 2,096 条 `#FUNCTIONS`（语料实测），是 CALL 实参类型判定的唯一来源。
+    pub fn with_user_funcs(&self, decls: &[(String, OperandType)]) -> LooseTables {
+        let mut t = LooseTables {
+            vars: self.vars.clone(),
+            funcs: self.funcs.clone(),
+            user_funcs: self.user_funcs.clone(),
+            methods: self.methods.clone(),
+            call_defaults: std::sync::Arc::clone(&self.call_defaults),
+        };
+        for (name, ty) in decls {
+            t.user_funcs.entry(Self::norm(name)).or_insert(*ty);
+        }
+        t
     }
 
     /// 内建变量名 → 元信息（`BuiltinSymbols.variable` 的等价：按大写键查）。
@@ -608,10 +820,156 @@ impl LooseTables {
     }
 }
 
+/// 诊断开关：「裸零参用户函数引用」优先序（关掉 = 接入前行为）。
+///
+/// 默认开。A/B 对拍用：`ERATW_NO_DECL_FUNC_BARE=1` 时退回「未知名一律按 1 维 INT 变量」
+/// 的老口径，用来隔离本跳对族级读数的贡献（软差异/缺口各自掉多少）。
+fn decl_func_bare_enabled() -> bool {
+    static FLAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FLAG.get_or_init(|| std::env::var_os("ERATW_NO_DECL_FUNC_BARE").is_none())
+}
+
+/// 诊断开关：**严格符号口径**（默认关）——未知名不再兜底，按 Kotlin `Parser.kt:484-544`
+/// 的顺序（变量未知返 null → 零参函数未知返 null → 报错）。
+///
+/// 只用于量「宽松兜底是承重墙还是真兜底」：打开后 `resolve_variable` / `resolve_function`
+/// 对未登记名字返 None，凡是靠兜底才建得起来的语句都会掉进缺口。`ERATW_STRICT_UNKNOWN_SYMBOLS=1`。
+fn strict_unknown_symbols() -> bool {
+    static FLAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FLAG.get_or_init(|| std::env::var_os("ERATW_STRICT_UNKNOWN_SYMBOLS").is_some())
+}
+/// `padOmittedArgs`（`ErbProgramCompiler.kt:2123-2140`）的实参表版：把实参补到**最后一个可注入
+/// 默认值形参位**，省略位填默认值、超出部分留 `None`（运行期 `present=false` 语义）。
+/// 无默认值表 / 没有可注入默认值 / 表已齐（长度够且无空位）→ 原样返回。
+///
+/// 与 Kotlin 逐字对齐的两处细节：
+/// 1. 空位判据是「长度已够 **且** 没有任何 `null`」（`:2133`），只按长度判会漏掉中间省略位
+///    （`F(, x)` 长度已齐但仍要补第 0 位）；
+/// 2. 浮点默认值在表里已是 `None`（装载期就折成不可注入），这里不再判 —— 与 `:2128` 同效。
+fn pad_call_args(defaults: &[Option<Expr>], given: Vec<Option<Expr>>) -> Vec<Option<Expr>> {
+    let mut last_default = -1i64;
+    for (i, d) in defaults.iter().enumerate() {
+        if d.is_some() {
+            last_default = i as i64;
+        }
+    }
+    if last_default < 0 {
+        return given;
+    }
+    let size = std::cmp::max(given.len(), last_default as usize + 1);
+    if size == given.len() && given.iter().all(|g| g.is_some()) {
+        return given;
+    }
+    let mut out = Vec::with_capacity(size);
+    for i in 0..size {
+        let g = given.get(i).cloned().unwrap_or(None);
+        out.push(g.or_else(|| defaults.get(i).cloned().unwrap_or(None)));
+    }
+    out
+}
+/// 短路二元算子（`&&`/`||`/`!&`/`!|`）：右侧可能一次不执行（`OperatorMethodManager.cs:383-409` /
+/// `:439-446` / `:457-464`；`ErbProgramCompiler.kt:2264` 只对这些算子走惰性补位）。
+fn is_short_circuit(op: OperatorCode) -> bool {
+    matches!(
+        op,
+        OperatorCode::And | OperatorCode::Or | OperatorCode::Nand | OperatorCode::Nor
+    )
+}
+
+/// `padRuntimeCalls`（`ErbProgramCompiler.kt:2307-2414`）：**惰性求值位**上的缺省实参补位。
+///
+/// Kotlin 的补位不是全局的，而是一遍**位置敏感**的 AST 走查：只有惰性位（三目分支
+/// `:2227-2228`、短路右位 `:2264`、`\@?#\@` 两分支 `:2441-2442`、保持节点的用户方法
+/// `FuncCall` `:2655/:2687`）作为根进入本函数；进入后对**子树里遇到的每个** `FuncCall`
+/// 先递归实参（`:2311-2317`）再 `padOmittedArgs`（`:2336`）。普通实参位不经过这里，
+/// 保持源码里写的省略形态（实测：`%TINKO%` 裸名 0 位不补，`Y(…)%TINKO(T)%` 里补到 4 位）。
+///
+/// 分类闸（`:2318-2331`）：只有被 `ExprCallTable.classify` 判成用户方法（METHOD_INT /
+/// METHOD_STR / METHOD_UNKNOWN）的名字才补；Rust 侧 [`Resolver::call_defaults`] 的表里
+/// 只装用户方法（装载期预扫 `#FUNCTION*`，非 FLOAT），故表命中即等价于该闸。
+pub fn pad_runtime_calls(e: &Expr, r: &dyn Resolver) -> Expr {
+    match e {
+        Expr::FuncCall { name, args, ty } => {
+            let new_args: Vec<Option<Expr>> = args
+                .iter()
+                .map(|a| a.as_ref().map(|x| pad_runtime_calls(x, r)))
+                .collect();
+            let padded = match r.call_defaults(name) {
+                Some(d) => pad_call_args(d.as_slice(), new_args),
+                None => new_args,
+            };
+            Expr::FuncCall { name: name.clone(), args: padded, ty: *ty }
+        }
+        Expr::Binary { op, left, right, ty } => Expr::Binary {
+            op: *op,
+            left: Box::new(pad_runtime_calls(left, r)),
+            right: Box::new(pad_runtime_calls(right, r)),
+            ty: *ty,
+        },
+        Expr::Ternary { cond, if_true, if_false, ty } => Expr::Ternary {
+            cond: Box::new(pad_runtime_calls(cond, r)),
+            if_true: Box::new(pad_runtime_calls(if_true, r)),
+            if_false: Box::new(pad_runtime_calls(if_false, r)),
+            ty: *ty,
+        },
+        Expr::Unary { op, operand } => Expr::Unary {
+            op: *op,
+            operand: Box::new(pad_runtime_calls(operand, r)),
+        },
+        Expr::UnaryAfter { op, operand } => Expr::UnaryAfter {
+            op: *op,
+            operand: Box::new(pad_runtime_calls(operand, r)),
+        },
+        Expr::KeywordIndexArg { expr, var_name, dim } => Expr::KeywordIndexArg {
+            expr: Box::new(pad_runtime_calls(expr, r)),
+            var_name: var_name.clone(),
+            dim: *dim,
+        },
+        Expr::VarRef { name, indices, is_no_arg, ty, is_const, sub_key } => Expr::VarRef {
+            name: name.clone(),
+            indices: indices.iter().map(|i| pad_runtime_calls(i, r)).collect(),
+            is_no_arg: *is_no_arg,
+            ty: *ty,
+            is_const: *is_const,
+            sub_key: sub_key.clone(),
+        },
+        Expr::Form { parts } => Expr::Form {
+            parts: parts
+                .iter()
+                .map(|p| match p {
+                    FormPart::Text(s) => FormPart::Text(s.clone()),
+                    FormPart::Embedded { expr, conv } => FormPart::Embedded {
+                        expr: Box::new(pad_runtime_calls(expr, r)),
+                        conv: match conv {
+                            FormConv::Curly { width, align_left } => FormConv::Curly {
+                                width: width.as_ref().map(|w| Box::new(pad_runtime_calls(w, r))),
+                                align_left: *align_left,
+                            },
+                            FormConv::Percent { width, align_left } => FormConv::Percent {
+                                width: width.as_ref().map(|w| Box::new(pad_runtime_calls(w, r))),
+                                align_left: *align_left,
+                            },
+                            FormConv::YenAt { if_true, if_false } => FormConv::YenAt {
+                                if_true: Box::new(pad_runtime_calls(if_true, r)),
+                                if_false: Box::new(pad_runtime_calls(if_false, r)),
+                            },
+                        },
+                    },
+                })
+                .collect(),
+        },
+        other => other.clone(),
+    }
+}
+
 impl Resolver for LooseTables {
     fn resolve_variable(&self, name: &str, _sub_key: Option<&str>) -> Option<VarInfo> {
         if let Some(v) = self.builtin_var(name) {
             return Some(v);
+        }
+        // 严格档（诊断）：未登记的名字按 Kotlin `Parser.kt:484-490` 返 None，交给零参函数腿/报错。
+        if strict_unknown_symbols() {
+            return None;
         }
         // 未知变量折 1 维 INT（方案 2）。
         Some(VarInfo {
@@ -624,7 +982,16 @@ impl Resolver for LooseTables {
     }
 
     fn resolve_function(&self, name: &str) -> Option<OperandType> {
-        Some(self.builtin_func(name).unwrap_or(OperandType::Int))
+        // 用户 `#FUNCTION[S|F]` 声明的返回型优先于「未知 → INT」兜底（Kotlin `CorpusScan.kt:445`：
+        // `scan.funcTypes[name] ?: scan.global.resolveFunction(name)`，顺序正好相反 —— 内建符号表
+        // 只在 funcTypes 缺席时兜底）。
+        let user = self.user_funcs.get(&Self::norm(name)).copied();
+        let known = user.or_else(|| self.builtin_func(name));
+        if known.is_none() && strict_unknown_symbols() {
+            // 严格档（诊断）：未登记名字返 None（Kotlin `Parser.kt:515-544` 随后报「未定义的标识符」）。
+            return None;
+        }
+        Some(known.unwrap_or(OperandType::Int))
     }
 
     fn can_return_float(&self, name: &str) -> bool {
@@ -633,11 +1000,34 @@ impl Resolver for LooseTables {
         // POWER/ROUND 这两个**内建**方法永不晋升，`POWER(2,0.5)` 被钉成 INT，`CASE … TO` 判型
         // 也随之走偏。用户 `#FUNCTION` 同名遮蔽不在这里表达 —— 宽松档不预扫声明
         // （生产档 SymbolTable 用 `funcs` 表挡，见 ParseSupport.kt 的 `canReturnFloat`）。
+        if matches!(self.user_funcs.get(&Self::norm(name)), Some(OperandType::Float)) {
+            return true;
+        }
         self.func_can_return_float(name)
+    }
+
+    fn declared_func_type(&self, name: &str) -> Option<OperandType> {
+        // 只认 `with_user_funcs` 灌进来的用户 `#FUNCTION*` 声明（= Kotlin `CorpusScan.funcTypes`，
+        // `CorpusScan.kt:169-186`）。**不**回落内建方法表：内建方法的裸引用由
+        // `can_be_referenced_bare` 判（`IdentifierDictionary.cs:538-547` 的 refmethodDic 语义），
+        // 与「用户函数声明」是两条通道，混在一起会让 `RAND` 之类内建在该报错处被当成合法零参引用。
+        self.user_funcs.get(&Self::norm(name)).copied()
+    }
+
+    fn is_declared_var(&self, name: &str) -> bool {
+        self.vars.contains_key(&Self::norm(name))
+    }
+
+    fn fold_keyword(&self, var_name: &str, pos: i32, keyword: &str) -> Option<i64> {
+        keyword_tables().and_then(|t| t.fold(var_name, pos, keyword))
     }
 
     fn can_be_referenced_bare(&self, name: &str) -> bool {
         self.func_present(name) || !self.methods.contains(&Self::norm(name))
+    }
+
+    fn call_defaults(&self, name: &str) -> Option<&Vec<Option<Expr>>> {
+        self.call_defaults.get(&Self::norm(name))
     }
 }
 
@@ -666,7 +1056,10 @@ enum Item {
     Op(OperatorCode),
 }
 
-struct TermStack {
+struct TermStack<'a> {
+    /// 惰性位缺省实参补位要用（[pad_runtime_calls]）：三目分支 / 短路右位在**归约时**
+    /// 才知道自己是惰性位，而补位表挂解析器的 [Resolver] 上。
+    resolver: &'a dyn Resolver,
     /// 最近一次 `add_*` / `reduce_all` 调用时的游标位置（Kotlin `parseErr(cur.line, cur.col)`）。
     pos: (i32, i32),
     state: u8,
@@ -676,9 +1069,10 @@ struct TermStack {
     stack: Vec<Item>,
 }
 
-impl TermStack {
-    fn new() -> Self {
+impl<'a> TermStack<'a> {
+    fn new(resolver: &'a dyn Resolver) -> Self {
         TermStack {
+            resolver,
             pos: (-1, -1),
             state: 0,
             has_before: false,
@@ -742,9 +1136,19 @@ impl TermStack {
             }
             self.stack.pop(); // 丢弃 '#'
             let cond = self.pop_term()?;
+            // 两分支是短路位：不降级，但缺省实参补位要落到节点上（`padRuntimeCalls`，
+            // `ErbProgramCompiler.kt:2227-2228`）。
+            let left = pad_runtime_calls(&left, self.resolver);
+            let right = pad_runtime_calls(&right, self.resolver);
             let e = reduce_ternary_term(cond, left, right)?;
             self.stack.push(Item::Term(e));
         } else {
+            // `&&`/`||`/`!&`/`!|` 右侧同样是短路位（`:2264`）。
+            let right = if is_short_circuit(op) {
+                pad_runtime_calls(&right, self.resolver)
+            } else {
+                right
+            };
             let e = reduce_binary_term(op, left, right)?;
             self.stack.push(Item::Term(e));
         }
@@ -1095,7 +1499,8 @@ impl<'a> ExprParser<'a> {
         index_owner: Option<&VarInfo>,
     ) -> Result<Option<Expr>, ExprError> {
         let _ = index_owner;
-        let mut stack = TermStack::new();
+        let resolver = self.resolver;
+        let mut stack = TermStack::new(resolver);
         let mut num = 0i32;
         let mut last_op = OperatorCode::Null;
         loop {
@@ -1257,6 +1662,37 @@ impl<'a> ExprParser<'a> {
                 _ => return Err(self.err("'@' 后缺少标识符")),
             }
         }
+        // 下标位关键字回落（C# ExpressionParser.cs:409-412 的 ConstantData.isDefined 分支）：
+        // 未声明的标识符在下标位先折 StrLiteral，再由 build_variable_term 折常量 / 包
+        // KeywordIndexArg。宽松档 resolve_variable 对未知名无条件兜底 1 维 INT，
+        // 不在入口截住就永远走不到关键字分支。
+        if in_variable_arg && !self.resolver.is_declared_var(id_str) {
+            if sub_key.is_some() {
+                return Err(ExprError::parse(at_pos.0, at_pos.1, "@符号的非法用法"));
+            }
+            return Ok(Expr::StrLiteral(id_str.to_string()));
+        }
+        // 裸零参用户函数引用（Kotlin `Parser.kt:514-524`：resolveVariable 未知 → resolveFunction
+        // → `FuncCall(name, 空实参, 声明返回型)`）。宽松档 [LooseTables::resolve_variable] 对
+        // **未知名无条件兜底 1 维 INT**，不在这里先问「登记过没有」，`#FUNCTIONS` 声明的裸引用
+        // 会被编成 VarRef(Int)：`%F%` 判「% % 内的表达式不是字符串型」⇒ 整条 PRINTFORM* 丢弃；
+        // `{F}` 位则发射成 VarRef 而非 `_CALL`（= 基线「函数调用 vs 变量」软差异同源）。
+        //
+        // 只在「变量表里没有 **且** 函数表里登记过」时改道：未知名仍按变量兜底（保持既有
+        // 缺口口径不动），真变量（含与函数同名的 EQUIP:ARG:COSPLAY 一类）仍走变量腿。
+        if in_variable_arg {
+            // 下标位按键字回落处理（下方 :1428 起的早退分支），不吃零参函数腿。
+        } else if sub_key.is_none()
+            && decl_func_bare_enabled()
+            && !self.resolver.is_declared_var(id_str)
+        {
+            if let Some(ty) = self.resolver.declared_func_type(id_str) {
+                if !self.resolver.can_be_referenced_bare(id_str) {
+                    return Err(self.err(format!("用变量的方式使用函数名\"{id_str}\"")));
+                }
+                return Ok(Expr::FuncCall { name: id_str.to_string(), args: Vec::new(), ty });
+            }
+        }
         if let Some(info) = self.resolver.resolve_variable(id_str, sub_key.as_deref()) {
             if in_variable_arg {
                 return self.build_variable_term(&info, None, None, None, sub_key);
@@ -1274,6 +1710,8 @@ impl<'a> ExprParser<'a> {
             if !self.resolver.can_be_referenced_bare(id_str) {
                 return Err(self.err(format!("用变量的方式使用函数名\"{id_str}\"")));
             }
+            // 裸名调用 = 0 实参调用，**不在这里补位**：Kotlin 的补位是位置敏感的
+            // （只在惰性求值位做，见 [pad_runtime_calls]），普通实参位一律保持源码形态。
             return Ok(Expr::FuncCall { name: id_str.to_string(), args: Vec::new(), ty });
         }
         Err(self.err(format!("未定义的标识符 '{id_str}'")))
@@ -1462,7 +1900,9 @@ impl<'a> ExprParser<'a> {
                 sub_key,
             });
         }
-        // 字符串下标包装：常量折叠关（`constantKeywordLookup = null`）⇒ 一律 KeywordIndexArg。
+        // 字符串下标包装：常量名先按名表折叠（Parser.kt:687-695），折不进才落 KeywordIndexArg。
+        // 折叠口径 = C# VariableStrArgTerm.Restructure（:57-69）：装载期折 SingleLongTerm，
+        // 运行期不再查表；折不进（无表 / 空关键字 / RELATION / dim 不符）保留运行期查表语义。
         let wrapped: Vec<Expr> = array
             .into_iter()
             .enumerate()
@@ -1470,6 +1910,11 @@ impl<'a> ExprParser<'a> {
                 if e.operand_type() != OperandType::Str {
                     e
                 } else {
+                    if let Expr::StrLiteral(kw) = &e {
+                        if let Some(v) = self.resolver.fold_keyword(&name, i as i32, kw) {
+                            return Expr::IntLiteral(v);
+                        }
+                    }
                     Expr::KeywordIndexArg {
                         expr: Box::new(e),
                         var_name: name.clone(),
@@ -1759,9 +2204,11 @@ fn form_sub_word(
             // spec `StrForm.cs:241-254`：条件是整数表达式、消费到行尾。
             let cond = reduce_integer_term(cond_tokens, resolver, TERM_EOL)?;
             // spec `:255-256`：左右分支是嵌套 StrFormTerm；缺 `#` 分支时为 `""`。
-            let if_true = form_string_term(left, resolver, line, col)?;
+            // 两分支是条件位（不降级），但缺省实参补位要落到节点上
+            // （`lowerFormString` 的 YenAt 分支，`ErbProgramCompiler.kt:2441-2442`）。
+            let if_true = pad_runtime_calls(&form_string_term(left, resolver, line, col)?, resolver);
             let if_false = match right {
-                Some(r) => form_string_term(r, resolver, line, col)?,
+                Some(r) => pad_runtime_calls(&form_string_term(r, resolver, line, col)?, resolver),
                 None => Expr::StrLiteral(String::new()),
             };
             Ok(FormPart::Embedded {
@@ -1915,6 +2362,30 @@ mod tests {
     }
 
 
+    /// `#DIM CHARADATA X, 101` 的隐式 chara 下标：同一写法缺 `char_data` 时按「下标过多」判红，
+    /// 带上后收「chara + 元素」两下标（`UserDefinedVariableData.cs:437` `Dimension` 只数显式维、
+    /// `:442-445` chara 变量引用最多三下标）。这是 form-if 波实测的最大缺口根因：语料 106 条
+    /// `CHARADATA` 声明全在 ERH，之前 `LooseTables` 只认内建表，`CHILD_SEX:44:1` 一族整条掉覆盖。
+    #[test]
+    fn charadata_decl_adds_implicit_chara_subscript() {
+        let t = tables();
+        let err = parse_arg_text("CHILD_SEX:44:1", 1, &t).expect_err("未登记 CHARADATA 时下标过多");
+        assert_eq!(err.message, "变量 CHILD_SEX 的下标过多");
+
+        let t2 = t.with_decls(&[("CHILD_SEX".to_string(), OperandType::Int, 1, true)]);
+        let list = parse_arg_text("CHILD_SEX:44:1", 1, &t2).expect("带 chara 标志后两下标合法");
+        assert_eq!(
+            list[0].as_ref().unwrap().describe(),
+            "VCHILD_SEX/I0/0/-/L44,L1",
+            "chara 下标在前、元素下标在后"
+        );
+
+        // 一维字符串 chara 变量：`CHILDNAME:CHARA:CHILDNUM` 同口径（`#DIMS CHARADATA`）。
+        let t3 = t.with_decls(&[("CHILDNAME".to_string(), OperandType::Str, 1, true)]);
+        let list = parse_arg_text("CHILDNAME:44:7", 1, &t3).expect("字符串 chara 两下标");
+        assert_eq!(list[0].as_ref().unwrap().describe(), "VCHILDNAME/S0/0/-/L44,L7");
+    }
+
     #[test]
     fn binary_precedence() {
         let t = tables();
@@ -1936,6 +2407,20 @@ mod tests {
         assert_eq!(list.len(), 1);
     }
 
+    /// 角色数据变量的下标个数 = 元素维数 + 1（`SymbolLinkAudit.kt:344` 的
+    /// `dimension + if (isCharacterData) 1 else 0`；C# 侧 `UserDefinedVariableData.cs:437`）。
+    /// 同一行 `CHILDNAME:113:(1)` 带角色位时两下标都收（`build_variable_term` 的
+    /// `char_data && dimension == 1` 分支），缺这一位则落 1 维非角色分支判「下标过多」。
+    #[test]
+    fn charadata_accepts_leading_character_index() {
+        let t = tables().with_var_decls(&[("CHILDNAME".to_string(), OperandType::Str, 1, true)]);
+        let list = parse_arg_text("CHILDNAME:113:(1)", 1, &t).unwrap();
+        assert_eq!(list[0].as_ref().unwrap().describe(), "VCHILDNAME/S0/0/-/L113,L1");
+        let plain = tables().with_local_decls(&[("CHILDNAME".to_string(), OperandType::Str, 1)]);
+        let err = parse_arg_text("CHILDNAME:113:(1)", 1, &plain).unwrap_err();
+        assert_eq!(err.message, "变量 CHILDNAME 的下标过多");
+    }
+
     /// 全角引号 + `%` 行（语料里 4 处）：两侧同判「无法识别的语法」，且列号都落在
     /// **终止符**（这里是与运算符 `%` 相邻的 `,`）上 —— 报错位置由 [`ExprParser::end_at`]
     /// 取 `cur`，与 Kotlin `parseErr` 同源。
@@ -1946,4 +2431,54 @@ mod tests {
         assert_eq!(err.message, "无法识别的语法");
         assert_eq!(err.col, 10);
     }
+    // #FUNCTIONS 声明的裸零参引用 = 函数调用（Kotlin Parser.kt:514-524：resolveVariable 未知
+    // 返 null -> resolveFunction 命中 -> FuncCall(name, 空实参, 声明返回型)）。宽松档
+    // [LooseTables::resolve_variable] 对未知名无条件兜底 1 维 INT，两腿顺序若仍是变量优先，
+    // 这里会得到 VCOND_STR/I0/0/-/-，FORM 的 %COND_STR% 于是被字符串闸拒掉（见下面的 form 用例）。
+    #[test]
+    fn declared_func_bare_is_func_call_not_variable() {
+        let t = tables().with_user_funcs(&[("COND_STR".to_string(), OperandType::Str)]);
+        assert_eq!(
+            parse_arg_text("COND_STR", 1, &t).unwrap()[0].as_ref().unwrap().describe(),
+            "CCOND_STR/S()"
+        );
+        // 对照：未登记时仍走宽松兜底（不引入硬失败，保持既有缺口口径）。
+        let fb = parse_arg_text("COND_STR", 1, &tables()).unwrap();
+        assert!(fb[0].as_ref().unwrap().describe().starts_with("VCOND_STR/I"), "{}", fb[0].as_ref().unwrap().describe());
+    }
+
+    // 声明过变量的名字优先走变量腿 —— Kotlin Parser.kt:484-490 的变量检查在函数检查之前，
+    // 同名函数声明不得把真变量顶掉。
+    #[test]
+    fn declared_variable_wins_over_same_name_function() {
+        let t = tables()
+            .with_local_decls(&[("RANDLIPS_CN".to_string(), OperandType::Int, 1)])
+            .with_user_funcs(&[("RANDLIPS_CN".to_string(), OperandType::Int)]);
+        let list = parse_arg_text("RANDLIPS_CN", 1, &t).unwrap();
+        assert!(list[0].as_ref().unwrap().describe().starts_with("VRANDLIPS_CN/"));
+    }
+
+    // 未登记名字照旧兜底成 INT 变量（宽松档不动）：本改动只认「登记过返回型」的名字。
+    #[test]
+    fn unknown_bare_name_still_falls_back_to_variable() {
+        let list = parse_arg_text("NOT_A_DECLARED_THING", 1, &tables()).unwrap();
+        let d = list[0].as_ref().unwrap().describe();
+        assert!(d.starts_with("VNOT_A_DECLARED_THING/I"), "{d}");
+    }
+
+    // FORM 子词 %F%：F 是 #FUNCTIONS 时整条 FORM 才建得起来（FormStringTerm.kt:240-243）。
+    #[test]
+    fn form_percent_declared_str_func_parses() {
+        let lexer = crate::lexer::ErbLexer::new(crate::lexer::LexerConfig::default());
+        let mut st = crate::lexer::CharStream::new("「%COND_STR%」");
+        let form = lexer
+            .analyse_formatted_string(&mut st, crate::lexer::FormEnd::EoL, false, 1)
+            .expect("FORM 词法");
+        let err = form_string_term(&form, &tables(), 1, 0).unwrap_err();
+        assert_eq!(err.message, "% % 内的表达式不是字符串型");
+        let t = tables().with_user_funcs(&[("COND_STR".to_string(), OperandType::Str)]);
+        let e = form_string_term(&form, &t, 1, 0).expect("登记后应建得起");
+        assert!(e.describe().contains("CCOND_STR/S()"), "{}", e.describe());
+    }
+
 }

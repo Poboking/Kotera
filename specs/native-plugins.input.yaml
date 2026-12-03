@@ -1,0 +1,34 @@
+# NativePlugin 装配层的唯一手写权威（PLUGIN-ASSEMBLY）。
+#
+# 本文件只描述**插件的语料/原生方法身份、编译期常量中和值、配置面字段**，
+# 不写任何具体 native 实现，也不写开关默认值。`nativeMethods` 的名字只在
+# `NativeMethodRegistry` 这唯一一张表里注册/缺席；`erbPathPrefixes` 只在
+# `ErbPatchPolicy` 这一个机制里判禁载。新增一个 DLL 插件 = 这里加一条 +
+# 适配器一个 + 契约测试一组，不改 erbcc / GameHost / 设置页骨架。
+#
+# `constOverrides` 是**编译期常量覆盖**，不是语料补丁：磁盘 ERB/ERH 一个字节不改，
+# 只在 erbcc 的常量折叠面把指定 `#DIMS CONST` 的值换成端口安全值。AI 对话补丁的
+# 上游 ERH 烧死了作者 API key，启用档必须把它中和；原生方法实现从玩家设置读
+# endpoint / key / model，不消费这三个哨兵值。
+schema: eratw.native-plugins-input/v1
+
+plugins:
+  - id: ai-chat
+    displayNameKey: aiChatName
+    erbPathPrefixes:
+      - 'DLC/AI对话补丁/'
+    nativeMethods:
+      - ModelSet
+      - Chat
+    transportId: openai-chat-completions
+    constOverrides:
+      模型API: 'native:ai-chat'
+      模型Key: 'native:settings'
+      模型名称: 'native:settings'
+    configFields:
+      - id: endpoint
+        secret: false
+      - id: apiKey
+        secret: true
+      - id: model
+        secret: false

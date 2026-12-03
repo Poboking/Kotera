@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use crate::digest::sha256_file;
 use crate::types::{ErbccError, HashEntry, Outcome};
 
-/// 确定性清单文本。口径权威 = `compile/ErbcArtifacts.kt:241-290`（`manifestText`）。
+/// 确定性清单文本。口径权威 = `compile/ErbcArtifacts.kt:282-369`（`manifestText`）。
 ///
 /// 行序与字段名逐行对齐 Kotlin：`# erbc compile manifest …` 注释行、`manifest-format 2`、
 /// `format-version`/`container-version`（恒取容器真实版本，不得写死 1）、`container-magic ERBC`、
@@ -51,6 +51,161 @@ impl ProgramStats {
     }
 }
 
+/// 清单尾部四段的输入（= Kotlin `manifestText` 的后四个形参，`ErbcArtifacts.kt:289-292`）。
+///
+/// 四段的**数据源**是 kernel（Kotlin）刚落的那份清单：`disabled-erb` 走补丁整体禁载
+/// （`ErbPatchPolicy` 判定）、`native-plugins`/`const-overrides` 走插件装配、
+/// `degraded-slices` 走容错档逐条失败 —— 全部是**编译期**统计，Rust 侧无源可算，
+/// 故只做透传（与 `binary-skipped` 同口径，见 `cmd_compile.rs` 的
+/// `read_kernel_manifest` 一节），判据见 [extras_from_manifest]。
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+pub struct ManifestExtras {
+    /// `degraded-slices N` + N 行 `degraded <file>:<line> <message>`
+    /// （`ErbcArtifacts.kt:336-343`；条目源 = Kotlin `CompileFailure`，`CorpusCompile.kt:186-192`）。
+    pub degraded: Vec<DegradedSlice>,
+    /// `disabled-erb N` + N 行 `disabled-erb-file <相对路径>`（`ErbcArtifacts.kt:347-352`）。
+    pub disabled_erb: Vec<String>,
+    /// `native-plugins N` + N 行 `native-plugin <id>`（`ErbcArtifacts.kt:355-360`）。
+    pub native_plugins: Vec<String>,
+    /// `const-overrides N` + N 行 `const-override <名> <值>`（`ErbcArtifacts.kt:361-367`）。
+    pub const_overrides: Vec<(String, String)>,
+}
+
+/// `degraded-slices` 的一条（Kotlin `CompileFailure` 里进清单的三个字段，
+/// `CorpusCompile.kt:186-190`）。`line` 用 `i64`：Kotlin 是 `Int` 且允许负数
+/// （函数级失败/未标注行，`CorpusCompile.kt:193-194` 的 `displayLine` 只是**展示**层归一，
+/// 清单写的是原值 `ErbcArtifacts.kt:340`）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DegradedSlice {
+    pub file: String,
+    pub line: i64,
+    pub message: String,
+}
+
+/// `extras_from_manifest` 认得的全部块头/行首键（= 本仓 Kotlin 清单的**全量**词表）。
+///
+/// 出现表外键 ⇒ 清单不是本工具产的（或 Kotlin 侧加了段而 Rust 没跟上），当场报红：
+/// 「丢段不报错、只让 sha 差一点」正是 171 B 缺口教给我们的失效模式。
+const KNOWN_MANIFEST_KEYS: [&str; 25] = [
+    "#",
+    "manifest-format",
+    "format-version",
+    "container-magic",
+    "container-version",
+    "erbcc",
+    "compiler-digest",
+    "compiler-sources",
+    "build-mode",
+    "file-limit",
+    "corpus-root",
+    "source-files",
+    "binary-skipped",
+    "source",
+    "artifacts",
+    "artifact",
+    "program",
+    "degraded-slices",
+    "degraded",
+    "disabled-erb",
+    "disabled-erb-file",
+    "native-plugins",
+    "native-plugin",
+    "const-overrides",
+    "const-override",
+];
+
+/// CR/LF 归一成空格（Kotlin 侧 `:339`/`:350`/`:358`/`:364-365` 的 `replace('\r',' ').replace('\n',' ')`）。
+fn one_line(s: &str) -> String {
+    s.replace('\r', " ").replace('\n', " ")
+}
+
+/// 块头 `<key> N` 的 N（`ErbcArtifacts.kt:337/348/356/362`）。
+fn declared_count(key: &str, rest: &str, line_no: usize) -> Outcome<u64> {
+    let v = rest.trim();
+    v.parse::<u64>().map_err(|e| {
+        ErbccError::Io(format!(
+            "清单第 {} 行的 `{key}` 计数不是非负整数：`{v}`（{e}）",
+            line_no + 1
+        ))
+    })
+}
+
+/// `degraded <file>:<line> <message>` → 三字段（`ErbcArtifacts.kt:340-341`）。
+fn parse_degraded(rest: &str, line_no: usize) -> Outcome<DegradedSlice> {
+    let bad = |why: &str| {
+        ErbccError::Io(format!(
+            "清单第 {} 行的 `degraded` 行不是 `<file>:<line> <message>` 形状（{why}）：`{rest}`",
+            line_no + 1
+        ))
+    };
+    let (head, message) = rest.split_once(' ').ok_or_else(|| bad("没有消息分隔空格"))?;
+    let (file, line) = head.rsplit_once(':').ok_or_else(|| bad("没有 `:行号` 后缀"))?;
+    let line = line.parse::<i64>().map_err(|e| bad(&format!("行号不是整数：{e}")))?;
+    Ok(DegradedSlice { file: file.to_string(), line, message: message.to_string() })
+}
+
+/// `const-override <名> <值>` → (`名`, `值`)（`ErbcArtifacts.kt:364-365`：值可含空格）。
+fn parse_const_override(rest: &str, line_no: usize) -> Outcome<(String, String)> {
+    rest.split_once(' ').map(|(n, v)| (n.to_string(), v.to_string())).ok_or_else(|| {
+        ErbccError::Io(format!(
+            "清单第 {} 行的 `const-override` 行不是 `<名> <值>` 形状：`{rest}`",
+            line_no + 1
+        ))
+    })
+}
+
+/// 从 kernel（Kotlin）落的清单里抠出尾部四段（`ErbcArtifacts.kt:336-367`）。
+///
+/// 口径：**只读不重算**（与 `binary-skipped`/`build-mode` 同源），块头 `<key> N` 与
+/// 实际条目数必须一致（少一条 = kernel 清单被截断，多一条 = 解析漏了形状），
+/// 表外键就报红（[KNOWN_MANIFEST_KEYS]）。缺块 = 空块，不报错 —— Kotlin 侧本来就是
+/// 「空段整段省略」，干净语料字节不变靠的就是这条。
+pub fn extras_from_manifest(text: &str) -> Outcome<ManifestExtras> {
+    let mut out = ManifestExtras::default();
+    let mut declared: [Option<u64>; 4] = [None; 4];
+    for (i, line) in text.lines().enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let (key, rest) = line.split_once(' ').unwrap_or((line, ""));
+        match key {
+            "degraded-slices" => declared[0] = Some(declared_count(key, rest, i)?),
+            "disabled-erb" => declared[1] = Some(declared_count(key, rest, i)?),
+            "native-plugins" => declared[2] = Some(declared_count(key, rest, i)?),
+            "const-overrides" => declared[3] = Some(declared_count(key, rest, i)?),
+            "degraded" => out.degraded.push(parse_degraded(rest, i)?),
+            "disabled-erb-file" => out.disabled_erb.push(rest.to_string()),
+            "native-plugin" => out.native_plugins.push(rest.to_string()),
+            "const-override" => out.const_overrides.push(parse_const_override(rest, i)?),
+            k if KNOWN_MANIFEST_KEYS.contains(&k) => {}
+            other => {
+                return Err(ErbccError::Io(format!(
+                    "kernel 清单第 {} 行出现本工具不认识的键 `{other}` —— 清单不是本工具产的，或 Kotlin 侧新增了段而 Rust 侧没跟上；拒绝静默丢段（丢段只会让 sha 差一点）",
+                    i + 1
+                )))
+            }
+        }
+    }
+    let got: [usize; 4] = [
+        out.degraded.len(),
+        out.disabled_erb.len(),
+        out.native_plugins.len(),
+        out.const_overrides.len(),
+    ];
+    let names = ["degraded-slices", "disabled-erb", "native-plugins", "const-overrides"];
+    for (k, n) in declared.iter().enumerate() {
+        if let Some(expect) = n {
+            if *expect != got[k] as u64 {
+                return Err(ErbccError::Io(format!(
+                    "kernel 清单 `{}` 声明 {expect} 条，实际读到 {} 条 —— 清单被截断或形状不符，拒绝拿半份读数拼清单",
+                    names[k], got[k]
+                )));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// `file-limit` 行取哪个来源：形参优先，退回 `stats.file_limit`。
 ///
 /// Kotlin 侧只有 `stats` 一个来源（`ErbcArtifacts.kt:264` 的 `stats?.fileLimit`）；Rust 的
@@ -64,7 +219,7 @@ fn effective_file_limit(stats: Option<&ProgramStats>, file_limit: Option<u64>) -
     file_limit.or(stats.and_then(|s| s.file_limit))
 }
 
-/// 确定性 manifest 文本（= Kotlin `ErbcArtifacts.manifestText`，`ErbcArtifacts.kt:241-290`）。
+/// 确定性 manifest 文本（= Kotlin `ErbcArtifacts.manifestText`，`ErbcArtifacts.kt:282-369`）。
 ///
 /// 行序**逐行**对齐（每行右侧标注 Kotlin 行号）：
 /// 1. `# erbc compile manifest —— 确定性构建清单（同一语料两次编译逐字节相同）`（`:250`）
@@ -81,7 +236,17 @@ fn effective_file_limit(stats: Option<&ProgramStats>, file_limit: Option<u64>) -
 /// 13. `binary-skipped N`（`:269`，仅 `stats` 非空）
 /// 14. 逐条 `source <rel> <bytes> <sha256>`（`:270-273`）
 /// 15. `artifacts N` + 逐条 `artifact <rel> <bytes> <sha256>`（`:274-278`，CMP-74 随包文件集）
-/// 16. `program …` 八行（`:279-288`，仅 `stats` 非空；键名顺序照 Kotlin）
+/// 16. `program …` 八行（`:324-333`，仅 `stats` 非空；键名顺序照 Kotlin）
+/// 17. `degraded-slices N` + 逐条 `degraded <file>:<line> <message>`（`:336-343`，空段省略；
+///     条目按 (file, line, message) 排序，值里 CR/LF 归一成空格）
+/// 18. `disabled-erb N` + 逐条 `disabled-erb-file <相对路径>`（`:347-352`，空段省略；名字 `sorted()`）
+/// 19. `native-plugins N` + 逐条 `native-plugin <id>`（`:355-360`，空段省略；id `sorted()`）
+/// 20. `const-overrides N` + 逐条 `const-override <名> <值>`（`:361-367`，空段省略；`toSortedMap()` 名字序）
+///
+/// 尾部四段的输入 = [ManifestExtras]（编译期统计，数据源是 kernel 清单，**不重算**）。
+/// `sorted()` 在 Kotlin 是 UTF-16 code unit 序、Rust `sort()` 是 UTF-8 字节序，两者只在
+/// 补充平面字符与 U+E000..U+FFFF 混排时才可能分叉；本仓语料是 BMP 中文/ASCII，实测同一结论
+/// （`disabled-erb` 那四条 DLC 路径即判据）。
 ///
 /// 全部行以 LF 结尾；不含时间戳、主机名、绝对路径（除 `corpus-root` 这一条规约要求的登记）。
 #[allow(clippy::too_many_arguments)]
@@ -96,6 +261,7 @@ pub fn manifest_text(
     sources: &[HashEntry],
     artifacts: &[HashEntry],
     stats: Option<&ProgramStats>,
+    extras: &ManifestExtras,
 ) -> Outcome<String> {
     let mut sb = String::new();
     sb.push_str("# erbc compile manifest —— 确定性构建清单（同一语料两次编译逐字节相同）\n");
@@ -134,6 +300,44 @@ pub fn manifest_text(
         sb.push_str(&format!("program expressions {}\n", st.expressions));
         sb.push_str(&format!("program global-slots {}\n", st.global_slots));
         sb.push_str(&format!("program entry-function {}\n", st.entry_function));
+    }
+    // 容错档留痕（`:336-343`）：只在真的降级时写（干净产物字节不变，老对拍用例不受影响）。
+    // 排序固定（文件 → 行号 → 文案），同一语料两次编译仍逐字节相同。
+    if !extras.degraded.is_empty() {
+        let mut items: Vec<&DegradedSlice> = extras.degraded.iter().collect();
+        items.sort_by(|a, b| (&a.file, a.line, &a.message).cmp(&(&b.file, b.line, &b.message)));
+        sb.push_str(&format!("degraded-slices {}\n", items.len()));
+        for d in items {
+            sb.push_str(&format!("degraded {}:{} {}\n", d.file, d.line, one_line(&d.message)));
+        }
+    }
+    // 补丁整体禁载留痕（`:347-352`）：这些文件仍在上面的 source 行里，但一条脚本语句都没进
+    // 产物，故必须单独留痕而不是从清单里抹掉。
+    if !extras.disabled_erb.is_empty() {
+        let mut items: Vec<&String> = extras.disabled_erb.iter().collect();
+        items.sort();
+        sb.push_str(&format!("disabled-erb {}\n", items.len()));
+        for rel in items {
+            sb.push_str(&format!("disabled-erb-file {}\n", one_line(rel)));
+        }
+    }
+    // NativePlugin 装配留痕（`:355-360`）：只在启用插件时写。
+    if !extras.native_plugins.is_empty() {
+        let mut items: Vec<&String> = extras.native_plugins.iter().collect();
+        items.sort();
+        sb.push_str(&format!("native-plugins {}\n", items.len()));
+        for id in items {
+            sb.push_str(&format!("native-plugin {}\n", one_line(id)));
+        }
+    }
+    // 常量覆盖留痕（`:361-367`）：按 `toSortedMap()` 的名字序；名与值都做 CR/LF 归一。
+    if !extras.const_overrides.is_empty() {
+        let mut items: Vec<&(String, String)> = extras.const_overrides.iter().collect();
+        items.sort_by(|a, b| a.0.cmp(&b.0));
+        sb.push_str(&format!("const-overrides {}\n", items.len()));
+        for (name, value) in items {
+            sb.push_str(&format!("const-override {} {}\n", one_line(name), one_line(value)));
+        }
     }
     Ok(sb)
 }

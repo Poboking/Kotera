@@ -1,6 +1,7 @@
 package com.eratw.port.core.mod
 
 import com.eratw.port.core.diag.RuntimeDiagnostics
+import com.eratw.port.core.vars.DimSpec
 import com.eratw.port.modapi.ModApiCapability
 
 /**
@@ -40,6 +41,16 @@ data class ModHostWiring(
     val knownEventKeys: Set<String> = emptySet(),
     val knownFunctionKeys: Set<String> = emptySet(),
     val gameStateWriteApplier: ModDx4WriteApplier? = null,
+    /**
+     * 无前缀变量段的目标注册面（MOD-OWN-1 B）：mod manifest 里 `globalDims` 声明的全局变量，
+     * 在 install 段、onLoad 之前逐条交给它，使 ERB 侧能按裸名（无前缀）读写。
+     *
+     * 生产接线 = `{ spec -> store.declareUserVar(spec) }`（VariableStore.kt:2707：声明期自带
+     * 系统变量重名 / 重复定义 / 形状闸的 fail-closed）。null（缺省）= 本宿主没有变量面，
+     * globalDims 只停在 DeclarationRegistry（即 FileSystemOps.kt:920-926 记载的旧断链状态，
+     * 与加本字段前逐位等价：不建表、不查表、零开销）。
+     */
+    val erbGlobalDimDeclarer: ((DimSpec) -> Unit)? = null,
     val resources: ModResourceStore? = null,
     val strings: ModStringsRegistry = ModStringsRegistry(),
     val language: String = DEFAULT_MOD_LANGUAGE,

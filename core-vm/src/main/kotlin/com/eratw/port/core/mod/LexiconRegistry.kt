@@ -124,9 +124,20 @@ class LexiconRegistry(private val rng: RandProvider) {
             error("词库抽取未命中任何词条：draw=$draw total=$totalWeight（fail-closed，随机源缝违约）")
         }
         val chosen = deck.removeAt(chosenIndex)
-        if (deck.isEmpty()) deck.addAll(pool.items) // 抽尽整栈重置：下一抽即新轮首抽
+        if (deck.isEmpty()) {
+            deck.addAll(pool.items) // 抽尽整栈重置：下一抽即新轮首抽
+            pool.reshuffles++ // 计数落在唯一事实源：仅牌堆耗尽触发，define 追加的重置不计
+        }
         return chosen.text
     }
+
+    /**
+     * 牌堆耗尽触发的整栈重置次数（只读）；未知 slot / 从未抽尽返回 0。
+     *
+     * 只统计 [drawWeighted] 内的耗尽重置——[define] 追加词条时的 [LexPool.rebuildDeck] 是
+     * 「池变了旧轮作废」，语义上不是重洗，不计入。判据③据此断言「抽尽 +1」。
+     */
+    fun reshuffleCount(slot: String): Int = pools[slot]?.reshuffles ?: 0
 
     /** 槽内全部 text（落表顺序快照，调用方可自由持有）；未知 slot 返回空表。 */
     fun entries(slot: String): List<String> =
@@ -147,6 +158,7 @@ class LexiconRegistry(private val rng: RandProvider) {
         val items = mutableListOf<LexiconEntry>()
         val texts = mutableSetOf<String>()
         val deck = mutableListOf<LexiconEntry>()
+        var reshuffles: Int = 0
 
         /** 牌堆整栈恢复为完整池（抽尽重置 / define 追加共用同一口径）。 */
         fun rebuildDeck() {

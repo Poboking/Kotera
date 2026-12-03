@@ -526,6 +526,21 @@ object CorpusCompile {
          * `builtinUnknownSink` 收集函数面缺口进 [unknownFunctions]。
          */
         engineProfile: EngineProfileView? = null,
+        /**
+         * NativePlugin 编译期常量覆盖（常量名 → 覆盖值），由 `cmdCompile --native-plugins`
+         * 从 [com.eratw.port.core.policy.NativePluginAssembly.constOverrides] 注入。
+         *
+         * **不改磁盘语料字节**：只在这两处常量折叠面覆盖同名 ERH `#DIMS CONST`：
+         * ① [foldErhStringConsts] 的产出（喂 [ParamConsts.strs]，解析期默认值折叠）；
+         * ② [foldStringConstants] 的产出（喂 dimCfg.strConstants → [bootMetadata]，
+         * 运行期由 `SystemVariableBootstrap.install` 据此初始化 CONST 变量 ——
+         * CALLSHARP 的实参是变量引用位，走的就是这条链）。
+         *
+         * 用途：第三方插件在 ERH 里烧死的 API key 之类敏感字面值，用覆盖值中和，
+         * 让产出物不含真实凭据、运行期改用插件自带的安全配置。名按大写归一后覆盖
+         * （[String.uppercase] 对中文名无副作用）。缺省空表 ⇒ 两处折叠逐字节不变。
+         */
+        constOverrides: Map<String, String> = emptyMap(),
     ): CompileResult {
         val notes = ArrayList<String>()
         val failures = ArrayList<CompileFailure>()
@@ -718,7 +733,11 @@ object CorpusCompile {
                 // erhDimConsts 里，先折成名→值表喂给本解析器，供 `@F(ARGS:1 = X)` 省略位折叠。
                 // 与下方 `foldStringConstants`（依赖解析后的 globalDimDecls）分开，避免时序倒置；
                 // 只取「标量 + CONST + 字符串字面量初值」的项，前向引用/非字面量初值留空不猜。
-                strs = foldErhStringConsts(symbolTable.erhDimConsts),
+                // NativePlugin 常量覆盖最后写入：即使同名常量在语料里有烧死值，也以
+                // 清单注入的哨兵为准（不改磁盘字节，只改这一张折叠表）。
+                strs = foldErhStringConsts(symbolTable.erhDimConsts).toMutableMap().apply {
+                    constOverrides.forEach { (name, value) -> this[name.uppercase(Locale.ROOT)] = value }
+                },
                 // 浮点标量 CONST 表（ERH `#DIMF CONST X = 1.5`）：同一条「解析前即在册」理由，
                 // 供 `@F(#DIMF 形参 = X)` 的省略位折叠。PC 判词见 ParamConsts.floats 的 KDoc。
                 floats = foldErhFloatConsts(symbolTable.erhDimConsts),
@@ -1541,14 +1560,24 @@ object CorpusCompile {
         // 会让该用例红（folder 无 equals 重写，恒不等）。
         // ⇒ 侧车字段保持无回调；运行期注册点（GameSession 调 metadata.dimParseConfig 装
         // SystemVariableBootstrap.install）按同一快照口径自己再挂一次。
+        // NativePlugin 常量覆盖作为**不动点种子**注入：语料里的 `#DIMS CONST 模型Key = "sk-..."`
+        // 会在不动点里被解析，但 putIfAbsent 见到种子里的哨兵就不再写入真实值；别名链
+        // （`#DIMS CONST 别名 = 模型Key`）也随之折到哨兵。名统一大写归一。
+        val normalizedOverrides = constOverrides.mapKeys { (name, _) -> name.uppercase(Locale.ROOT) }
         val foldCfg = foldSnapshot.apply(
             DimParseConfig(
                 macros = symbolTable.config.macros,
                 intConstants = consts,
+                strConstants = normalizedOverrides,
                 systemSaveInBinary = saveInBinary,
             ),
         )
-        val strConsts = foldStringConstants(globalDimDecls, foldCfg, dimWarnings)
+        // 第二处 NativePlugin 常量覆盖：foldStringConstants 的不动点结果写进侧车
+        // dimCfg.strConstants（运行期 SystemVariableBootstrap.install 据此初始化 CONST 变量）。
+        // 种子已在 foldCfg 内生效，这里再显式写一遍兜底（含语料里根本不存在的覆盖名）。
+        val strConsts = foldStringConstants(globalDimDecls, foldCfg, dimWarnings).toMutableMap().apply {
+            putAll(normalizedOverrides)
+        }
         val dimCfg = DimParseConfig(
             macros = symbolTable.config.macros,
             intConstants = consts,

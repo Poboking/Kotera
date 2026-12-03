@@ -744,7 +744,7 @@ private class MutableStmtEnv : StmtEnv {
  * TODO(verify): 字符串槽与整数槽混用是否需要运行期断言，接变量层时按原版 CodeEE 行为定。
  */
 class VirtualMachine(
-    val program: Program,
+    program: Program,
     private val host: VmHost = StringHost(),
     private val config: VmConfig = VmConfig(),
     /**
@@ -767,8 +767,21 @@ class VirtualMachine(
      *   `resolveFunctionIndex`/`resolveMethodIndex` 返回的已是 dispatch 后的执行入口
      *   （分派幂等不变量），装配点接 [SymbolCatalog.bindings] 胜者，不在此重查。
      */
-    val functionDispatch: IntArray? = null,
+    functionDispatch: IntArray? = null,
 ) {
+    /**
+     * 当前程序（口上包热换装后换成 base+链接模块的产物）。
+     *
+     * 运行期只在会话页边界经 [installLinkedProgram] 替换：base 段指令与函数下标逐位
+     * 不变（追加段只在以后进入 / 被摘段只从以后失效），既有 base 帧 PC 继续有效。
+     */
+    var program: Program = program
+        private set
+
+    /** 物理函数下标 → 执行入口；与 [program] 同源替换，null = 无覆盖快路径。 */
+    var functionDispatch: IntArray? = functionDispatch
+        private set
+
     // ---- 帧槽存储（可增长） ----
     private var frameInts = LongArray(INITIAL_SLOTS)
     private var frameStrs = arrayOfNulls<String>(INITIAL_SLOTS)
@@ -786,6 +799,55 @@ class VirtualMachine(
             require(dispatch.size == program.functions.size) {
                 "functionDispatch 长度（${dispatch.size}）必须等于函数表长度（${program.functions.size}）"
             }
+        }
+    }
+
+    /**
+     * 口上包热换装（追加 / 链重建）替换程序视图。
+     *
+     * 调用约定：只在会话页边界由 [com.eratw.port.core.proc.ProcessRuntime.installHotViews]
+     * 调用。两种模式都以「同一 base + 链接模块」为前提：base 段指令与函数下标逐位不变，
+     * 既有 base 帧的 PC 继续有效。
+     *
+     * - [allowShrink] = false（热追加）：只许扩尾段，追加段只在替换后进入；
+     * - [allowShrink] = true（链重建）：允许回缩；调用方必须先证明没有活跃帧落在会被
+     *   重建的尾段函数上（帧守卫在 [com.eratw.port.core.proc.ProcessRuntime] 统一执行）。
+     *
+     * 两种模式都要求全局槽数不变（新增系统变量的包走冷启动，链接前置闸已拒）。
+     */
+    internal fun installLinkedProgram(
+        newProgram: Program,
+        newDispatch: IntArray?,
+        allowShrink: Boolean,
+    ) {
+        require(newProgram.globalSlots == program.globalSlots) {
+            "热换装程序的全局槽（${newProgram.globalSlots}）与当前会话（${program.globalSlots}）不同长"
+        }
+        if (!allowShrink) {
+            require(newProgram.functions.size >= program.functions.size) {
+                "热追加程序的函数表（${newProgram.functions.size}）短于当前会话（${program.functions.size}）"
+            }
+        }
+        if (newDispatch != null) {
+            require(newDispatch.size == newProgram.functions.size) {
+                "热换装 dispatch（${newDispatch.size}）必须等于新函数表长度（${newProgram.functions.size}）"
+            }
+        }
+        program = newProgram
+        functionDispatch = newDispatch
+    }
+
+    /**
+     * 活跃帧里是否有一帧的函数下标 ≥ [functionIndex]（热摘除的安全判据）。
+     *
+     * [funcStack] 的 `0..depth` 是有效帧（`depth < 0` = 不在 run-loop 中，无帧）；弹帧窗口
+     * 里被摘的槽写成 [FRAME_NONE]（-1），跳过不算活跃。只读，不改任何状态。
+     */
+    internal fun hasActiveFrameAtOrAbove(functionIndex: Int): Boolean {
+        val d = depth
+        return d >= 0 && (0..d).any { i ->
+            val fi = funcStack[i]
+            fi != FRAME_NONE && fi >= functionIndex
         }
     }
 

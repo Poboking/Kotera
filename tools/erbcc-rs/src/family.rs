@@ -18,12 +18,14 @@
 //! 同理 `_EVAL_*` / `_EVAL_INT_JZ` 的 `a` 是**段 2 表达式池根下标**（本批不写段 2），
 //! 那一律留软档，只硬比 `b/c`（槽与相对偏移）。
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::args::{self, AssignInfo, SBuild, SBuilt, SArg};
-use crate::expr::{self, CaseExpr, CaseKind, Expr, FormConv, FormPart, LooseTables, OperandType};
+use crate::expr::{self, CaseExpr, CaseKind, Expr, FormConv, FormPart, LooseTables, OperandType, Resolver};
+use crate::instr_args;
+use crate::instr_noarg;
 use crate::ir::{
   Arg, ArgBody, CodeBuilder, ExprNode, FormConv as IrConv, FormPart as IrPart, Inst, Stmt, StmtBody,
   NONE, NONE_REF,
@@ -57,7 +59,19 @@ pub enum SBody {
     /// `CALL F, a, b` / `CALLF F, a, b`（**静态名**）：实参逐个求值进临时槽，再按 int/str
     /// 桶归位（`_MOV_INT` / `_MOV_STR`），最后 `_CALL`（`ErbProgramCompiler.kt:2032-2172`）。
     /// 本批只接裸名、无 TRY、无缺省补位；`callf` 仅影响诊断名（指令形状与 CALL 相同）。
-    Call { name: String, args: Vec<Expr>, callf: bool },
+    /// `args` 逐位 `Option`：`None` = 调用侧**省略位**（`CALL F, 1, , 3`）。发射层按
+  /// `padOmittedArgs` 补默认值、补不到的位发 `_SET_INT 0`（`ErbProgramCompiler.kt:2039-2043`）。
+  Call { name: String, args: Vec<Option<Expr>>, callf: bool },
+    /// `CALLSHARP 插件方法(实参)`（`CallSharpStmt`，Kotlin 侧是 `InstructionStmt` 子类）。
+    ///
+    /// 发射 = 单条 marker（op = 135 `CALLSHARP`）+ 语句池 tag **8**（`ErbcWriter.kt:1201`
+    /// `stmtHead(out, StmtTag.CALL_SHARP, s) { }`，**无类字段**）；参数记录是
+    /// `ArgTag.SP_CALL_SHARP`=21 的 `callTriple`（名 / 下标列 / 实参列，
+    /// `ErbcWriter.kt:983-986`、`:1144-1156`）。
+    ///
+    /// 与 CALL 的差别：CALL 只发调用指令、不入池；CALLSHARP 的实参**不**走 stageArgs，
+    /// 由运行期按语句池记录自己取（`Instraction.Child.cs:1247-1289`）。
+    CallSharp { arg: SBuilt },
     /// 普通指令语句（`InstructionStmt` 的 marker 族）：**只发 marker**、类字段为空，语句实例
     /// 原样入池（`compilePlainInstruction` → `marker(s)`，`ErbProgramCompiler.kt:3589-3600`）。
     ///
@@ -101,20 +115,64 @@ pub enum SBody {
     /// `CONTINUE`（`_JUMP` 到 cont 锚点：FOR→step marker、WHILE→条件、DO→LOOP 判定区，
     /// `compileContinue:1932-1943`）。
     Continue,
+    /// `RESTART`（**只发一条回边 `_JUMP`、不入池**）：同帧跳回本函数入口，变量保留、不建新帧
+    /// （`ErbProgramCompiler.kt:1306-1308` 的 `backJump(entryPc, s.line)`；C# 锚
+    /// `RESTART_Instruction` 的 `state.JumpTo(func.ParentLabelLine)`，
+    /// `FunctionIdentifier.cs:3288-3298`）。参数形态恒 `VOID`（`:3292` 的
+    /// `GetArgumentBuilder(FunctionArgType.VOID)`，`FunctionCode.kt:396`）⇒ 无标签形态。
+    Restart,
+    /// `QUIT`（**入池 + 一条 marker**）：`marker(s)` 的 else 支（`ErbProgramCompiler.kt:1306-1309`），
+    /// 语句池 tag = `FLOW`(31)（`ErbcWriter.kt:1228` 的 `is FlowStmt`），
+    /// marker op = `QUIT`=186（`OpcodeTable.kt:509`）。参数形态恒 `VOID`（`FunctionCode.kt:382`）。
+    Quit,
     /// `$标签` 行（`GotoLabelStmt` → `defineLabel:1399-1415`）：零指令零池记录，
     /// 标签 pc = 标签行后第一条语句的 pc（`labels[key] = out.here()`）。重复标签
     /// **首定义生效**（原版 TryAdd 警告不失败，`LabelDictionary.cs:342-350`）。
     GotoLabel { name: String },
-    /// `GOTO $X`（`STATIC_LABEL_CODES` 常量支，`compileJumpLike:3189-3215`）：
-    /// 单条 `_JUMP` 回填到标签 pc；标签缺失编 **THROW 哨兵**（池 raw = "GOTO"，
-    /// `emitStaticTargetNotFound:1986-1988`），语料 0 处、合成语料兜底。
-    /// `TRYGOTO` / `TRYCGOTO` / `GOTOFORM` 族归 d-8b-2。
-    Goto { label: String },
+    /// `GOTO` / `TRYGOTO` / `TRYCGOTO` 的**常量** `$标签`（`compileJumpLike:3189-3215`）：
+    /// `GOTO` = 单条 `_JUMP` 回填到标签 pc（缺失 → THROW 哨兵，池 raw = 语句码名）；
+    /// `TRYGOTO` 缺失 = 整行不发射；`TRYCGOTO` 缺失 = 只开块、不发射（原版常量支
+    /// `JumpTo == null → return` 早退**先于** catch 判定，`FunctionIdentifier.cs:3685-3693`）。
+    Goto { code: String, label: String },
+    /// `CATCH`（`compileCatch:1496-1505`）：块内唯一一条**跳越 catch 体**的 `_JUMP`
+    /// （try 体尾无条件跳 ENDCATCH 之后）；TRYC 的 miss 跳转回填到**本条指令之后**。
+    Catch,
+    /// `ENDCATCH`（`compileEndCatch:1507-1513`）：零指令零池记录，只回填 try 体尾的跳越表。
+    EndCatch,
+    /// 函数名调用/跳转（静态名或 FORM 动态名）：`TRYCALL` / `TRYJUMP` / `TRYCCALL` /
+    /// `TRYCJUMP` / `TRYCALLF` / `CALLFORM` / `JUMPFORM` / `TRYCALLFORM` / `TRYCCALLFORM` /
+    /// `TRYJUMPFORM` / `TRYCJUMPFORM` / `CALLFORMF` / `TRYCALLFORMF` 全走
+    /// `compileJumpLike:3138-3367` 的同一入口（TRYC 开块由 [`TrycScope`] 配对）
+    JumpCall { code: String, is_jump: bool, name: CallName, args: Vec<Option<Expr>> },
+    /// `TRYCALLSTR` / `TRYCCALLSTR`（`compileJumpLike:3148-3186`，d-8b-3）：整串「函数名(实参)」
+    /// 运行期解析，发射 `_CALL_STR`(245) 一条（TRYC 再补两步式）。**不发射实参求值**，
+    /// 也不登记 callArgs（运行期由 `onRuntimeCallArgs` 投递）。
+    CallStr { code: String, term: Expr },
+    /// `METHOD` 语句（行首方法调用，`MethodStmt`；`ErbProgramCompiler.compileMethod:3544-3576`）。
+    ///
+    /// `name` = 方法名原文（语句池 tag9 类字段，`ErbcWriter.kt:1202` `o.u32(str(s.methodName))`）；
+    /// `term` = 方法项 `FuncCall`（ArgTag9，`ErbcWriter.kt:933` `it.u32(internOpt(a.methodTerm))`）；
+    /// `builtin` = 内建方法（`BuiltinSymbols.methods`，`compileMethod:3545`）。
+    ///
+    /// 发射分三支（见 [`emit_one`] 的 `SBody::Method` 臂）：内建方法与用户 **FLOAT** 方法走
+    /// 单 marker（op=114 / 语句 tag9 / ArgTag9，FLOAT **不降级**，`:3560`）；用户 INT/STR 方法
+    /// 走 `stageArgs` + `_CALL`（c=ret 槽、str 时 b 置 bit28）+ 合成 `RESULT`/`RESULTS` 赋值
+    /// marker（`:3561-3575`）。
+    Method { name: String, term: Expr, builtin: bool },
 }
 
-/// 本批纳入的普通指令（`InstructionStmt` → marker 一条）。取值依据 `funcodes.tsv` 的
-/// `ArgType`（`SP_COLOR` / `VOID` / `SP_TIMES` / `SP_VAR_SET`），参数构造在 `args::build_ast`。
-const PLAIN_INSTR_CODES: &[&str] = &["SETCOLOR", "RESETCOLOR", "TIMES", "VARSET"];
+/// 调用/跳转语句的名字项：静态名（裸标识符或 `TRY*FORM` 折出的常量）或 FORM 动态名。
+#[derive(Debug, Clone)]
+pub enum CallName {
+    /// 静态名（`compileJumpLike:3279-3365`）：大写化后对函数表，`_CALL` 一条。
+    Static(String),
+    /// FORM 动态名（`compileJumpLike:3244-3276`）：`_EVAL_STR` 求值进槽 + `_CALL_BY_NAME`。
+    Form(Expr),
+}
+
+// 本批纳入的普通指令（InstructionStmt → marker 一条）码表：RUSTFULL-5H 起带参全族都在
+// crate::instr_args::PLAIN_INSTR_ARGS（逐码 ArgType 双列校验）；参数构造在
+// instr_args::build → args::build_ast。
 
 impl SBody {
   /// 语句码名（写侧 `Statement.code.name`）：赋值恒 `SET`，PRINT 族取 `PrintSpec.code`。
@@ -139,6 +197,7 @@ impl SBody {
           "CALL"
         }
       }
+      SBody::CallSharp { .. } => "CALLSHARP",
       SBody::Plain { code, .. } => code,
       SBody::Data { code, .. }
       | SBody::DataList { code }
@@ -154,8 +213,16 @@ impl SBody {
       SBody::Loop { .. } => "LOOP",
       SBody::Break => "BREAK",
       SBody::Continue => "CONTINUE",
+      // RESTART 进不了池（`backJump` 只发指令），这里只服务诊断名；QUIT 的池 code = "QUIT"。
+      SBody::Restart => "RESTART",
+      SBody::Quit => "QUIT",
       SBody::GotoLabel { .. } => "$LABEL",
-      SBody::Goto { .. } => "GOTO",
+      SBody::Goto { code, .. } => code,
+      SBody::Catch => "CATCH",
+      SBody::EndCatch => "ENDCATCH",
+      SBody::JumpCall { code, .. } => code,
+      SBody::CallStr { code, .. } => code,
+      SBody::Method { .. } => "METHOD",
     }
   }
 
@@ -172,6 +239,13 @@ impl SBody {
         | SBody::DataList { .. }
         | SBody::EndBlock { .. }
         | SBody::PrintData { .. }
+        // QUIT：`marker(s)` 的 else 支（`ErbProgramCompiler.kt:1306-1309`）⇒ 入池一条 FLOW 记录。
+        | SBody::Quit
+        // CALLSHARP 恒一条 tag8 marker（`ErbcWriter.kt:1201`）。
+        | SBody::CallSharp { .. }
+        // METHOD 三分支都恰发一条 marker：内建/FLOAT = 本条 tag9 marker；用户 INT/STR =
+        // 合成 RESULT/RESULTS 赋值 tag4 marker（`compileMethod:3569-3574`）。
+        | SBody::Method { .. }
     )
   }
 
@@ -184,6 +258,14 @@ impl SBody {
   /// REND/NEXT/WEND/LOOP）⇒ `role = NONE` ⇒ `SIF cond / BREAK` 合法（Kotlin
   /// `s.role != BlockRole.NONE` 判据不命中）。
   pub fn is_block(&self) -> bool {
+    if let SBody::JumpCall { code, .. } = self {
+      // 只有 TRYC 系开块语句是 OPEN；`CALLFORM` / `TRYCCALL` 之外的普通调用 role=NONE。
+      return is_tryc(code);
+    }
+    // `TRYCCALLSTR` 与 TRYC 族同 role=OPEN（`FunctionCode.kt:546` 的 parentOf 配对 CATCH）。
+    if let SBody::CallStr { code, .. } = self {
+      return is_tryc(code);
+    }
     matches!(
       self,
       SBody::If { .. }
@@ -204,6 +286,9 @@ impl SBody {
         // Kotlin run() 主循环 `s is GotoLabelStmt -> throw`）。GOTO 语句本身 role=NONE
         // （BlockTable 不含）⇒ SIF 后合法，不判。
         | SBody::GotoLabel { .. }
+        // CATCH/ENDCATCH = BRANCH/CLOSE（`FunctionCode.kt` BlockTable，flag=23 的 VOID 支）。
+        | SBody::Catch
+        | SBody::EndCatch
     )
   }
 }
@@ -221,6 +306,11 @@ pub struct SStmt {
 pub struct Unit {
     /// 大写键（`Symbols` 的查找口径）。
     pub name: String,
+    /// 定义所在源文件（**相对语料根**、`'/'` 分隔、大小写原样；`rel_of` 的产物）。
+    /// 用途：编译期「整文件禁载」面（`core-vm/.../policy/ErbPatchPolicy.kt:139-143` 的
+    /// `DisabledErbPatchCatalog`）按**路径前缀**判定，判据只能靠这一列，不能按函数名。
+    /// 测试里合成 Unit 留空串（不参与禁载）。
+    pub file: String,
     pub arity: i32,
     /// 形参默认值（**按形参位**，`None` = 该位无默认或默认不是可注入字面量）。
     /// 只用于 `padOmittedArgs`（`ErbProgramCompiler.kt:2123-2140`）的编译期补位。
@@ -250,10 +340,31 @@ pub struct Unit {
 #[derive(Debug, Clone, Default)]
 pub struct DeclTypes {
     vars: HashMap<String, OperandType>,
+    /// 同一批声明的**维数**（`VarInfo.dimension` 口径：1..3）。
+    ///
+    /// 供语句层符号器注入用（[`DeclTypes::decls`]）：缺了维数，全局 `#DIMS X, A, B` 的
+    /// 引用 `X:i:j` 会被宽松档折成 1 维、判「变量 X 的下标过多」（CALL 实参里成片出现）。
+    dims: HashMap<String, i32>,
+    /// 同名声明里出现过 `CHARADATA` 修饰词即为角色数据变量（首下标是角色号，可省略补
+    /// `TARGET`）：口径见 `CorpusScan.kt:191/220` 与 `UserDefinedVariableData.cs:437`。
+    chars: HashMap<String, bool>,
     /// `#DIM[S] CONST NAME = <字面量>` 的**字面量**值（名字大写 → 字面量表达式）。
     /// 只收整数（含 `0x`）与引号串；`(1 << X) - 1` 这类复合表达式记不到，留给 TODO(verify)。
     /// 用途：形参默认值是**常量名**时补位（判例 `K17_ABL_RT_EX(ARG:2 = K17C_ID)`）。
     consts: HashMap<String, Expr>,
+    /// 声明里**显式写出的尺寸段数**（名字之后、`=` 之前的顶层逗号个数 + 1 段的省略口径；
+    /// 见 [`const_decl_dims`]）。只给 [`DeclTypes::konst_injectable`] 的字符串档用。
+    const_dims: HashMap<String, usize>,
+    /// 声明原文的名字（大写键 → 原文），喂 `LooseTables` 时作 `VarInfo.name`：
+    /// 基线 `VarRef` 用声明处大小写（`VmainColor`），全大写会让名字大小写类软差异整类出现。
+    raws: HashMap<String, String>,
+    /// `CONST` 修饰词（`UserDefinedVariableData.IsConst`）→ `VarRef.is_const`。
+    konsts: HashMap<String, bool>,
+    /// `GLOBAL` 修饰词（`UserDefinedVariableData.Global`，C# `UserDefinedVariableData.cs:171-198`）。
+    ///
+    /// 只做登记复核：基线 `VarRef` 不编码 global 位，语句发射不需要它；它存在的意义是
+    /// 「名字后面紧跟的修饰词不许被当成变量名」这一条能被单测断言到（[`Self::is_global`]）。
+    globals: HashMap<String, bool>,
 }
 
 impl DeclTypes {
@@ -268,15 +379,31 @@ impl DeclTypes {
                 continue;
             };
             for line in read_all_lines(&bytes) {
-                if let Some((name, ty)) = parse_dim_decl(&line) {
+                if let Some(d) = parse_dim_decl_ex(&line) {
+                    let (name, ty, dim, chara) = (d.name.clone(), d.ty, d.dim, d.char_data);
+                    out.raws.entry(name.clone()).or_insert(d.raw);
+                    let k = out.konsts.entry(name.clone()).or_insert(false);
+                    *k = *k || d.konst;
+                    let gl = out.globals.entry(name.clone()).or_insert(false);
+                    *gl = *gl || d.global;
                     // 同名多声明（不同 ERH 重复）以「有 STR 即 STR」为准，与装载期「先声明者胜」
-                    // 不冲突：这里只做定向提示，冲突时让字符串分支继续可用。
-                    let e = out.vars.entry(name).or_insert(ty);
+                    // 不冲突：这里只做定向提示，冲突时让字符串分支继续可用。维数取**最大**
+                    // （同名多声明必然来自重复定义，取宽者不会把合法引用误判成「下标过多」）。
+                    let e = out.vars.entry(name.clone()).or_insert(ty);
                     if ty == OperandType::Str {
                         *e = OperandType::Str;
                     }
+                    let d = out.dims.entry(name.clone()).or_insert(dim);
+                    if dim > *d {
+                        *d = dim;
+                    }
+                    // CHARADATA 取「任一声明带即带」：同一变量重复声明时以宽者为准，
+                    // 与维数取最大同口径（原版先声明者胜，此处不引入解析失败）。
+                    let c = out.chars.entry(name).or_insert(false);
+                    *c = *c || chara;
                 }
-                if let Some((name, val)) = parse_const_decl(&line) {
+                if let Some((name, val, dims)) = parse_const_decl(&line) {
+                    out.const_dims.entry(name.clone()).or_insert(dims);
                     out.consts.entry(name).or_insert(val);
                 }
             }
@@ -288,15 +415,70 @@ impl DeclTypes {
         self.vars.get(&name.to_uppercase()).copied()
     }
 
+    /// 该名字的声明里是否带 `GLOBAL` 修饰词（大小写不敏感）。
+    pub fn is_global(&self, name: &str) -> bool {
+        self.globals.get(&name.to_uppercase()).copied().unwrap_or(false)
+    }
+
+    /// 全部声明 → `(名字大写, 类型, 维数, CHARADATA)`，供语句层符号器一次性注入
+    /// （`LooseTables::with_decls`，与函数私有声明同一条通道）。
+    ///
+    /// 语料实测 13,029 条 ERH `#DIM/#DIMS/#DIMF`；
+    /// Kotlin 侧同源表见 `CorpusScan.kt:188-254`
+    /// + `global.declareVariable`（`CorpusScan.kt:119`）。排序只为确定性输出。
+    pub fn decls(&self) -> Vec<(String, OperandType, i32, bool, bool)> {
+        let mut out: Vec<(String, OperandType, i32, bool, bool)> = self
+            .vars
+            .iter()
+            .map(|(k, ty)| {
+                (
+                    self.raws.get(k).cloned().unwrap_or_else(|| k.clone()),
+                    *ty,
+                    self.dims.get(k).copied().unwrap_or(1),
+                    self.chars.get(k).copied().unwrap_or(false),
+                    self.konsts.get(k).copied().unwrap_or(false),
+                )
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
     /// `#DIM CONST` 的**字面量**值（名字大小写不敏感）。
     pub fn konst(&self, name: &str) -> Option<&Expr> {
         self.consts.get(&name.to_uppercase())
     }
+
+    /// 形参默认值补位用的常量折叠（`ErbProgramCompiler.kt:2123-2140` +
+    /// `LineParser.kt:937-942` → `foldErhStringConsts` `CorpusCompile.kt:1861-1868`）。
+    ///
+    /// 与 [`DeclTypes::konst`] 的差别只在**字符串档**：Kotlin 的 `literalBodyOf`
+    /// （`CorpusCompile.kt:1897-1901`）还要求 `spec.dims.size == 1`，而
+    /// `Symbols.parseDimSpec`（`core-vm/src/main/kotlin/com/eratw/port/core/frontend/Symbols.kt:1604-1633`）
+    /// 在尺寸段省略时给的是**空表**：`#DIMS CONST X = "..."` ⇒ `dims = []`，
+    /// 只有显式写尺寸段（`#DIMS CONST X, 1 = "..."`）才 == 1。语料里 240 条
+    /// `#DIMS CONST` 标量串全部是「省略尺寸」形态 ⇒ 一律折不进 `ParamConsts.strs`
+    /// ⇒ 那些形参默认值**不注入**（基线实测：`@QOL_CraftingDeny(R_ID, nType = nType_Item,
+    /// preConvert = 1)` 的 nType 位在 program.erbc 的 call_args 里 `present=false`）。
+    ///
+    /// 这是 Kotlin 侧与 C# `UserDefinedVariableData.cs:354-355`（尺寸省略 ⇒ 1 维）不一致的
+    /// 既有口径；本波的判据是「与基线产物逐字节相等」，故这里照基线口径收敛。
+    /// 整数档走 `config.constValues`（`sizeConsts`），没有这道闸，照旧折。
+    pub fn konst_injectable(&self, name: &str) -> Option<&Expr> {
+        let up = name.to_uppercase();
+        let v = self.consts.get(&up)?;
+        if matches!(v, Expr::StrLiteral(_)) && self.const_dims.get(&up).copied() != Some(1) {
+            return None;
+        }
+        Some(v)
+    }
 }
 
-/// `#DIM[S] CONST NAME = <字面量>` →（名字大写, 字面量）。只认整数 / 引号串 /
+/// `#DIM[S] CONST NAME = <字面量>` →（名字大写, 字面量, 显式尺寸段数）。只认整数 / 引号串 /
 /// `0x` 十六进制；`;` 之后的行内注释剥掉（引号内的 `;` 不算注释）。
-fn parse_const_decl(line: &str) -> Option<(String, Expr)> {
+/// 第三项 = 名字之后、`=` 之前的顶层逗号个数（[`const_decl_dims`]），供
+/// [`DeclTypes::konst_injectable`] 复刻 Kotlin 的 `spec.dims.size == 1` 闸。
+fn parse_const_decl(line: &str) -> Option<(String, Expr, usize)> {
     let body = line.trim_start();
     let rest = body.strip_prefix('#')?;
     let kw_end = rest.find(|c: char| c == ' ' || c == '\t')?;
@@ -311,7 +493,7 @@ fn parse_const_decl(line: &str) -> Option<(String, Expr)> {
         return None;
     }
     let eq = find_unquoted(tail, '=')?;
-    let (name, val) = {
+    let (name, val, dims) = {
         let left = tail[..eq].trim();
         // 名字 = 左段最后一个 token（跳过 CONST / CHARADATA 等修饰词）。
         let name = left.rsplit(|c: char| c == ' ' || c == '\t').next()?.to_string();
@@ -323,9 +505,41 @@ fn parse_const_decl(line: &str) -> Option<(String, Expr)> {
             return None;
         }
         let rhs = literal_rhs(&tail[eq + 1..])?;
-        (name.to_uppercase(), rhs)
+        (name.to_uppercase(), rhs, const_decl_dims(left, &name))
     };
-    Some((name, val))
+    Some((name, val, dims))
+}
+
+/// 声明里**显式写出的尺寸段数**：名字之后、`=` 之前、括号外/引号外的逗号个数
+/// （`#DIMS CONST A = "x"` ⇒ 0、`#DIMS CONST A, 1 = "x"` ⇒ 1）。
+///
+/// 口径 = `Symbols.parseDimSpec`（`core-vm/src/main/kotlin/com/eratw/port/core/frontend/Symbols.kt:1604-1633`）
+/// 的 `dims`：尺寸段省略 ⇒ 空表（0）；多段 ⇒ 段数 - 1。空段（`A,,3`）与段数 - 1
+/// 的差别本语料无命中，TODO(verify)。
+fn const_decl_dims(left: &str, name: &str) -> usize {
+    let Some(pos) = left.rfind(name) else {
+        return 0;
+    };
+    let rest = &left[pos + name.len()..];
+    let mut depth = 0i32;
+    let mut in_q: Option<char> = None;
+    let mut n = 0usize;
+    for c in rest.chars() {
+        if let Some(q) = in_q {
+            if c == q {
+                in_q = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' => in_q = Some(c),
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth -= 1,
+            ',' if depth == 0 => n += 1,
+            _ => {}
+        }
+    }
+    n
 }
 
 /// 引号外的第一个 `ch`。
@@ -377,6 +591,48 @@ fn literal_rhs(rhs: &str) -> Option<Expr> {
 /// `SAVEDATA` / `REF` / `DYNAMIC` 修饰词，变量名是其后第一个标识符；`#DIMS` = 字符串、
 /// `#DIMF` = 浮点、`#DIM` = 整数。语料实测只有这三种关键字（20,550 / 7,315 / 2）。
 fn parse_dim_decl(line: &str) -> Option<(String, OperandType)> {
+    parse_dim_decl_ex(line).map(|d| (d.name, d.ty))
+}
+
+/// 一条 `#DIM` / `#DIMS` / `#DIMF` 声明的元信息（`VarInfo` 口径）。
+///
+/// `dim` 数的是「名字之后、`=` 之前」的顶层逗号个数并 `clamp(1, 3)`：`#DIMS L_CALL` ⇒ 0→1、
+/// `#DIM X, 10` ⇒ 1、`#DIM X, 10, 10, 10` ⇒ 3（语料三种写法都实测存在）。
+///
+/// `char_data` 是 `CHARADATA` 修饰词，与 `dim` **独立**：C# 的 `Dimension` 只数显式维，
+/// CHARADATA 是另一维隐含的 chara 下标（`UserDefinedVariableData.cs:437` 取 `list.Count`、
+/// `:442-445` 限制 `Dimension > 2` 即引用最多三个下标）。故 `#DIM CHARADATA X, 101` 是
+/// `dim=1, char_data=true`，引用写两个冒号下标（`X:chara:idx`）。
+#[derive(Debug, Clone)]
+struct DimDecl {
+    name: String,
+    /// 声明原文的名字（基线 VarRef 用声明处大小写，`MOB_CHOOSE_COLOR.ERB:4 #DIM DYNAMIC mainColor`
+    /// 的引用点落 `VmainColor`）。键仍用 `name`（大写）归一。
+    raw: String,
+    ty: OperandType,
+    dim: i32,
+    char_data: bool,
+    /// `CONST` 修饰词：C# `UserDefinedVariableData.IsConst`，引用点 `VarRef.is_const`。
+    konst: bool,
+    /// `GLOBAL` 修饰词：C# `UserDefinedVariableData.Global=true`（`UserDefinedVariableData.cs:171-198`）。
+    /// 位本身不参与语句发射（基线 VarRef 不编码它），但**必须**当作修饰词消费掉——
+    /// 否则 `#DIM GLOBAL SAVEDATA X, 2, 20` 会把 «GLOBAL» 登记成变量名、真名 X 丢失。
+    global: bool,
+}
+
+/// `#DIM` / `#DIMS` / `#DIMF` 声明行 → [`DimDecl`]（ERH 全局面与函数私有面共用）。
+///
+/// 修饰词集合必须与 C# `UserDefinedVariableData.cs` 的关键字循环**同集**：
+/// `CONST`(:60-87) / `REF`(:89-117) / `DYNAMIC`(:119-143) / `STATIC`(:145-169) /
+/// `GLOBAL`(:171-198) / `SAVEDATA`(:200-227) / `CHARADATA`(:229-260)；循环结束后第一个
+/// 非关键字 token 才是变量名（:262-263 `Name = text; break;`，Kotlin 同序见
+/// `Symbols.kt:1521-1583` 与 `DimKeyword` 枚举 :299）。漏一个修饰词 = 把那个修饰词
+/// 当成变量名登记，真名整条丢失（RUSTFULL-12 C 类缺口 137 条的根因：GLOBAL）。
+///
+/// 声明语义的权威锚（kw 次序与非法组合）另见 `UserDefinedVariableData.cs:54-264`；
+/// 本函数只做「名字 + 类型 + 维数 + 三个位」的**宽松**收集，不合法的组合不在此判
+/// （原版抛 CodeEE 的档位留给装载期诊断面，D.8 纪律：收集期不报错）。
+fn parse_dim_decl_ex(line: &str) -> Option<DimDecl> {
     let body = line.trim_start();
     let rest = body.strip_prefix('#')?;
     let mut it = rest.split(|c: char| c == ' ' || c == '\t');
@@ -387,18 +643,37 @@ fn parse_dim_decl(line: &str) -> Option<(String, OperandType)> {
         "DIMF" => OperandType::Float,
         _ => return None,
     };
+    let mut char_data = false;
+    let mut konst = false;
+    let mut global = false;
+    // REF 修饰词单独记：它改变**维数**的计数口径（见下方 dim 计算）。
+    let mut ref_decl = false;
     for tok in it {
         if tok.is_empty() {
             continue;
         }
         let up = tok.to_uppercase();
-        if matches!(up.as_str(), "CONST" | "CHARADATA" | "SAVEDATA" | "REF" | "DYNAMIC") {
+        // 修饰词表 = C# 关键字循环的全集（见本函数文档）；漏一个就会把它当成变量名。
+        if matches!(
+            up.as_str(),
+            "CONST" | "CHARADATA" | "SAVEDATA" | "REF" | "DYNAMIC" | "GLOBAL" | "STATIC"
+        ) {
+            if up == "CHARADATA" {
+                char_data = true;
+            }
+            if up == "CONST" {
+                konst = true;
+            }
+            if up == "GLOBAL" {
+                global = true;
+            }
+            if up == "REF" {
+                ref_decl = true;
+            }
             continue;
         }
-        let name: String = tok
-            .chars()
-            .take_while(|c| !matches!(c, ',' | '=' | ':' | ';' | '\'' | '('))
-            .collect();
+        // 名字后面可能紧跟 `, 10` / `= 3` / `:` 等，按这些分隔符截名字。
+        let name: String = tok.chars().take_while(|c| !matches!(c, ',' | '=' | ':' | ';' | '\'' | '(')).collect();
         if name.is_empty() {
             return None;
         }
@@ -406,20 +681,66 @@ fn parse_dim_decl(line: &str) -> Option<(String, OperandType)> {
         if !name.chars().next().map(|c| c.is_alphanumeric() || c == '_' || c as u32 > 0x2000).unwrap_or(false) {
             return None;
         }
-        return Some((name.to_uppercase(), ty));
+        // 维数口径：`tail`（名字之后到 `=`/`;` 之前）按顶层 `,` 切段，取 `clamp(1, 3)`。
+        //
+        // 常规声明数**非空段**个数（Kotlin `CorpusScan.kt:237-242`）—— **裸声明**（`#DIMS X`
+        // 无逗号）得 0 段，coerce 之后仍是 **1 维**，故引用点会补下标 0（基线
+        // `VMYNAME/S0/0/-/L0` 即此口径；早期按 0 维算 ⇒ 4 条软差异）。
+        //
+        // `REF` 声明口径不同：C# `UserDefinedVariableData.cs:300-322` 在 REF 分支里**每遇一个**
+        // 顶层 `,` 就 `list.Add(0)`（尺寸槽恒 0、由调用方实参决定，故**空段合法**），
+        // `:437` 用 `list.Count` 当 `Dimension` ⇒ 维数 = 顶层逗号**个数**，与段内是否有字面量无关。
+        // 判例：`集合.ERB:87` 的 `#DIM REF 集合, , `（名字后两个逗号）= 2 维，按非空段数会算成
+        // 1 维，于是 `集合:人数:0` 被判「变量 集合 的下标过多」，`SYUGOS_GETDATA` 整族 SET/SETBIT
+        // 掉出可覆盖；`:451-454` REF 直接 return，不做尺寸乘积校验。
+        let segments = body
+            .find(name.as_str())
+            .map(|pos| {
+                let mut s = &body[pos + name.len()..];
+                if let Some(e) = s.find('=') {
+                    s = &s[..e];
+                }
+                if let Some(e) = s.find(';') {
+                    s = &s[..e];
+                }
+                // 顶层逗号（括号内的逗号属函数实参，不切段 —— `#DIM SAVEDATA X, VARSIZE("Y", 1)`
+                // 是 1 维，朴素 split 会数成 2 维）。
+                split_top_level_segments(s)
+            })
+            .unwrap_or_default();
+        // 切 N 段 ⇒ 顶层逗号 N-1 个（无逗号时切出 1 段，逗号数为 0）。
+        let commas = segments.len().saturating_sub(1);
+        let dim = if ref_decl {
+            (commas as i32).clamp(1, 3)
+        } else {
+            (segments.iter().skip(1).filter(|seg| !seg.trim().is_empty()).count() as i32).clamp(1, 3)
+        };
+        return Some(DimDecl { name: name.to_uppercase(), raw: name, ty, dim, char_data, konst, global });
     }
     None
 }
 
 impl Unit {
-    /// 本批可覆盖 = 没有本批不支持的语句。
+    /// 本批可覆盖 = 没有本批不支持的语句**且**没有「未测量」语句（`SBuild::Skip`）。
+    ///
+    /// `Skip` 是「本版不量」的诚实欠账（FORM 子词实参一类，见契约「未纳判据」），但这些语句
+    /// 整条**不发射**：函数若仍算可覆盖，基线那 1 条 marker 必然缺席，产物就是**必然**的指令
+    /// 条数硬差异（d-8b-3 判例：`HPH_PRINT` 一族 7 条 `PRINTS @"…"` 让 100 vs 107 挂红）。
+    /// 这类函数不是「有分歧」，而是「还没量」，故与宏名 / 带参表达式位调用同样口径排除在外，
+    /// 由 `form_skips` 单独点名计数 —— 不遮掩、不塞桩。
     pub fn covered(&self) -> bool {
-        self.unsupported == 0
+        self.unsupported == 0 && self.form_skips == 0
     }
 
     /// 本批族语句条数（可执行语句，含只发指令不写池的结构语句）。
     pub fn supported(&self) -> usize {
         self.stmts.iter().filter(|s| s.body.is_some()).count()
+    }
+
+    /// 挂上定义所在的相对路径（`rel_of` 的产物）。判定「整文件禁载」的唯一输入。
+    pub fn with_file(mut self, rel: &str) -> Unit {
+        self.file = rel.to_string();
+        self
     }
 
     /// 入池语句条数（= marker 条数，不含合成收尾 `RESULT = 0`）。
@@ -466,24 +787,215 @@ fn load_rename_dic(root: &Path) -> Vec<(String, String)> {
 }
 
 /// 语料 → 函数清单。`root` 必须指到 `ERB` 子树（指到游戏根会把教程 ERB 一起扫进来）。
+/// 语料对拍/编译入口（`cmd/familycmp.rs` 等）：默认**不**启用用户方法语句分类。
+///
+/// 这与产出基线 `program.erbc` 的 Kotlin CLI 一致：`CorpusScan.kt:178` 只把 `#FUNCTION`
+/// 存进 `funcTypes`，**从不** `global.declareMethod`，故 CLI 解析期 `CompileResolver.isUserMethod`
+/// 恒 false（`CorpusScan.kt:452` → 空 `SymbolTable.methods`）。真实语料里 `@HTML_TEXT`/`@TEMP_STR`
+/// 等用户函数名与赋值左值/变量前缀同名（如 `COMMON_HTML.ERB:51` 的 `HTML_TEXT '= ...`），若在
+/// 对拍路径开启 step3b 会把赋值行误判成 METHOD、造成覆盖回退。用户方法支的完整发射（INT/STR/
+/// FLOAT 三态）由单测经 [`collect_with_user_methods`] 显式开启验证；待 Kotlin 腿接通
+/// `declareMethod` 后再在对拍入口默认打开。
 pub fn collect(
     root: &Path,
     funcs: &FunctionTables,
     ops: &OpcodeTable,
     cfg: &LexerConfig,
 ) -> Result<Vec<Unit>, String> {
+    // P2-4d-9：METHOD 族**默认进预测池**。原先默认关的原因是 D 路 `cmd/familycmp.rs` 的
+    // `compare_built_stmt` 只有 `base.tag==37`（DATA 串）的 `StmtBody::One` 臂，tag9 METHOD
+    // 落 `_` 臂硬红；本波已在该文件补 tag9 臂（方法名串，`ErbcWriter.kt:1202`），故默认开。
+    // 环境缝保留为**显式关闭**（`ERATW_METHOD_EMIT=0`），供核对「关掉 METHOD 预测」的对照读数。
+    let emit_methods = std::env::var("ERATW_METHOD_EMIT").map(|v| v != "0").unwrap_or(true);
+    collect_with_user_methods(root, funcs, ops, cfg, false, emit_methods)
+}
+
+/// 同 [`collect`]，但可显式开启用户 `#FUNCTION` 方法语句分类（仅单测/合成 probe 用）。
+pub fn collect_with_user_methods(
+    root: &Path,
+    funcs: &FunctionTables,
+    ops: &OpcodeTable,
+    cfg: &LexerConfig,
+    enable_user_methods: bool,
+    emit_methods: bool,
+) -> Result<Vec<Unit>, String> {
+    // FORM 子词的语料级符号表（ERH 全局 `#DIM` + 用户 `#FUNCTION[S/F]` 返回类型）：
+    // 只在 `args::form_str` 的 FORM 子词解析处挂载，其它语句通道口径不动。
+    crate::form_brace::init(root);
     let mut files: Vec<PathBuf> = Vec::new();
     walk(root, &mut files);
     files.sort_by(|a, b| rel_of(root, a).cmp(&rel_of(root, b)));
-    let loose = LooseTables::from_tables(funcs);
-    let parser = StmtParser::new(funcs).with_lexer_config(cfg.clone());
+    // 用户方法名全集（Kotlin `SymbolTable.methods`，`ParseSupport.kt:157-159/183`）：语句层分派
+    // 在 `StmtParser` 构造时就要拿到，而 `@标签` 跨文件前向引用，故先做一次只读预扫。
+    // 口径严格对齐 Kotlin 装载期 `CorpusScan`（`CorpusScan.kt:157-186`）：只有 `@标签` 块内出现
+    // `#FUNCTION`/`#FUNCTIONS`/`#FUNCTIONF` 声明的名字才进 `methods`；普通用户函数标签（无
+    // `#FUNCTION`）绝不能进——否则语句位裸调用会被误判成 METHOD（全量对拍曾因此少覆盖 3,887 条）。
+    // 预扫字节缓存进 `file_bytes`，主循环复用、不重复读盘。
+    let mut file_bytes: HashMap<PathBuf, Vec<u8>> = HashMap::new();
+    let mut user_methods: BTreeSet<String> = BTreeSet::new();
+    // 用户函数返回型（Kotlin `CorpusScan.kt:169-186` 的 `funcTypes`）：`#FUNCTIONS` → STR、
+    // `#FUNCTIONF` → FLOAT、`#FUNCTION` → INT。语句层符号器靠它判 CALL 实参类型 ——
+    // 缺表时 `%USER_STR(...)%` / `USER_STR(A) + "…"` 全被折成 INT 而报类型错（CALL 族主力缺口）。
+    // 与 `user_methods` 不同，这张表**恒收集**（不随 `enable_user_methods` 开关走：它只影响
+    // 表达式类型判定，不参与「裸名是否 METHOD」的语句分派，口径见 `expr.rs` 的 `with_user_funcs`）。
+    let mut user_funcs: BTreeMap<String, OperandType> = BTreeMap::new();
+    // 调用点缺省实参补位表（`callDefaults`，`ErbProgramCompiler.kt:2123-2140` 的输入）：
+    // 名字大写 → 与形参等长的默认值位，值必须是**可注入字面量**（见 [`injectable_default`]）。
+    // 语言侧在 AST 落池前补位（`padRuntimeCalls`，`:2307-2420`），Rust 侧落池漏斗拿不到
+    // `Calls`/`DeclTypes`（`lower_node` 只有 `cb/e/line`），故补位前移到解析期，表在装载期
+    // 预扫 —— 这是唯一不翻 `lower_node`/`build_stmt` 七十余处签名的落点。
+    // 只收**用户函数**（`#FUNCTION[S/F]` 声明，非 FLOAT）：内建函数没有 `defaults` 概念，
+    // 浮点默认值编译期注入会抛求值异常（`ErbProgramCompiler.kt:2117-2121`）。
+    let mut prescan_defaults: BTreeMap<String, Vec<Option<Expr>>> = BTreeMap::new();
+    // 全局 `#DIM/#DIMS/#DIMF` 声明（ERH 作用域）：预扫默认值折叠常量名要它，主循环后面
+    // 的 `loose` 也要它，故提到最前面只扫一次。
+    let gdecls = DeclTypes::scan(root);
+    for f in &files {
+        let Ok(bytes) = fs::read(f) else { continue };
+        {
+            let mut cur_label: Option<String> = None;
+            let mut declared = false;
+            // 首行 BOM 先剥（`form_call::strip_bom` 是这条规则的单一出处）：带 BOM 的 .erb
+            // 首行 trim 后仍是 U+FEFF + @标签，`strip_prefix('@')` 失配 ⇒ 该标签的 #FUNCTION*
+            // 不进 user_funcs / methods，调用点返回型折 INT。
+            let prescan = String::from_utf8_lossy(&bytes);
+            // 当前标签行解析出的形参默认值（随 `@label` 刷新，命中 `#FUNCTION*` 时收下）。
+            let mut pending_defaults: Vec<Option<Expr>> = Vec::new();
+            for line in crate::form_call::strip_bom(&prescan).lines() {
+                let t = line.trim();
+                if let Some(rest) = t.strip_prefix('@') {
+                    // 与 CorpusScan.kt:157 同：`@"..."` FORM 串不是函数标签；首字符须字母/下划线。
+                    let first = rest.chars().next();
+                    if matches!(first, Some(c) if c.is_alphabetic() || c == '_') {
+                        let name: String = rest
+                            .chars()
+                            .take_while(|c| c.is_alphanumeric() || *c == '_')
+                            .collect();
+                        // 形参默认值挂在**标签行**上（`@SPTALK,CID,表情=""` / `@F(A = 1)`），
+                        // 不在 `#FUNCTION` 行 —— 与 Kotlin `LineParser` 取 `ParamDefault` 同源。
+                        let after: String = rest.chars().skip(name.chars().count()).collect();
+                        pending_defaults = param_body(&after)
+                            .map(|b| {
+                                split_top_level_segments(&b)
+                                    .iter()
+                                    .map(|s| default_of_param(s.trim()))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        cur_label = if name.len() >= 2 && !name.chars().next().unwrap().is_ascii_digit() {
+                            Some(name)
+                        } else {
+                            None
+                        };
+                        declared = false;
+                    } else if first != Some('"') {
+                        // `@` 行恒开新块（C# `LogicalLineParser.cs:322-329` / :351 `new FunctionLabelLine`）：
+                        // 标签名拿不出来时也清掉上一个标签，别让后续 `#FUNCTION*` 回挂到前一个函数。
+                        cur_label = None;
+                        declared = false;
+                    }
+                } else if t.starts_with('#') {
+                    let body = t[1..].trim();
+                    let kw: String = body
+                        .chars()
+                        .take_while(|c| !c.is_whitespace())
+                        .collect::<String>()
+                        .to_uppercase();
+                    if matches!(kw.as_str(), "FUNCTION" | "FUNCTIONS" | "FUNCTIONF") {
+                        if let Some(label) = &cur_label {
+                            if !declared {
+                                // 4.981 fork `LogicalLineParser.cs:173-180`：三类声明决定方法返回型；
+                                // 同一标签重复声明「先到者胜」（`or_insert`，同 C# :151-166 的丢弃）。
+                                let ty = match kw.as_str() {
+                                    "FUNCTIONS" => OperandType::Str,
+                                    "FUNCTIONF" => OperandType::Float,
+                                    _ => OperandType::Int,
+                                };
+                                user_funcs.entry(label.to_uppercase()).or_insert(ty);
+                                // 默认值表只收非 FLOAT 的用户函数；同名多次定义取**更长**的形参表
+                                // （Kotlin 侧 `callDefaults` 按函数名索引，重定义时后到者覆盖，
+                                //  这里取更长一版等价于「后到者的完整形参表」）。
+                                if ty != OperandType::Float && !pending_defaults.is_empty() {
+                                    let key = label.to_uppercase();
+                                    let better = match prescan_defaults.get(&key) {
+                                        Some(old) => pending_defaults.len() > old.len(),
+                                        None => true,
+                                    };
+                                    if better {
+                                        prescan_defaults.insert(key, pending_defaults.clone());
+                                    }
+                                }
+                                if enable_user_methods {
+                                    user_methods.insert(label.to_uppercase());
+                                }
+                                declared = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        file_bytes.insert(f.clone(), bytes);
+    }
+    // 默认值折叠：解析期只认可注入字面量（整数/串字面量、折得开的整数常量名），其余位 `None`。
+    // 折不开的位不参与补位边界（Kotlin `injectable(i)` 同口径，`ErbProgramCompiler.kt:2128`）。
+    for row in prescan_defaults.values_mut() {
+        for d in row.iter_mut() {
+            *d = d.as_ref().and_then(|e| injectable_default(e, &gdecls));
+        }
+    }
+    prescan_defaults.retain(|_, row| row.iter().any(|d| d.is_some()));
+    // 函数名与返回型同名过滤：FLOAT 方法在装载期已被排除，这里再兜一次（表由预扫独立维护）。
+    prescan_defaults.retain(|k, _| !matches!(user_funcs.get(k), Some(OperandType::Float)));
+
+    // 全局 `#DIM/#DIMS/#DIMF`（ERH 作用域）注入语句层符号器：宽松档原本只有内建变量表，
+    // 未知变量一律折成 1 维 INT（`expr.rs` 的 `resolve_variable` 兜底），于是 `X:i:j` 被判
+    // 「变量 X 的下标过多」、`#DIMS` 变量被当 INT 参与算术而报「数值型 + 字符串型」。
+    // 声明口径与 Kotlin 预扫描同源（`CorpusScan.kt:188-254` / `UserDefinedVariableData.cs:437`）。
+    // 函数私有声明随后用 `with_local_decls` 覆盖同名（原版作用域「私有优先」）。
+    let loose = {
+        let g = gdecls.decls();
+        let base = if g.is_empty() {
+            LooseTables::from_tables(funcs)
+        } else {
+            LooseTables::from_tables(funcs).with_decls_konst(&g)
+        };
+        let base = if user_funcs.is_empty() {
+            base
+        } else {
+            let uf: Vec<(String, OperandType)> = user_funcs.into_iter().collect();
+            base.with_user_funcs(&uf)
+        };
+        // 缺省实参补位表：解析期 `function_call` 用它把省略位补成默认值字面量。
+        if prescan_defaults.is_empty() {
+            base
+        } else {
+            base.with_call_defaults(&prescan_defaults)
+        }
+    };
+    // 函数头签名表（#FUNCTION* 的返回类型）：%USERFUNC(實參)% 一类 FORM 表达式位的类型闸
+    // 要它才能判出「这个用户方法返回 STRING」。语义 = PatchSourceResolver（PatchCompiler.kt:322-364）。
+    // 只扫 .erb（语料里 .erh 的 #FUNCTION* 声明数 = 0，form-call 实测），复用上面已读的字节，不二次读盘。
+    let _sigs = crate::form_call::install_from_corpus(&file_bytes);
+    // IF 条件族历史上与默认符号器分叉（只带全局声明的另一份表）；统一成一张表后这里只是别名。
+    let loose_g = loose.clone();
+    let parser = if enable_user_methods {
+        StmtParser::new(funcs)
+            .with_lexer_config(cfg.clone())
+            .with_user_methods(&user_methods)
+    } else {
+        StmtParser::new(funcs).with_lexer_config(cfg.clone())
+    };
     // 改名表（`CSV/_Rename.csv`）：替换在**读行层**（原版 `EraStreamReader.cs:106-119` 的
     // `useRename`；口径 = `RenameDictionary.kt:42-54`），词法器永远看不到 `[[`。
     let rename = load_rename_dic(root);
     let mut all: Vec<Unit> = Vec::new();
     for f in &files {
         let rel = rel_of(root, f);
-        let bytes = fs::read(f).map_err(|e| format!("读 {rel} 失败: {e}"))?;
+        let bytes = match file_bytes.get(f) {
+            Some(b) => b.clone(),
+            None => fs::read(f).map_err(|e| format!("读 {rel} 失败: {e}"))?,
+        };
         let mut lines = read_all_lines(&bytes);
         if !rename.is_empty() {
             for l in lines.iter_mut() {
@@ -501,6 +1013,12 @@ pub fn collect(
         // `#` 行只归属紧跟在标签行之后的位置（原版 `ErbLoader.cs:415-424`：
         // logicalLine2 必须仍是标签行）；`$` 行与普通代码行都会让它失去作用对象。
         let mut sharp_attach = false;
+        // 当前函数的私有 `#DIM` 声明（带维数），注入语句层符号器用；`loose_cur` 是它的惰性
+        // 物化结果（声明一改就失效重建 —— 语料每函数至多几十条声明，代价可忽略）。
+        let mut local_decls: Vec<(String, OperandType, i32, bool)> = Vec::new();
+        let mut loose_cur: Option<LooseTables> = None;
+        // 同上的「+全局声明」版（仅 IF 族条件用）。
+        let mut loose_cur_g: Option<LooseTables> = None;
         loop {
             let line = match reader.read_logical_line() {
                 Ok(Some(l)) => l,
@@ -512,13 +1030,25 @@ pub fn collect(
                     if let Some(u) = cur.take() {
                         all.push(u);
                     }
-                    cur = Some(new_unit(&line.content, line.line_no));
+                    cur = Some(new_unit(&line.content, line.line_no).with_file(&rel));
                     sharp_attach = true;
+                    local_decls.clear();
+                    loose_cur = None;
+                    loose_cur_g = None;
                 }
                 LineKind::Sharp => {
                     if let Some(u) = cur.as_mut() {
                         if sharp_attach {
                             apply_sharp(u, &line.content);
+                            // 私有声明同时注入语句层符号器：漏了它，`#DIMS L_CALL` 的
+                            // `L_CALL '= "…"` / `TRYCALLSTR L_CALL` 会被判类型不符（d-8b-3）。
+                            if let Some(d) = parse_dim_decl_ex(&line.content) {
+                                // 私有声明不可能带 CHARADATA（`UserDefinedVariableData.cs:231-233`
+                                // 「CHARADATA 不能用于函数内的变量声明」），故这里只取三元组。
+                                local_decls.push((d.raw, d.ty, d.dim, d.konst));
+                                loose_cur = None;
+                                loose_cur_g = None;
+                            }
                         }
                     }
                 }
@@ -528,8 +1058,14 @@ pub fn collect(
                     // `defineLabel` 在编译面消费它）；rec 构造恒 Ok（`parse_logical_line`
                     // 对 GotoLabel 直接投影类名，无失败路径）。
                     if let Some(u) = cur.as_mut() {
+                        if !local_decls.is_empty() && loose_cur.is_none() {
+                            loose_cur = Some(loose.with_local_decls_konst(&local_decls));
+                            loose_cur_g = Some(loose_g.with_local_decls_konst(&local_decls));
+                        }
+                        let lt = loose_cur.as_ref().unwrap_or(&loose);
+                        let lt_g = loose_cur_g.as_ref().unwrap_or(&loose_g);
                         match parser.parse_logical_line(&line.content, line.kind, line.line_no) {
-                            Ok(rec) => push_stmt(u, &rec, &line.content, line.line_no, &loose, funcs, ops, cfg),
+                            Ok(rec) => push_stmt(u, &rec, &line.content, line.line_no, lt, lt_g, funcs, ops, cfg, emit_methods),
                             Err(_) => note_unsupported(u, "解析失败", "-"),
                         }
                     }
@@ -539,8 +1075,14 @@ pub fn collect(
                     let Some(u) = cur.as_mut() else {
                         continue;
                     };
+                    if !local_decls.is_empty() && loose_cur.is_none() {
+                        loose_cur = Some(loose.with_local_decls_konst(&local_decls));
+                        loose_cur_g = Some(loose_g.with_local_decls_konst(&local_decls));
+                    }
+                    let lt = loose_cur.as_ref().unwrap_or(&loose);
+                    let lt_g = loose_cur_g.as_ref().unwrap_or(&loose_g);
                     match parser.parse_logical_line(&line.content, line.kind, line.line_no) {
-                        Ok(rec) => push_stmt(u, &rec, &line.content, line.line_no, &loose, funcs, ops, cfg),
+                        Ok(rec) => push_stmt(u, &rec, &line.content, line.line_no, lt, lt_g, funcs, ops, cfg, emit_methods),
                         Err(_) => note_unsupported(u, "解析失败", "-"),
                     }
                 }
@@ -590,7 +1132,8 @@ fn rel_of(root: &Path, p: &Path) -> String {
 }
 
 /// `@NAME` / `@NAME(A, B$)` → [`Unit`]（名大写、形参个数按顶层逗号段数）。
-fn new_unit(content: &str, line: i32) -> Unit {    let rest = content.trim_start();
+fn new_unit(content: &str, line: i32) -> Unit {
+    let rest = content.trim_start();
     let rest = rest.strip_prefix('@').unwrap_or(rest);
     let mut name_end = 0;
     let bytes: Vec<char> = rest.chars().collect();
@@ -610,6 +1153,7 @@ fn new_unit(content: &str, line: i32) -> Unit {    let rest = content.trim_start
         .unwrap_or_default();
     Unit {
         name,
+        file: String::new(),
         arity,
         defaults,
         is_method: false,
@@ -850,9 +1394,12 @@ fn push_stmt(
     raw: &str,
     line_no: i32,
     loose: &LooseTables,
+    // 全局（ERH）`#DIM` 声明注入版符号器：**只**给 IF 族条件用（类型/维数按真实声明解析）。
+    loose_g: &LooseTables,
     funcs: &FunctionTables,
     ops: &OpcodeTable,
     cfg: &LexerConfig,
+    emit_methods: bool,
 ) {
     // `SharpStmt` / `FuncLabelStmt` / `GotoLabelStmt` 不产生指令（`ErbProgramCompiler.kt:1276-1277`）。
     if matches!(rec.class.as_str(), "SharpStmt" | "FuncLabelStmt") {
@@ -862,7 +1409,13 @@ fn push_stmt(
         // `$标签` 行（d-8b-1）：rec 不带名字（extra="-"），名字从逻辑行原文剥——
         // `raw = "$TURN_START"` / `"$ TURN_START"`（`$` 后空白由 lexer 自动跳，R5 样本 6）。
         // Kotlin `defineLabel` 的 key = `s.name.uppercase()`（lexer 已剥 `$`）。
-        let name = raw.trim_start().trim_start_matches('$').trim().to_uppercase();
+        // 名字在**第一个 `;`**处截断：lexer 在逻辑行阶段就剥了行内注释，故 Kotlin 的
+        // `s.name` 永远不含注释；本侧从逻辑行原文剥名字，不截断会把
+        // `$Cpt ;クリ、…` 整段当标签名（判例 AUTO_AEGI.ERB:159，基线 `CPT`），
+        // 连带该函数 5 条 `GOTO Cpt/Vpt/Apt/Bpt/Mpt` 全部判「标签不存在」。
+        // `;` / 空白 / `(` / `[` / `,` 都是终结符，剥 `$`/`@` 后还要再 trim
+        //（`$ CANCEL_LOOP` 形态，`COMF410 掃除.ERB:58`）—— 统一收在 `label_name`。
+        let name = label_name(raw);
         u.stmts.push(SStmt {
             line: line_no,
             raw: raw.to_string(),
@@ -923,10 +1476,11 @@ fn push_stmt(
         // IF 族**只发指令、不入池**（`ErbProgramCompiler.kt:1276-1299` 的 compileIf/…/compileEndIf
         // 没有一个走 `marker(s)`），所以这里只把条件表达式留进 AST。
         let body = match rec.class.as_str() {
-            "IfStmt" => args::int_expr_ast(&rec.arg_text, line_no, loose, cfg)
+            "IfStmt" => args::int_expr_ast(&rec.arg_text, line_no, loose_g, cfg)
                 .map(|cond| SBody::If { cond, single: rec.code.eq_ignore_ascii_case("SIF") }),
             "ElseIfStmt" => {
-                args::int_expr_ast(&rec.arg_text, line_no, loose, cfg).map(|cond| SBody::ElseIf { cond })
+                args::int_expr_ast(&rec.arg_text, line_no, loose_g, cfg)
+                    .map(|cond| SBody::ElseIf { cond })
             }
             "ElseStmt" => Some(SBody::Else),
             _ => Some(SBody::EndIf),
@@ -942,10 +1496,15 @@ fn push_stmt(
     }
     if matches!(rec.class.as_str(), "SelectCaseStmt" | "CaseStmt" | "CaseElseStmt" | "EndSelectStmt") {
         // SELECTCASE 族同样**只发指令、不入池**（`ErbProgramCompiler.kt:1517-1695`）。
+        // 条件/选择子一律走 `loose_g`（带全局 ERH `#DIM` 的宽松表），与 IF/SIF/ELSEIF（:1479-1484）
+        // 同口径：Kotlin 侧只有一个全局符号表，selector 的 VarInfo 与别的语句同源（Parser.kt:484-545），
+        // 没有「语句族专属窄表」。语料 `fromEN/ModularCharacterUpdate.ERB` 的
+        // `SELECTCASE nCharaUpdate:60:(CFLAG:60:口上セレクタ):N` 依赖 ERH 包级 `#DIM GLOBAL`
+        // （`fromEN/ModularCharacterUpdate.ERH:9 #DIM GLOBAL SAVEDATA nCharaUpdate, 300, 5, 20`）。
         let body = match rec.class.as_str() {
-            "SelectCaseStmt" => args::expression_ast("SELECTCASE", &rec.arg_text, line_no, loose, cfg)
+            "SelectCaseStmt" => args::expression_ast("SELECTCASE", &rec.arg_text, line_no, loose_g, cfg)
                 .map(|target| SBody::Select { target }),
-            "CaseStmt" => match args::parse_case_arg(&rec.arg_text, line_no, loose, cfg) {
+            "CaseStmt" => match args::parse_case_arg(&rec.arg_text, line_no, loose_g, cfg) {
                 Ok(list) if !list.is_empty() => Some(SBody::Case { terms: list }),
                 Ok(_) => None,
                 Err(_) => {
@@ -1009,7 +1568,8 @@ fn push_stmt(
     }
     // 循环族（d-8a，`ErbProgramCompiler.kt:1286-1310` 分派 + `:1741-1943` 七个 compile*）：
     // 全部**只发指令不入池**；FOR/REPEAT 在 `for_next_terms` 完成结构化与 REPEAT 改写。
-    // RESTART 等其余 FlowStmt 仍落 unsupported（本棒只接 BREAK/CONTINUE）。
+    // BREAK / CONTINUE / RESTART / QUIT 在下方各自的分支接（RESTART 只发回边、QUIT 入池）；
+    // QUIT_AND_RESTART / FORCE_QUIT / FORCE_QUIT_AND_RESTART / STOPCALLTRAIN 仍落 unsupported。
     if rec.class == "ForStmt" {
         match args::for_next_terms(&rec.code, &rec.arg_text, line_no, loose, cfg) {
             Ok(Some((cnt, start, end, step))) => {
@@ -1081,42 +1641,100 @@ fn push_stmt(
         }
         return;
     }
-    if rec.class == "JumpStmt" && rec.code.eq_ignore_ascii_case("GOTO") {
-        // 静态 `$标签` 跳转（d-8b-1，`STATIC_LABEL_CODES` 只落 GOTO 一个；TRYGOTO/TRYCGOTO
-        // 与 FORM 族归 d-8b-2）。目标名 = 参数原文剥 `$` 与空白大写（语料 3,605 条全部
-        // `GOTO $X` 形态；Kotlin `labelKey = label.uppercase().trimStart('$')`）。
-        let label = rec.arg_text.trim().trim_start_matches('$').trim().to_uppercase();
-        if !label.is_empty() {
-            u.stmts.push(SStmt {
-                line: line_no,
-                raw: raw.to_string(),
-                body: Some(SBody::Goto { label }),
-            });
-            return;
+    if rec.class == "JumpStmt" {
+        // d-8b-1/2：`$标签` 跳转（GOTO/TRYGOTO/TRYCGOTO 常量支，`compileJumpLike:3189-3215`）
+        // 与函数名跳转（JUMP/TRYJUMP/TRYCJUMP 静态名、*JUMPFORM 动态名，`:3244-3365`）。
+        // GOTOFORM 族（`_JUMP_BY_NAME` 199）语料 0 处，归 d-8b 第 6 步（纯合成语料）。
+        let code = rec.code.to_uppercase();
+        match code.as_str() {
+            "GOTO" | "TRYGOTO" | "TRYCGOTO" => {
+                // 目标名 = 参数原文剥 `$` 与空白大写（`$ CANCEL_LOOP` 带空格形态语料存在）。
+                let label = label_name(&rec.arg_text);
+                if !label.is_empty() {
+                    u.stmts.push(SStmt {
+                        line: line_no,
+                        raw: raw.to_string(),
+                        body: Some(SBody::Goto { code, label }),
+                    });
+                    return;
+                }
+            }
+            "JUMP" | "TRYJUMP" | "TRYCJUMP" => {
+                if let Ok((name, argv)) = args::call_args_ast(&rec.arg_text, line_no, loose, cfg) {
+                    u.stmts.push(SStmt {
+                        line: line_no,
+                        raw: raw.to_string(),
+                        body: Some(SBody::JumpCall {
+                            code,
+                            is_jump: true,
+                            name: CallName::Static(name),
+                            args: argv,
+                        }),
+                    });
+                    return;
+                }
+            }
+            "JUMPFORM" | "TRYJUMPFORM" | "TRYCJUMPFORM" => {
+                match args::form_call_args_ast(&code, &rec.arg_text, line_no, loose, cfg) {
+                    Ok(f) => {
+                        let body = match (f.const_name, f.term) {
+                            (Some(n), _) => CallName::Static(n),
+                            (None, Some(t)) => CallName::Form(t),
+                            (None, None) => {
+                                note_unsupported(u, &rec.class, &rec.code);
+                                u.stmts.push(SStmt { line: line_no, raw: raw.to_string(), body: None });
+                                return;
+                            }
+                        };
+                        u.stmts.push(SStmt {
+                            line: line_no,
+                            raw: raw.to_string(),
+                            body: Some(SBody::JumpCall { code, is_jump: true, name: body, args: f.args }),
+                        });
+                        return;
+                    }
+                    Err(_) => {}
+                }
+            }
+            _ => {}
         }
         note_unsupported(u, &rec.class, &rec.code);
         u.stmts.push(SStmt { line: line_no, raw: raw.to_string(), body: None });
         return;
     }
-    if rec.class == "FlowStmt" && matches!(rec.code.to_uppercase().as_str(), "BREAK" | "CONTINUE") {
-        let body = if rec.code.eq_ignore_ascii_case("BREAK") { SBody::Break } else { SBody::Continue };
-        u.stmts.push(SStmt { line: line_no, raw: raw.to_string(), body: Some(body) });
-        return;
+    // 无参流程族（`LineParser.kt:1316-1321` 的 FLOW_ONLY_CODES）：BREAK / CONTINUE 发循环跳转，
+    // RESTART = 单条回边 `_JUMP`（不入池，`ErbProgramCompiler.kt:1306-1308`），
+    // QUIT = 入池 + marker（同处 `:1306-1309` 的 else 支 `marker(s)`）。
+    if rec.class == "FlowStmt" {
+        let flow = rec.code.to_uppercase();
+        let body = match flow.as_str() {
+            "BREAK" => Some(SBody::Break),
+            "CONTINUE" => Some(SBody::Continue),
+            "RESTART" => Some(SBody::Restart),
+            "QUIT" => Some(SBody::Quit),
+            // QUIT_AND_RESTART / FORCE_QUIT / FORCE_QUIT_AND_RESTART / STOPCALLTRAIN 不在本棒面内。
+            _ => None,
+        };
+        if let Some(body) = body {
+            // 参数形态恒 VOID（`FunctionCode.kt:382` / `:396`）：Kotlin 的 VOID ArgBuilder 对
+            // 残余实参只发 `ArgIsNotRequired` 警告、仍返回 `VoidArgument`（`ArgBuilders.kt:279-283`，
+            // spec: `ArgumentParser.cs:423-435`）⇒ 这里同样不因 `arg_text` 非空而拒发。
+            // 语料 373 处 RESTART 全无参（无 `RESTART <label>` 形态）。
+            u.stmts.push(SStmt { line: line_no, raw: raw.to_string(), body: Some(body) });
+            return;
+        }
     }
     if matches!(rec.class.as_str(), "CallStmt" | "CallFStmt") {
-        // 本批只接**静态裸名**：`CALL` / `CALLF`。TRY 系、`CALLFORM` 系（动态名）、
-        // `CALLSHARP`、`CALLF` 的 FORM 变体一律留给 d-6b / d-8b（契约 §6.42.4）。
-        let callf = rec.class == "CallFStmt";
-        let plain = if callf {
-            rec.code.eq_ignore_ascii_case("CALLF")
-        } else {
-            rec.code.eq_ignore_ascii_case("CALL")
-        };
-        if plain {
-            match args::call_args_ast(&rec.arg_text, line_no, loose, cfg) {
-                // 浮点实参走 `evalTempFloatBits`（`_EVAL_FLOAT`，`ErbProgramCompiler.kt:2050-2056`），
-                // 位型落整型桶、再按 `_MOV_INT` 归位（见 `stage_args_into`）。
-                Ok((name, argv)) => {
+        // d-8b-2：静态 `CALL`/`CALLF`（既有通道）+ TRY 系静态名（`_CALL` try 位）
+        // + FORM 动态名（`_CALL_BY_NAME`，TRYC 两步式）。`TRYCALLSTR`/`TRYCCALLSTR`
+        // 走 `_CALL_STR`(245) 通道，归 d-8b 第 4 步；`CALLSHARP` 归 d-6b-3。
+        let code = rec.code.to_uppercase();
+        match code.as_str() {
+            "CALL" | "CALLF" => {
+                let callf = code == "CALLF";
+                // 实参面走语料级函数签名表（`form_call::resolver`）：`%USERFUNC(...)%` 的返回型
+                // 来自 `#FUNCTION*` 声明；缺表时未知名折 INT，`% %` 的 Str 闸会把整条 CALL 拒成空体。
+                if let Ok((name, argv)) = args::call_args_ast(&rec.arg_text, line_no, loose, cfg) {
                     u.stmts.push(SStmt {
                         line: line_no,
                         raw: raw.to_string(),
@@ -1124,11 +1742,137 @@ fn push_stmt(
                     });
                     return;
                 }
-                Err(_) => {}
             }
+            "TRYCALL" | "TRYCALLF" | "TRYCCALL" => {
+                if let Ok((name, argv)) = args::call_args_ast(&rec.arg_text, line_no, loose, cfg) {
+                    u.stmts.push(SStmt {
+                        line: line_no,
+                        raw: raw.to_string(),
+                        body: Some(SBody::JumpCall {
+                            code,
+                            is_jump: false,
+                            name: CallName::Static(name),
+                            args: argv,
+                        }),
+                    });
+                    return;
+                }
+            }
+            // d-8b-3：CALLSTR 族——名字是**字符串表达式**（`ArgBuilders.kt:1652-1666`），
+            // 运行期整串解析出目标名与实参，故只取 term、不取实参表。
+            "TRYCALLSTR" | "TRYCCALLSTR" => {
+                if let Some(term) = args::call_str_term(&rec.arg_text, line_no, loose, cfg) {
+                    u.stmts.push(SStmt {
+                        line: line_no,
+                        raw: raw.to_string(),
+                        body: Some(SBody::CallStr { code, term }),
+                    });
+                    return;
+                }
+            }
+            "CALLFORM" | "CALLFORMF" | "TRYCALLFORM" | "TRYCALLFORMF" | "TRYCCALLFORM" => {
+                match args::form_call_args_ast(&code, &rec.arg_text, line_no, loose, cfg) {
+                    Ok(f) => {
+                        let body = match (f.const_name, f.term) {
+                            (Some(n), _) => CallName::Static(n),
+                            (None, Some(t)) => CallName::Form(t),
+                            (None, None) => {
+                                note_unsupported(u, &rec.class, &rec.code);
+                                u.stmts.push(SStmt { line: line_no, raw: raw.to_string(), body: None });
+                                return;
+                            }
+                        };
+                        u.stmts.push(SStmt {
+                            line: line_no,
+                            raw: raw.to_string(),
+                            body: Some(SBody::JumpCall { code, is_jump: false, name: body, args: f.args }),
+                        });
+                        return;
+                    }
+                    Err(_) => {}
+                }
+            }
+            _ => {}
         }
         note_unsupported(u, &rec.class, &rec.code);
         u.stmts.push(SStmt { line: line_no, raw: raw.to_string(), body: None });
+        return;
+    }
+    if rec.class == "CallSharpStmt" {
+        // `CALLSHARP`（d-6b-3）：插件方法名 + 实参 → marker(CALLSHARP=135) + 语句池 tag8。
+        // 装载期**不拒载**：运行期方法不存在只 `Warn("No native method …")`
+        // （`Instraction.Child.cs:1247-1289`）；参数构造失败才是真拒载
+        // （`SP_CALLSHARP_ArgumentBuilder` 的 WrongFormat，`ArgumentBuilder.cs:955-1010`）。
+        if let Some(b) = args::call_sharp_ast(&rec.arg_text, line_no, loose, cfg) {
+            u.stmts.push(SStmt {
+                line: line_no,
+                raw: raw.to_string(),
+                body: Some(SBody::CallSharp { arg: b }),
+            });
+            return;
+        }
+        note_unsupported(u, &rec.class, &rec.code);
+        u.stmts.push(SStmt { line: line_no, raw: raw.to_string(), body: None });
+        return;
+    }
+    // TRYC 配对词（d-8b-2）：CATCH 一条跳越 `_JUMP`、ENDCATCH 零指令（`compileCatch:1496-1513`）。
+    // 两者都**不入语句池**（`marker(s)` 分派面不含它们），行号仍上屏（指令 `line`）。
+    if rec.class == "CatchStmt" {
+        u.stmts.push(SStmt { line: line_no, raw: raw.to_string(), body: Some(SBody::Catch) });
+        return;
+    }
+    if rec.class == "EndCatchStmt" {
+        u.stmts.push(SStmt { line: line_no, raw: raw.to_string(), body: Some(SBody::EndCatch) });
+        return;
+    }
+    // METHOD 族（RUST4 B 路，契约 §2.2 / §6.52.4）：行首方法调用（`MethodStmt`）。
+    // 内建方法（`FunctionTables.methods` = Kotlin `BuiltinSymbols.methods`）与用户 FLOAT 方法
+    // 都走「单 marker 入池」（语句 tag 9 / ArgTag 9 / op=114）；用户 INT/STR 方法在发射期按
+    // `Calls` 三态走 stageArgs + `_CALL` + 合成 RESULT/RESULTS 赋值 marker（见 `emit_one`）。
+    // `emit_methods=false`（默认 corpus 对拍闸，见 `collect`）时不消费 MethodStmt，
+    // 条件不成立即落到函数尾默认 unsupported 分支（与 RUST4-B 改动前逐字一致）；
+    // 仅 opt-in 单测 / `ERATW_METHOD_EMIT=1` 环境缝才进入下方 METHOD 发射。
+    if rec.class == "MethodStmt" && emit_methods {
+        // 方法名原文（stmt.rs 写在 `extra="label=<首标识符原文>"`；`rec.code` 恒为 "METHOD"）。
+        let name = rec
+            .extra
+            .strip_prefix("label=")
+            .unwrap_or(&rec.code)
+            .to_string();
+        let upper = name.to_uppercase();
+        let builtin = funcs.has_method(&upper);
+        // 方法项 = `FuncCall(方法名, 实参表, 返回型)`；ArgTag9 写 `internOpt(methodTerm)`。
+        // 实参复用表达式层公开解析器 `expr::parse_arg_text`（与 `args::pop_terms` 同一词法/语法），
+        // 不改 args.rs（B 路独占 family.rs / stmt.rs）。空实参文本 → 空表（无参方法）。
+        let args = if rec.arg_text.trim().is_empty() {
+            Vec::new()
+        } else {
+            match expr::parse_arg_text(&rec.arg_text, line_no, loose) {
+                Ok(v) => v,
+                Err(e) => {
+                    // 排期留痕（`ERATW_GAP_SAMPLES=<路径>`）：METHOD 实参解析失败的原文落盘，
+                    // 供下一棒按样本收口；不设即静默（缺省行为不变）。
+                    if let Ok(out) = std::env::var("ERATW_GAP_SAMPLES") {
+                        use std::io::Write as _;
+                        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&out) {
+                            let _ = writeln!(f, "{}\t{}\t{}\t{:?}\t{}", u.name, line_no, rec.class, e, raw);
+                        }
+                    }
+                    note_unsupported(u, &rec.class, &rec.code);
+                    u.stmts.push(SStmt { line: line_no, raw: raw.to_string(), body: None });
+                    return;
+                }
+            }
+        };
+        // 宽松档缺省 INT（`LooseTables::resolve_function` 恒 Some）；内建方法的返回型仅用于
+        // 表达式节点编码，ArgTag9 节点比对在 familycmp 为软档，不影响硬判。
+        let ty = loose.resolve_function(&upper).unwrap_or(OperandType::Int);
+        let term = Expr::FuncCall { name: name.clone(), args, ty };
+        u.stmts.push(SStmt {
+            line: line_no,
+            raw: raw.to_string(),
+            body: Some(SBody::Method { name, term, builtin }),
+        });
         return;
     }
     // 普通指令白名单（`SETCOLOR` / `RESETCOLOR` / `TIMES` / `VARSET`）：`compilePlainInstruction`
@@ -1136,24 +1880,34 @@ fn push_stmt(
     // `ArgType` 构造（`SP_COLOR` / `VOID` / `SP_TIMES` / `SP_VAR_SET`）。
     if rec.class == "InstructionStmt" {
         let code = rec.code.to_uppercase();
-        if PLAIN_INSTR_CODES.contains(&code.as_str()) {
-            if let Some(row) = funcs.code_by_name(&code) {
-                match args::build_ast(&code, &row.arg_type, &rec.arg_text, None, line_no, loose, cfg) {
-                    SBuild::Ok(arg) => {
-                        u.stmts.push(SStmt {
-                            line: line_no,
-                            raw: raw.to_string(),
-                            body: Some(SBody::Plain { code, arg }),
-                        });
-                        return;
-                    }
-                    SBuild::Skip => {
-                        u.form_skips += 1;
-                        u.stmts.push(SStmt { line: line_no, raw: raw.to_string(), body: None });
-                        return;
-                    }
-                    SBuild::Fail => {}
+        if let Some(row) = funcs.code_by_name(&code) {
+            // 两个 lane 的接线点合并：带参族（instr-args，码 + ArgType 双校验，先判——它比
+            // 「任意 VOID」更具体）→ 无参 / 单表达式族（instr-noarg）→ 既有白名单
+            // （SP_COLOR / SP_TIMES / SP_VAR_SET）。两者共用同一 Fail 出口，缺参码不互相吞。
+            let built = if instr_args::supported(&code, &row.arg_type) {
+                instr_args::build(&code, &row.arg_type, &rec.arg_text, line_no, loose, cfg)
+            } else if instr_noarg::claims(&code, &row.arg_type) {
+                instr_noarg::build(&code, &row.arg_type, &rec.arg_text, line_no, loose, cfg)
+            } else {
+                // 原 `PLAIN_INSTR_CODES` 白名单（SP_COLOR / SP_TIMES / SP_VAR_SET 四种）已由
+                // instr-args 的码表（code + ArgType 双校验）整表接管，这里不再留第二份。
+                SBuild::Fail
+            };
+            match built {
+                SBuild::Ok(arg) => {
+                    u.stmts.push(SStmt {
+                        line: line_no,
+                        raw: raw.to_string(),
+                        body: Some(SBody::Plain { code, arg }),
+                    });
+                    return;
                 }
+                SBuild::Skip => {
+                    u.form_skips += 1;
+                    u.stmts.push(SStmt { line: line_no, raw: raw.to_string(), body: None });
+                    return;
+                }
+                SBuild::Fail => {}
             }
         }
     }
@@ -1194,7 +1948,7 @@ fn push_stmt(
         });
         return;
     }
-    if rec.class == "EndBlockStmt" && rec.code == "ENDDATA" {
+    if rec.class == "EndBlockStmt" && matches!(rec.code.as_str(), "ENDDATA" | "ENDNOSKIP") {
         u.stmts.push(SStmt {
             line: line_no,
             raw: raw.to_string(),
@@ -1489,6 +2243,160 @@ fn build_arg(cb: &mut CodeBuilder, line: i32, b: &SBuilt) -> Result<Arg, String>
         }
         // `StrDataArgument`（`ArgTag.STR_DATA`=12）：单 `internOpt(dest)`（`ErbcWriter.kt:942`）。
         SArg::StrData { dest } => (12u8, ArgBody::One(lower_node(cb, dest, line)?)),
+        // BitArgument（ArgTag.BIT=7）：目标 ref + 位号 exprListWire（ErbcWriter.kt:899-902）。
+        SArg::Bit { dest, bits } => {
+            let dest = lower_node(cb, dest, line)?;
+            let mut exprs = Vec::with_capacity(bits.len());
+            for e in bits {
+                exprs.push(lower_node(cb, e, line)?);
+            }
+            (7u8, ArgBody::Bit { dest, exprs })
+        }
+        // 连续 internOpt 槽：tag 决定槽数与落盘形状（ErbcWriter.kt:889-1142）。
+        SArg::Opts { tag, items } => {
+            let mut idx = Vec::with_capacity(items.len());
+            for it in items {
+                idx.push(match it {
+                    Some(e) => lower_node(cb, e, line)?,
+                    None => NONE_REF,
+                });
+            }
+            let body = match (tag, idx.len()) {
+                (13, 3) => ArgBody::U32x3([idx[0], idx[1], idx[2]]),
+                (14, 5) => ArgBody::U32x5([idx[0], idx[1], idx[2], idx[3], idx[4]]),
+                // 34 = `ArgTag.SP_SAVE_DATA`（`ErbcWriter.kt:1056-1059` 两个 `internOpt`），
+                // 与 17/23/27/40/41 同形（`ir.rs` 的 `ArgBody::U32x2` 注释已列它）。
+                (17, 2) | (23, 2) | (27, 2) | (34, 2) | (40, 2) | (41, 2) => {
+                    ArgBody::U32x2([idx[0], idx[1]])
+                }
+                (18, 5) => ArgBody::U32x5([idx[0], idx[1], idx[2], idx[3], idx[4]]),
+                (30, 3) => ArgBody::U32x3([idx[0], idx[1], idx[2]]),
+                (42, 6) => ArgBody::U32x6([idx[0], idx[1], idx[2], idx[3], idx[4], idx[5]]),
+                _ => return Err(format!("instr-args 参数体槽数不匹配：tag={tag} len={}", idx.len())),
+            };
+            (*tag, body)
+        }
+        // SpSplitArgument（39）：目标 / 分隔 / 目标名（str，不是 ref）/ 序号（ErbcWriter.kt:1108-1115）。
+        SArg::Split { target, split, dest_name, num } => {
+            let t = match target { Some(e) => lower_node(cb, e, line)?, None => NONE_REF };
+            let sp = match split { Some(e) => lower_node(cb, e, line)?, None => NONE_REF };
+            let name = cb.seed_stmt_string(dest_name);
+            let n = match num { Some(e) => lower_node(cb, e, line)?, None => NONE_REF };
+            (39u8, ArgBody::U32x4([t, sp, name, n]))
+        }
+        // SpHtmlSplitArgument（28）：目标 / 目标名 / 序号（ErbcWriter.kt:1098-1102）。
+        SArg::HtmlSplit { target, dest_name, num } => {
+            let t = match target { Some(e) => lower_node(cb, e, line)?, None => NONE_REF };
+            let name = cb.seed_stmt_string(dest_name);
+            let n = match num { Some(e) => lower_node(cb, e, line)?, None => NONE_REF };
+            (28u8, ArgBody::U32x3([t, name, n]))
+        }
+        // SpArraySortArgument（15）：目标 / u8 sort / 两个序号（ErbcWriter.kt:912-916）。
+        SArg::ArraySort { dest, sort, num1, num2 } => {
+            let d = lower_node(cb, dest, line)?;
+            let a = match num1 { Some(e) => lower_node(cb, e, line)?, None => NONE_REF };
+            let b = match num2 { Some(e) => lower_node(cb, e, line)?, None => NONE_REF };
+            (15u8, ArgBody::ArraySort { dest: d, sort: *sort, a, b })
+        }
+        // SpPrintShapeArgument（32）：mixedList（ErbcWriter.kt:1088-1094）。
+        SArg::PrintShape(params) => {
+            let mut out = Vec::with_capacity(params.len());
+            for (e, px) in params {
+                let i = match e { Some(x) => lower_node(cb, x, line)?, None => NONE_REF };
+                out.push((i, u8::from(*px)));
+            }
+            (32u8, ArgBody::Shape(out))
+        }
+        // SpVarsizeArgument（45）：单变量名串（ErbcWriter.kt:1140）。
+        SArg::Varsize(name) => (45u8, ArgBody::One(cb.seed_stmt_string(name))),
+        // `SpInputsArgument`（`ArgTag.SP_INPUTS`=29）：三个 `internOpt`（`ErbcWriter.kt:1034-1038`）。
+        SArg::SpInputs { def, mouse, can_skip } => {
+            let mut idx = [NONE_REF; 3];
+            for (k, e) in [def, mouse, can_skip].iter().enumerate() {
+                if let Some(x) = e {
+                    idx[k] = lower_node(cb, x, line)?;
+                }
+            }
+            (29u8, ArgBody::U32x3(idx))
+        }
+        // `SpTInputsArgument`（`ArgTag.SP_TINPUTS`=42）：六个 `internOpt`（`ErbcWriter.kt:1110-1117`）。
+        SArg::SpTInputs { time, def, disp, timeout, mouse, can_skip } => {
+            let mut idx = [NONE_REF; 6];
+            for (k, e) in [time, def, disp, timeout, mouse, can_skip].iter().enumerate() {
+                if let Some(x) = e {
+                    idx[k] = lower_node(cb, x, line)?;
+                }
+            }
+            (42u8, ArgBody::U32x6(idx))
+        }
+        // `SpSwapCharaArgument`（`ArgTag.SP_SWAP_CHARA`=40）：两个 `internOpt`
+        // （`ErbcWriter.kt:1100-1103`）。
+        SArg::SpSwap { x, y } => {
+            let mut idx = [NONE_REF; 2];
+            for (k, e) in [x, y].iter().enumerate() {
+                if let Some(e) = e {
+                    idx[k] = lower_node(cb, e, line)?;
+                }
+            }
+            (40u8, ArgBody::U32x2(idx))
+        }
+        // `SpCallSharpArgument`（`ArgTag.SP_CALL_SHARP`=21）：`callTriple`（`ErbcWriter.kt:983-986`、
+        // `:1144-1156`）三个 `internOpt`/列表 —— 顺序是 **名 → 下标列 → 实参列**
+        // （`out.u32(internOpt(nameTerm)); exprListOptWire(subNames); exprListOptWire(rowArgs)`）。
+        // 注：`ArgBody::Call` 的字段名是 `args`/`params`，按**写序**这里 `args` 存下标列、
+        // `params` 存实参列（与 `ir.rs:1888-1898` 的写序一致）。
+        SArg::CallSharp { name, subs, args } => {
+            let name_idx = lower_node(cb, name, line)?;
+            let mut subs_idx = Vec::with_capacity(subs.len());
+            for s in subs {
+                subs_idx.push(match s {
+                    Some(x) => lower_node(cb, x, line)?,
+                    None => NONE_REF,
+                });
+            }
+            let mut args_idx = Vec::with_capacity(args.len());
+            for a in args {
+                args_idx.push(match a {
+                    Some(x) => lower_node(cb, x, line)?,
+                    None => NONE_REF,
+                });
+            }
+            (21u8, ArgBody::Call { name: name_idx, args: subs_idx, params: args_idx })
+        }
+        // `ExpressionsArgument`（`ArgTag.EXPRESSIONS`=4）：逐项「`u8` 静态声明类型 + 项下标」，
+        // 类型表由构造器给定（`SETIMAGELAYERL` 的 `LAYER_L_TYPES`），写侧
+        // `ErbcWriter.kt:897-913`（先 `u32 项数`，再每项 `u8 类型 + u32 项`）。
+        SArg::Expressions(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for (ty, e) in items {
+                let i = match e {
+                    Some(x) => lower_node(cb, x, line)?,
+                    None => NONE_REF,
+                };
+                out.push((*ty, i));
+            }
+            (4u8, ArgBody::Types(out))
+        }
+        // `SpDtColumnOptions`（`ArgTag.SP_DT_COLUMN_OPTIONS`=24）：dt / column 两个 `internOpt`、
+        // `u32 选项数` + 选项 `u8` 列、值列 `internOpt`（`ErbcWriter.kt:1001-1013`）。
+        SArg::DtColumn { dt, column, cols, exprs } => {
+            let d = match dt {
+                Some(x) => lower_node(cb, x, line)?,
+                None => NONE_REF,
+            };
+            let c = match column {
+                Some(x) => lower_node(cb, x, line)?,
+                None => NONE_REF,
+            };
+            let mut ev = Vec::with_capacity(exprs.len());
+            for e in exprs {
+                ev.push(match e {
+                    Some(x) => lower_node(cb, x, line)?,
+                    None => NONE_REF,
+                });
+            }
+            (24u8, ArgBody::DtColumn { dt: d, column: c, cols: cols.clone(), exprs: ev })
+        }
     };
     Ok(Arg { tag, is_const: b.is_const, konst, body })
 }
@@ -1562,6 +2470,21 @@ pub fn build_stmt(cb: &mut CodeBuilder, s: &SStmt, body: &SBody) -> Result<u32, 
             body: StmtBody::NoFields,
             arg: Some(build_arg(cb, s.line, arg)?),
         },
+        // `FlowStmt`（`StmtTag.FLOW`=31，**无类字段**；`ErbcWriter.kt:1228` 的 `is FlowStmt`
+        // 分支排在 `is InstructionStmt` 兜底之前），参数 = `VoidArgument`（`ArgTag.VOID`=1，
+        // `ErbcWriter.kt:894`）。`code` 名走 `code_name()` = "QUIT"。
+        SBody::Quit => Stmt {
+            tag: 31,
+            line: s.line,
+            raw,
+            code: cb.seed_stmt_string(body.code_name()),
+            body: StmtBody::NoFields,
+            arg: Some(build_arg(cb, s.line, &svoid())?),
+        },
+        // RESTART 不入池（`pooled()` = false）⇒ 走到这里说明分派表破了，直接报错而不是静默造池记录。
+        SBody::Restart => {
+            return Err("RESTART 只发回边指令、不入语句池".to_string());
+        }
         // 数据节单文本（`StmtTag.DATA`=37）：类字段 = 语句串池下标（`ErbcWriter.kt:1146` 的
         // `str(s.text)`），参数记录即 `ExpressionArgument` 的项。
         SBody::Data { code, text, arg } => Stmt {
@@ -1571,6 +2494,26 @@ pub fn build_stmt(cb: &mut CodeBuilder, s: &SStmt, body: &SBody) -> Result<u32, 
             code: cb.seed_stmt_string(code),
             body: StmtBody::One(cb.seed_stmt_string(text)),
             arg: Some(build_arg(cb, s.line, arg)?),
+        },
+        // METHOD（`StmtTag.METHOD`=9）：类字段 = 方法名语句串池下标（`ErbcWriter.kt:1202`
+        // `o.u32(str(s.methodName))`）；参数记录 ArgTag9 = 方法项 `FuncCall` 节点
+        // （`ErbcWriter.kt:933` `it.u32(internOpt(a.methodTerm))`）。
+        SBody::Method { name, term, .. } => {
+            let name_idx = cb.seed_stmt_string(name);
+            let term_node = lower_node(cb, term, s.line)?;
+            Stmt {
+                tag: 9,
+                line: s.line,
+                raw,
+                code,
+                body: StmtBody::One(name_idx),
+                arg: Some(Arg {
+                    tag: 9,
+                    is_const: false,
+                    konst: None,
+                    body: ArgBody::One(term_node),
+                }),
+            }
         },
         // 数据节列表边界（`StmtTag.DATA_LIST`=29）与块结束（`StmtTag.END_BLOCK`=30）：无字段、
         // 参数 `VoidArgument`（`VOID`）。
@@ -1600,6 +2543,17 @@ pub fn build_stmt(cb: &mut CodeBuilder, s: &SStmt, body: &SBody) -> Result<u32, 
             body: StmtBody::NoFields,
             arg: Some(build_arg(cb, s.line, arg)?),
         },
+        // CALLSHARP（`StmtTag.CALL_SHARP`=8，`ErbcFormat.kt:292`）：**无类字段**
+        // （`ErbcWriter.kt:1201` `stmtHead(out, StmtTag.CALL_SHARP, s) { }`），
+        // 参数记录 = `ArgTag.SP_CALL_SHARP`=21（`:983-986`）。
+        SBody::CallSharp { arg } => Stmt {
+            tag: 8,
+            line: s.line,
+            raw,
+            code,
+            body: StmtBody::NoFields,
+            arg: Some(build_arg(cb, s.line, arg)?),
+        },
         SBody::ReturnF { .. }
         | SBody::If { .. }
         | SBody::ElseIf { .. }
@@ -1619,9 +2573,15 @@ pub fn build_stmt(cb: &mut CodeBuilder, s: &SStmt, body: &SBody) -> Result<u32, 
         | SBody::Loop { .. }
         | SBody::Break
         | SBody::Continue
-        // d-8b-1：GOTO 只发 `_JUMP`、`$标签` 行零指令零池记录（`defineLabel:1399-1415`）。
+        // d-8b-1/2：GOTO 只发 `_JUMP`、`$标签` 行零指令零池记录（`defineLabel:1399-1415`）；
+        // CATCH/ENDCATCH 各零/一条跳转指令（`compileCatch:1496-1513`）；调用/跳转族全指令化。
         | SBody::GotoLabel { .. }
-        | SBody::Goto { .. } => {
+        | SBody::Goto { .. }
+        | SBody::Catch
+        | SBody::EndCatch
+        | SBody::JumpCall { .. }
+        // d-8b-3：CALLSTR 族同样只发 `_CALL_STR`（`a` 不是池下标），不入池。
+        | SBody::CallStr { .. } => {
             return Err(format!("{} 只发指令、不入语句池", body.code_name()));
         }
     };
@@ -1672,6 +2632,17 @@ pub fn build_synth_result_zero(cb: &mut CodeBuilder) -> u32 {
 pub struct Calls {
     int_methods: HashSet<String>,
     str_methods: HashSet<String>,
+    /// 用户 **FLOAT** 方法名（`#FUNCTIONF`，大写）。语句位 METHOD 对它**不降级**：
+    /// `compileMethod:3560` 命中 `fc.operandType == FLOAT` 即 `marker(s)` 走运行期重入，
+    /// 不发 `_CALL`、不写 RESULT（浮点返回走 `RESULTF`，`FunctionMethodCreator.cs:626`）。
+    float_methods: HashSet<String>,
+    /// 语料里存在的**全部函数名**（大写）：`compileJumpLike:3319-3364` 的 `known` 判据。
+    ///
+    /// 静态函数名（`CALL`/`JUMP`/`TRYCALL`/… 与 `TRY*FORM` 折出的常量）要先查这张表：
+    /// 非 TRY 查不到 ⇒ THROW 哨兵（`emitStaticTargetNotFound`）；TRY 查不到 ⇒ 整行不发射；
+    /// TRYC 查不到 ⇒ 只发 `_JUMP → catch 体首`。空表 = 「调用方没给函数全集」的旧装置特权，
+    /// 一律按存在处理（`known.isEmpty()` 分支）。
+    known: HashSet<String>,
     /// 形参声明个数（`Unit.arity`，同名多定义取**最大**）。
     ///
     /// 只用于「是否需要 `stageArgs` 的缺省补位」判定：`padOmittedArgs`
@@ -1703,6 +2674,7 @@ impl Calls {
     pub fn from_units(units: &[Unit]) -> Calls {
         let mut c = Calls::default();
         for u in units {
+            c.known.insert(u.name.to_uppercase());
             if !u.defaults.is_empty() {
                 let e = c.defaults.entry(u.name.clone()).or_default();
                 if u.defaults.len() > e.len() {
@@ -1717,6 +2689,11 @@ impl Calls {
             } else {
                 c.int_methods.insert(u.name.clone());
             }
+            // FLOAT 方法单独入表（不降级判据）；上面的 int 桶保留旧行为，避免改动表达式位
+            // `lower_expr` 的既有 `kind()` 分派（FLOAT 表达式实参降级归 d-6b 另一子项）。
+            if u.returns_float {
+                c.float_methods.insert(u.name.to_uppercase());
+            }
             let n = usize::try_from(u.arity).unwrap_or(0);
             let e = c.arity.entry(u.name.clone()).or_insert(0);
             *e = (*e).max(n);
@@ -1725,6 +2702,11 @@ impl Calls {
             }
         }
         c
+    }
+
+    /// 静态目标是否「编译期已知」（`known.isEmpty()` ⇒ 旧装置特权：一律按已知处理）。
+    fn knows(&self, name: &str) -> bool {
+        self.known.is_empty() || self.known.contains(&name.to_uppercase())
     }
 
     /// 形状内联（`tryInlineShape`）：命中则返回折出来的表达式树，未命中 = 原节点照旧降级。
@@ -1778,6 +2760,12 @@ impl Calls {
         } else {
             None
         }
+    }
+
+    /// 是否用户 FLOAT 方法（`#FUNCTIONF`）。语句位 METHOD 命中即走 tag9 marker、不降级
+    /// （`ErbProgramCompiler.kt:3560`）；键大写。
+    pub fn is_float(&self, name: &str) -> bool {
+        self.float_methods.contains(&name.to_uppercase())
     }
 }
 
@@ -1908,6 +2896,55 @@ fn body_exprs<'a>(b: &'a SBody, out: &mut Vec<&'a Expr>) {
             }
             SArg::PrintData { dest } => out.extend(dest.iter()),
             SArg::StrData { dest } => out.push(dest),
+            SArg::Bit { dest, bits } => {
+                out.push(dest);
+                out.extend(bits.iter());
+            }
+            SArg::Opts { items, .. } => out.extend(items.iter().flatten()),
+            SArg::Split { target, split, num, .. } => {
+                out.extend(target.iter());
+                out.extend(split.iter());
+                out.extend(num.iter());
+            }
+            SArg::HtmlSplit { target, num, .. } => {
+                out.extend(target.iter());
+                out.extend(num.iter());
+            }
+            SArg::ArraySort { dest, num1, num2, .. } => {
+                out.push(dest);
+                out.extend(num1.iter());
+                out.extend(num2.iter());
+            }
+            SArg::PrintShape(params) => out.extend(params.iter().filter_map(|(e, _)| e.as_ref())),
+            SArg::Varsize(_) => {}
+            SArg::SpInputs { def, mouse, can_skip } => {
+                out.extend(def.iter());
+                out.extend(mouse.iter());
+                out.extend(can_skip.iter());
+            }
+            SArg::SpTInputs { time, def, disp, timeout, mouse, can_skip } => {
+                out.extend(time.iter());
+                out.extend(def.iter());
+                out.extend(disp.iter());
+                out.extend(timeout.iter());
+                out.extend(mouse.iter());
+                out.extend(can_skip.iter());
+            }
+            SArg::SpSwap { x, y } => {
+                out.extend(x.iter());
+                out.extend(y.iter());
+            }
+            // `SpCallSharpArgument`：Kotlin 降级只降实参列（`ErbProgramCompiler.kt:3016-3020`），
+            // 但表达式**收集**面要把三槽都算上（池内引用完整性）。
+            SArg::CallSharp { subs, args, .. } => {
+                out.extend(subs.iter().flatten());
+                out.extend(args.iter().flatten());
+            }
+            // `ExpressionsArgument` 的项表进收集面（`ErbProgramCompiler.kt:2599`
+            // `is ExpressionsArgument -> a.terms.forEach { add(it) }`）；
+            // `SpDtColumnOptions` 落在 `:2602` 的 `else -> {}`，不贡献。
+            SArg::Expressions(items) => out.extend(items.iter().filter_map(|(_, e)| e.as_ref())),
+            SArg::DtColumn { .. } => {}
         }
     }
     match b {
@@ -1931,7 +2968,12 @@ fn body_exprs<'a>(b: &'a SBody, out: &mut Vec<&'a Expr>) {
                 out.extend(c.right.iter());
             }
         }
-        SBody::Call { args, .. } => out.extend(args.iter()),
+        SBody::Call { args, .. } => out.extend(args.iter().flatten()),
+        SBody::CallSharp { arg: a } => arg(&a.arg, out),
+        // d-8b-3：CALLSTR 只有名字表达式一个（实参在串内，运行期才解析）。
+        SBody::CallStr { term, .. } => out.push(term),
+        // METHOD：方法项 FuncCall 是唯一表达式（ArgTag9 节点）。
+        SBody::Method { term, .. } => out.push(term),
         // 循环族（d-8a）：FOR 四项 / WHILE 条件 / LOOP 可空条件；闭合词无表达式。
         SBody::For { cnt, start, end, step } => {
             out.push(cnt);
@@ -1942,8 +2984,18 @@ fn body_exprs<'a>(b: &'a SBody, out: &mut Vec<&'a Expr>) {
         SBody::While { cond } => out.push(cond),
         SBody::Loop { cond } => out.extend(cond.iter()),
         SBody::Next | SBody::Wend | SBody::Do | SBody::Break | SBody::Continue => {}
+        // RESTART 的目标是函数入口 pc（常量 0）、QUIT 是 VoidArgument：两者都没有表达式位。
+        SBody::Restart | SBody::Quit => {}
         // d-8b-1：GOTO 目标是常量名快照（非表达式）；`$标签` 行无表达式。
         SBody::GotoLabel { .. } | SBody::Goto { .. } => {}
+        // d-8b-2：CATCH/ENDCATCH 无表达式；调用/跳转族的名字（动态时）与实参都是表达式。
+        SBody::Catch | SBody::EndCatch => {}
+        SBody::JumpCall { name, args, .. } => {
+            if let CallName::Form(t) = name {
+                out.push(t);
+            }
+            out.extend(args.iter().flatten());
+        }
         SBody::Else | SBody::EndIf | SBody::CaseElse | SBody::EndSelect => {}
     }
 }
@@ -2089,6 +3141,10 @@ struct Ops {
     rets: i32,
     retf: i32,
     call: i32,
+    /// 运行期按名调用（`CALLFORM` 族，`Opcode._CALL_BY_NAME`=198）。
+    call_by_name: i32,
+    /// 运行期整串调用（`CALLSTR` 族，`Opcode._CALL_STR`=245）。
+    call_str: i32,
     mov_int: i32,
     mov_str: i32,
 }
@@ -2119,6 +3175,8 @@ fn resolve_ops(ops: &OpcodeTable) -> Result<Ops, String> {
         rets: need("_RETS")?,
         retf: need("_RETF")?,
         call: need("_CALL")?,
+        call_by_name: need("_CALL_BY_NAME")?,
+        call_str: need("_CALL_STR")?,
         mov_int: need("_MOV_INT")?,
         mov_str: need("_MOV_STR")?,
     })
@@ -2162,12 +3220,24 @@ struct SelectScope {
     body_open: bool,
 }
 
+/// TRYC 块的作用域层（`TrycScope`，`ErbProgramCompiler.kt:823-830`）：
+/// `miss_jumps` = 目标缺失要跳到 **catch 体首** 的跳转（CATCH 行处回填到该指令之后）；
+/// `end_jumps` = try 体尾要跳到 **ENDCATCH 之后** 的跳转（ENDCATCH 行处回填）；
+/// `in_catch` = 防 CATCH 重复 / ENDCATCH 缺 CATCH。
+#[derive(Debug, Default)]
+struct TrycScope {
+    miss_jumps: Vec<Fixup>,
+    end_jumps: Vec<Fixup>,
+    in_catch: bool,
+}
+
 /// 块作用域栈层（`ErbProgramCompiler.kt` 的单栈 `Scope` 子集）。
 #[derive(Debug)]
 enum Scope {
     If(IfScope),
     Select(SelectScope),
     Loop(LoopScope),
+    Tryc(TrycScope),
 }
 
 impl Scope {
@@ -2176,9 +3246,50 @@ impl Scope {
             Scope::If(_) => "IF",
             Scope::Select(_) => "SELECTCASE",
             Scope::Loop(_) => "LOOP",
+            Scope::Tryc(_) => "TRYC",
         }
     }
 }
+
+/// TRY 系（含 TRYC）：目标查不到时「跳过本行 / 转 CATCH」
+/// （`FunctionIdentifier.cs:4040-4062` 的 isTry/isTryCatch 注册表，Kotlin `:3676-3684`）。
+fn is_try(code: &str) -> bool {
+    matches!(
+        code,
+        "TRYCALL"
+            | "TRYJUMP"
+            | "TRYGOTO"
+            | "TRYCALLFORM"
+            | "TRYJUMPFORM"
+            | "TRYGOTOFORM"
+            | "TRYCCALL"
+            | "TRYCJUMP"
+            | "TRYCGOTO"
+            | "TRYCCALLFORM"
+            | "TRYCJUMPFORM"
+            | "TRYCGOTOFORM"
+            | "TRYCALLF"
+            | "TRYCALLFORMF"
+            | "TRYCALLSTR"
+            | "TRYCCALLSTR"
+    )
+}
+
+/// TRYC 家族：**语句自身是 try 块头**（`ErbLoader.cs:1169-1178` 一律压栈），
+/// 目标缺失 → 配对 CATCH 的体首（Kotlin `:3693-3697`）。
+fn is_tryc(code: &str) -> bool {
+    matches!(
+        code,
+        "TRYCCALL"
+            | "TRYCJUMP"
+            | "TRYCGOTO"
+            | "TRYCCALLFORM"
+            | "TRYCJUMPFORM"
+            | "TRYCGOTOFORM"
+            | "TRYCCALLSTR"
+    )
+}
+
 
 /// `topScope<T>`（`ErbProgramCompiler.kt:3618-3624`）：栈顶必须是目标类，否则编译错误。
 fn top_if_mut<'a>(scopes: &'a mut Vec<Scope>, what: &str) -> Result<&'a mut IfScope, String> {
@@ -2252,6 +3363,74 @@ fn pop_loop(scopes: &mut Vec<Scope>, what: &str, line: i32) -> Result<LoopScope,
             Err(msg)
         }
     }
+}
+
+/// `topScope<TrycScope>`（`ErbProgramCompiler.kt:3618-3624`）：CATCH 必须落在 TRYC 块顶。
+fn top_tryc_mut<'a>(scopes: &'a mut Vec<Scope>, what: &str) -> Result<&'a mut TrycScope, String> {
+    match scopes.last_mut() {
+        Some(Scope::Tryc(s)) => Ok(s),
+        other => Err(format!(
+            "{what} 与所属块不匹配（栈顶 {}）",
+            other.map(|s| s.name()).unwrap_or("空")
+        )),
+    }
+}
+
+/// `bindTrycMiss`（`ErbProgramCompiler.kt:1481-1488`）：TRYC 语句一律开块，目标缺失时登记
+/// 「miss → catch 体首」的跳转（常量 `GOTO` 缺失传 `None`：原版直接跳过、不跳 catch）。
+fn bind_tryc_miss(
+    scopes: &mut Vec<Scope>,
+    code: &str,
+    line: i32,
+    miss: Option<Fixup>,
+) -> Result<(), String> {
+    if !is_tryc(code) {
+        return Err(format!("{code} 不是 TRYC 块语句（行 {line}）"));
+    }
+    let mut sc = TrycScope::default();
+    if let Some(m) = miss {
+        sc.miss_jumps.push(m);
+    }
+    scopes.push(Scope::Tryc(sc));
+    Ok(())
+}
+
+/// `compileCatch`（`ErbProgramCompiler.kt:1496-1505`）：CATCH 行唯一指令 = 跳越 catch 体；
+/// miss 跳转回填到**该指令之后**（= catch 体首，R1 口径，严禁硬编码 `+1` 之外的取法）。
+fn emit_catch(em: &mut Emitter, jump_op: i32, scopes: &mut Vec<Scope>, line: i32) -> Result<(), String> {
+    let sc = top_tryc_mut(scopes, "CATCH")?;
+    if sc.in_catch {
+        return Err(format!("CATCH 重复（TRYC 块缺少 ENDCATCH）（行 {line}）"));
+    }
+    let pc = em.emit(jump_op, 0, 0, 0);
+    sc.end_jumps.push(Fixup { pc, operand: 1 });
+    let here = em.here();
+    em.patch(&sc.miss_jumps, here);
+    sc.miss_jumps.clear();
+    sc.in_catch = true;
+    Ok(())
+}
+
+/// `compileEndCatch`（`ErbProgramCompiler.kt:1507-1513`）：零指令，只回填 try 体尾的跳越表
+/// 并出栈（ENDCATCH 之后即出口）。
+fn emit_end_catch(em: &mut Emitter, scopes: &mut Vec<Scope>, line: i32) -> Result<(), String> {
+    let popped = scopes.pop();
+    let msg = format!("ENDCATCH 与所属块不匹配（栈顶 {}）（行 {line}）", popped.as_ref().map(|s| s.name()).unwrap_or("空"));
+    let sc = match popped {
+        Some(Scope::Tryc(s)) => s,
+        other => {
+            if let Some(s) = other {
+                scopes.push(s);
+            }
+            return Err(msg);
+        }
+    };
+    if !sc.in_catch {
+        return Err(format!("ENDCATCH 缺少 CATCH（行 {line}）"));
+    }
+    let here = em.here();
+    em.patch(&sc.end_jumps, here);
+    Ok(())
 }
 
 /// 发射期只读上下文：函数私有声明 / 指令名表 / 用户方法表 / 语料级 ERH 声明表。
@@ -2411,6 +3590,26 @@ pub fn emit_unit(
     Ok((em.out, em.labels.clone()))
 }
 
+/// 标签名（`$标签` 定义行与 `GOTO` 目标共用）：只取**标识符**，`;` 起为行尾注释。
+///
+/// Kotlin 侧两条路径都按标识符读：定义行取首个 `Token.Identifier`
+/// （`core-vm/src/main/kotlin/com/eratw/port/core/lexer/LexicalAnalyzer.kt:910-923`，
+/// spec `LogicalLineParser.cs:314-343`，`;` 由词法当注释吞掉）；`GOTO` 目标走
+/// `SP_CALL` 的 `ReadString(StrEndWith.LeftParenthesis_Bracket_Comma_Semicolon)`
+/// （`reference/emuera-cs/MinorShift.Emuera.GameProc.Function/ArgumentParser.cs:730`）
+/// ⇒ 遇到 `;` 即结束。Rust 侧 `arg_text` / `raw` 是「名之后原文」，**保留行尾注释**，
+/// 直接 trim 会把 `GOTO POST_MOVE ; 决定` 整串当标签名（语料 3 处该形态）⇒ 必须先截到
+/// 标识符边界。名字里不含空白 / `(` / `[` / `,`（同上两条读取路径的终结符集合）。
+fn label_name(text: &str) -> String {
+    // 剥 `$` / `@` 后**还要再 trim 一次**：语料存在 `$ CANCEL_LOOP`（符号与名字之间留空白，
+    // `COMF410 掃除.ERB:58`）的形态，否则首个字符就是空白、截出空名（实测硬差异 6 条）。
+    let t = text.trim().trim_start_matches(['$', '@']).trim_start();
+    let end = t
+        .find(|c: char| c == ';' || c.is_whitespace() || c == '(' || c == '[' || c == ',')
+        .unwrap_or(t.len());
+    t[..end].to_uppercase()
+}
+
 /// 预扫描「可定义标签」集合（大写；**首定义生效**口径 = 去重）。`GOTO` 静态判名用——
 /// 前向引用允许（GOTO 可跳到尚未发射的标签，`run()` 尾统一回填）。Rust 侧 TRY*LIST
 /// 整体不可覆盖 ⇒ CMP-28 的「TRY*LIST 子块标签剔除」分支不可达，全量收集即一致。
@@ -2484,6 +3683,101 @@ fn run_unit(
     Ok(())
 }
 
+/// 语句位内建方法里**声明了 evalRef** 的那一批（`Builtins.kt:982` 的
+/// `needsExprArgs(name) = map[name]?.evalRef != null`）。
+///
+/// 判据用途：`MethodStmt` 走 `compileMethod:3545` → `marker(s)`，而其进入语句池要过
+/// `lowerPoolInstruction`（`ErbProgramCompiler.kt:2800-2825`）：
+/// - **声明了 evalRef**（本表命中）：`:2817` 只做 `padRuntimeCalls` 缺省补位、**不发射**
+///   任何前导指令 —— 实参保持 Expr 形态交给方法体按需求值（短路语义，见 `:2803-2816`）；
+/// - **未声明**：`:2823` `lowerArgument` → `lowerExpr`，实参里的用户 FuncCall 降成
+///   「前导 `_CALL` + 返回哨兵」**进当前函数体**（GRAPH_DB_BUILD_CROSS_MAP 的
+///   `SQL_P_EXECUTE_NONQUERY` 就是这一支，基线 pc 5384113-5384118 的
+///   GET_ENTRANCE_FOR_GRAPH 前导 `_CALL`）。
+///
+/// 名单来源（只读核对，**不是**本侧自定白名单）：`core-vm/.../fn/` 下所有
+/// `BuiltinMethod(..., evalRef = ...)` 注册块与 `VarMethods.kt:51-72` 的
+/// `refInt`/`refStr` 助手（助手内部置 `evalRef`，`:59`/`:70`），与
+/// `stmt/BuiltinSymbols.kt:574-...` 的 `methods` 集合求交 = 70 名。
+/// TODO(verify)：`dump-builtins` 的 TSV 暂不含 evalRef 列（导出面在 Kotlin 侧，本 lane
+/// 不得改），故此处为**手抄名单**；漏名只会让该内建方法的实参被过度降级（预测多发前导
+/// 指令 → 硬差异可见，不会静默放过）。建议组长把 evalRef 并进 `dump-builtins` 由表驱动。
+fn method_needs_expr_args(name: &str) -> bool {
+    matches!(
+        name.to_uppercase().as_str(),
+        "ALLSAMES"
+        |         "ARRAYMSORT"
+        |         "ARRAYMSORTEX"
+        |         "CMATCH"
+        |         "DT_CELL_GET"
+        |         "DT_CELL_GETS"
+        |         "DT_CELL_ISNULL"
+        |         "DT_CELL_SET"
+        |         "DT_CLEAR"
+        |         "DT_COLUMN_ADD"
+        |         "DT_COLUMN_EXIST"
+        |         "DT_COLUMN_LENGTH"
+        |         "DT_COLUMN_NAMES"
+        |         "DT_COLUMN_REMOVE"
+        |         "DT_CREATE"
+        |         "DT_EXIST"
+        |         "DT_FROMXML"
+        |         "DT_NOCASE"
+        |         "DT_RELEASE"
+        |         "DT_ROW_ADD"
+        |         "DT_ROW_LENGTH"
+        |         "DT_ROW_REMOVE"
+        |         "DT_ROW_SET"
+        |         "DT_SELECT"
+        |         "DT_TOXML"
+        |         "ENUMFILES"
+        |         "ERDNAME"
+        |         "EXISTVAR"
+        |         "FINDCHARA"
+        |         "FINDELEMENT"
+        |         "FINDLASTCHARA"
+        |         "FINDLASTELEMENT"
+        |         "GDRAWG"
+        |         "GDRAWSPRITE"
+        |         "GETMETH"
+        |         "GETMETHS"
+        |         "GETNUM"
+        |         "GETVAR"
+        |         "GETVARS"
+        |         "INRANGEARRAY"
+        |         "INRANGECARRAY"
+        |         "MAP_CLEAR"
+        |         "MAP_CREATE"
+        |         "MAP_EXIST"
+        |         "MAP_FINDKEY"
+        |         "MAP_FROMXML"
+        |         "MAP_GET"
+        |         "MAP_GETKEYS"
+        |         "MAP_HAS"
+        |         "MAP_MERGE"
+        |         "MAP_RELEASE"
+        |         "MAP_REMOVE"
+        |         "MAP_REMOVEIF"
+        |         "MAP_SET"
+        |         "MAP_SIZE"
+        |         "MAP_TOSTRING"
+        |         "MAP_TOXML"
+        |         "MATCH"
+        |         "MAXARRAY"
+        |         "MAXCARRAY"
+        |         "MINARRAY"
+        |         "MINCARRAY"
+        |         "REGEXPMATCH"
+        |         "REPLACE"
+        |         "RESUMETEXTBOX"
+        |         "SETVAR"
+        |         "STRJOIN"
+        |         "SUMARRAY"
+        |         "SUMCARRAY"
+        |         "VARSETEX"
+    )
+}
+
 /// 发射一条语句（`compileOne` 的单分支）。`si` 是该语句在 `u.stmts` 里的下标
 /// （SELECTCASE 的前向判型要扫到配对的 CASE 行）。
 #[allow(clippy::too_many_arguments)]
@@ -2505,7 +3799,15 @@ fn emit_one(
             // 表达式位调用降级在入池**之前**（`ErbProgramCompiler.kt:3609-3614` 的 `marker`：
             // 先 `lowerStatementForPool` 再 `emitStatementMarker`）；降级后的树才是池里的记录，
             // 原始 `FuncCall` 落池会让运行期在 marker 处**再调一次**（伪造副作用）。
-            let arg2 = lower_built(arg, cx, em)?;
+            // SpPrintVArgument（PRINTV 族）不降级：Kotlin 的 PrintStmt 分支只降
+            // ExpressionArgument / ExpressionArrayArgument / ExpressionsArgument 三形态，
+            // 其余（含 SpPrintVArgument）走 else -> a 原样入池（ErbProgramCompiler.kt:2735-2753；
+            // :2988-2992 那条 SpPrintVArgument 臂挂在 lowerArgument 上，PrintStmt 分支不调它 ⇒ 死代码）。
+            // PRINTV 的项表是「运行期逐项求值」位，编译期展开成 _CALL 会多调一次。
+            let arg2 = match &arg.arg {
+                SArg::PrintV(_) => arg.clone(),
+                _ => lower_built(arg, cx, em)?,
+            };
             let body2 = SBody::Print { spec: spec.clone(), arg: arg2 };
             let op = ops
                 .alias(body2.code_name())
@@ -2551,19 +3853,43 @@ fn emit_one(
             Ok(())
         }
         SBody::Plain { code, arg } => {
-            // `marker(s)`：普通指令的**参数里的表达式位调用不降级** —— 那批降级只服务
-            // PRINT/ASSIGN/RETURN 一类的求值前移（`lowerStatementForPool` 的形态表，
-            // `ErbProgramCompiler.kt:2789-2801` 只对 `PrintDataStmt`/`DataStmt`/`DataListStmt`
-            // 留原实例），普通指令的项由语句层在 marker 处自行求值 ⇒ 指令流只有一条 marker。
-            // 判据：`SETCOLOR CALC_ALPHA_COLOR(L_COLOR, L_ALPHA)` 基线整函数 11 条指令，
-            // 只有 marker 一条（无 `_CALL`/`_EVAL_*` 前导）。
-            let body2 = SBody::Plain { code: code.clone(), arg: arg.clone() };
+
+            // `marker(s)`（`ErbProgramCompiler.kt:3609-3614`）：先 `lowerStatementForPool`
+            // 再 `emitStatementMarker` —— 参数层表达式位调用降成「前导 `_CALL` + 返回哨兵」，
+            // 池里存降级后的副本（原始 `FuncCall` 落池会让运行期在 marker 处再调一次）。
+            //
+            // **各形态是否降级由 `lower_arg` 决定**（照 `ErbProgramCompiler.kt:2841-3024` 的
+            // `lowerArgument` 形态表）：颜色 / 计时 / 换变量 / VARSIZE 整支不在表内 ⇒ 不降，
+            // 判据 `SETCOLOR CALC_ALPHA_COLOR(L_COLOR, L_ALPHA)` 基线整函数只有 marker 一条。
+            // 输入族（`SpInputsArgument` / `SpTInputsArgument`）与 `SpSwapCharaArgument`
+            // 在 `lowerArgument` 里**有**降级臂（`:2841-3024` 的对应 `is` 分支），由
+            // `lower_arg` 逐槽递归，这里只负责前置 mark / 后置 drain。
+            let mark = em.pending.len();
+            let arg2 = lower_built(arg, cx, em)?;
+            let body2 = SBody::Plain { code: code.clone(), arg: arg2 };
             let op = ops
                 .alias(code)
                 .map(|a| a.opcode as i32)
                 .ok_or_else(|| format!("指令表缺语句别名: {code}"))?;
             let idx = build_stmt(cb, s, &body2)?;
             em.emit(op, idx as i32, 0, NONE);
+            em.drain_rets(mark);
+            Ok(())
+        }
+        SBody::CallSharp { arg } => {
+            // `marker(s)`：先 `lowerStatementForPool`（`SpCallSharpArgument` 只降 `rowArgs`，
+            // `ErbProgramCompiler.kt:3016-3020`）再 `emitStatementMarker`。marker op 走别名表
+            // （`CALLSHARP`→135，`opcodes.tsv:281`）；语句池记录 tag8、无类字段。
+            let mark = em.pending.len();
+            let arg2 = lower_built(arg, cx, em)?;
+            let body2 = SBody::CallSharp { arg: arg2 };
+            let op = ops
+                .alias(body2.code_name())
+                .map(|a| a.opcode as i32)
+                .ok_or_else(|| format!("指令表缺语句别名: {}", body2.code_name()))?;
+            let idx = build_stmt(cb, s, &body2)?;
+            em.emit(op, idx as i32, 0, NONE);
+            em.drain_rets(mark);
             Ok(())
         }
         SBody::Data { code, text, arg } => {
@@ -2704,6 +4030,28 @@ fn emit_one(
         }
         SBody::Break => emit_break(s, cx, ops, cb, em, scopes, stale),
         SBody::Continue => emit_continue(s, cx, ops, cb, em, scopes, stale),
+        // `RESTART`（`ErbProgramCompiler.kt:1306-1308`）：`backJump(entryPc, s.line)`。
+        // 本侧 `emit_unit` 的函数指令流是**从 0 起**的局部 pc（Kotlin 的 `entryPc` 是共享
+        // CodeBuilder 的绝对 pc，家族对拍按函数窗换算后等价）⇒ 目标恒 0，且入口前没有
+        // 任何前置发射（`ErbProgramCompiler.kt:492-500` 的 `entryPc = b.here()` 紧跟
+        // `pass.run()`）。不带标签：参数形态恒 VOID，见 `SBody::Restart` 的 KDoc。
+        SBody::Restart => {
+            back_jump(0, em, cx.o.jump);
+            Ok(())
+        }
+        // `QUIT`：`marker(s)`（`ErbProgramCompiler.kt:1306-1309` 的 else 支）——
+        // `lowerStatementForPool` 对 VoidArgument 无表达式位可降 ⇒ 与 `SBody::Plain` 同形，
+        // 只是池记录 tag = FLOW(31)。
+        SBody::Quit => {
+            let op = ops
+                .alias("QUIT")
+                .map(|a| a.opcode as i32)
+                .ok_or_else(|| "指令表缺语句别名: QUIT".to_string())?;
+            let body2 = SBody::Quit;
+            let idx = build_stmt(cb, s, &body2)?;
+            em.emit(op, idx as i32, 0, NONE);
+            Ok(())
+        }
         // ---- 标签 / GOTO（d-8b-1）-----------------------------------------
         SBody::GotoLabel { name } => {
             // `defineLabel`（`ErbProgramCompiler.kt:1399-1415`）：零指令零池记录，
@@ -2714,40 +4062,149 @@ fn emit_one(
             }
             Ok(())
         }
-        SBody::Goto { label } => {
-            // 静态 GOTO（`compileJumpLike:3189-3215` 常量支）：目标在 `label_names`（预扫描，
-            // 前向引用允许）⇒ `emitGoto` 单条 `_JUMP` + 函数尾回填；缺失 ⇒ THROW 哨兵
-            // （`emitStaticTargetNotFound:1986-1988`，池 raw = "GOTO"，语料 0 处）。
+        SBody::Goto { code, label } => {
+            // 静态 `$标签` 跳转（`compileJumpLike:3189-3215` 常量支）：目标在 `label_names`
+            // （预扫描，前向引用允许）⇒ `emitGoto` 单条 `_JUMP` + 函数尾回填；`GOTO` 缺失 ⇒
+            // THROW 哨兵（`emitStaticTargetNotFound:1986-1988`，池 raw = 语句码名）；
+            // `TRYGOTO` 缺失 = 整行不发射；`TRYCGOTO` 缺失 = 只开块不发射（常量早退先于
+            // catch 判定，`FunctionIdentifier.cs:3685-3693`）。
             let key = label.trim_start_matches('$').to_uppercase();
             if em.label_names.contains(&key) {
                 let pc = em.emit(cx.o.jump, 0, 0, 0);
                 em.label_fixups.push((pc, key));
+                if is_tryc(code) {
+                    bind_tryc_miss(scopes, code, s.line, None)?;
+                }
+                Ok(())
+            } else if code == "GOTO" {
+                let msg = format!("当前函数中不存在指定的标签名\"${}\"", label.trim_start_matches('$'));
+                emit_static_target_not_found(s, code, msg, ops, cb, em)
+            } else if is_tryc(code) {
+                bind_tryc_miss(scopes, code, s.line, None)
+            } else {
+                Ok(())
+            }
+        }
+        SBody::Catch => emit_catch(em, cx.o.jump, scopes, s.line),
+        SBody::EndCatch => emit_end_catch(em, scopes, s.line),
+        SBody::JumpCall { code, is_jump, name, args } => {
+            emit_jump_call(s, code, *is_jump, name, args, cx, ops, cb, em, scopes)
+        }
+        SBody::CallStr { code, term } => emit_call_str(s, code, term, cx, em, scopes),
+        SBody::Method { name, term, builtin } => {
+            // 用户 FLOAT 方法（`#FUNCTIONF`）与内建方法同走单 marker；FLOAT 不降级
+            // （`ErbProgramCompiler.kt:3560`：保持原 FuncCall 节点，运行期重入取 floatResult）。
+            let is_float_user = !*builtin && cx.calls.is_float(name);
+            if *builtin || is_float_user {
+                // 内建方法（`compileMethod:3545`）与用户 FLOAT 方法（`:3560`，不降级）都走
+                // `marker(s)`。内建支在 marker 前须递归降级 methodTerm 的实参：Kotlin
+                // `lowerStatementForPool` → `lowerPoolInstruction` 默认支 `lowerArgument` →
+                // `lowerExpr(methodTerm)`（`ErbProgramCompiler.kt:2823` / `:3008-3012`），
+                // 实参里的用户 FuncCall 发前导 stage + `_CALL`（如 SQL_P_EXECUTE_NONQUERY
+                // 实参中的 GET_ENTRANCE_FOR_GRAPH，基线 pc 5384113-5384118）；外层方法
+                // FuncCall 是内建/未知名，逐参降级后外层节点原样保留（对应 `lower_expr`
+                // 的 `None` 臂）。漏这步会让整条 METHOD 只剩 op114 marker、少发实参求值
+                // 指令（GRAPH_DB_BUILD_CROSS_MAP 预测 47 vs 基线 53）。
+                // 用户 FLOAT 支保持原 FuncCall 节点走运行期重入（`:3553-3560`），不降级。
+                let mark = em.pending.len();
+                // evalRef 内建（[method_needs_expr_args]）走 `ErbProgramCompiler.kt:2817-2822`：
+                // 实参保持裸 Expr、只做缺省补位，**不发前导指令**；其余内建走 `:2823` 的
+                // `lowerArgument`，实参里的用户 FuncCall 降成前导 `_CALL` + 返回哨兵。
+                let term2 = if *builtin && !method_needs_expr_args(name) {
+                    let mut args2: Vec<Option<Expr>> = Vec::new();
+                    if let Expr::FuncCall { args, .. } = term {
+                        for a in args {
+                            args2.push(match a {
+                                None => None,
+                                Some(x) => Some(lower_expr(x, cx, em)?),
+                            });
+                        }
+                    }
+                    match term {
+                        Expr::FuncCall { name, ty, .. } => Expr::FuncCall {
+                            name: name.clone(),
+                            args: args2,
+                            ty: *ty,
+                        },
+                        other => other.clone(),
+                    }
+                } else {
+                    term.clone()
+                };
+                let body2 = SBody::Method { name: name.clone(), term: term2, builtin: *builtin };
+                // METHOD 是规范操作码名（`opcodes.tsv` `opcode 114 METHOD`），走 `opcode_by_name`
+                // 而非语句别名表（`ops.alias` 只收语句文本别名，METHOD 不在其中）。
+                let op = opcode_by_name(ops, "METHOD")
+                    .ok_or_else(|| "指令表缺 METHOD 操作码".to_string())?;
+                let idx = build_stmt(cb, s, &body2)?;
+                em.emit(op, idx as i32, 0, NONE);
+                em.drain_rets(mark);
                 Ok(())
             } else {
-                let msg = format!("当前函数中不存在指定的标签名\"${}\"", label.trim_start_matches('$'));
-                let synth = SStmt {
-                    line: s.line,
-                    raw: "GOTO".to_string(),
-                    body: Some(SBody::Plain {
-                        code: "THROW".to_string(),
-                        arg: SBuilt {
-                            is_const: false,
-                            const_str: String::new(),
-                            const_int: 0,
-                            arg: SArg::Expr(Some(Expr::StrLiteral(msg))),
+                // 用户 INT/STR 方法（`compileMethod:3561-3575`）：
+                // stageArgs（含缺省补位）→ `_CALL`（c=返回槽 ret；str 时 b 置 bit28）→
+                // 合成 `RESULT`/`RESULTS = #EXPR_RET#k`/`#EXPR_RETS#k` 赋值 marker → free(ret)。
+                let is_str = cx.calls.kind(name).unwrap_or(false);
+                let args: Vec<Option<Expr>> = match term {
+                    Expr::FuncCall { args, .. } => args.clone(),
+                    // 非 FuncCall 项（仅手写 AST 可达）：Kotlin 旧行为 `emitCall(name,0,line)`，
+                    // 不写 RESULT（`compileMethod:3547-3550`）。
+                    _ => {
+                        return emit_call(s, name, &[], cx, em);
+                    }
+                };
+                let row = pad_omitted_args(name, &args, cx.calls, cx.decls);
+                stage_args_into(&row, cx, em)?;
+                let ret = em.alloc();
+                let b = (row.len() as i32) | if is_str { STR_RET_BIT } else { 0 };
+                let pc = em.emit(cx.o.call, 0, b, ret as i32);
+                em.out[pc].target = Some(name.to_uppercase());
+                // 合成赋值的右值哨兵与目标系统变量（`resultRef`/`resultsRef`，`:789-798`）。
+                let (sentinel, dest_name, dest_ty) = if is_str {
+                    (
+                        Expr::FuncCall {
+                            name: format!("{EXPR_STR_TEMP_PREFIX}{ret}"),
+                            args: Vec::new(),
+                            ty: OperandType::Str,
                         },
-                    }),
+                        "RESULTS",
+                        OperandType::Str,
+                    )
+                } else {
+                    (
+                        Expr::FuncCall {
+                            name: format!("{EXPR_TEMP_PREFIX}{ret}"),
+                            args: Vec::new(),
+                            ty: OperandType::Int,
+                        },
+                        "RESULT",
+                        OperandType::Int,
+                    )
                 };
-                let Some(SBody::Plain { code, arg }) = synth.body.as_ref() else {
-                    unreachable!()
+                let zero = Expr::IntLiteral(0);
+                let dest = Expr::VarRef {
+                    name: dest_name.to_string(),
+                    indices: vec![zero],
+                    is_no_arg: false,
+                    ty: dest_ty,
+                    is_const: false,
+                    sub_key: None,
                 };
-                let body2 = SBody::Plain { code: code.clone(), arg: arg.clone() };
-                let op = ops
-                    .alias(code.as_str())
+                let synth = SBuilt {
+                    is_const: false,
+                    const_str: String::new(),
+                    const_int: 0,
+                    arg: SArg::Set { dest, term: Some(sentinel), add_const: false },
+                };
+                let synth_body = SBody::Assign { op: "ASSIGNMENT".to_string(), arg: synth };
+                let synth_s = SStmt { line: s.line, raw: s.raw.clone(), body: Some(synth_body.clone()) };
+                let idx = build_stmt(cb, &synth_s, &synth_body)?;
+                let set_op = ops
+                    .alias("SET")
                     .map(|a| a.opcode as i32)
-                    .ok_or_else(|| format!("指令表缺语句别名: {code}"))?;
-                let idx = build_stmt(cb, &synth, &body2)?;
-                em.emit(op, idx as i32, 0, NONE);
+                    .ok_or_else(|| "指令表缺 SET 别名".to_string())?;
+                em.emit(set_op, idx as i32, 0, NONE);
+                em.free(ret);
                 Ok(())
             }
         }
@@ -3505,6 +4962,186 @@ fn emit_end_select(s: &SStmt, cx: &Ctx, em: &mut Emitter, scopes: &mut Vec<Scope
     Ok(())
 }
 
+/// `_CALL_BY_NAME` / `_JUMP_BY_NAME` 的 b 操作数位（`ErbProgramCompiler.kt:3744-3753`）：
+/// bit31 = try、bit30 = jump（VM 走 `jumpInto` 尾跳）、bit29 = callf（仅诊断）。
+const TRY_BIT: i32 = i32::MIN;
+const JUMP_BIT: i32 = 0x4000_0000;
+const CALLF_BIT: i32 = 0x2000_0000;
+
+/// `emitStaticTargetNotFound`（`ErbProgramCompiler.kt:1986-1988`）：非 TRY 的静态目标缺失
+/// （`GOTO $标签` 标签不存在 / 常量 `CALL`·`CALLF` 函数不存在）编一条 THROW marker 哨兵，
+/// 复刻原版「装载期行级错误、执行到该行才抛 CodeEE」（`Process.cs:1017-1019`）。
+/// `raw` = **触发语句的码名**（`InstructionStmt(..., rawCode.name)`），不是 "THROW "。
+fn emit_static_target_not_found(
+    s: &SStmt,
+    code: &str,
+    msg: String,
+    ops: &OpcodeTable,
+    cb: &mut CodeBuilder,
+    em: &mut Emitter,
+) -> Result<(), String> {
+    let synth = SStmt {
+        line: s.line,
+        raw: code.to_string(),
+        body: Some(SBody::Plain {
+            code: "THROW".to_string(),
+            arg: SBuilt {
+                is_const: false,
+                const_str: String::new(),
+                const_int: 0,
+                arg: SArg::Expr(Some(Expr::StrLiteral(msg))),
+            },
+        }),
+    };
+    let body2 = SBody::Plain {
+        code: "THROW".to_string(),
+        arg: match synth.body.as_ref() {
+            Some(SBody::Plain { arg, .. }) => arg.clone(),
+            _ => unreachable!(),
+        },
+    };
+    let op = ops
+        .alias("THROW")
+        .map(|a| a.opcode as i32)
+        .ok_or_else(|| "指令表缺语句别名: THROW".to_string())?;
+    let idx = build_stmt(cb, &synth, &body2)?;
+    em.emit(op, idx as i32, 0, NONE);
+    Ok(())
+}
+
+/// `compileJumpLike` 的函数名路径（`ErbProgramCompiler.kt:3138-3367`）：静态名 → `_CALL`
+/// （TRY 位随产物走；TRYC 开块）；FORM 动态名 → `_EVAL_STR` + `stageArgs` + `_CALL_BY_NAME`，
+/// TRYC 再走两步式（hit 标志槽 + `_JUMP_IF_TRUE` + `_JUMP → catch 体首`）。
+fn emit_jump_call(
+    s: &SStmt,
+    code: &str,
+    is_jump: bool,
+    name: &CallName,
+    args: &[Option<Expr>],
+    cx: &Ctx,
+    ops: &OpcodeTable,
+    cb: &mut CodeBuilder,
+    em: &mut Emitter,
+    scopes: &mut Vec<Scope>,
+) -> Result<(), String> {
+    let try_ = is_try(code);
+    let tryc = is_tryc(code);
+    let callf = code.ends_with('F');
+    match name {
+        CallName::Static(target) => {
+            let up = target.to_uppercase();
+            if !cx.calls.knows(&up) {
+                // `known` 查不到（`compileJumpLike:3319-3364`）：非 TRY ⇒ THROW 哨兵；
+                // TRY ⇒ 整行不发射；TRYC ⇒ 一条 `_JUMP → catch 体首`（miss 跳转）。
+                if tryc {
+                    let pc = em.emit(cx.o.jump, 0, 0, 0);
+                    return bind_tryc_miss(scopes, code, s.line, Some(Fixup { pc, operand: 1 }));
+                }
+                if try_ {
+                    return Ok(());
+                }
+                let msg = format!("没有找到指定的函数\"@{}\"", target);
+                return emit_static_target_not_found(s, code, msg, ops, cb, em);
+            }
+            let row = pad_omitted_args(&up, args, cx.calls, cx.decls);
+            stage_args_into(&row, cx, em)?;
+            let mut b = row.len() as i32;
+            if is_jump {
+                b |= JUMP_BIT;
+            }
+            // 静态 `_CALL` 侧没有 callf 位（Kotlin `emitCall` 只置 JUMP/STR_RET/TRY 三位，
+            // `ErbProgramCompiler.kt:2165-2168`）—— `CALLF` 的 callf 仅影响诊断名。
+            if try_ {
+                b |= TRY_BIT;
+            }
+            let pc = em.emit(cx.o.call, 0, b, NONE);
+            em.out[pc].target = Some(up);
+            if tryc {
+                // 静态 TRYC 命中路径：目标已发射，无 miss 跳转，但块必须开（CATCH 配对）。
+                bind_tryc_miss(scopes, code, s.line, None)?;
+            }
+            Ok(())
+        }
+        CallName::Form(term) => {
+            // **先定名、后暂存实参**（`:3247-3251`）：名字表达式里的用户函数调用会把内层
+            // 实参写进同一个 R0.. 桶区，若排在 `stageArgs` 之后就会覆盖外层已暂存的实参。
+            let name_t = eval_temp(term, cx, em)?;
+            stage_args_into(args, cx, em)?;
+            let argc = args.len() as i32;
+            let mut b = argc;
+            if try_ {
+                b |= TRY_BIT;
+            }
+            if is_jump {
+                b |= JUMP_BIT;
+            }
+            if callf {
+                b |= CALLF_BIT;
+            }
+            if !tryc {
+                em.emit(cx.o.call_by_name, name_t as i32, b, NONE);
+                em.free(name_t);
+                return Ok(());
+            }
+            let flag = em.alloc();
+            em.emit(cx.o.call_by_name, name_t as i32, b, flag as i32);
+            em.free(name_t);
+            let hit_pc = em.emit(cx.o.jump_if_true, flag as i32, 0, 0);
+            em.free(flag);
+            // miss 跳转先发，命中跳转回填到**它之后**（`patch(listOf(hit), out.here())` 在
+            // `emitJumpAlways` 之后调用，`ErbProgramCompiler.kt:3272-3273`）。次序反了会把
+            // 命中路径跳进 miss 跳转自身（死循环）。
+            let miss_pc = em.emit(cx.o.jump, 0, 0, 0);
+            let here = em.here();
+            em.patch(&[Fixup { pc: hit_pc, operand: 2 }], here);
+            bind_tryc_miss(scopes, code, s.line, Some(Fixup { pc: miss_pc, operand: 1 }))?;
+            Ok(())
+        }
+    }
+}
+
+/// `compileJumpLike` 的 CALLSTR 支（`ErbProgramCompiler.kt:3148-3186`）：整串「函数名(实参)」
+/// 运行期解析 ⇒ 名字表达式 `evalTemp` 进槽 + `_CALL_STR`(245) 一条（`a`=名字槽、
+/// `b`=bit31 try | bit30 jump、`c`=返回槽 / TRYC 作命中标志槽）。
+///
+/// 两处容易漏掉的口径：
+/// 1. **`maxArgc` 必须先抬到 `RUNTIME_CALL_STAGE_SLOTS`(64)**（`:3156-3158`）—— `_CALL_STR`
+///    的 argc 运行期才定，被调帧的实参由 VM 写进调用方 `R0..`，故本帧要留整段暂存区；
+///    该值决定 probe 遍量出的 `tempBase`，漏抬会让含 CALLSTR 的函数**全部临时槽号偏低**。
+/// 2. **不发射实参求值、不登记 callArgs**（`:3151-3152`）：实参在串内，运行期由
+///    `onRuntimeCallArgs` 投递；编译期多发一条 `_EVAL_*` 就是硬差异。
+fn emit_call_str(
+    s: &SStmt,
+    code: &str,
+    term: &Expr,
+    cx: &Ctx,
+    em: &mut Emitter,
+    scopes: &mut Vec<Scope>,
+) -> Result<(), String> {
+    /// `RUNTIME_CALL_STAGE_SLOTS`（`ErbProgramCompiler.kt:3732`）：语料最大形参数 50 之上留余量。
+    const RUNTIME_CALL_STAGE_SLOTS: usize = 64;
+    if em.max_argc < RUNTIME_CALL_STAGE_SLOTS {
+        em.max_argc = RUNTIME_CALL_STAGE_SLOTS;
+    }
+    let name_t = eval_temp(term, cx, em)?;
+    let b = TRY_BIT | if code.contains("JUMP") { JUMP_BIT } else { 0 };
+    if !is_tryc(code) {
+        em.emit(cx.o.call_str, name_t as i32, b, NONE);
+        em.free(name_t);
+        return Ok(());
+    }
+    // TRYCCALLSTR 两步式（`:3167-3185`）：口径与 FORM 系 TRYC 分支逐条同形。
+    let flag = em.alloc();
+    em.emit(cx.o.call_str, name_t as i32, b, flag as i32);
+    em.free(name_t);
+    let hit = em.emit(cx.o.jump_if_true, flag as i32, 0, 0);
+    em.free(flag);
+    let miss = em.emit(cx.o.jump, 0, 0, 0);
+    let here = em.here();
+    em.patch(&[Fixup { pc: hit, operand: 2 }], here);
+    bind_tryc_miss(scopes, code, s.line, Some(Fixup { pc: miss, operand: 1 }))
+}
+
 /// `stageArgs` + `emitCall`（`ErbProgramCompiler.kt:2032-2096` / `:2148-2172`）：语句位静态
 /// `CALL` / `CALLF`。
 ///
@@ -3515,13 +5152,12 @@ fn emit_end_select(s: &SStmt, cx: &Ctx, em: &mut Emitter, scopes: &mut Vec<Scope
 fn emit_call(
     s: &SStmt,
     name: &str,
-    args: &[Expr],
+    args: &[Option<Expr>],
     cx: &Ctx,
     em: &mut Emitter,
 ) -> Result<(), String> {
     let _ = s;
-    let given: Vec<Option<Expr>> = args.iter().cloned().map(Some).collect();
-    let row = pad_omitted_args(name, &given, cx.calls, cx.decls);
+    let row = pad_omitted_args(name, args, cx.calls, cx.decls);
     stage_args_into(&row, cx, em)?;
     let pc = em.emit(cx.o.call, 0, row.len() as i32, NONE);
     em.out[pc].target = Some(name.to_string());
@@ -3593,7 +5229,11 @@ fn pad_omitted_args(name: &str, given: &[Option<Expr>], calls: &Calls, decls: &D
         return given.to_vec();
     }
     let size = std::cmp::max(given.len(), last_default as usize + 1);
-    if size == given.len() {
+    // Kotlin 的同位短路还带 `&& rowArgs.none { it == null }`（`ErbProgramCompiler.kt:2133`）：
+    // 只按长度判会把**中间省略位**漏掉 —— `RANDLIPS_CN(, x)` 对 `@RANDLIPS_CN(ARG = -1, ARGS)`
+    // 长度已齐、但第 0 位是省略位，基线照样补 `Def[0] = -1`（`CalledFunction.cs:165-172`），
+    // 漏判就退化成 `_SET_INT 0`（硬差异判例 `M_KOJO_MESSAGE_COM_K11_91_1` pc 1226985）。
+    if size == given.len() && given.iter().all(|g| g.is_some()) {
         return given.to_vec();
     }
     let mut out = Vec::with_capacity(size);
@@ -3605,10 +5245,18 @@ fn pad_omitted_args(name: &str, given: &[Option<Expr>], calls: &Calls, decls: &D
 }
 
 /// 默认值 → 可注入的字面量：字面量原样；裸常量名查 `DeclTypes::konst`；其余 `None`。
+///
+/// **常量名只认整数常量**（`#DIM CONST NAME = 3`）：Kotlin 侧的常量名折叠走
+/// `ParamConsts.ints`（`LineParser.kt:909-917` 的 `foldConstDefault`），表里只有整数——
+/// `#DIMS CONST nt = "Item"` 这类**字符串常量名折不进去**，Kotlin 记 `ParamDefault(null)`
+/// 后不补位，调用点省略位落 `_SET_INT 0`（原版同位是 `ArgCanOnlyConst` 判错，见
+/// `ErbLoader.cs:724-728` 的 `Restructure(exm) as SingleTerm` 只为字面量/整数常量成立）。
+/// 判例 CAN_PHARMA → `QOL_CraftingDeny(R_ID)`：基线补第二位 `0`（const 9）、第三位 `1`，
+/// 本侧曾把 `nType_Item = "Item"` 补成字符串 ⇒ `_SET_STR` vs 基线 `_SET_INT` 硬差异。
 fn injectable_default(d: &Expr, decls: &DeclTypes) -> Option<Expr> {
     match d {
         Expr::IntLiteral(_) | Expr::StrLiteral(_) => Some(d.clone()),
-        Expr::VarRef { name, is_const: true, indices, .. } if indices.is_empty() => decls.konst(name).cloned(),
+        Expr::VarRef { name, is_const: true, indices, .. } if indices.is_empty() => decls.konst_injectable(name).cloned(),
         _ => None,
     }
 }
@@ -3885,17 +5533,11 @@ fn lower_arg(a: &SArg, cx: &Ctx, em: &mut Emitter) -> Result<SArg, String> {
             Ok(SArg::ExprArray(out))
         }
         SArg::Void => Ok(SArg::Void),
-        SArg::Color { rgb, r, g, b } => {
-            let mut out = [None, None, None, None];
-            for (k, e) in [rgb, r, g, b].iter().enumerate() {
-                if let Some(x) = e {
-                    out[k] = Some(lower_expr(x, cx, em)?);
-                }
-            }
-            let [rgb, r, g, b] = out;
-            Ok(SArg::Color { rgb, r, g, b })
-        }
-        SArg::Times { dest, bits } => Ok(SArg::Times { dest: lower_expr(dest, cx, em)?, bits: *bits }),
+        // `SpColorArgument` / `SpTimesArgument` / `SpSwapVarArgument` / `SpVarsizeArgument`：
+        // Kotlin `lowerArgument`（`ErbProgramCompiler.kt:2841-3024`）**没有**这些形态的降级臂
+        // ⇒ 参数里的表达式位调用不发射前导 `_CALL`（判据：`SETCOLOR CALC_ALPHA_COLOR(...)`
+        // 基线整函数只有一条 marker，见 `SBody::Plain` 的发射注释）。故整支原样返回。
+        SArg::Color { .. } | SArg::Times { .. } | SArg::Varsize(_) => Ok(a.clone()),
         SArg::VarSet { dest, term, start, end } => {
             let d = lower_expr(dest, cx, em)?;
             let mut out = [None, None, None];
@@ -3907,10 +5549,142 @@ fn lower_arg(a: &SArg, cx: &Ctx, em: &mut Emitter) -> Result<SArg, String> {
             let [term, start, end] = out;
             Ok(SArg::VarSet { dest: d, term, start, end })
         }
+        // 输入族：`SpInputsArgument` / `SpTInputsArgument` 在 `lowerArgument` 里**有降级臂**
+        // （`ErbProgramCompiler.kt` 的 `is SpInputsArgument` / `is SpTInputsArgument`，与
+        // `SETCOLOR` 的 `SpColorArgument` 相反），逐槽位递归降级。
+        SArg::SpInputs { def, mouse, can_skip } => {
+            let mut out = [None, None, None];
+            for (k, e) in [def, mouse, can_skip].iter().enumerate() {
+                if let Some(x) = e {
+                    out[k] = Some(lower_expr(x, cx, em)?);
+                }
+            }
+            let [def, mouse, can_skip] = out;
+            Ok(SArg::SpInputs { def, mouse, can_skip })
+        }
+        SArg::SpTInputs { time, def, disp, timeout, mouse, can_skip } => {
+            let mut out = [None, None, None, None, None, None];
+            for (k, e) in [time, def, disp, timeout, mouse, can_skip].iter().enumerate() {
+                if let Some(x) = e {
+                    out[k] = Some(lower_expr(x, cx, em)?);
+                }
+            }
+            let [time, def, disp, timeout, mouse, can_skip] = out;
+            Ok(SArg::SpTInputs { time, def, disp, timeout, mouse, can_skip })
+        }
+        // `SpSwapCharaArgument` 同样在 `lowerArgument` 里有降级臂
+        // （`ErbProgramCompiler.kt:2971` `is SpSwapCharaArgument ->`），两槽逐项降级。
+        SArg::SpSwap { x, y } => {
+            let x = match x {
+                Some(e) => Some(lower_expr(e, cx, em)?),
+                None => None,
+            };
+            let y = match y {
+                Some(e) => Some(lower_expr(e, cx, em)?),
+                None => None,
+            };
+            Ok(SArg::SpSwap { x, y })
+        }
+        // `SpCallSharpArgument`（`ErbProgramCompiler.kt:3016-3020`）：**只降 `rowArgs`**，
+        // `funcNameTerm`（插件方法名）与 `subNames` 原样带回。
+        SArg::CallSharp { name, subs, args } => {
+            let mut out = Vec::with_capacity(args.len());
+            for a in args {
+                out.push(match a {
+                    Some(x) => Some(lower_expr(x, cx, em)?),
+                    None => None,
+                });
+            }
+            Ok(SArg::CallSharp { name: name.clone(), subs: subs.clone(), args: out })
+        }
         // 数据节家族（`PrintDataStmt` / `DataStmt` / `DataListStmt`）在
         // `lowerStatementForPool` 里**整条豁免**，参数里的表达式位调用不降级
         // （`ErbProgramCompiler.kt:2789-2801`）；这两支只为穷尽性存在，恒原样返回。
+        // `BitArgument`（`:2999-3003`）：目标 `VarRef` **不降**，只降位序号项。
+        SArg::Bit { dest, bits } => {
+            let mut out = Vec::with_capacity(bits.len());
+            for e in bits {
+                out.push(lower_expr(e, cx, em)?);
+            }
+            Ok(SArg::Bit { dest: dest.clone(), bits: out })
+        }
+        // `internOpt` 槽序列：按 tag 还原到 Kotlin 的具体形态，再照该形态的降级臂走——
+        // 目标槽（`SpArrayControlArgument`/`SpArrayShiftArgument`/`SpCVarSetArgument`/
+        // `SpPowerArgument` 的 `dest`）与 `SpSwapVarArgument` 的整支**不降**。
+        SArg::Opts { tag, items } => {
+            let keep_dest = matches!(tag, 13 | 14 | 18 | 30);
+            let mut out = Vec::with_capacity(items.len());
+            for (i, e) in items.iter().enumerate() {
+                let skip = *tag == 41 || (keep_dest && i == 0);
+                out.push(match e {
+                    Some(x) if !skip => Some(lower_expr(x, cx, em)?),
+                    _ => e.clone(),
+                });
+            }
+            Ok(SArg::Opts { tag: *tag, items: out })
+        }
+        // `SpSplitArgument`（`:2957-2961`）：只降 `targetStr`/`split`；`num` 是 `VarRef` 位，不降。
+        SArg::Split { target, split, dest_name, num } => Ok(SArg::Split {
+            target: match target { Some(e) => Some(lower_expr(e, cx, em)?), None => None },
+            split: match split { Some(e) => Some(lower_expr(e, cx, em)?), None => None },
+            dest_name: dest_name.clone(),
+            num: num.clone(),
+        }),
+        // `SpHtmlSplitArgument`（`:2962-2965`）：只降 `targetStr`。
+        SArg::HtmlSplit { target, dest_name, num } => Ok(SArg::HtmlSplit {
+            target: match target { Some(e) => Some(lower_expr(e, cx, em)?), None => None },
+            dest_name: dest_name.clone(),
+            num: num.clone(),
+        }),
+        // `SpArraySortArgument`（`:2952-2956`）：目标不降，只降两个序号。
+        SArg::ArraySort { dest, sort, num1, num2 } => Ok(SArg::ArraySort {
+            dest: dest.clone(),
+            sort: *sort,
+            num1: match num1 { Some(e) => Some(lower_expr(e, cx, em)?), None => None },
+            num2: match num2 { Some(e) => Some(lower_expr(e, cx, em)?), None => None },
+        }),
+        // `SpPrintShapeArgument`（`:2984-2987`）：逐槽降（含 px 位保真）。
+        SArg::PrintShape(params) => {
+            let mut out = Vec::with_capacity(params.len());
+            for (e, px) in params {
+                let v = match e { Some(x) => Some(lower_expr(x, cx, em)?), None => None };
+                out.push((v, *px));
+            }
+            Ok(SArg::PrintShape(out))
+        }
         SArg::PrintData { .. } | SArg::StrData { .. } => Ok(a.clone()),
+        // `ExpressionsArgument`（`ErbProgramCompiler.kt:2850-2853`）：逐项降级，`types` 原样。
+        SArg::Expressions(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for (ty, e) in items {
+                let v = match e {
+                    Some(x) => Some(lower_expr(x, cx, em)?),
+                    None => None,
+                };
+                out.push((*ty, v));
+            }
+            Ok(SArg::Expressions(out))
+        }
+        // `SpDtColumnOptions`（`ErbProgramCompiler.kt:2993-2998`）：降 `dt` / `column` /
+        // `values` 三处表达式位，`options`（线值 `DT_DEFAULT`）原样。
+        SArg::DtColumn { dt, column, cols, exprs } => {
+            let d = match dt {
+                Some(e) => Some(lower_expr(e, cx, em)?),
+                None => None,
+            };
+            let c = match column {
+                Some(e) => Some(lower_expr(e, cx, em)?),
+                None => None,
+            };
+            let mut ev = Vec::with_capacity(exprs.len());
+            for e in exprs {
+                ev.push(match e {
+                    Some(x) => Some(lower_expr(x, cx, em)?),
+                    None => None,
+                });
+            }
+            Ok(SArg::DtColumn { dt: d, column: c, cols: cols.clone(), exprs: ev })
+        }
     }
 }
 
@@ -4071,9 +5845,64 @@ fn lower_expr(e: &Expr, cx: &Ctx, em: &mut Emitter) -> Result<Expr, String> {
 mod tests {
     use super::*;
 
+    /// `CHARADATA` 修饰词要带出 `VarInfo.char_data`：它决定「chara 隐含维 + 显式维」的收下标口径
+    /// （`UserDefinedVariableData.cs:437` 的 `Dimension` 只数显式维、`:442-445` 限制引用最多三下标；
+    /// `expr.rs` 的 `build_variable_term` 按该标志多收一个 chara 下标）。漏它，`CHILD_SEX:44:1`
+    /// 会被判「变量 CHILD_SEX 的下标过多」，语句整条掉出可覆盖。
+    #[test]
+    fn parse_dim_decl_ex_keeps_charadata_flag() {
+        let d = parse_dim_decl_ex("#DIM CHARADATA SAVEDATA CHILD_SEX, 101").expect("带修饰词的一维整型声明");
+        assert_eq!(d.name, "CHILD_SEX", "变量名大写，修饰词不算名字");
+        assert_eq!(d.ty, OperandType::Int);
+        assert_eq!(d.dim, 1, "维度只数显式维");
+        assert!(d.char_data, "CHARADATA 标志必须带出");
+
+        let d = parse_dim_decl_ex("#DIMS CHARADATA SAVEDATA CHILDNAME, 101").expect("字符串 chara 变量");
+        assert_eq!((d.ty, d.dim, d.char_data), (OperandType::Str, 1, true));
+
+        // `#DIM CHARADATA CV, 10, 10`：显式二维 + chara 维 = 引用三下标（C# 上限）。
+        let d = parse_dim_decl_ex("#DIM CHARADATA CV, 10, 10").expect("二维 chara 变量");
+        assert_eq!((d.dim, d.char_data), (2, true));
+
+        // 反证：不带 CHARADATA 的声明不得凭修饰词列表就置标志（`CONST`/`DYNAMIC` 与它无关）。
+        let d = parse_dim_decl_ex("#DIM CONST X, 10").expect("常量声明");
+        assert!(!d.char_data);
+        let d = parse_dim_decl_ex("#DIMS DYNAMIC NAME").expect("动态字符串声明");
+        assert!(!d.char_data);
+        assert_eq!(d.dim, 1, "裸声明按 clamp(1,3) 记 1 维");
+    }
+
+    /// `REF` 声明（函数形参）的维数 = 名字后**顶层逗号个数**，与段内是否有字面量无关：
+    /// C# `UserDefinedVariableData.cs:300-322` 在 REF 分支里每遇一个 `,` 就 `list.Add(0)`
+    /// （尺寸槽恒 0、由调用方实参决定 ⇒ 空段合法），`:437` 取 `list.Count` 当 `Dimension`，
+    /// `:451-454` REF 直接 return（不做尺寸乘积校验）。
+    ///
+    /// 判例（语料 `集合.ERB:87`）：`#DIM REF 集合, , ` 是 **2 维**，其函数 `SYUGOS_GETDATA` 的
+    /// `集合:人数:0`（`集合.ERB:99`）与 `SETBIT 集合:人数:1, 0`（`:103`）都写两个下标；
+    /// 按「非空段」计数会得 1 维，整族被判「变量 集合 的下标过多」掉出可覆盖。
+    #[test]
+    fn ref_dim_decl_counts_commas_not_segments() {
+        // 语料原文（名字后两个逗号 + 行尾空格/注释）。
+        let d = parse_dim_decl_ex("#DIM REF 集合, , ").expect("REF 形参声明");
+        assert_eq!((d.name.as_str(), d.dim), ("集合", 2), "REF 每逗号占一个尺寸槽 ⇒ 2 维");
+        let d = parse_dim_decl_ex("#DIM REF 集合, , ;集合:X:Y").expect("带行内注释");
+        assert_eq!(d.dim, 2, "行内 `;` 注释不参与维数计数");
+        // 省略尺寸的 REF（`#DIM REF 人数`）= 1 维（C# 走 `wc.EOL` 分支 `list.Add(1)`）。
+        let d = parse_dim_decl_ex("#DIM REF 人数").expect("一维 REF 形参");
+        assert_eq!(d.dim, 1);
+        // 三个逗号 = 3 维（C# 上限 `:446-449`）。
+        let d = parse_dim_decl_ex("#DIM REF X, , ,").expect("三维 REF 形参");
+        assert_eq!(d.dim, 3);
+        // 反证：非 REF 声明照旧数**非空段**（空段非法），`#DIM 集合, 人物数量上限, 3` = 2 维。
+        let d = parse_dim_decl_ex("#DIM 集合, 人物数量上限, 3").expect("私有二维数组");
+        assert_eq!(d.dim, 2, "非 REF 声明不因第一个空段被算多");
+        let d = parse_dim_decl_ex("#DIM REF_FLAG_NOT_KEYWORD, 10").expect("名字里含 REF 前缀不触发 REF 口径");
+        assert_eq!(d.dim, 1, "修饰词按整词判，不做前缀匹配");
+    }
     fn bare(name: &str) -> Unit {
         Unit {
             name: name.to_string(),
+            file: String::new(),
             arity: 0,
             defaults: Vec::new(),
             is_method: false,
@@ -4087,6 +5916,17 @@ mod tests {
             classes: std::collections::HashMap::new(),
             case_fails: Vec::new(),
         }
+    }
+
+    /// `#DIMS CHARADATA SAVEDATA CHILDNAME, 101`：修饰词按**词**判（`CorpusScan.kt:213-222`），
+    /// 角色位与维数各自独立 —— 1 维 + 角色位 = 引用点两个下标（`SymbolLinkAudit.kt:344`）。
+    #[test]
+    fn dim_decl_records_charadata_bit() {
+        let d = parse_dim_decl_ex("#DIMS CHARADATA SAVEDATA CHILDNAME, 101").unwrap();
+        assert_eq!((d.name.as_str(), d.ty, d.dim, d.char_data), ("CHILDNAME", OperandType::Str, 1, true));
+        // 无修饰词的普通声明不得带角色位（否则单下标引用会被补成 TARGET+下标）。
+        let d2 = parse_dim_decl_ex("#DIMS L_CALL, 10").unwrap();
+        assert_eq!((d2.dim, d2.char_data), (1, false));
     }
 
     fn opcodes() -> OpcodeTable {
@@ -4177,6 +6017,155 @@ mod tests {
         assert_eq!(back.stmts.len(), 3);
     }
 
+    /// `RESTART`：**不入池**，只发一条回边 `_JUMP`。Kotlin 是 `backJump(entryPc, s.line)`
+    /// （`ErbProgramCompiler.kt:1306-1308`）；本侧函数指令流局部 pc 从 0 起（Kotlin 的 `entryPc`
+    /// 在入口前零发射，`:492-500`）⇒ 目标恒 0、相对位移 = `0 - (0+1)` = -1。
+    /// C# 锚：`RESTART_Instruction` 的 `state.JumpTo(func.ParentLabelLine)`（`FunctionIdentifier.cs:3288-3298`）。
+    #[test]
+    fn restart_emits_single_back_jump_without_pool_record() {
+        let ops = opcodes();
+        let calls = Calls::default();
+        let mut u = bare("S");
+        u.stmts = vec![SStmt { line: 7, raw: "RESTART".into(), body: Some(SBody::Restart) }];
+        let mut cb = CodeBuilder::new();
+        let (p, _) = emit_unit(&u, &ops, &calls, &DeclTypes::default(), &mut cb).unwrap();
+        let jmp = opcode_by_name(&ops, "_JUMP").unwrap() as i32;
+        assert_eq!(p[0].inst.op, jmp, "RESTART 只发无条件 `_JUMP`");
+        assert_eq!(p[0].inst.a, -1, "回边到函数入口 pc 0 ⇒ 0-(0+1)");
+        assert_eq!(p[0].line, 7);
+        // 池里只有非方法帧的合成收尾 `RESULT = 0` 一条 ⇒ RESTART 自己没贡献任何池记录。
+        assert_eq!(cb.stmt_count(), 1);
+        assert_eq!(cb.stmt_string(cb.statement(0).unwrap().raw), Some("RESULT = 0"));
+    }
+
+    /// `QUIT`：走 `marker(s)`（`ErbProgramCompiler.kt:1306-1309` 的 else 支）= 一条 FLOW 池记录 +
+    /// 一条 marker；池 tag = `StmtTag.FLOW`=31（`ErbcWriter.kt:1228`）、参数 = `VoidArgument`
+    /// （`ArgTag.VOID`=1，`ErbcWriter.kt:894`）、marker op = `QUIT`=186（`OpcodeTable.kt:509`）。
+    #[test]
+    fn quit_pools_flow_record_and_emits_marker() {
+        let ops = opcodes();
+        let calls = Calls::default();
+        let mut u = bare("S");
+        u.stmts = vec![SStmt { line: 9, raw: "QUIT".into(), body: Some(SBody::Quit) }];
+        let mut cb = CodeBuilder::new();
+        let (p, _) = emit_unit(&u, &ops, &calls, &DeclTypes::default(), &mut cb).unwrap();
+        let quit = ops.alias("QUIT").unwrap().opcode as i32;
+        assert_eq!(p[0].inst.op, quit, "marker op 走语句别名 QUIT");
+        assert_eq!(p[0].inst.a, 0, "marker 的 a = 局部池下标");
+        assert_eq!(p[0].line, 9);
+        let rec = cb.statement(0).unwrap();
+        assert_eq!(rec.tag, 31, "FlowStmt ⇒ StmtTag.FLOW");
+        assert_eq!(rec.line, 9);
+        assert_eq!(cb.stmt_string(rec.code), Some("QUIT"));
+        assert_eq!(rec.arg.as_ref().map(|a| a.tag), Some(1), "参数恒 VoidArgument");
+    }
+
+    /// R-1（RUSTFULL-12 / l02）：`PRINTV` 实参按 SpForm 口径降 —— 实参里的函数调用**不得**
+    /// hoist 成前导 `_CALL`（判据：单函数探针 `TEMP_CHARA_LIST_BY_DT.ERB:327` 的
+    /// `PRINTV DT_CELL_SET(...)` 收敛成恰好 1 条 marker）。
+    ///
+    /// Kotlin 锚 `ErbProgramCompiler.kt:2735-2753`：`PrintStmt` 只降 `ExpressionArgument` /
+    /// `ExpressionArrayArgument` / `ExpressionsArgument` 三形态，`SpPrintVArgument` 走
+    /// `else -> a` 原样入池；`:2988-2992` 那条 `SpPrintVArgument` 臂挂在 `lowerArgument` 上，
+    /// PrintStmt 分支不调它 ⇒ 死代码。PRINTV 的项表是运行期逐项求值位，编译期展开成
+    /// `_CALL` 会让 marker 处**再调一次**（伪造副作用）。
+    #[test]
+    fn printv_arg_is_not_hoisted_into_call() {
+        let mut m = bare("F");
+        m.is_method = true;
+        let calls = Calls::from_units(&[m]);
+        let mut u = bare("S");
+        u.stmts = vec![SStmt {
+            line: 326,
+            raw: "PRINTV F()".to_string(),
+            body: Some(SBody::Print {
+                spec: PrintSpec::parse("PRINTV").unwrap(),
+                arg: SBuilt {
+                    is_const: false,
+                    const_str: String::new(),
+                    const_int: 0,
+                    arg: SArg::PrintV(vec![Expr::FuncCall {
+                        name: "F".to_string(),
+                        args: Vec::new(),
+                        ty: OperandType::Int,
+                    }]),
+                },
+            }),
+        }];
+        let ops = opcodes();
+        let mut cb = CodeBuilder::new();
+        let (p, _) = emit_unit(&u, &ops, &calls, &DeclTypes::default(), &mut cb).unwrap();
+        let printv = ops.alias("PRINTV").expect("PRINTV 是 PRINT 族别名").opcode as i32;
+        // 1 条 print marker + 合成 `RESULT = 0` marker + `_RET`（基线同形：无 `_CALL`、无哨兵）。
+        assert_eq!(
+            p.len(),
+            3,
+            "PRINTV 实参调用不得 hoist 成前导 _CALL: {p:?}"
+        );
+        assert!(p.iter().all(|x| x.target.is_none()), "不得出现 _CALL: {p:?}");
+        assert_eq!((p[0].inst.op, p[0].line), (printv, 326));
+        // 池里保留**原** `FuncCall` 节点（运行期在 marker 处求值），不是 `#EXPR_RET#` 哨兵树。
+        assert!(
+            cb.stmt_nodes().iter().any(|n| matches!(
+                n,
+                ExprNode::FuncCall { name, .. } if name == "F"
+            )),
+            "PRINTV 实参的函数调用必须原样入池: {:?}",
+            cb.stmt_nodes()
+        );
+    }
+
+    /// R-1 的边界：`PRINTFORM`（`ExpressionArgument`）里的表达式位函数调用**仍要**降级成前导
+    /// `_CALL` —— 只豁免 `SpPrintVArgument`，不许把整个 print 族一起放过。
+    #[test]
+    fn printform_expr_arg_still_hoists_call() {
+        let mut m = bare("F");
+        m.is_method = true;
+        m.returns_str = true;
+        let calls = Calls::from_units(&[m]);
+        let mut u = bare("S");
+        u.stmts = vec![SStmt {
+            line: 40,
+            raw: "PRINTFORM %F()%".to_string(),
+            body: Some(SBody::Print {
+                spec: PrintSpec::parse("PRINTFORM").unwrap(),
+                arg: SBuilt {
+                    is_const: false,
+                    const_str: String::new(),
+                    const_int: 0,
+                    arg: SArg::Expr(Some(Expr::FuncCall {
+                        name: "F".to_string(),
+                        args: Vec::new(),
+                        ty: OperandType::Str,
+                    })),
+                },
+            }),
+        }];
+        let ops = opcodes();
+        let mut cb = CodeBuilder::new();
+        let (p, _) = emit_unit(&u, &ops, &calls, &DeclTypes::default(), &mut cb).unwrap();
+        // 前导 `_CALL` + print marker + 合成 marker + `_RET`。
+        assert_eq!(p.len(), 4, "PRINTFORM 的表达式位调用必须先发 _CALL: {p:?}");
+        assert_eq!(p[0].target.as_deref(), Some("F"));
+        // 池里是**零参哨兵** `#EXPR_RETS#<ret>`（读调用方帧返回槽，family.rs:5402-5407），
+        // 原调用节点不得留（否则 marker 处会再调一次）。
+        assert!(
+            cb.stmt_nodes()
+                .iter()
+                .all(|n| !matches!(n, ExprNode::FuncCall { name, .. } if name == "F")),
+            "降级后池里不得留原调用节点: {:?}",
+            cb.stmt_nodes()
+        );
+        assert!(
+            cb.stmt_nodes().iter().any(|n| matches!(
+                n,
+                ExprNode::FuncCall { name, .. } if name.starts_with("#EXPR_RETS#")
+            )),
+            "降级产物必须是字符串返回哨兵: {:?}",
+            cb.stmt_nodes()
+        );
+    }
+
     /// marker 的 `a` 随局部池连续：语句下标 0..n，合成收尾紧跟其后。
     #[test]
     fn marker_a_follows_local_pool_index() {
@@ -4265,7 +6254,7 @@ mod tests {
             raw: "CALL F, 10, \"s\"".to_string(),
             body: Some(SBody::Call {
                 name: "F".to_string(),
-                args: vec![Expr::IntLiteral(10), Expr::StrLiteral("s".to_string())],
+                args: vec![Some(Expr::IntLiteral(10)), Some(Expr::StrLiteral("s".to_string()))],
                 callf: false,
             }),
         }];
@@ -4295,7 +6284,7 @@ mod tests {
             raw: "CALL F, 1".to_string(),
             body: Some(SBody::Call {
                 name: "F".to_string(),
-                args: vec![Expr::IntLiteral(1)],
+                args: vec![Some(Expr::IntLiteral(1))],
                 callf: false,
             }),
         }];
@@ -4310,6 +6299,24 @@ mod tests {
         assert_eq!((p[5].inst.op, p[5].inst.a, p[5].inst.b), (ops.mov_str, 0, 5));
         assert_eq!((p[6].inst.op, p[6].inst.b), (ops.call, 3), "argc 用补位后的长度");
         assert_eq!(p[6].target.as_deref(), Some("F"));
+    }
+
+    /// 中间省略位也要补默认值：`CALL F, , 2` 对 `@F(ARG = -1, ARG:1)` —— 长度已齐但第 0 位是
+    /// 省略位，基线补 `Def[0] = -1`（`ErbProgramCompiler.kt:2133` 的 `rowArgs.none { it == null }`
+    /// 条件）。漏这条会退化成 `_SET_INT 0`（硬差异判例 `M_KOJO_MESSAGE_COM_K11_91_1`）。
+    #[test]
+    fn omitted_middle_arg_gets_default() {
+        let f = new_unit("F(ARG = -1, ARG:1)", 1);
+        let calls = Calls::from_units(&[f]);
+        let decls = DeclTypes::default();
+        // `%F(, 2)%`：第 0 位省略、第 1 位给了 ⇒ 长度已齐，仍必须补 `Def[0]`。
+        let row = pad_omitted_args("F", &[None, Some(Expr::IntLiteral(2))], &calls, &decls);
+        assert_eq!(row.len(), 2);
+        assert!(matches!(row[0], Some(Expr::IntLiteral(-1))), "补的是 `Def[0] = -1`，不是 0：{row:?}");
+        assert!(matches!(row[1], Some(Expr::IntLiteral(2))), "已给的实参不动");
+        // 无默认值的省略位保持 `None`（运行期 `present=false`）。
+        let row2 = pad_omitted_args("F", &[Some(Expr::IntLiteral(5)), None], &calls, &decls);
+        assert!(row2[1].is_none(), "第 1 位没有默认值：{row2:?}");
     }
 
     /// `#FUNCTIONS`（str 方法）：`_CALL` 的 b 置 `STR_RET_BIT`（`ErbProgramCompiler.kt:2675`）。
@@ -4921,7 +6928,7 @@ mod tests {
             raw: "CALL F, 2.5".to_string(),
             body: Some(SBody::Call {
                 name: "F".to_string(),
-                args: vec![Expr::FloatLiteral(2.5)],
+                args: vec![Some(Expr::FloatLiteral(2.5))],
                 callf: false,
             }),
         }];
@@ -5009,15 +7016,15 @@ mod tests {
             body: Some(SBody::Call {
                 name: "F".to_string(),
                 args: vec![
-                    Expr::VarRef {
+                    Some(Expr::VarRef {
                         name: "ARGS".to_string(),
                         indices: Vec::new(),
                         is_no_arg: true,
                         ty: OperandType::Int,
                         is_const: false,
                         sub_key: None,
-                    },
-                    Expr::IntLiteral(1),
+                    }),
+                    Some(Expr::IntLiteral(1)),
                 ],
                 callf: false,
             }),
@@ -5311,6 +7318,44 @@ mod tests {
         assert_eq!(row[2], Some(Expr::IntLiteral(17)), "常量名折成 17");
     }
 
+    /// 字符串常量名默认值**不**补位：Kotlin 的 `foldErhStringConsts` 只收
+    /// `spec.dims.size == 1` 的项（`CorpusCompile.kt:1897-1901` `literalBodyOf`），而尺寸段
+    /// 省略的 `#DIMS CONST X = "..."` 在 `Symbols.parseDimSpec`（`Symbols.kt:1604-1633`）
+    /// 里 dims 是**空表** ⇒ 语料里标量串常量折不进 `ParamConsts.strs` ⇒ 默认值不注入。
+    /// 判例：`@QOL_CraftingDeny(R_ID, nType = nType_Item, preConvert = 1)`
+    /// （`魔改内容/qol/qol_PHARMACY.ERB:477`；`qol_PHARMACY.ERH:1` 声明 nType_Item）——
+    /// 基线 program.erbc pc 651210 的 call_args 里 nType 位 `present=false`，该位发
+    /// `_SET_INT a=5 b=9`（constants[9] = 0）而不是 `_SET_STR`（对照 pc 651205）。
+    #[test]
+    fn str_const_default_not_injected_without_explicit_dim() {
+        let root = std::env::temp_dir().join("eratw_rs_str_const_probe");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("t.ERH"),
+            "#DIMS CONST nType_Item = \"Item\"\n#DIM CONST K17C_ID = 17\n",
+        )
+        .unwrap();
+        let decls = DeclTypes::scan(&root);
+        let _ = std::fs::remove_dir_all(&root);
+        // 表达式侧常量表不变：`#DIMS CONST` 仍折出串字面量（IF 族以外的通道照旧）。
+        assert_eq!(decls.konst("NTYPE_ITEM"), Some(&Expr::StrLiteral("Item".to_string())));
+        // 默认值补位侧：省略尺寸段的串常量不可注入；整数档无此闸。
+        assert_eq!(decls.konst_injectable("NTYPE_ITEM"), None, "省略尺寸段 ⇒ Kotlin strs 表不收");
+        assert_eq!(decls.konst_injectable("K17C_ID"), Some(&Expr::IntLiteral(17)), "整数档走 constValues");
+        // 补位边界不被这一位撑开：只给 1 个实参 ⇒ 原样返回（不补到第 2 位）。
+        let mut callee = bare("CRAFT_DENY");
+        callee.defaults = vec![None, default_of_param("nType = nType_Item")];
+        let calls = Calls::from_units(&[callee]);
+        let given = vec![Some(Expr::IntLiteral(3))];
+        assert_eq!(pad_omitted_args("CRAFT_DENY", &given, &calls, &decls), given);
+        // 显式写了尺寸段（dims == 1）的串常量仍可注入 —— 语料 0 命中，用合成表锁住分支。
+        let mut synthetic = DeclTypes::default();
+        synthetic.consts.insert("ONE".to_string(), Expr::StrLiteral("v".to_string()));
+        synthetic.const_dims.insert("ONE".to_string(), 1);
+        assert_eq!(synthetic.konst_injectable("ONE"), Some(&Expr::StrLiteral("v".to_string())));
+    }
+
     /// PRINT 家族参数类型必须按语句名后缀分派：把 `PrintSpec.arg_type`（`FORM_STR_NULLABLE`
     /// 等）直接喂给 `build_ast` 会全落 `SBuild::Fail` —— 全语料 128 万条 PRINT 曾被判未覆盖。
     #[test]
@@ -5350,8 +7395,13 @@ mod tests {
     /// 端到端：一段 .ERB 源 → collect → 单函数 Unit。
     /// 目录按测试名隔离（测试并行跑，共享目录会互踩）。
     fn collect_one_named(tag: &str, src: &str) -> Unit {
-        let dir = std::env::temp_dir().join(format!("eratw_rs_d8a_{tag}"));
-        let _ = std::fs::remove_dir_all(&dir);
+        // 目录名带进程号 + 单调序号：即使同名用例被登记两次并行跑，也不会互踩。
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "eratw_rs_d8a_{tag}_{}_{seq}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("t.ERB"), src).unwrap();
         let fts = FunctionTables::from_tsv(
@@ -5359,12 +7409,75 @@ mod tests {
         )
         .unwrap();
         let ops = opcodes();
-        let units = collect(&dir, &fts, &ops, &LexerConfig::default()).unwrap();
+        // Windows 上并行跑时，杀软/索引器会短暂独占刚写出的文件（`os error 5`）——
+        // 这类瞬态读失败不该判测试红，重试几次；真错照常 panic。
+        let mut tries = 0;
+        let units = loop {
+            match collect_with_user_methods(&dir, &fts, &ops, &LexerConfig::default(), true, true) {
+                Ok(u) => break u,
+                Err(e) if tries < 5 && e.contains("os error 5") => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(e) => panic!("collect 失败: {e}"),
+            }
+        };
         let _ = std::fs::remove_dir_all(&dir);
         units.into_iter().next().unwrap()
     }
 
 
+    /// R-4a 软差异·右值：调用点缺省实参补位（`padOmittedArgs`，`ErbProgramCompiler.kt:2123-2140`）
+    /// 是**位置敏感**的（`padRuntimeCalls`，同文件 `:2307-2414`）：只有惰性求值位
+    /// （三目两分支 `:2227-2228`、短路右位 `:2264`、`\@?#\@` 分支 `:2441-2442`）作为根，
+    /// 普通实参位保持源码里写的省略形态。断言的是这三处口径 + 无可注入默认值时不动实参表。
+    #[test]
+    fn r4a_call_defaults_padded_only_in_lazy_positions() {
+        let units = collect_all_named(
+            "calldef",
+            "@F_DEF(A = 1, B = 2)\n#FUNCTION\nRETURN 0\n\n@F_NODEF(A, B)\n#FUNCTION\nRETURN 0\n\n@MAIN\nX = F_DEF()\nY = 1 ? F_DEF() # 0\nZ = (0 && F_DEF())\nW = F_NODEF(7)\n",
+        );
+        let u = units.iter().find(|u| u.name == "MAIN").expect("应有 MAIN");
+        let set_term = |i: usize| -> Expr {
+            match u.stmts[i].body.as_ref().expect("语句应结构化") {
+                SBody::Assign { arg, .. } => match &arg.arg {
+                    SArg::Set { term: Some(t), .. } => t.clone(),
+                    other => panic!("第 {i} 条应为赋值表达式，实际 {other:?}"),
+                },
+                other => panic!("第 {i} 条应为 Assign，实际 {other:?}"),
+            }
+        };
+        // ① 普通实参位（`X = F_DEF()`）：**不补**（基线 `padRuntimeCalls` 不从这里进入）。
+        match set_term(0) {
+            Expr::FuncCall { args, .. } => assert!(args.is_empty(), "普通实参位不该补位：{args:?}"),
+            other => panic!("第 0 条应为 FuncCall，实际 {other:?}"),
+        }
+        // ② 三目分支（`ErbProgramCompiler.kt:2227-2228`）：补到最后一个可注入默认位（形参 B）。
+        match set_term(1) {
+            Expr::Ternary { if_true, .. } => match *if_true {
+                Expr::FuncCall { args, .. } => {
+                    assert_eq!(args.len(), 2, "三目分支补到形参 B：{args:?}");
+                    assert!(matches!(args[0], Some(Expr::IntLiteral(1))), "省略位补默认值 1：{args:?}");
+                    assert!(matches!(args[1], Some(Expr::IntLiteral(2))), "省略位补默认值 2：{args:?}");
+                }
+                other => panic!("三目真分支应为 FuncCall，实际 {other:?}"),
+            },
+            other => panic!("第 1 条应为 Ternary，实际 {other:?}"),
+        }
+        // ③ 短路右位（`:2264`）：同样补位。
+        match set_term(2) {
+            Expr::Binary { right, .. } => match *right {
+                Expr::FuncCall { args, .. } => assert_eq!(args.len(), 2, "短路右位补位：{args:?}"),
+                other => panic!("短路右位应为 FuncCall，实际 {other:?}"),
+            },
+            other => panic!("第 2 条应为 Binary，实际 {other:?}"),
+        }
+        // ④ 无可注入默认值（`F_NODEF(A, B)`）：任何位置都不动实参表。
+        match set_term(3) {
+            Expr::FuncCall { args, .. } => assert_eq!(args.len(), 1, "无默认值不补位：{args:?}"),
+            other => panic!("第 3 条应为 FuncCall，实际 {other:?}"),
+        }
+    }
     fn varref(name: &str) -> Expr {
         Expr::VarRef {
             name: name.to_string(),
@@ -5381,6 +7494,178 @@ mod tests {
         let mut cb = CodeBuilder::new();
         let (p, _) = emit_unit(u, &opcodes(), &calls, &DeclTypes::default(), &mut cb).unwrap();
         (p, cb)
+    }
+
+    /// 端到端 collect 全部函数单元（用户方法支需要 callee + caller 同批进 `Calls`）。
+    fn collect_all_named(tag: &str, src: &str) -> Vec<Unit> {
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "eratw_rs_method_{tag}_{}_{seq}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("t.ERB"), src).unwrap();
+        let fts = FunctionTables::from_tsv(
+            &std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/funcodes.tsv")).unwrap(),
+        )
+        .unwrap();
+        let ops = opcodes();
+        let mut tries = 0;
+        let units = loop {
+            match collect_with_user_methods(&dir, &fts, &ops, &LexerConfig::default(), true, true) {
+                Ok(u) => break u,
+                Err(e) if tries < 5 && e.contains("os error 5") => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(e) => panic!("collect 失败: {e}"),
+            }
+        };
+        let _ = std::fs::remove_dir_all(&dir);
+        units
+    }
+
+    /// 方法族形态 1「声明」：内建无参方法（`GETMILLISECOND`）= 单条 METHOD marker（op=114），
+    /// 语句池 tag9、类字段=方法名串、ArgTag9，且**不发 `_CALL`**（`compileMethod:3545`）。
+    #[test]
+    fn method_builtin_noarg_marker_tag9() {
+        let u = collect_one_named("mdecl", "@M_DECL\nGETMILLISECOND\n");
+        assert_eq!(u.unsupported, 0, "内建方法声明不得判未覆盖");
+        let (name, builtin) = match &u.stmts[0].body {
+            Some(SBody::Method { name, builtin, .. }) => (name.clone(), *builtin),
+            other => panic!("应为 Method 语句，实际 {other:?}"),
+        };
+        assert_eq!(name, "GETMILLISECOND");
+        assert!(builtin, "内建方法 builtin=true");
+        let (p, cb) = emit_ok(&u);
+        let method_op = opcode_by_name(&opcodes(), "METHOD").unwrap();
+        let call_op = opcode_by_name(&opcodes(), "_CALL").unwrap();
+        let markers: Vec<&Pred> = p.iter().filter(|x| x.inst.op == method_op).collect();
+        assert_eq!(markers.len(), 1, "内建无参方法 = 单条 METHOD marker");
+        assert!(!p.iter().any(|x| x.inst.op == call_op), "内建方法不得发 _CALL");
+        let sa = cb.statement(markers[0].inst.a as u32).unwrap();
+        assert_eq!(sa.tag, 9, "METHOD 语句 tag=9");
+        let name_idx = match &sa.body {
+            StmtBody::One(i) => *i,
+            other => panic!("tag9 类字段应为 One(方法名串)，实际 {other:?}"),
+        };
+        assert_eq!(cb.stmt_string(name_idx), Some("GETMILLISECOND"));
+        assert_eq!(sa.arg.as_ref().map(|a| a.tag), Some(9), "ArgTag=9");
+        assert!(matches!(&sa.arg.as_ref().unwrap().body, ArgBody::One(_)));
+    }
+
+    /// 方法族形态 2「调用」：内建带参方法（`BGMCONTROL 3, 200, 0`）同样单条 tag9 marker，
+    /// 实参进 ArgTag9 方法项节点，不发 `_CALL`。
+    #[test]
+    fn method_builtin_with_args_marker_tag9() {
+        let u = collect_one_named("mcall", "@M_CALL\nBGMCONTROL 3, 200, 0\n");
+        assert_eq!(u.unsupported, 0, "内建带参方法不得判未覆盖");
+        assert!(matches!(
+            &u.stmts[0].body,
+            Some(SBody::Method { builtin: true, name, .. }) if name == "BGMCONTROL"
+        ));
+        let (p, cb) = emit_ok(&u);
+        let method_op = opcode_by_name(&opcodes(), "METHOD").unwrap();
+        let call_op = opcode_by_name(&opcodes(), "_CALL").unwrap();
+        let markers: Vec<&Pred> = p.iter().filter(|x| x.inst.op == method_op).collect();
+        assert_eq!(markers.len(), 1);
+        assert!(!p.iter().any(|x| x.inst.op == call_op));
+        let sa = cb.statement(markers[0].inst.a as u32).unwrap();
+        assert_eq!(sa.tag, 9);
+        assert_eq!(sa.arg.as_ref().map(|a| a.tag), Some(9));
+        assert!(matches!(&sa.arg.as_ref().unwrap().body, ArgBody::One(_)));
+    }
+
+    /// 方法族形态 2b「evalRef 判据」：声明了 `evalRef` 的内建方法（`REPLACE`，`Builtins.kt:982`
+    /// 的 `needsExprArgs`）**实参不降级** —— 基线只有一条 tag9 marker、没有前导 `_CALL`；
+    /// 没声明 `evalRef` 的内建方法（`ENCODETOUNI`）实参照常 `lowerExpr`，用户函数调用降成
+    /// 前导 `_CALL` + 返回哨兵（`ErbProgramCompiler.kt:2817-2823`）。
+    /// 判据来源：`Builtins.kt:982` `needsExprArgs(name) = map[name]?.evalRef != null`。
+    #[test]
+    fn method_evalref_keeps_args_unstaged() {
+        assert!(method_needs_expr_args("REPLACE"), "REPLACE 声明了 evalRef");
+        assert!(method_needs_expr_args("findelement"), "名字比较大小写无关");
+        assert!(!method_needs_expr_args("ENCODETOUNI"), "ENCODETOUNI 无 evalRef");
+        // 判例（2026-12-02 全量闸）：`DOKU_COMF_CTRL_SYS` 第 167 行
+        // `FINDELEMENT TARGET,DOKUDIM_REAL_TARGET(),1,CHARANUM` 的基线只有一条
+        // `op=114 line=167 tag 9`，没有前导 `_CALL`；漏这条判据会多发 5 条指令（预测 332 / 基线 327）。
+        let src = "@REPLF\n#FUNCTIONS\nRETURNF \"y\"\n@EVALM\nREPLACE RESULTS, \"a\", REPLF()\n";
+        let units = collect_all_named("mevalref", src);
+        let u = units.iter().find(|x| x.name == "EVALM").expect("EVALM 单元");
+        assert_eq!(u.unsupported, 0, "evalRef 方法带用户调用实参不得判未覆盖");
+        let calls = Calls::from_units(&units);
+        let call_op = opcode_by_name(&opcodes(), "_CALL").unwrap();
+        let method_op = opcode_by_name(&opcodes(), "METHOD").unwrap();
+        let mut cb = CodeBuilder::new();
+        let (p, _) = emit_unit(u, &opcodes(), &calls, &DeclTypes::default(), &mut cb).unwrap();
+        assert_eq!(p.iter().filter(|x| x.inst.op == method_op).count(), 1, "只有一条 METHOD marker");
+        assert_eq!(
+            p.iter().filter(|x| x.inst.op == call_op).count(),
+            0,
+            "evalRef 方法实参不降级 ⇒ 无前导 _CALL"
+        );
+    }
+
+    /// 方法族形态 3「无返回/用户支」：用户 `#FUNCTION`(INT) 与 `#FUNCTIONS`(STR) 语句位调用
+    /// 走 `stageArgs` + `_CALL`（c=ret 槽；STR 时 b 置 bit28）+ 合成 RESULT/RESULTS 赋值
+    /// marker（tag4 / ArgTag36），**不发 op=114 的 tag9 marker**（`compileMethod:3561-3575`）。
+    #[test]
+    fn method_user_int_str_call_synth_result() {
+        let src = "@MYINT\n#FUNCTION\nRETURNF 1\n@MYSTR\n#FUNCTIONS\nRETURNF \"x\"\n@CALLER\nMYINT 1, 2\nMYSTR 3\n";
+        let units = collect_all_named("muser", src);
+        let caller = units.iter().find(|u| u.name == "CALLER").expect("CALLER 单元");
+        assert_eq!(caller.unsupported, 0, "用户方法语句位不得判未覆盖");
+        assert_eq!(caller.stmts.len(), 2);
+        assert!(matches!(&caller.stmts[0].body, Some(SBody::Method { builtin: false, name, .. }) if name == "MYINT"));
+        assert!(matches!(&caller.stmts[1].body, Some(SBody::Method { builtin: false, name, .. }) if name == "MYSTR"));
+        let calls = Calls::from_units(&units);
+        let mut cb = CodeBuilder::new();
+        let (p, _) = emit_unit(caller, &opcodes(), &calls, &DeclTypes::default(), &mut cb).unwrap();
+        let call_op = opcode_by_name(&opcodes(), "_CALL").unwrap();
+        let method_op = opcode_by_name(&opcodes(), "METHOD").unwrap();
+        let call_preds: Vec<&Pred> = p.iter().filter(|x| x.inst.op == call_op).collect();
+        assert_eq!(call_preds.len(), 2, "INT/STR 用户方法各一条 _CALL");
+        assert_eq!(call_preds[0].inst.b, 2, "MYINT argc=2，b 不带 STR bit");
+        assert_eq!(call_preds[0].target.as_deref(), Some("MYINT"));
+        assert_eq!(call_preds[1].inst.b, 1 | STR_RET_BIT, "MYSTR argc=1，b 置 bit28");
+        assert_eq!(call_preds[1].target.as_deref(), Some("MYSTR"));
+        assert!(!p.iter().any(|x| x.inst.op == method_op), "用户 INT/STR 不发 tag9 METHOD marker");
+        // 两条合成赋值 marker（RESULT / RESULTS）+ 非方法帧收尾 RESULT=0 = 3 条 SET marker。
+        let set_op = opcodes().alias("SET").unwrap().opcode as i32;
+        let set_markers = p.iter().filter(|x| x.inst.op == set_op).count();
+        assert_eq!(set_markers, 3, "两条合成 RESULT/RESULTS 赋值 + 收尾 RESULT=0");
+        // 前两条池记录是合成赋值（tag4 / ArgTag36），第三条是收尾 RESULT=0。
+        for idx in 0..2u32 {
+            let sa = cb.statement(idx).unwrap();
+            assert_eq!(sa.tag, 4, "合成 RESULT/RESULTS 赋值 tag=4");
+            assert_eq!(sa.arg.as_ref().map(|a| a.tag), Some(36), "ArgTag36 SpSet");
+        }
+    }
+
+    /// 方法族形态 4「FLOAT 返回不降级」：用户 `#FUNCTIONF` 语句位调用命中 FLOAT 支，
+    /// 走单条 tag9 METHOD marker（op=114），**不发 `_CALL`、不写 RESULT**
+    /// （`ErbProgramCompiler.kt:3560` marker(s)；运行期重入取 floatResult）。
+    #[test]
+    fn method_user_float_marker_no_downgrade() {
+        let src = "@MYF\n#FUNCTIONF\nRETURNF 1.5\n@CALLER\nMYF 1\n";
+        let units = collect_all_named("mfloat", src);
+        let caller = units.iter().find(|u| u.name == "CALLER").expect("CALLER 单元");
+        assert_eq!(caller.unsupported, 0, "FLOAT 用户方法语句位不得判未覆盖");
+        assert!(matches!(&caller.stmts[0].body, Some(SBody::Method { builtin: false, .. })));
+        let calls = Calls::from_units(&units);
+        assert!(calls.is_float("MYF"), "#FUNCTIONF 必须进 float_methods 表");
+        let mut cb = CodeBuilder::new();
+        let (p, _) = emit_unit(caller, &opcodes(), &calls, &DeclTypes::default(), &mut cb).unwrap();
+        let method_op = opcode_by_name(&opcodes(), "METHOD").unwrap();
+        let call_op = opcode_by_name(&opcodes(), "_CALL").unwrap();
+        let markers: Vec<&Pred> = p.iter().filter(|x| x.inst.op == method_op).collect();
+        assert_eq!(markers.len(), 1, "FLOAT 用户方法 = 单条 tag9 marker");
+        assert!(!p.iter().any(|x| x.inst.op == call_op), "FLOAT 不得发 _CALL（不降级）");
+        let sa = cb.statement(markers[0].inst.a as u32).unwrap();
+        assert_eq!(sa.tag, 9);
+        assert_eq!(sa.arg.as_ref().map(|a| a.tag), Some(9));
+        assert!(matches!(&sa.arg.as_ref().unwrap().body, ArgBody::One(_)));
     }
 
     /// `FOR I, 0, 10` + `NEXT`：指令序 / 回边落环头判定 / 合成池记录双条 / 指令行号
@@ -5582,7 +7867,6 @@ mod tests {
 
     /// `holdSlots`：终值槽（槽 0）循环体内不得被临时分配复用；体内第一个可用槽 = cntT 释放后的 1。
     #[test]
-    #[test]
     fn hold_slots_keep_end_slot() {
         let u = collect_one_named("hold","@F
 FOR I, 0, 10
@@ -5619,6 +7903,51 @@ GOTO $TOP
         assert_eq!(p[1].inst.op, 19);
         assert_eq!(p[1].inst.a, -2, "回边落到标签 pc0");
         assert_eq!(labels, vec![("TOP".to_string(), 0)], "首定义生效 + 插入序");
+    }
+
+    /// 行尾注释不得进标签名：`$TOP ; 顶部` 的定义名 = `TOP`，`GOTO TOP ; 回边` 的目标 =
+    /// `TOP`（Kotlin 定义行取首个 `Token.Identifier`，`LexicalAnalyzer.kt:910-923`；
+    /// GOTO 目标 `ReadString(StrEndWith.LeftParenthesis_Bracket_Comma_Semicolon)`，
+    /// `ArgumentParser.cs:730`）。语料实测 3 处该形态（`qol_MAP.ERB:742` 的
+    /// `GOTO POST_MOVE ; 决定` 等），旧实现把整串当标签 ⇒ 误走 THROW 哨兵。
+    #[test]
+    fn goto_with_trailing_comment_resolves_label() {
+        let u = collect_one_named("goto5","@F
+$TOP ; 顶部
+X = 1
+GOTO TOP ; 回边
+");
+        assert_eq!(u.unsupported, 0, "带注释的标签/GOTO 不得判未覆盖");
+        let mut cb = CodeBuilder::new();
+        let calls = Calls::from_units(&[]);
+        let (p, labels) =
+            emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut cb).unwrap();
+        // pc0 X=1 marker（= 标签 pc）/ pc1 _JUMP a=-2 → 0 / pc2 RESULT=0 / pc3 _RET
+        assert_eq!(p.len(), 4, "不得出现 THROW 哨兵");
+        assert_eq!(p[1].inst.op, 19, "_JUMP");
+        assert_eq!(p[1].inst.a, -2, "回边落到标签 pc0");
+        assert_eq!(labels, vec![("TOP".to_string(), 0)]);
+    }
+
+    /// 标签定义行 `$ NAME`（符号与名字之间有空白，`COMF410 掃除.ERB:58`）：剥 `$` 后必须再
+    /// trim，否则截出空名 ⇒ GOTO 找不到目标、发 THROW 哨兵（`emitStaticTargetNotFound:1986-1988`）。
+    /// 基准 `LexicalAnalyzer.kt:910-923`（定义行取首个 `Token.Identifier`，空白由 lexer 吸收）。
+    #[test]
+    fn goto_label_with_space_after_dollar_resolves() {
+        let u = collect_one_named("goto6", "@F
+$ CANCEL_LOOP
+X = 1
+GOTO CANCEL_LOOP
+");
+        assert_eq!(u.unsupported, 0, "$ NAME 形态不得判未覆盖");
+        let mut cb = CodeBuilder::new();
+        let calls = Calls::from_units(&[]);
+        let (p, labels) =
+            emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut cb).unwrap();
+        assert_eq!(p.len(), 4, "不得出现 THROW 哨兵");
+        assert_eq!(p[1].inst.op, 19, "_JUMP");
+        assert_eq!(p[1].inst.a, -2, "回边落到标签 pc0");
+        assert_eq!(labels, vec![("CANCEL_LOOP".to_string(), 0)], "标签名不得被空白截成空串");
     }
 
     /// GOTO 目标缺失 → THROW 哨兵（池 raw = "GOTO"，`emitStaticTargetNotFound`）。
@@ -5660,5 +7989,242 @@ $TOP
             emit_unit(&bad, &opcodes(), &Calls::from_units(&[]), &DeclTypes::default(), &mut CodeBuilder::new()).is_err(),
             "SIF 后标签行必须报错（LabelCanNotAfterSif）"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // d-8b-2：TRYC 块（CATCH/ENDCATCH）+ FORM 动态名（`_CALL_BY_NAME`）
+    // -----------------------------------------------------------------------
+
+    /// TRYCCALLFORM（TRYC + 动态名）的两步式：`_CALL_BY_NAME(argc|try, c=hitFlag)` →
+    /// `_JUMP_IF_TRUE`（命中时跳**越过** miss 跳转）→ `_JUMP`（miss → catch 体首）；
+    /// CATCH 行那条 `_JUMP` 跳越整个 catch 体到 ENDCATCH 之后。
+    /// 判据同时钉住「miss 跳转先发、命中跳转后回填」的发射序（反了会跳进自己）。
+    #[test]
+    fn tryccallform_two_step_shape() {
+        let u = collect_one_named(
+            "tryc1",
+            "@F\nTRYCCALLFORM \"A_{LOCAL}\", 1\nCATCH\nPRINTL \"x\"\nENDCATCH\n",
+        );
+        assert_eq!(u.unsupported, 0, "TRYCCALLFORM/CATCH/ENDCATCH 不得判未覆盖");
+        let tgt = collect_one_named("tryc1b", "@TARGET\nRETURN\n");
+        let calls = Calls::from_units(&[tgt]);
+        let mut cb = CodeBuilder::new();
+        let (p, _) = emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut cb).unwrap();
+        let ops: Vec<i32> = p.iter().map(|x| x.inst.op).collect();
+        let call = ops
+            .iter()
+            .position(|&o| o == 198)
+            .unwrap_or_else(|| panic!("缺 _CALL_BY_NAME：{ops:?}"));
+        assert_eq!(p[call].inst.b & 0x3fff_ffff, 1, "argc=1（低位）");
+        assert_eq!(p[call].inst.b & TRY_BIT, TRY_BIT, "bit31 = try");
+        assert!(p[call].inst.c >= 0, "c = 命中标志槽");
+        assert_eq!(ops[call + 1], 21, "_JUMP_IF_TRUE");
+        assert_eq!(p[call + 1].inst.b, 1, "命中跳越过紧随的 miss 跳转（+1，不是 +0）");
+        assert_eq!(ops[call + 2], 19, "miss = _JUMP");
+        assert_eq!(p[call + 2].inst.a, 1, "miss 落到 catch 体首（跳过 CATCH 那条 _JUMP）");
+        assert_eq!(ops[call + 3], 19, "CATCH 行 _JUMP");
+        // catch 体 = PRINTL 的 marker 一条，ENDCATCH 紧随其后；合成收尾（RESULT=0 marker + _RET）
+        // 落在 ENDCATCH 之后 ⇒ CATCH 的跳越量 = 1。
+        assert_eq!(p[call + 3].inst.a, 1, "CATCH 跳越 catch 体");
+        assert!((29..=197).contains(&ops[call + 4]), "catch 体的 PRINTL marker");
+        assert!((29..=197).contains(&ops[call + 5]), "合成收尾 marker（RESULT = 0）");
+        assert_eq!(ops[call + 6], 23, "函数 `_RET`");
+    }
+
+    /// 静态 TRYC 目标缺失（`known` 里没有）：只发 `_JUMP → catch 体首`（不 stage 实参、不 `_CALL`），
+    /// 复刻原版 `calledFunction == null → JumpTo(JumpToEndCatch)`。
+    #[test]
+    fn static_tryc_missing_jumps_to_catch() {
+        let u = collect_one_named("tryc2", "@F\nTRYCCALL MISSING, 1\nCATCH\nENDCATCH\n");
+        let other = collect_one_named("tryc2b", "@OTHER\nRETURN\n");
+        let calls = Calls::from_units(&[other]);
+        let mut cb = CodeBuilder::new();
+        let (p, _) = emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut cb).unwrap();
+        assert_eq!(p[0].inst.op, 19, "首条 = miss `_JUMP`");
+        assert_eq!(p[0].inst.a, 1, "miss 落到 catch 体首");
+        assert_eq!(p[1].inst.op, 19, "CATCH 行跳越空 catch 体");
+        assert!(!p.iter().any(|x| x.inst.op == 22), "缺失目标不得发 `_CALL`");
+    }
+
+    /// 静态 TRY（非 TRYC）目标缺失：整行不发射（原版 `isTry → return`）。
+    #[test]
+    fn static_try_missing_emits_nothing() {
+        let u = collect_one_named("try3", "@F\nTRYCALL MISSING, 1\nRETURN\n");
+        let other = collect_one_named("try3b", "@OTHER\nRETURN\n");
+        let calls = Calls::from_units(&[other]);
+        let mut cb = CodeBuilder::new();
+        let (p, _) = emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut cb).unwrap();
+        assert!(!p.iter().any(|x| x.inst.op == 22), "TRY 缺失目标不得发 `_CALL`");
+        assert!(!p.iter().any(|x| x.inst.op == 19), "TRY 缺失目标不得发 `_JUMP`");
+    }
+
+    /// 静态 TRYC 命中（`known` 里有）：`_CALL` 带 bit31 + 开块（CATCH 能配对）。
+    #[test]
+    fn static_tryc_hit_sets_try_bit() {
+        let u = collect_one_named("tryc4", "@F\nTRYCCALL TARGET\nCATCH\nENDCATCH\n");
+        let tgt = collect_one_named("tryc4b", "@TARGET\nRETURN\n");
+        let calls = Calls::from_units(&[tgt]);
+        let mut cb = CodeBuilder::new();
+        let (p, _) = emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut cb).unwrap();
+        let call = p.iter().find(|x| x.inst.op == 22).expect("缺 _CALL");
+        assert_eq!(call.inst.b & TRY_BIT, TRY_BIT, "TRYC 命中同样置 try 位");
+        assert!(p.iter().any(|x| x.inst.op == 19), "CATCH 那条跳越 _JUMP");
+    }
+
+    /// TRYC 块未闭合（缺 CATCH/ENDCATCH）：编译期报错，不许静默。
+    #[test]
+    fn tryc_without_catch_is_error() {
+        let u = collect_one_named("tryc5", "@F\nTRYCCALLFORM \"A\"\nRETURN\n");
+        let calls = Calls::from_units(&[]);
+        let mut cb = CodeBuilder::new();
+        assert!(
+            emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut cb).is_err(),
+            "TRYC 开块后必须有 CATCH+ENDCATCH"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // d-8b-3：CALLSTR 族（`TRYCALLSTR` / `TRYCCALLSTR` → `_CALL_STR`(245)）
+    // -----------------------------------------------------------------------
+
+    fn op_by_name(name: &str) -> i32 {
+        opcodes()
+            .opcodes()
+            .iter()
+            .find(|e| e.name == name)
+            .unwrap_or_else(|| panic!("码表缺 {name}"))
+            .idx as i32
+    }
+
+    /// 纯 TRY 形态：`_CALL_STR` 一条，`b` 只带 bit31（无 bit30、无 CALLF 位），`c` = NONE。
+    /// 名字私有用 `#DIMS`（无尺寸 ⇒ Kotlin `CorpusScan.kt:241` 的 coerceIn(1,3) 记 1 维），
+    /// 这条同时钉住「函数私有串声明必须注入语句层符号器」，否则整行会判类型不符。
+    #[test]
+    fn trycallstr_emits_call_str_try_bit() {
+        let u = collect_one_named(
+            "cs1",
+            "@F\n#DIMS NAME\nNAME '= \"TARGET\"\nTRYCALLSTR NAME\nRETURN\n",
+        );
+        assert_eq!(u.unsupported, 0, "私有 #DIMS + TRYCALLSTR 不得判未覆盖");
+        let (p, _) = emit_ok(&u);
+        let cs: Vec<usize> = p
+            .iter()
+            .enumerate()
+            .filter(|(_, x)| x.inst.op == 245)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(cs.len(), 1, "每行 TRYCALLSTR 恰一条 _CALL_STR");
+        let i = cs[0];
+        assert_eq!(p[i].inst.b & TRY_BIT, TRY_BIT, "bit31 = try");
+        assert_eq!(p[i].inst.b & JUMP_BIT, 0, "TRYCALLSTR 不带 bit30（那是 JUMPFORM 族）");
+        assert_eq!(p[i].inst.c, NONE, "纯 TRY 无命中标志槽");
+        assert!(p[i].inst.a >= 0, "a = 名字整串所在临时槽");
+    }
+
+    /// TRYC 形态的两步式：`_CALL_STR(c=flag)` → `_JUMP_IF_TRUE`（命中跳越过 miss 跳转）→
+    /// `_JUMP`（miss → catch 体首，即跳过 CATCH 那条跳越）。发射序反了会跳进自己。
+    #[test]
+    fn tryccallstr_two_step_shape() {
+        let u = collect_one_named(
+            "cs2",
+            "@F\n#DIMS NAME\nNAME '= \"GHOST\"\nTRYCCALLSTR NAME\nCATCH\nPRINTL \"x\"\nENDCATCH\n",
+        );
+        assert_eq!(u.unsupported, 0, "TRYCCALLSTR/CATCH/ENDCATCH 不得判未覆盖");
+        let (p, _) = emit_ok(&u);
+        let call = p
+            .iter()
+            .position(|x| x.inst.op == 245)
+            .unwrap_or_else(|| panic!("缺 _CALL_STR：{:?}", p.iter().map(|x| x.inst.op).collect::<Vec<_>>()));
+        assert_eq!(p[call].inst.b & TRY_BIT, TRY_BIT, "bit31 = try");
+        assert!(p[call].inst.c >= 0, "TRYC 的 c = 命中标志槽（不是 NONE）");
+        assert_eq!(p[call + 1].inst.op, op_by_name("_JUMP_IF_TRUE"));
+        assert_eq!(p[call + 1].inst.b, 1, "命中跳越过紧随的 miss 跳转");
+        assert_eq!(p[call + 2].inst.op, op_by_name("_JUMP"), "miss = _JUMP");
+        assert_eq!(p[call + 2].inst.a, 1, "miss 落到 catch 体首");
+        assert_eq!(p[call + 3].inst.op, op_by_name("_JUMP"), "CATCH 行跳越 catch 体");
+    }
+
+    /// `maxArgc` 必须抬到 64（`RUNTIME_CALL_STAGE_SLOTS`）：同函数后面那条静态 `CALL` 的实参
+    /// 临时槽得从 64 起，否则运行期 `_CALL_STR` 写进 `R0..` 的实参会踩掉静态调用的暂存槽。
+    #[test]
+    fn call_str_raises_max_argc_to_64() {
+        let u = collect_one_named(
+            "cs3",
+            "@F\n#DIMS NAME\nNAME '= \"TARGET\"\nTRYCALLSTR NAME\nCALL TARGET, 7\nRETURN\n",
+        );
+        let tgt = collect_one_named("cs3b", "@TARGET\nRETURN\n");
+        let calls = Calls::from_units(&[tgt]);
+        let mut cb = CodeBuilder::new();
+        let (p, _) = emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut cb).unwrap();
+        let set_int = op_by_name("_SET_INT");
+        let stage = p
+            .iter()
+            .find(|x| x.inst.op == set_int)
+            .unwrap_or_else(|| panic!("静态 CALL 的实参常量应有 _SET_INT"));
+        assert!(
+            stage.inst.a >= 64,
+            "实参临时槽 {} 必须 >= 64（maxArgc 抬升漏了）",
+            stage.inst.a
+        );
+    }
+
+    /// 对照：不含 CALLSTR 的函数，临时槽不受 64 抬升影响（`tempBase` 仍 = 探测遍量出的
+    /// `maxArgc`，单实参 ⇒ 1）。
+    #[test]
+    fn plain_call_keeps_small_temp_base() {
+        let u = collect_one_named("cs4", "@F\nCALL TARGET, 7\nRETURN\n");
+        let tgt = collect_one_named("cs4b", "@TARGET\nRETURN\n");
+        let calls = Calls::from_units(&[tgt]);
+        let mut cb = CodeBuilder::new();
+        let (p, _) = emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut cb).unwrap();
+        let stage = p
+            .iter()
+            .find(|x| x.inst.op == op_by_name("_SET_INT"))
+            .expect("静态 CALL 的实参常量应有 _SET_INT");
+        assert_eq!(stage.inst.a, 1, "tempBase = maxArgc = 1（单实参）");
+        assert!(stage.inst.a < 64, "不得被 CALLSTR 的 64 抬升波及");
+    }
+
+    /// 类型闸：整行必须是**字符串**表达式（`ArgBuilders.kt:1652-1666` 的 `OperandType::Str` 闸）——
+    /// 传整数变量不发射、判未覆盖，不许静默当成 0 号串槽。
+    #[test]
+    fn call_str_rejects_int_operand() {
+        let u = collect_one_named("cs5", "@F\n#DIM N\nTRYCALLSTR N\nRETURN\n");
+        assert_eq!(u.unsupported, 1, "int 操作数必须判未覆盖");
+        let (p, _) = emit_ok(&u);
+        assert!(!p.iter().any(|x| x.inst.op == 245), "类型不符不得发 _CALL_STR");
+    }
+
+    /// 字符串字面量与 `@"…"` 插值都算串（不特判空串 / 空白名，原版无此分支）。
+    #[test]
+    fn call_str_accepts_literal_and_form() {
+        for src in [
+            "@F\nTRYCALLSTR \"TARGET\"\nRETURN\n",
+            "@F\nX = 1\nTRYCALLSTR @\"TARGET_{X}\"\nRETURN\n",
+        ] {
+            let u = collect_one_named("cs6", src);
+            assert_eq!(u.unsupported, 0, "字面量/插值名应可编译：{src:?}");
+            let (p, _) = emit_ok(&u);
+            assert!(p.iter().any(|x| x.inst.op == 245), "应有 _CALL_STR");
+        }
+    }
+
+    /// FORM 串实参（`@"…"`）自 rawstr 路起**可测**：FORM 词法 token 经 `pop_terms` 与
+    /// Kotlin `ParseSupport.kt:210` 同路解析成 `FormStringTerm`（`Parser.kt:355-360`），
+    /// 不再走「本版不量」（`SBuild::Skip`）那条退出判红面的路。
+    ///
+    /// 基线口径（entry 34159）：`RETURNF @"自己的"` = `_EVAL_STR` + `_RETS`，**不折**
+    /// `StrLiteral`（`@"…"` 是 FORM 串，运行期展开；C# `LexicalAnalyzer.cs:886-903`）。
+    #[test]
+    fn form_str_args_are_measured() {
+        let ok = collect_one_named("cs7", "@F\nPRINTS \"x\"\nRETURN\n");
+        assert_eq!(ok.form_skips, 0, "纯文本实参不是「不量」形态");
+        assert!(ok.covered());
+        let f = collect_one_named("cs8", "@F\n#FUNCTION\nRETURNF @\"自己的\"\nRETURN\n");
+        assert_eq!(f.form_skips, 0, "FORM 子词实参已按表达式解析，不再「不量」");
+        assert_eq!(f.unsupported, 0, "FORM 子词可测后不得判不支持");
+        assert!(f.covered(), "FORM 子词可测后应进判红面");
+        let (p, _) = emit_ok(&f);
+        assert!(p.iter().any(|x| x.inst.op == op_by_name("_EVAL_STR")), "FORM 串必须走 _EVAL_STR");
     }
 }

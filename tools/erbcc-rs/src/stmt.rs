@@ -366,6 +366,11 @@ pub struct StmtParser<'a> {
     lexer: ErbLexer,
     use_scoped_variable_instruction: bool,
     system_allow_full_space: bool,
+    /// 用户 `#FUNCTION` 方法名集合（大写；Kotlin `SymbolTable.methods`，
+    /// `ParseSupport.kt:157-159` 的 `declareMethod` + `:183` 的 `isUserMethod`）。
+    /// `None` = 不做用户方法识别（既有调用点行为不变）；`Some(set)` 时行首标识符命中即
+    /// 分类为 `MethodStmt`（`LineParser.kt:211` 的 `resolver.isUserMethod(first)`）。
+    user_methods: Option<&'a BTreeSet<String>>,
 }
 
 impl<'a> StmtParser<'a> {
@@ -375,11 +380,18 @@ impl<'a> StmtParser<'a> {
             lexer: ErbLexer::new(crate::lexer::LexerConfig::default()),
             use_scoped_variable_instruction: false,
             system_allow_full_space: true,
+            user_methods: None,
         }
     }
 
     pub fn with_scoped_variables(mut self, enabled: bool) -> Self {
         self.use_scoped_variable_instruction = enabled;
+        self
+    }
+
+    /// 注入用户 `#FUNCTION` 方法名全集（大写），开启语句位用户方法调用分类。
+    pub fn with_user_methods(mut self, methods: &'a BTreeSet<String>) -> Self {
+        self.user_methods = Some(methods);
         self
     }
 
@@ -448,6 +460,19 @@ impl<'a> StmtParser<'a> {
         }
         // 3. 内建方法名 → METHOD
         if self.tables.has_method(&upper) {
+            let arg_text = self.split_args(content, name_end, line_no, &first)?;
+            return Ok(StmtRecord {
+                class: "MethodStmt".to_string(),
+                code: "METHOD".to_string(),
+                arg_text,
+                extra: format!("label={}", first),
+                dest_text: String::new(),
+            });
+        }
+        // 3b. 用户 `#FUNCTION` 方法名 → METHOD（`LineParser.kt:211`
+        // `first in BuiltinSymbols.methods || resolver.isUserMethod(first)` 的第二支）。
+        // 内建名已在步骤 3 先行返回，这里只接用户方法；未注入集合（`None`）时行为与旧版一致。
+        if self.user_methods.map(|s| s.contains(&upper)).unwrap_or(false) {
             let arg_text = self.split_args(content, name_end, line_no, &first)?;
             return Ok(StmtRecord {
                 class: "MethodStmt".to_string(),

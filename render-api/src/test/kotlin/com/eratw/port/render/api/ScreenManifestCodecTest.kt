@@ -7,7 +7,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
-/** RT2SCREENS/1 编解码与全量 fail-closed 负例。 */
+/** RT2SCREENS/1 编解码与全量 fail-closed 负例（v2 的 theme 属性另见 ScreenManifestCodecThemeTest）。 */
 class ScreenManifestCodecTest {
     private fun claim(
         role: FragmentRole = FragmentRole.STATUS,
@@ -86,7 +86,7 @@ class ScreenManifestCodecTest {
     @Test
     fun 魔数未知带行号拒载() {
         val bad = validLines().toMutableList()
-        bad[0] = "RT2SCREENS/2"
+        bad[0] = "RT2SCREENS/9"
         val error = assertFailsWith<ScreenManifestFormatException> {
             ScreenManifestCodec.decode(lines(*bad.toTypedArray()))
         }

@@ -6,7 +6,13 @@
 //! ```text
 //! erbcc dump-builtins --out <tsv>     # 函数表
 //! erbcc dump-opcodes  --out <tsv>     # 指令表（opcode 编号 / 别名 / kind 段）
+//! erbcc dump-fold     --out <tsv>     # fold 探针（输入→结果，不是名单）
+//! erbcc dump-funcodes --out <tsv>     # 函数码表（family-cmp 的族口径）
 //! ```
+//!
+//! 导出面只有 Kotlin 一条腿：`tools/erbcc` 的 `Main.kt` 子命令（`gradlew :tools:erbcc:run`
+//! 或 `installDist` 后的 `erbcc(.bat)`）。本 crate 没有 `dump-*` 的 bin，
+//! 所以「重新导出」不能写成 `cargo run --bin dump-builtins`——那是早期草稿的说法。
 //!
 //! 约定（导出一侧已钉住，读取一侧据此校验）：
 //! - 行首 `#` 是注释，`# section: <tag>` 开新段；

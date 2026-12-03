@@ -39,13 +39,18 @@ pub struct BuiltArg {
 
 enum PopTerms {
     Terms(Vec<Option<Expr>>),
-    /// 出现 FORM_STRING 词法 token（本版不量）。
-    FormSkip,
     /// 解析失败（对应 Kotlin `popTerms` 抛异常 → `ArgBuilders.create` 折成 `StmtParseException`）。
     Fail,
 }
 
 /// 参数原文 → `popTerms` 结果（`ParseSupport.kt:298` 的 `reduceArguments(EoL)`）。
+///
+/// FORM 词法 token（`@"…"`）在此与普通表达式同路，**不做预闸**：Kotlin `popTerms` 经
+/// `ParseSupport.kt:210` 把 `Token.FormStr` 映射成 `FORM_STRING` 表达式 token，表达式层
+/// `Parser.kt:355-360` 恒构 `FormStringTerm`；`@"…"` 内的 `%…%` / `{…}` / `\@…\@` 照样
+/// 按 FORM 展开（C# `LexicalAnalyzer.cs:886-903` → `AnalyseFormattedString` `:1073-1229`）。
+/// 故 `RETURNF @"…"` / `PRINTS @"…"` / `CALL F(@"…")` 的实参一律解析成 [`Expr::Form`]，
+/// 去留交给调用方的类型闸；只有子词解析失败才落 [`PopTerms::Fail`]。
 fn pop_terms(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> PopTerms {
     let lexer = ErbLexer::new(cfg.clone());
     let mut st = CharStream::new(text);
@@ -53,9 +58,6 @@ fn pop_terms(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> P
         Ok(t) => t,
         Err(_) => return PopTerms::Fail,
     };
-    if tokens.iter().any(|t| t.kind == TokKind::Form) {
-        return PopTerms::FormSkip;
-    }
     let mut p = expr::ExprParser::new(&tokens, loose);
     match p.reduce_arguments(expr::ArgsEnd::Eol) {
         Ok(v) => PopTerms::Terms(v),
@@ -285,7 +287,6 @@ fn build_inner(
 
     let nullable = arg_type.ends_with("_NULLABLE");    let terms = match pop_terms(arg_text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return ArgBuild::Skip,
         PopTerms::Fail => return ArgBuild::Fail,
     };
 
@@ -457,7 +458,17 @@ fn form_str(
         });
     }
     let _ = nullable;
-    match expr::form_string_term(&form, loose, line, 0) {
+    // 解析器带函数头签名表：%USERFUNC(實參)% 的返回类型要按 #FUNCTIONS 声明判（P2-4e-3）。
+    // FORM 子词的类型定向：本表（内建变量 + 函数私有声明）优先，缺名才补语料级符号
+    // （ERH 全局 `#DIM[S/F]` + 用户 `#FUNCTION[S/F]` 返回类型，见 `crate::form_brace`）。
+    // 只在首轮失败时重试补表：成功路径零额外开销（全表灌入单次约 10.8 ms，不能无条件做）。
+    let mut parsed = expr::form_string_term(&form, &crate::form_call::resolver(loose), line, 0);
+    if parsed.is_err() {
+        if let Some(aug) = crate::form_brace::augment_for(loose, text) {
+            parsed = expr::form_string_term(&form, &crate::form_call::resolver(&aug), line, 0);
+        }
+    }
+    match parsed {
         Ok(term) => ArgBuild::Ok(BuiltArg {
             class: "ExpressionArgument",
             shape: "EXPRESSION",
@@ -490,10 +501,17 @@ pub fn parse_case_arg(
     let tokens = lexer
         .analyse(&mut st, LexEnd::EoL, flag::NONE, line)
         .map_err(|e| format!("CASE 词法失败：{e:?}"))?;
-    if tokens.iter().any(|t| t.kind == TokKind::Form) {
-        return Err("CASE 条件含 FORM 串（归 P2-2c）".to_string());
+    // FORM 串（CASE 里的 @"…" 形态）不做前置闸：原版 ReduceCaseExpressions（ExpressionParser.cs:331-338）
+    // 与 Kotlin case()（ArgBuilders.kt:1707-1720）都只按表达式归约，FORM_STRING 在 reduceTerm 里
+    // 直接折成 FormStringTerm（Parser.kt:355-357）。子词里的用户函数返回型缺名时按 FORM 串的既有
+    // 两步走：先本表，失败再补语料级符号表重试（同 args::form_str）。
+    let mut parsed = expr::reduce_case_tokens(&tokens, loose);
+    if parsed.is_err() {
+        if let Some(aug) = crate::form_brace::augment_for(loose, text) {
+            parsed = expr::reduce_case_tokens(&tokens, &aug);
+        }
     }
-    expr::reduce_case_tokens(&tokens, loose).map_err(|e| format!("CASE 参数格式错误：{}", e.message))
+    parsed.map_err(|e| format!("CASE 参数格式错误：{}", e.message))
 }
 
 /// `EXPRESSION`（`SELECTCASE` 的目标位）：单表达式、多余实参只发告警、空位即失败
@@ -514,14 +532,16 @@ pub fn expression_ast(
 /// `CALL` / `CALLF` 的行内实参：首段是**函数名**（裸标识符），其余按顶层逗号切表达式
 /// （`ArgBuilders.kt` 的 `call`：`funcNameTerm` + `rowArgs`）。
 ///
-/// 名字不做 `$`/宏展开（原版 `SpCallArgument.label` 只认裸 `StrLiteral`）；省略实参（空段）
-/// 在**本批**判失败 —— `padOmittedArgs` 的缺省补位归 P2-4d-6b。
+/// 名字不做 `$`/宏展开（原版 `SpCallArgument.label` 只认裸 `StrLiteral`）。
+/// 逐位实参是 `Option`：`None` = 调用侧省略位（`CALL F, 1, , 3` 的空段），语义见
+/// `padOmittedArgs`（`ErbProgramCompiler.kt:2123-2140`）—— 有默认值的位补默认值，
+/// 补不到的位由 `stageArgs` 发 `_SET_INT 0` 且 `present=false`（`:2039-2043`、`:2084-2091`）。
 pub fn call_args_ast(
     text: &str,
     line: i32,
     loose: &LooseTables,
     cfg: &LexerConfig,
-) -> Result<(String, Vec<Expr>), String> {
+) -> Result<(String, Vec<Option<Expr>>), String> {
     // `call(ctx, callf=false, form=false)`（`ArgBuilders.kt:911-963`，d-6c 三形态收口）：
     // 名字 = `readString(LeftParenBracketCommaSemicolon)` trim 半角空白（非 form 分支恒
     // `StrLiteral` ⇒ 静态名）；终结符三分支 —— eos = 无实参（`CALL F`，51,460 条）、
@@ -551,7 +571,7 @@ pub fn call_args_ast(
     let tokens = lexer
         .analyse(&mut st, LexEnd::EoL, flag::NONE, line)
         .map_err(|e| format!("CALL 实参词法失败：{e:?}"))?;
-    let mut args = Vec::new();
+    let mut args: Vec<Option<Expr>> = Vec::new();
     match terminator {
         '(' | ',' => {
             let rest_tokens: Vec<_> = tokens.into_iter().skip(1).collect();
@@ -560,7 +580,12 @@ pub fn call_args_ast(
             } else {
                 expr::ArgsEnd::Eol
             };
-            let mut p = expr::ExprParser::new(&rest_tokens, loose);
+            // 解析器带语料级函数签名表：FORM 串里 `%USERFUNC(...)%` 的返回类型要按
+            // `#FUNCTION` / `#FUNCTIONS` / `#FUNCTIONF` 声明判（与 PRINT 面同口径，见本文件 `form_str`）。
+            // 拿裸 `LooseTables` 的话未知名一律折 INT，CALL 实参里的 FORM 串会被
+            // `% %` 的 Str 闸整条拒掉。
+            let res = crate::form_call::resolver(loose);
+            let mut p = expr::ExprParser::new(&rest_tokens, &res);
             let (list, pos) = p
                 .reduce_arguments_cursor(end)
                 .map_err(|e| format!("CALL 实参格式错误：{}", e.message))?;
@@ -568,15 +593,106 @@ pub fn call_args_ast(
                 // CMP-50②：`(` 分支 reduce 后查尾部杂字（`ArgBuilders.kt:960-962`）。
                 return Err("CALL 括号实参后有多余字符".to_string());
             }
-            if list.iter().any(|e| e.is_none()) {
-                return Err("CALL 实参含省略位（缺省补位归 d-6b）".to_string());
-            }
-            args = list.into_iter().flatten().collect();
+            args = list;
         }
         _ => {} // eos：`CALL F` 无实参
     }
     Ok((name.to_uppercase(), args))
 }
+/// `CALLFORM` 族的名字项 + 行内实参（`ArgBuilders.kt:911-1035` 的 `form=true` 分支）。
+///
+/// 与 [`call_args_ast`] 的唯一差别在名字项：FORM 族的名字是**格式化串**
+/// （`FormStringTerm`，`%…%` / `{…}` 插值在名字里求值）。只有 `TRYCALLFORM` /
+/// `TRYJUMPFORM` 的**纯文本名**在解析期折成常量（`foldTryConstFormName:1023-1035`，
+/// 复刻原版 `ArgumentParser.cs:726` 的 `Restructure` + `:781-789` 的 `IsConst`），
+/// 折后 `label` 非空 ⇒ 编译器走**静态名**分支；其余一律动态 `_CALL_BY_NAME`。
+pub struct FormCallAst {
+    /// 解析期折叠出的常量函数名（仅 `TRY*FORM` 的纯文本名；大写化在发射层做）。
+    pub const_name: Option<String>,
+    /// 动态名表达式（`Expr::Form`；`const_name` 为 `Some` 时为 `None`）。
+    pub term: Option<Expr>,
+    /// 行内实参（`None` = 省略位，`stageArgs` 按 `_SET_INT 0` 补，`:2040-2043`）。
+    pub args: Vec<Option<Expr>>,
+}
+
+/// 读 `CALLFORM` 族：名字项（引号形态走 `readQuotedFormName:982-991`，否则直接按
+/// FORM 串读到 `(`/`[`/`,`/`;`）+ 实参三分支（同 [`call_args_ast`] 的 `(` / `,` / eos）。
+pub fn form_call_args_ast(
+    code: &str,
+    text: &str,
+    line: i32,
+    loose: &LooseTables,
+    cfg: &LexerConfig,
+) -> Result<FormCallAst, String> {
+    let lexer = ErbLexer::new(cfg.clone());
+    let mut st = CharStream::new(text);
+    lexer.skip_white_space(&mut st);
+    let form = if st.current() == '"' {
+        // 引号名（`GOTOFORM "TAIL"` / `CALLFORM "名"`）：越过开引号 → 读到闭引号 → 只把
+        // 字面内容当 FORM 串解析（外层引号不是文本）。
+        st.shift();
+        let inner = lexer
+            .read_string(&mut st, StrEnd::DoubleQuotation, line)
+            .map_err(|e| format!("FORM 名读取失败：{e:?}"))?;
+        if st.current() == '"' {
+            st.shift();
+        }
+        let mut inner_st = CharStream::new(&inner);
+        lexer
+            .analyse_formatted_string(&mut inner_st, FormEnd::LeftParenBracketCommaSemicolon, false, line)
+            .map_err(|e| format!("FORM 名词法失败：{e:?}"))?
+    } else {
+        lexer
+            .analyse_formatted_string(&mut st, FormEnd::LeftParenBracketCommaSemicolon, true, line)
+            .map_err(|e| format!("FORM 名词法失败：{e:?}"))?
+    };
+    // 折叠面：只有 TRYCALLFORM / TRYJUMPFORM 的纯文本名折常量（`TRY_FORM_CALL_CODES`）。
+    let fold = matches!(code.to_uppercase().as_str(), "TRYCALLFORM" | "TRYJUMPFORM");
+    let (const_name, term) = if form.subs.is_empty() {
+        let s: String = form.strs.concat();
+        if fold && !s.is_empty() {
+            (Some(s), None)
+        } else {
+            // 非折叠面：即使纯文本也保持 `FormStringTerm` 形态（`_EVAL_STR`，不是 `_SET_STR`
+            // —— `SpCallArgument.label` 只认 `StrLiteral`，`FormStringTerm` 恒 null）。
+            (None, Some(Expr::Form { parts: vec![expr::FormPart::Text(s)] }))
+        }
+    } else {
+        match expr::form_string_term(&form, &crate::form_call::resolver(loose), line, 0) {
+            Ok(t) => (None, Some(t)),
+            Err(_) => return Err("FORM 名子词构造失败".to_string()),
+        }
+    };
+    lexer.skip_white_space(&mut st);
+    let terminator = if st.eos() { '\0' } else { st.current() };
+    if terminator == '[' {
+        return Err("CALLFORM 下标名形态（X[a](b)）本版不量".to_string());
+    }
+    let tokens = lexer
+        .analyse(&mut st, LexEnd::EoL, flag::NONE, line)
+        .map_err(|e| format!("CALLFORM 实参词法失败：{e:?}"))?;
+    let mut args: Vec<Option<Expr>> = Vec::new();
+    if terminator == '(' || terminator == ',' {
+        let rest_tokens: Vec<_> = tokens.into_iter().skip(1).collect();
+        let end = if terminator == '(' {
+            expr::ArgsEnd::RightParenthesis
+        } else {
+            expr::ArgsEnd::Eol
+        };
+        let res = crate::form_call::resolver(loose);
+        let mut p = expr::ExprParser::new(&rest_tokens, &res);
+        let (list, pos) = p
+            .reduce_arguments_cursor(end)
+            .map_err(|e| format!("CALLFORM 实参格式错误：{}", e.message))?;
+        if terminator == '(' && pos < rest_tokens.len() {
+            // CMP-50②：`(` 分支 reduce 后查尾部杂字（`ArgBuilders.kt:947-949`）。
+            return Err("CALLFORM 括号实参后有多余字符".to_string());
+        }
+        args = list;
+    }
+    Ok(FormCallAst { const_name, term, args })
+}
+
 /// 顶层逗号（跳过引号内与括号/中括号内）切一刀；无逗号返回 `None`。
 fn split_first_top_level_comma(text: &str) -> Option<(&str, &str)> {
     let mut depth = 0i32;
@@ -640,7 +756,6 @@ fn case(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBui
 fn int_any(code_name: &str, text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBuild {
     let mut terms = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return ArgBuild::Skip,
         PopTerms::Fail => return ArgBuild::Fail,
     };
     for t in &terms {
@@ -729,7 +844,7 @@ pub fn int_expr_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfi
 /// REPEAT 无参按 INT_EXPRESSION 空参补位 = `IntLiteral(0)`（`ArgBuilders.kt:366-374`，
 /// `FOR COUNT,0,0,1` ⇒ 零轮）。
 ///
-/// `Ok(None)` = FORM 子词一类「本版不量」的形态（`PopTerms::FormSkip`）；`Err(())` =
+/// `Ok(None)` = 空位（`FOR` 无实参 / 全空槽）；`Err(())` =
 /// 参数形态失败（调用方记 unsupported）。校验序与 [`for_next`]（loose 版）一致：
 /// `checkTypes([INT, null, INT, INT], minArg=3)`（第 2 槽不限型、>4 参截断）、
 /// 首参 `changeable`（`VarRef` 且非 const）且非角色数据变量。
@@ -743,7 +858,6 @@ pub fn for_next_terms(
     if code_name.eq_ignore_ascii_case("REPEAT") {
         let list = match pop_terms(arg_text, line, loose, cfg) {
             PopTerms::Terms(v) => v,
-            PopTerms::FormSkip => return Ok(None),
             PopTerms::Fail => return Err(()),
         };
         let term = match list.is_empty() {
@@ -759,7 +873,6 @@ pub fn for_next_terms(
     }
     let list = match pop_terms(arg_text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return Ok(None),
         PopTerms::Fail => return Err(()),
     };
     if list.len() < 3 {
@@ -809,7 +922,7 @@ pub fn for_next_terms(
 fn int_any_ast(code_name: &str, text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
     let mut terms = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip | PopTerms::Fail => return SBuild::Fail,
+        PopTerms::Fail => return SBuild::Fail,
     };
     for t in &terms {
         match t {
@@ -886,7 +999,6 @@ fn print_v(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> Arg
 fn str_expr(text: &str, line: i32, loose: &LooseTables, nullable: bool, cfg: &LexerConfig) -> ArgBuild {
     let terms = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return ArgBuild::Skip,
         PopTerms::Fail => return ArgBuild::Fail,
     };
     // 零实参：`nullable` 才落空串常量（`ArgBuilders.kt` 的 `strExpression` 空列表分支；
@@ -1198,6 +1310,53 @@ fn call_sharp(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> 
     ))
 }
 
+/// [`call_sharp`] 的结构化版：CALLSHARP 走 **marker + 参数记录** 发射通道（不落语句池），
+/// 参数体必须是 `SArg::CallSharp`。词法/形态闸与夹具路径完全同一套（`has_form_token` +
+/// `parse_call_parts`），差别只在返回值形态。
+///
+/// 名字恒 `StrLiteral`（`SP_CALLSHARP_ArgumentBuilder` 在 `ArgumentBuilder.cs:955-1010`
+/// 只读裸标识符，无 FORM 支；`IsConst`/`ConstStr` 取 funcname），空名即失败。
+pub fn call_sharp_ast(
+    text: &str,
+    line: i32,
+    loose: &LooseTables,
+    cfg: &LexerConfig,
+) -> Option<SBuilt> {
+    if !matches!(has_form_token(text, line, cfg), Ok(false)) {
+        return None;
+    }
+    let (name, subs, args) =
+        parse_call_parts(text, line, loose, false, false, "CALLSHARP", cfg).ok()?;
+    let Expr::StrLiteral(name_text) = &name else {
+        return None;
+    };
+    if name_text.is_empty() {
+        return None;
+    }
+    Some(SBuilt {
+        is_const: true,
+        const_str: name_text.clone(),
+        const_int: 0,
+        arg: SArg::CallSharp { name, subs, args },
+    })
+}
+
+/// `CALLSTR` 族（`TRYCALLSTR` / `TRYCCALLSTR`）的**名字表达式**（`ArgBuilders.kt:1652-1666`）：
+/// 整行单表达式 + `OperandType::Str` 闸，口径与 [`call_str`] 同源；差别只有两点 ——
+/// ① 这里把 `term` 交出去（family 侧要自己 `eval_temp` 进槽），② **不**在 FORM token 处 Skip
+/// （`@"COM_ABLE{X}"` 这类插值串正是要发射的目标形态，Kotlin 侧同样照收）。
+pub fn call_str_term(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> Option<Expr> {
+    let lexer = ErbLexer::new(cfg.clone());
+    let mut st = CharStream::new(text);
+    let tokens = lexer.analyse(&mut st, LexEnd::EoL, flag::NONE, line).ok()?;
+    let mut p = expr::ExprParser::new(&tokens, loose);
+    let term = p.reduce_expression_term().ok().flatten()?;
+    if term.operand_type() != OperandType::Str {
+        return None;
+    }
+    Some(term)
+}
+
 /// `CALLSTR`（`ArgBuilders.kt:1652-1666`，4.981 上游新增的字符串动态调用）。
 ///
 /// 整行按单个表达式解析（`reduce_expression_term(EoL)`），另加 `OperandType::Str` 闸；
@@ -1359,7 +1518,6 @@ fn seek_col(st: &mut CharStream, target: i32) {
 fn color(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBuild {
     let list = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return ArgBuild::Skip,
         PopTerms::Fail => return ArgBuild::Fail,
     };
     if list.is_empty() {
@@ -1415,7 +1573,6 @@ fn color(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBu
 fn for_next(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBuild {
     let list = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return ArgBuild::Skip,
         PopTerms::Fail => return ArgBuild::Fail,
     };
     if list.len() < 3 {
@@ -1557,7 +1714,6 @@ fn changeable(list: &[Option<Expr>], index1: usize) -> Result<Expr, ()> {
 fn bit_arg(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBuild {
     let list = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return ArgBuild::Skip,
         PopTerms::Fail => return ArgBuild::Fail,
     };
     if list.len() < 2 {
@@ -1608,7 +1764,6 @@ fn bit_arg(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> Arg
 fn var_set(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBuild {
     let list = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return ArgBuild::Skip,
         PopTerms::Fail => return ArgBuild::Fail,
     };
     if list.is_empty() {
@@ -1667,7 +1822,6 @@ fn var_set(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> Arg
 fn c_var_set(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBuild {
     let list = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return ArgBuild::Skip,
         PopTerms::Fail => return ArgBuild::Fail,
     };
     if list.is_empty() {
@@ -1755,7 +1909,6 @@ fn ser_inputs(def: &Option<Expr>, mouse: &Option<Expr>, skip: &Option<Expr>) -> 
 fn var_int(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBuild {
     let list = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return ArgBuild::Skip,
         PopTerms::Fail => return ArgBuild::Fail,
     };
     if list.is_empty() {
@@ -1789,35 +1942,50 @@ fn var_int(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> Arg
     })
 }
 
-/// `SP_INPUT`（`ArgBuilders.kt:732-745`，spec `ArgumentParser.cs:2402-2410`）。
+/// `SP_INPUT` / `SP_INPUTS` 三槽位形态的共用解析结果（`def` / `mouse` / `canSkip`）。
+enum Slot3 {
+    Got(Option<Expr>, Option<Expr>, Option<Expr>),
+    Skip,
+    Fail,
+}
+
+/// `SP_INPUT`（`ArgBuilders.kt:732-745`，spec `ArgumentParser.cs:2386-2425`）的三槽位。
 ///
 /// 不调 `checkTypes`：**逐项判 INT，省略位（null）不判、超长也告警**（原版只取前 3 项），
-/// 构造 `SpInputsArgument` 的 1/2/3 参形态（`shape` 仍是 `SP_INPUTS`，`:303-305`）。
-fn sp_input(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBuild {
+/// 空/1/2/3 项分别落 `SpInputsArgument` 的 0/1/2/3 参形态（`shape` 仍是 `SP_INPUTS`）。
+fn input_slot3(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> Slot3 {
     let list = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return ArgBuild::Skip,
-        PopTerms::Fail => return ArgBuild::Fail,
+        PopTerms::Fail => return Slot3::Fail,
     };
     for e in list.iter() {
         if let Some(x) = e {
             if x.operand_type() != OperandType::Int {
-                return ArgBuild::Fail;
+                return Slot3::Fail;
             }
         }
     }
-    let def = list.first().cloned().flatten();
-    let mouse = list.get(1).cloned().flatten();
-    let skip = list.get(2).cloned().flatten();
-    ArgBuild::Ok(BuiltArg {
-        class: "SpInputsArgument",
-        shape: "SP_INPUTS",
-        is_const: false,
-        const_str: String::new(),
-        const_int: 0,
-        term: None,
-        multi: Some(ser_inputs(&def, &mouse, &skip)),
-    })
+    Slot3::Got(
+        list.first().cloned().flatten(),
+        list.get(1).cloned().flatten(),
+        list.get(2).cloned().flatten(),
+    )
+}
+
+fn sp_input(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBuild {
+    match input_slot3(text, line, loose, cfg) {
+        Slot3::Skip => ArgBuild::Skip,
+        Slot3::Fail => ArgBuild::Fail,
+        Slot3::Got(def, mouse, can_skip) => ArgBuild::Ok(BuiltArg {
+            class: "SpInputsArgument",
+            shape: "SP_INPUTS",
+            is_const: false,
+            const_str: String::new(),
+            const_int: 0,
+            term: None,
+            multi: Some(ser_inputs(&def, &mouse, &can_skip)),
+        }),
+    }
 }
 
 /// `SP_INPUTS`（`ArgBuilders.kt:752-773`，spec `ArgumentParser.cs:1149-1173`）：首参是 FORM 串。
@@ -1825,92 +1993,145 @@ fn sp_input(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> Ar
 /// 与 `SP_INPUT` 的 `pop_terms` 路径完全不同：**不跳任何空白、`trim=false`**
 /// （`INPUTS   x` 的默认串保留前导空格），首段用 `AnalyseFormattedString(Comma)` 直接吃原文；
 /// 其后才是逗号 + 表达式列表。列表首个非整数项只 `IgnoreArgBecauseNotInt` 告警（不失败）。
-fn sp_inputs(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBuild {
-    let empty = || ArgBuild::Ok(BuiltArg {
-        class: "SpInputsArgument",
-        shape: "SP_INPUTS",
-        is_const: false,
-        const_str: String::new(),
-        const_int: 0,
-        term: None,
-        multi: Some(ser_inputs(&None, &None, &None)),
-    });
+fn inputs_slot3(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> Slot3 {
     if text.is_empty() {
-        return empty();
+        return Slot3::Got(None, None, None);
     }
     let lexer = ErbLexer::new(cfg.clone());
     let mut st = CharStream::new(text);
     let form = match lexer.analyse_formatted_string(&mut st, FormEnd::Comma, false, line) {
         Ok(f) => f,
-        Err(_) => return ArgBuild::Fail,
+        Err(_) => return Slot3::Fail,
     };
     let def = match expr::form_string_term(&form, loose, line, 0) {
         Ok(e) => e,
-        Err(_) => return ArgBuild::Fail,
+        Err(_) => return Slot3::Fail,
     };
     if st.eos() {
-        return ArgBuild::Ok(BuiltArg {
-            class: "SpInputsArgument",
-            shape: "SP_INPUTS",
-            is_const: false,
-            const_str: String::new(),
-            const_int: 0,
-            term: None,
-            multi: Some(ser_inputs(&Some(def), &None, &None)),
-        });
+        return Slot3::Got(Some(def), None, None);
     }
     st.shift();
     let tokens = match lexer.analyse(&mut st, LexEnd::EoL, flag::NONE, line) {
         Ok(t) => t,
-        Err(_) => return ArgBuild::Fail,
+        Err(_) => return Slot3::Fail,
     };
     let mut p = expr::ExprParser::new(&tokens, loose);
     let list = match p.reduce_arguments(expr::ArgsEnd::Eol) {
         Ok(v) => v,
-        Err(_) => return ArgBuild::Fail,
+        Err(_) => return Slot3::Fail,
     };
     // `!st.eos || list.size > 1` 在原版只 `tooMany` 告警（不失败），故此处不判。
     match list.first() {
-        None => ArgBuild::Ok(BuiltArg {
+        None | Some(None) => Slot3::Got(Some(def), None, None),
+        Some(Some(x)) if x.operand_type() != OperandType::Int => Slot3::Got(Some(def), None, None),
+        Some(Some(x)) => Slot3::Got(Some(def), Some(x.clone()), list.get(1).cloned().flatten()),
+    }
+}
+
+fn sp_inputs(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBuild {
+    match inputs_slot3(text, line, loose, cfg) {
+        Slot3::Skip => ArgBuild::Skip,
+        Slot3::Fail => ArgBuild::Fail,
+        Slot3::Got(def, mouse, can_skip) => ArgBuild::Ok(BuiltArg {
             class: "SpInputsArgument",
             shape: "SP_INPUTS",
             is_const: false,
             const_str: String::new(),
             const_int: 0,
             term: None,
-            multi: Some(ser_inputs(&Some(def), &None, &None)),
+            multi: Some(ser_inputs(&def, &mouse, &can_skip)),
         }),
-        Some(None) => ArgBuild::Ok(BuiltArg {
-            class: "SpInputsArgument",
-            shape: "SP_INPUTS",
+    }
+}
+
+/// `SP_INPUT` / `SP_INPUTS` 的**结构化**构建：与串化路径 `input_slot3` / `inputs_slot3` 同判据，
+/// 产出 `SpInputsArgument(def, mouse, canSkip)`
+/// （`core-vm/src/main/kotlin/com/eratw/port/core/stmt/Argument.kt:303`；写侧
+/// `ErbcWriter.kt:1034-1038` 三个 `internOpt` ⇒ `ArgTag.SP_INPUTS`=29）。
+fn inputs_ast(
+    arg_type: &str,
+    text: &str,
+    line: i32,
+    loose: &LooseTables,
+    cfg: &LexerConfig,
+) -> SBuild {
+    let r = if arg_type == "SP_INPUTS" {
+        inputs_slot3(text, line, loose, cfg)
+    } else {
+        input_slot3(text, line, loose, cfg)
+    };
+    match r {
+        Slot3::Skip => SBuild::Skip,
+        Slot3::Fail => SBuild::Fail,
+        Slot3::Got(def, mouse, can_skip) => SBuild::Ok(SBuilt {
             is_const: false,
             const_str: String::new(),
             const_int: 0,
-            term: None,
-            multi: Some(ser_inputs(&Some(def), &None, &None)),
+            arg: SArg::SpInputs { def, mouse, can_skip },
         }),
-        Some(Some(x)) if x.operand_type() != OperandType::Int => ArgBuild::Ok(BuiltArg {
-            class: "SpInputsArgument",
-            shape: "SP_INPUTS",
-            is_const: false,
-            const_str: String::new(),
-            const_int: 0,
-            term: None,
-            multi: Some(ser_inputs(&Some(def), &None, &None)),
-        }),
-        Some(Some(x)) => {
-            let mouse = list.get(1).cloned().flatten();
-            ArgBuild::Ok(BuiltArg {
-                class: "SpInputsArgument",
-                shape: "SP_INPUTS",
-                is_const: false,
-                const_str: String::new(),
-                const_int: 0,
-                term: None,
-                multi: Some(ser_inputs(&Some(def), &Some(x.clone()), &mouse)),
-            })
+    }
+}
+
+/// `SP_TINPUT` / `SP_TINPUTS` 的**结构化**构建：判据与串化路径 `t_input` 逐字一致
+/// （`ArgBuilders.kt:775-791`，spec `ArgumentParser.cs:1472-1556`），六槽位落
+/// `SpTInputsArgument`（`Argument.kt:394-402`；写侧 `ErbcWriter.kt:1110-1117`
+/// 六个 `internOpt` ⇒ `ArgTag.SP_TINPUTS`=42）。
+/// 与同文件 `t_inputs_ast`（`SArg::Opts` 路径）的区别：这里按 `ArgBuilders.kt:778-784`
+/// 的 `strDef` 两档**分别**取 types（`SP_TINPUTS` 用 str 档、`SP_TINPUT` 用 int 档），
+/// 且落结构化 `SpTInputsArgument` 而非通用 `Opts`。收口时两者应统一。
+fn t_inputs_ast_spec(
+    arg_type: &str,
+    text: &str,
+    line: i32,
+    loose: &LooseTables,
+    cfg: &LexerConfig,
+) -> SBuild {
+    let str_def = arg_type == "SP_TINPUTS";
+    let list = match pop_terms(text, line, loose, cfg) {
+        PopTerms::Terms(v) => v,
+        PopTerms::Fail => return SBuild::Fail,
+    };
+    if list.len() < 2 {
+        return SBuild::Fail;
+    }
+    let types: [OperandType; 6] = if str_def {
+        [
+            OperandType::Int,
+            OperandType::Str,
+            OperandType::Int,
+            OperandType::Str,
+            OperandType::Int,
+            OperandType::Int,
+        ]
+    } else {
+        [
+            OperandType::Int,
+            OperandType::Int,
+            OperandType::Int,
+            OperandType::Str,
+            OperandType::Int,
+            OperandType::Int,
+        ]
+    };
+    for i in 0..list.len().min(types.len()) {
+        if !slot_ok(&list, i, types[i]) {
+            return SBuild::Fail;
         }
     }
+    let g = |i: usize| list.get(i).cloned().flatten();
+    SBuild::Ok(SBuilt {
+        is_const: false,
+        const_str: String::new(),
+        const_int: 0,
+        arg: SArg::SpTInputs {
+            time: g(0),
+            def: g(1),
+            disp: g(2),
+            timeout: g(3),
+            mouse: g(4),
+            can_skip: g(5),
+        },
+    })
 }
 
 /// `SP_BUTTON`（`ArgBuilders.kt:1284-1291`，spec `ArgumentParser.cs:1924-1935`）。
@@ -1920,7 +2141,6 @@ fn sp_inputs(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> A
 fn button(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBuild {
     let list = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return ArgBuild::Skip,
         PopTerms::Fail => return ArgBuild::Fail,
     };
     if list.len() < 2 {
@@ -1984,7 +2204,6 @@ fn slot_ok(list: &[Option<Expr>], i: usize, ty: OperandType) -> bool {
 fn var_str(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBuild {
     let list = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return ArgBuild::Skip,
         PopTerms::Fail => return ArgBuild::Fail,
     };
     let dest = if list.is_empty() {
@@ -2014,7 +2233,6 @@ fn var_str(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> Arg
 fn swap(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBuild {
     let list = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return ArgBuild::Skip,
         PopTerms::Fail => return ArgBuild::Fail,
     };
     if list.len() < 2 {
@@ -2036,11 +2254,58 @@ fn swap(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBui
     })
 }
 
+/// `SP_SWAP` 的**结构化**构建：与串化路径 `swap` 同判据
+/// （`ArgBuilders.kt:691-697`，spec `ArgumentParser.cs:1412-1443`），
+/// 产出 `SpSwapCharaArgument(x, y)`（`Argument.kt:383-386`）。
+///
+/// 唯一的 nullable 码是 `COPYCHARA`（`ArgBuilders.kt:73`：`nullable = argType == SP_COPYCHARA`
+/// ⇒ `minArg` 1、单参补 `null`，`:694`）；其余（`TWAIT` / `SWAPCHARA` /
+/// `TOOLTIP_SETCOLOR` / `TEXT_BGC_ON`）必须两项。
+/// 与同文件 4 参的 `swap_ast`（`SArg::Opts` 路径）区别：这里落结构化 `SpSwap` 并按
+/// `arg_type`/`code_name` 判 nullable；收口时两者应统一。
+fn swap_ast_spec(
+    arg_type: &str,
+    code_name: &str,
+    text: &str,
+    line: i32,
+    loose: &LooseTables,
+    cfg: &LexerConfig,
+) -> SBuild {
+    let _ = arg_type;
+    let nullable = code_name.eq_ignore_ascii_case("COPYCHARA");
+    let mut list = match pop_terms(text, line, loose, cfg) {
+        PopTerms::Terms(v) => v,
+        PopTerms::Fail => return SBuild::Fail,
+    };
+    let given = list.len();
+    if nullable && given == 1 {
+        list.push(None);
+    }
+    if list.len() < 2 || given == 0 {
+        return SBuild::Fail;
+    }
+    // 原样给出的项必须都在、都是 INT（`checkTypes([INT,INT], minArg)`）；补出来的
+    // 第二槽是 nullable 的产物，不再过类型判。
+    for i in 0..given.min(2) {
+        if !slot_ok(&list, i, OperandType::Int) {
+            return SBuild::Fail;
+        }
+    }
+    SBuild::Ok(SBuilt {
+        is_const: false,
+        const_str: String::new(),
+        const_int: 0,
+        arg: SArg::SpSwap {
+            x: list.first().cloned().flatten(),
+            y: list.get(1).cloned().flatten(),
+        },
+    })
+}
+
 /// `SP_SWAPVAR`（`ArgBuilders.kt:1164-1174`）：两项都在、都是变量、类型相同。
 fn swap_var(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBuild {
     let list = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return ArgBuild::Skip,
         PopTerms::Fail => return ArgBuild::Fail,
     };
     if list.len() < 2 || list[0].is_none() || list[1].is_none() {
@@ -2074,7 +2339,6 @@ fn swap_var(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> Ar
 fn split(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBuild {
     let list = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return ArgBuild::Skip,
         PopTerms::Fail => return ArgBuild::Fail,
     };
     if list.len() < 3 {
@@ -2132,7 +2396,6 @@ fn split(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBu
 fn control_array(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBuild {
     let list = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return ArgBuild::Skip,
         PopTerms::Fail => return ArgBuild::Fail,
     };
     if list.len() < 3 || list[0].is_none() {
@@ -2174,7 +2437,6 @@ fn shift_array(
 ) -> ArgBuild {
     let list = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return ArgBuild::Skip,
         PopTerms::Fail => return ArgBuild::Fail,
     };
     if list.len() < 3 || list[0].is_none() || list[2].is_none() {
@@ -2239,7 +2501,6 @@ fn shift_array(
 fn copy_array(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBuild {
     let list = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return ArgBuild::Skip,
         PopTerms::Fail => return ArgBuild::Fail,
     };
     if list.len() < 2 {
@@ -2341,7 +2602,6 @@ fn html_print(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> 
 fn method(code_name: &str, text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBuild {
     let list = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return ArgBuild::Skip,
         PopTerms::Fail => return ArgBuild::Fail,
     };
     let ty = loose.resolve_function(code_name).unwrap_or(OperandType::Int);
@@ -2374,7 +2634,6 @@ fn method(code_name: &str, text: &str, line: i32, loose: &LooseTables, cfg: &Lex
 fn t_input(str_def: bool, text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBuild {
     let list = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return ArgBuild::Skip,
         PopTerms::Fail => return ArgBuild::Fail,
     };
     if list.len() < 2 {
@@ -2407,7 +2666,6 @@ fn t_input(str_def: bool, text: &str, line: i32, loose: &LooseTables, cfg: &Lexe
 fn power(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBuild {
     let list = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return ArgBuild::Skip,
         PopTerms::Fail => return ArgBuild::Fail,
     };
     if list.len() < 3 {
@@ -2439,7 +2697,6 @@ fn power(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBu
 fn html_split(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBuild {
     let list = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return ArgBuild::Skip,
         PopTerms::Fail => return ArgBuild::Fail,
     };
     if list.is_empty() {
@@ -2498,7 +2755,6 @@ fn html_split(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> 
 fn save_chara(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBuild {
     let list = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return ArgBuild::Skip,
         PopTerms::Fail => return ArgBuild::Fail,
     };
     if list.len() < 3 {
@@ -2545,7 +2801,6 @@ fn save_chara(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> 
 fn save_data(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBuild {
     let list = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return ArgBuild::Skip,
         PopTerms::Fail => return ArgBuild::Fail,
     };
     if list.len() < 2 || !slot_ok(&list, 0, OperandType::Int) || !slot_ok(&list, 1, OperandType::Str) {
@@ -2569,7 +2824,6 @@ fn save_data(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> A
 fn set_image_layer_l(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> ArgBuild {
     let list = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return ArgBuild::Skip,
         PopTerms::Fail => return ArgBuild::Fail,
     };
     if list.len() < 2 {
@@ -3078,7 +3332,6 @@ fn set_ast_int(
     }
     let terms = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return SBuild::Skip,
         PopTerms::Fail => return SBuild::Fail,
     };
     if terms.is_empty() || terms[0].is_none() {
@@ -3177,7 +3430,6 @@ fn set_ast_float(
     }
     let terms = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return SBuild::Skip,
         PopTerms::Fail => return SBuild::Fail,
     };
     if terms.is_empty() || terms[0].is_none() {
@@ -3262,9 +3514,10 @@ fn set_ast_str(
     if !matches!(op, Op::AssignmentStr | Op::Mult | Op::Plus) {
         return SBuild::Fail;
     }
+    // 字符串左值三支（`'=` / `+=` / `*=`）的右值经 `popTerms` 解析，FORM token 在此
+    // 落成 `Expr::Form`（`ArgBuilders.kt:1931-1964`）。
     let terms = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return SBuild::Skip,
         PopTerms::Fail => return SBuild::Fail,
     };
     if terms.is_empty() || terms[0].is_none() {
@@ -3517,6 +3770,64 @@ pub enum SArg {
     /// `StrDataArgument`（`ArgTag.STR_DATA`=12）：单目标（`STRDATA`），缺省目标 `RESULTS`
     /// 的一维引用（`ArgBuilders.kt:1184-1190` + `ErbcWriter.kt:942`）。
     StrData { dest: Expr },
+    /// `BitArgument`（`ArgTag.BIT`=7）：目标变量（写侧 `ref`）+ 位号表达式列
+    /// （`exprListWire`，`ErbcWriter.kt:899-902`）。
+    Bit { dest: Expr, bits: Vec<Expr> },
+    /// 一串连续 `internOpt` 槽的通用形状（`SP_BUTTON` / `SP_HTML_PRINT` /
+    /// `SP_ARRAY_CONTROL` / `SP_ARRAY_SHIFT` / `SP_CVAR_SET` / `SP_COPY_ARRAY` /
+    /// `SP_POWER` / `SP_SWAP` / `SP_SWAPVAR` / `SP_TINPUTS`）：`tag` 是 `ArgTag` 值，
+    /// `items` 按写侧字段序，`None` ⇒ `NONE_REF`（`ErbcWriter.kt:889-1142`）。
+    Opts { tag: u8, items: Vec<Option<Expr>> },
+    /// `SpSplitArgument`（`ArgTag.SP_SPLIT`=39）：目标串 / 分隔串 / 目标数组**名** / 序号引用
+    /// （`ErbcWriter.kt:1108-1115`：两 `internOpt` + `str(destVarName)` + `internOpt`）。
+    Split { target: Option<Expr>, split: Option<Expr>, dest_name: String, num: Option<Expr> },
+    /// `SpHtmlSplitArgument`（`ArgTag.SP_HTML_SPLIT`=28）：目标串 / 目标名 / 序号
+    /// （`ErbcWriter.kt:1098-1102`）。
+    HtmlSplit { target: Option<Expr>, dest_name: String, num: Option<Expr> },
+    /// `SpArraySortArgument`（`ArgTag.SP_ARRAY_SORT`=15）：目标 / `u8 sort` / 两个序号
+    /// （`ErbcWriter.kt:912-916`；`sort` 取值 `ErbcFormat.kt:361-363`）。
+    ArraySort { dest: Expr, sort: u8, num1: Option<Expr>, num2: Option<Expr> },
+    /// `SpPrintShapeArgument`（`ArgTag.SP_PRINT_SHAPE`=32）：`mixedList`，每项
+    /// 「非空项 + `u8 isPx`」（`ErbcWriter.kt:1088-1094`）。
+    PrintShape(Vec<(Option<Expr>, bool)>),
+    /// `SpVarsizeArgument`（`ArgTag.SP_VARSIZE`=45）：单变量名串（`ErbcWriter.kt:1140`）。
+    Varsize(String),
+    /// `SpInputsArgument`（`ArgTag.SP_INPUTS`=29）：`INPUT` / `INPUTS` / `BINPUT` 的三槽位
+    /// `def` / `mouse` / `canSkip`（`core-vm/src/main/kotlin/com/eratw/port/core/stmt/Argument.kt:303`；
+    /// 写侧 `ErbcWriter.kt:1034-1038` 三个 `internOpt`）。
+    SpInputs { def: Option<Expr>, mouse: Option<Expr>, can_skip: Option<Expr> },
+    /// `SpTInputsArgument`（`ArgTag.SP_TINPUTS`=42）：`TINPUT` 族六槽位
+    /// `time` / `def` / `disp` / `timeout` / `mouse` / `canSkip`（`Argument.kt:394-402`；
+    /// 写侧 `ErbcWriter.kt:1110-1117`）。
+    SpTInputs {
+        time: Option<Expr>,
+        def: Option<Expr>,
+        disp: Option<Expr>,
+        timeout: Option<Expr>,
+        mouse: Option<Expr>,
+        can_skip: Option<Expr>,
+    },
+    /// `SpSwapCharaArgument`（`ArgTag.SP_SWAP_CHARA`=40）：`TWAIT` / `SWAPCHARA` /
+    /// `COPYCHARA` / `TOOLTIP_SETCOLOR` / `TEXT_BGC_ON` 的两个可空项
+    /// （`core-vm/src/main/kotlin/com/eratw/port/core/stmt/Argument.kt:383-386`；
+    /// 写侧 `ErbcWriter.kt:1100-1103` 两个 `internOpt`）。
+    SpSwap { x: Option<Expr>, y: Option<Expr> },
+    /// `ExpressionsArgument`（`ArgTag.EXPRESSIONS`=4）：每项「`u8` 静态声明类型 +
+    /// 可空表达式」，类型表来自构造器（`SETIMAGELAYERL` 的 `LAYER_L_TYPES`）；
+    /// 写侧 `ErbcWriter.kt:897-913`（`types.size == terms.size`，逐项 `u8 TYPE_* + internOpt`）。
+    Expressions(Vec<(u8, Option<Expr>)>),
+    /// `SpDtColumnOptions`（`ArgTag.SP_DT_COLUMN_OPTIONS`=24）：dt / column 两个可空项、
+    /// 选项 `u8` 列、值列（`Argument.kt:250-256`；写侧 `ErbcWriter.kt:1001-1013`）。
+    DtColumn {
+        dt: Option<Expr>,
+        column: Option<Expr>,
+        cols: Vec<u8>,
+        exprs: Vec<Option<Expr>>,
+    },
+    /// `SpCallSharpArgument`（`ArgTag.SP_CALL_SHARP`=21）：`callTriple` 三槽 ——
+    /// 插件方法名（恒 `StrLiteral`）/ `[下标]` 列 / `(` 实参列（`ErbcWriter.kt:983-986`
+    /// 与 `callTriple:1144-1156`）。Kotlin 降级只降 `rowArgs`（`ErbProgramCompiler.kt:3016-3020`）。
+    CallSharp { name: Expr, subs: Vec<Option<Expr>>, args: Vec<Option<Expr>> },
 }
 
 /// 结构化构造成功的结果。三个缓存字段是 `Argument` 基类的 `isConst` / `constStr` / `constInt`
@@ -3548,6 +3859,15 @@ pub fn build_ast(
     loose: &LooseTables,
     cfg: &LexerConfig,
 ) -> SBuild {
+    // RUSTFULL-5H（instr-args）：带参 InstructionStmt 全族。表在 instr_args::PLAIN_INSTR_ARGS
+    // （码 + ArgType 双列）；只接本族**新增**的参数类型，VOID / SP_COLOR / SP_TIMES / SP_VAR_SET /
+    // INT_ANY / SP_PRINTV 由下方既有分支处理（instr_ast 对它们返回 None），非本族语句的既有契约
+    // 不变（如 PRINTFORML 的 FORM_STR_NULLABLE 仍记 Fail，见本模块单测）。
+    if crate::instr_args::supported_code(code_name) {
+        if let Some(r) = instr_ast(code_name, arg_type, arg_text, line, loose, cfg) {
+            return r;
+        }
+    }
     if matches!(arg_type, "SP_SET" | "SP_SET_ARRAY" | "SP_SETS" | "SP_SETS_ARRAY") {
         return match assign {
             Some(a) => set_ast(a, arg_text, line, loose, cfg),
@@ -3595,6 +3915,13 @@ pub fn build_ast(
         "SP_COLOR" => return color_ast(arg_text, line, loose, cfg),
         "SP_TIMES" => return times_ast(arg_text, line, loose, cfg),
         "SP_VAR_SET" => return var_set_ast(arg_text, line, loose, cfg),
+        // 输入族：`INPUT` 族三槽位 / `TINPUT` 族六槽位（`Argument.kt:303` / `:394-402`）。
+        "SP_INPUT" | "SP_INPUTS" => return inputs_ast(arg_type, arg_text, line, loose, cfg),
+        "SP_TINPUT" | "SP_TINPUTS" => return t_inputs_ast_spec(arg_type, arg_text, line, loose, cfg),
+        // `SP_SWAP`：`SpSwapCharaArgument(x, y)` 两槽位（`Argument.kt:383-386`；写侧
+        // `ErbcWriter.kt:1100-1103`）；`COPYCHARA` 是唯一 nullable 的码
+        // （`ArgBuilders.kt:73` 的 `nullable = argType == SP_COPYCHARA`）。
+        "SP_SWAP" => return swap_ast_spec(arg_type, code_name, arg_text, line, loose, cfg),
         // 数据节文本（d-7b）：`DATA` 的 `STR_NULLABLE` 与 `DATAFORM` 的 `FORM_STR_NULLABLE`
         // 都只包一层 `ExpressionArgument(term)`（`ArgBuilders.kt:287-334`），常量身份
         // （`isConst` / `constStr`）随构造走 —— 语句类字段 `DataStmt.text` 取的就是它。
@@ -3623,7 +3950,6 @@ pub fn build_ast(
 fn print_data_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
     let list = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return SBuild::Skip,
         PopTerms::Fail => return SBuild::Fail,
     };
     if list.is_empty() {
@@ -3655,7 +3981,6 @@ fn print_data_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig)
 fn str_data_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
     let list = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return SBuild::Skip,
         PopTerms::Fail => return SBuild::Fail,
     };
     if list.is_empty() {
@@ -3700,7 +4025,6 @@ fn default_str_var_expr(name: &str) -> Expr {
 fn color_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
     let list = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return SBuild::Skip,
         PopTerms::Fail => return SBuild::Fail,
     };
     let n = list.len().min(3);
@@ -3798,7 +4122,6 @@ fn times_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> S
 fn var_set_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
     let list = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
-        PopTerms::FormSkip => return SBuild::Skip,
         PopTerms::Fail => return SBuild::Fail,
     };
     if list.is_empty() {
@@ -3953,6 +4276,859 @@ fn serialize_set(b: &SBuilt) -> BuiltArg {
         }
         _ => unreachable!("serialize_set 只服务 SArg::Set / SArg::SetArray"),
     }
+}
+
+// ---------------------------------------------------------------------------
+// RUSTFULL-5H（instr-args）：带参 InstructionStmt 全族的结构化参数体
+// ---------------------------------------------------------------------------
+//
+// 串化 builder（bit_arg / button / split / sort_array / print_shape …）同时服务 argdump，
+// 其 multi 串被「arg-dump 全量 sha」守着，不能改行为；本段把同一批判据**再落一份**到
+// SArg（codegen 侧），逐行照抄对应 builder 的判定，只把落盘结果从「夹具串」换成结构化形状。
+//
+// 与串化路径唯一的有意差别：本族统一放行 FORM 词法 token（pop_terms_instr）。Kotlin popTerms
+// 本就把 Token.FormStr 映射成 FORM_STRING 表达式（ParseSupport.kt:210），@"…" 是
+// PRINTBUTTON / HTML_PRINT / THROW 一族实参的常见形态；Rust 侧 Expr::Form 已完整建模
+// （expr.rs:111-130，family.rs:1696-1727 落 ExprNode::FormString），familycmp 对表达式节点
+// 只做软比，故不再借 FORM 预闸把整族排除。
+
+/// 本族实参词法：放行 FORM（见文件头注释）。
+fn pop_terms_instr(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> PopTerms {
+    pop_terms(text, line, loose, cfg)
+}
+
+/// 非常量的结构化结果（isConst / constStr / constInt 全空）。
+fn sarg_ok(arg: SArg) -> SBuild {
+    SBuild::Ok(SBuilt { is_const: false, const_str: String::new(), const_int: 0, arg })
+}
+
+/// BIT_ARG（SETBIT / CLEARBIT / INVERTBIT）：ArgBuilders.kt:1193-1210，写侧 ErbcWriter.kt:899-902。
+fn bit_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
+    let list = match pop_terms_instr(text, line, loose, cfg) {
+        PopTerms::Terms(v) => v,
+        PopTerms::Fail => return SBuild::Fail,
+    };
+    if list.len() < 2 {
+        return SBuild::Fail;
+    }
+    for e in list.iter() {
+        match e {
+            None => return SBuild::Fail,
+            Some(x) if x.operand_type() != OperandType::Int => return SBuild::Fail,
+            _ => {}
+        }
+    }
+    let dest = match changeable(&list, 1) {
+        Ok(d) => d,
+        Err(_) => return SBuild::Fail,
+    };
+    let mut bits: Vec<Expr> = Vec::new();
+    for e in list[1..].iter() {
+        match e {
+            Some(x) => {
+                if let Some(v) = const_int_of(&Some(x.clone())) {
+                    if !(0..=63).contains(&v) {
+                        return SBuild::Fail;
+                    }
+                }
+                bits.push(x.clone());
+            }
+            None => return SBuild::Fail,
+        }
+    }
+    sarg_ok(SArg::Bit { dest, bits })
+}
+
+/// SP_BUTTON（PRINTBUTTON 族）：ArgBuilders.kt:1284-1294（第 2 参不限类型）。
+fn button_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
+    let list = match pop_terms_instr(text, line, loose, cfg) {
+        PopTerms::Terms(v) => v,
+        PopTerms::Fail => return SBuild::Fail,
+    };
+    if list.len() < 2 {
+        return SBuild::Fail;
+    }
+    match &list[0] {
+        None => return SBuild::Fail,
+        Some(x) if x.operand_type() != OperandType::Str => return SBuild::Fail,
+        _ => {}
+    }
+    if list[1].is_none() {
+        return SBuild::Fail;
+    }
+    sarg_ok(SArg::Opts { tag: 17, items: vec![list[0].clone(), list[1].clone()] })
+}
+
+/// SP_HTML_PRINT（HTML_PRINT 族 / PLAYSOUND）：ArgBuilders.kt:1611-1628，常量身份照
+/// SpHtmlPrint.init（Argument.kt:281-290）。
+fn html_print_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
+    let lexer = ErbLexer::new(cfg.clone());
+    let mut st = CharStream::new(text);
+    let tokens = if text.is_empty() {
+        return SBuild::Fail; // 空参 ⇒ list.isEmpty() ⇒「参数不足」
+    } else {
+        match lexer.analyse(&mut st, LexEnd::EoL, flag::PRINT_V, line) {
+            Ok(t) => t,
+            Err(_) => return SBuild::Fail,
+        }
+    };
+    let list = {
+        let mut p = expr::ExprParser::new(&tokens, loose);
+        match p.reduce_arguments(expr::ArgsEnd::Eol) {
+            Ok(v) => v,
+            Err(_) => return SBuild::Fail,
+        }
+    };
+    if list.is_empty() || list.len() > 2 {
+        return SBuild::Fail;
+    }
+    if !slot_ok(&list, 0, OperandType::Str) {
+        return SBuild::Fail;
+    }
+    if list.len() > 1 {
+        if !slot_ok(&list, 1, OperandType::Int) {
+            return SBuild::Fail;
+        }
+    }
+    let str_term = list[0].clone();
+    let opt = list.get(1).cloned().flatten();
+    let s = const_str_of(&str_term);
+    let o = const_int_of(&opt);
+    let (is_const, const_str, const_int) = match (&s, &o, &opt) {
+        (Some(sv), _, None) => (true, sv.clone(), 0),
+        (Some(sv), Some(ov), Some(_)) => (true, sv.clone(), *ov),
+        _ => (false, String::new(), 0),
+    };
+    SBuild::Ok(SBuilt {
+        is_const,
+        const_str,
+        const_int,
+        arg: SArg::Opts { tag: 27, items: vec![str_term, opt] },
+    })
+}
+
+/// SP_SPLIT（SPLIT）：ArgBuilders.kt:1320-1333；写侧 ErbcWriter.kt:1108-1115（名字是 str 而非 ref）。
+fn split_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
+    let list = match pop_terms_instr(text, line, loose, cfg) {
+        PopTerms::Terms(v) => v,
+        PopTerms::Fail => return SBuild::Fail,
+    };
+    if list.len() < 3 {
+        return SBuild::Fail;
+    }
+    let n = list.len().min(4);
+    for i in 0..n {
+        let want = if i < 3 { OperandType::Str } else { OperandType::Int };
+        if !slot_ok(&list, i, want) {
+            return SBuild::Fail;
+        }
+    }
+    let dest = match changeable(&list, 3) {
+        Ok(d) => d,
+        Err(_) => return SBuild::Fail,
+    };
+    let dest_name = match &dest {
+        Expr::VarRef { name, sub_key, .. } => {
+            if let Some(info) = loose.resolve_variable(name, sub_key.as_deref()) {
+                if info.dimension == 0 {
+                    return SBuild::Fail;
+                }
+            }
+            name.clone()
+        }
+        _ => return SBuild::Fail,
+    };
+    let num = if list.len() >= 4 {
+        match changeable(&list, 4) {
+            Ok(v) => Some(v),
+            Err(_) => return SBuild::Fail,
+        }
+    } else {
+        Some(default_var("RESULT", OperandType::Int))
+    };
+    sarg_ok(SArg::Split { target: list[0].clone(), split: list[1].clone(), dest_name, num })
+}
+
+/// SP_HTMLSPLIT（HTML_TAGSPLIT）：ArgBuilders.kt:1335-1357；写侧 ErbcWriter.kt:1098-1102。
+fn html_split_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
+    let list = match pop_terms_instr(text, line, loose, cfg) {
+        PopTerms::Terms(v) => v,
+        PopTerms::Fail => return SBuild::Fail,
+    };
+    if list.is_empty() {
+        return SBuild::Fail;
+    }
+    for i in 0..list.len().min(3) {
+        let want = if i < 2 { OperandType::Str } else { OperandType::Int };
+        if !slot_ok(&list, i, want) {
+            return SBuild::Fail;
+        }
+    }
+    let mut dest_name = "RESULTS".to_string();
+    if list.len() >= 2 {
+        let v = match changeable(&list, 2) {
+            Ok(v) => v,
+            Err(_) => return SBuild::Fail,
+        };
+        if let Expr::VarRef { name, sub_key, .. } = &v {
+            if let Some(info) = loose.resolve_variable(name, sub_key.as_deref()) {
+                if info.dimension != 1 || info.char_data {
+                    return SBuild::Fail;
+                }
+            }
+            dest_name = name.clone();
+        } else {
+            return SBuild::Fail;
+        }
+    }
+    let num = if list.len() >= 3 {
+        match changeable(&list, 3) {
+            Ok(v) => Some(v),
+            Err(_) => return SBuild::Fail,
+        }
+    } else {
+        Some(default_var("RESULT", OperandType::Int))
+    };
+    sarg_ok(SArg::HtmlSplit { target: list[0].clone(), dest_name, num })
+}
+
+/// SP_CONTROL_ARRAY（ARRAYREMOVE）：ArgBuilders.kt:1368-1376，写侧 ErbcWriter.kt:905-908。
+fn control_array_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
+    let list = match pop_terms_instr(text, line, loose, cfg) {
+        PopTerms::Terms(v) => v,
+        PopTerms::Fail => return SBuild::Fail,
+    };
+    if list.len() < 3 || list[0].is_none() {
+        return SBuild::Fail;
+    }
+    for i in 1..list.len().min(3) {
+        if !slot_ok(&list, i, OperandType::Int) {
+            return SBuild::Fail;
+        }
+    }
+    if changeable(&list, 1).is_err() {
+        return SBuild::Fail;
+    }
+    sarg_ok(SArg::Opts {
+        tag: 13,
+        items: vec![list[0].clone(), list[1].clone(), list[2].clone()],
+    })
+}
+
+/// SP_SHIFT_ARRAY（ARRAYSHIFT）：ArgBuilders.kt:1379-1397，写侧 ErbcWriter.kt:910-914（目标 + 4 槽）。
+fn shift_array_ast(code_name: &str, text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
+    let list = match pop_terms_instr(text, line, loose, cfg) {
+        PopTerms::Terms(v) => v,
+        PopTerms::Fail => return SBuild::Fail,
+    };
+    if list.len() < 3 || list[0].is_none() || list[2].is_none() {
+        return SBuild::Fail;
+    }
+    let n = list.len().min(5);
+    for i in 0..n {
+        let want = match i {
+            1 | 3 | 4 => Some(OperandType::Int),
+            _ => None,
+        };
+        if let Some(w) = want {
+            if !slot_ok(&list, i, w) {
+                return SBuild::Fail;
+            }
+        }
+        if list[i].is_none() {
+            return SBuild::Fail;
+        }
+    }
+    let dest = match changeable(&list, 1) {
+        Ok(d) => d,
+        Err(_) => return SBuild::Fail,
+    };
+    if let Expr::VarRef { name, sub_key, .. } = &dest {
+        if let Some(info) = loose.resolve_variable(name, sub_key.as_deref()) {
+            if info.dimension != 1 {
+                return SBuild::Fail;
+            }
+        }
+    }
+    if code_name == "ARRAYSHIFT" {
+        let t0 = list[0].as_ref().map(|e| e.operand_type());
+        let t2 = list[2].as_ref().map(|e| e.operand_type());
+        if t0 != t2 {
+            return SBuild::Fail;
+        }
+    }
+    let num1 = list.get(3).cloned().flatten().unwrap_or(Expr::IntLiteral(0));
+    let num2 = list.get(4).cloned().flatten();
+    sarg_ok(SArg::Opts {
+        tag: 14,
+        items: vec![
+            Some(dest),
+            list[1].clone(),
+            list[2].clone(),
+            Some(num1),
+            num2,
+        ],
+    })
+}
+
+/// SP_COPY_ARRAY（ARRAYCOPY）：ArgBuilders.kt:1400-1429，写侧 ErbcWriter.kt:917-920。
+fn copy_array_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
+    let list = match pop_terms_instr(text, line, loose, cfg) {
+        PopTerms::Terms(v) => v,
+        PopTerms::Fail => return SBuild::Fail,
+    };
+    if list.len() < 2 {
+        return SBuild::Fail;
+    }
+    for i in 0..2 {
+        if !slot_ok(&list, i, OperandType::Str) {
+            return SBuild::Fail;
+        }
+    }
+    let n1 = const_str_of(&list[0]);
+    let n2 = const_str_of(&list[1]);
+    for name in [&n1, &n2].into_iter().flatten() {
+        if let Some(info) = loose.resolve_variable(name, None) {
+            if info.dimension == 0 || info.char_data {
+                return SBuild::Fail;
+            }
+        }
+    }
+    if let (Some(a), Some(b)) = (&n1, &n2) {
+        if let (Some(i1), Some(i2)) = (
+            loose.resolve_variable(a, None),
+            loose.resolve_variable(b, None),
+        ) {
+            if i1.dimension != i2.dimension || i1.ty != i2.ty {
+                return SBuild::Fail;
+            }
+        }
+    }
+    sarg_ok(SArg::Opts { tag: 23, items: vec![list[0].clone(), list[1].clone()] })
+}
+
+/// ARRAYSORT（SP_SORTARRAY）：ArgBuilders.kt:828-880，写侧 ErbcWriter.kt:912 一类的
+/// [目标, u8 sort, num1, num2]；sort 取值 ErbcFormat.kt:361-363（0 未定 / 1 升 / 2 降）。
+fn sort_array_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
+    let tokens = match lex_words(text, line, cfg) {
+        Ok(t) => t,
+        Err(_) => return SBuild::Fail,
+    };
+    if tokens.is_empty() {
+        return SBuild::Fail;
+    }
+    let first_end = find_top_level_comma(&tokens, 0);
+    let dest = match reduce_slice(&tokens, 0, first_end, loose) {
+        Ok(e @ Expr::VarRef { is_const: false, .. }) => e,
+        _ => return SBuild::Fail,
+    };
+    if let Expr::VarRef { name, sub_key, .. } = &dest {
+        if let Some(info) = loose.resolve_variable(name.as_str(), sub_key.as_deref()) {
+            if info.dimension != 1 {
+                return SBuild::Fail;
+            }
+        }
+    }
+    let mut sort = 1u8;
+    let mut num1: Option<Expr> = Some(Expr::IntLiteral(0));
+    let mut num2: Option<Expr> = None;
+    if first_end < tokens.len() {
+        let mut pos = first_end + 1;
+        let forward_back = |t: &Token| {
+            t.kind == TokKind::Ident
+                && (t.text.eq_ignore_ascii_case("FORWARD") || t.text.eq_ignore_ascii_case("BACK"))
+        };
+        match tokens.get(pos) {
+            Some(t) if forward_back(t) => {
+                if t.text.eq_ignore_ascii_case("BACK") {
+                    sort = 2;
+                }
+                pos += 1;
+                if pos < tokens.len() && tokens[pos].kind == TokKind::Sym && tokens[pos].text == "," {
+                    pos += 1;
+                }
+                if pos < tokens.len() {
+                    let e = find_top_level_comma(&tokens, pos);
+                    match reduce_slice(&tokens, pos, e, loose) {
+                        Ok(t) if t.operand_type() == OperandType::Int => num1 = Some(t),
+                        _ => return SBuild::Fail,
+                    }
+                    pos = e;
+                    if pos < tokens.len() {
+                        pos += 1;
+                        let e2 = find_top_level_comma(&tokens, pos);
+                        match reduce_slice(&tokens, pos, e2, loose) {
+                            Ok(t) if t.operand_type() == OperandType::Int => num2 = Some(t),
+                            _ => return SBuild::Fail,
+                        }
+                    }
+                }
+            }
+            Some(t) if t.kind == TokKind::Ident => return SBuild::Fail,
+            _ => {}
+        }
+    }
+    sarg_ok(SArg::ArraySort { dest, sort, num1, num2 })
+}
+
+/// SP_CVAR_SET（CVARSET）：ArgBuilders.kt:1249-1280，写侧 ErbcWriter.kt:922-928（目标 + 4 槽）。
+fn c_var_set_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
+    let list = match pop_terms_instr(text, line, loose, cfg) {
+        PopTerms::Terms(v) => v,
+        PopTerms::Fail => return SBuild::Fail,
+    };
+    if list.is_empty() {
+        return SBuild::Fail;
+    }
+    let n = list.len().min(5);
+    for i in 0..n {
+        if list[i].is_none() {
+            return SBuild::Fail;
+        }
+        if i >= 3 {
+            if let Some(x) = &list[i] {
+                if x.operand_type() != OperandType::Int {
+                    return SBuild::Fail;
+                }
+            }
+        }
+    }
+    let dest = match changeable(&list, 1) {
+        Ok(d) => d,
+        Err(_) => return SBuild::Fail,
+    };
+    let info = match &dest {
+        Expr::VarRef { name, sub_key, .. } => loose.resolve_variable(name, sub_key.as_deref()),
+        _ => None,
+    };
+    if let Some(v) = &info {
+        if !v.char_data || v.dimension == 2 {
+            return SBuild::Fail;
+        }
+    }
+    let dest_ty = dest.operand_type();
+    let index = list.get(1).cloned().flatten().unwrap_or(Expr::IntLiteral(0));
+    let term = list.get(2).cloned().flatten().unwrap_or(if dest_ty == OperandType::Str {
+        Expr::StrLiteral(String::new())
+    } else {
+        Expr::IntLiteral(0)
+    });
+    if term.operand_type() != dest_ty {
+        return SBuild::Fail;
+    }
+    let start = list.get(3).cloned().flatten();
+    let end = list.get(4).cloned().flatten();
+    sarg_ok(SArg::Opts {
+        tag: 18,
+        items: vec![Some(dest), Some(index), Some(term), start, end],
+    })
+}
+
+/// SP_SWAP（TWAIT / TEXT_BGC_ON / COPYCHARA）：ArgBuilders.kt:691-697，写侧 ErbcWriter.kt:1124 一类两槽。
+fn swap_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
+    let list = match pop_terms_instr(text, line, loose, cfg) {
+        PopTerms::Terms(v) => v,
+        PopTerms::Fail => return SBuild::Fail,
+    };
+    if list.len() < 2 {
+        return SBuild::Fail;
+    }
+    for i in 0..list.len().min(2) {
+        if !slot_ok(&list, i, OperandType::Int) {
+            return SBuild::Fail;
+        }
+    }
+    sarg_ok(SArg::Opts { tag: 40, items: vec![list[0].clone(), list[1].clone()] })
+}
+
+/// SP_SWAPVAR（SWAP）：ArgBuilders.kt:1164-1174，写侧 ErbcWriter.kt:1126-1129（两个 ref）。
+fn swap_var_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
+    let list = match pop_terms_instr(text, line, loose, cfg) {
+        PopTerms::Terms(v) => v,
+        PopTerms::Fail => return SBuild::Fail,
+    };
+    if list.len() < 2 || list[0].is_none() || list[1].is_none() {
+        return SBuild::Fail;
+    }
+    let v1 = match changeable(&list, 1) {
+        Ok(v) => v,
+        Err(_) => return SBuild::Fail,
+    };
+    let v2 = match changeable(&list, 2) {
+        Ok(v) => v,
+        Err(_) => return SBuild::Fail,
+    };
+    if v1.operand_type() != v2.operand_type() {
+        return SBuild::Fail;
+    }
+    sarg_ok(SArg::Opts { tag: 41, items: vec![Some(v1), Some(v2)] })
+}
+
+/// SP_POWER（POWER）：ArgBuilders.kt:1154-1161，写侧 ErbcWriter.kt:1120 一类三槽。
+fn power_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
+    let list = match pop_terms_instr(text, line, loose, cfg) {
+        PopTerms::Terms(v) => v,
+        PopTerms::Fail => return SBuild::Fail,
+    };
+    if list.len() < 3 {
+        return SBuild::Fail;
+    }
+    for i in 0..3 {
+        if !slot_ok(&list, i, OperandType::Int) {
+            return SBuild::Fail;
+        }
+    }
+    let dest = match changeable(&list, 1) {
+        Ok(d) => d,
+        Err(_) => return SBuild::Fail,
+    };
+    sarg_ok(SArg::Opts {
+        tag: 30,
+        items: vec![Some(dest), list[1].clone(), list[2].clone()],
+    })
+}
+
+/// SP_TINPUTS（TINPUTS 族）：ArgBuilders.kt:776-800，写侧 ErbcWriter.kt:1132-1136（6 槽，缺省 NONE_REF）。
+fn t_inputs_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
+    let list = match pop_terms_instr(text, line, loose, cfg) {
+        PopTerms::Terms(v) => v,
+        PopTerms::Fail => return SBuild::Fail,
+    };
+    if list.len() < 2 {
+        return SBuild::Fail;
+    }
+    let types: [OperandType; 6] = [
+        OperandType::Int,
+        OperandType::Str,
+        OperandType::Int,
+        OperandType::Str,
+        OperandType::Int,
+        OperandType::Int,
+    ];
+    for i in 0..list.len().min(types.len()) {
+        if !slot_ok(&list, i, types[i]) {
+            return SBuild::Fail;
+        }
+    }
+    let items: Vec<Option<Expr>> = (0..6).map(|i| list.get(i).cloned().flatten()).collect();
+    sarg_ok(SArg::Opts { tag: 42, items })
+}
+
+/// SP_PRINT_SHAPE（PRINT_RECT / PRINT_SPACE）：ArgBuilders.kt:1584-1608；槽位计数含空槽，
+/// 写进 AST 的只非空项（同文件 1587-1593 的不复刻崩溃口径），写侧 ErbcWriter.kt:1088-1094。
+fn print_shape_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
+    let tokens = match lex_words(text, line, cfg) {
+        Ok(t) => t,
+        Err(_) => return SBuild::Fail,
+    };
+    let mut slots = 0usize;
+    let mut pos = 0usize;
+    let mut params: Vec<(Option<Expr>, bool)> = Vec::new();
+    while pos < tokens.len() {
+        let (term, next) = match split_term(&tokens, pos, true, loose) {
+            Ok(v) => v,
+            Err(_) => return SBuild::Fail,
+        };
+        let mut p = next;
+        let is_px =
+            p < tokens.len() && tokens[p].kind == TokKind::Ident && tokens[p].text.eq_ignore_ascii_case("px");
+        if is_px {
+            p += 1;
+        }
+        if p < tokens.len() && !(tokens[p].kind == TokKind::Sym && tokens[p].text == ",") {
+            return SBuild::Fail;
+        }
+        pos = p;
+        slots += 1;
+        if let Some(t) = term {
+            params.push((Some(t), is_px));
+        }
+        if pos < tokens.len() {
+            pos += 1;
+        }
+    }
+    if slots != 1 && slots != 4 {
+        return SBuild::Fail;
+    }
+    sarg_ok(SArg::PrintShape(params))
+}
+
+/// SP_VAR（VARSIZE）：ArgBuilders.kt:?（varSize），写侧 ErbcWriter.kt:1140（单 str 变量名）。
+fn var_size_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
+    let tokens = match lex_words(text, line, cfg) {
+        Ok(t) => t,
+        Err(_) => return SBuild::Fail,
+    };
+    let Some(t) = tokens.first() else {
+        return SBuild::Fail;
+    };
+    let name = match (t.kind, t.text.as_str()) {
+        (TokKind::Ident, n) => n,
+        _ => return SBuild::Fail,
+    };
+    if let Some(info) = loose.resolve_variable(name, None) {
+        if info.dimension == 0 || name.eq_ignore_ascii_case("RAND") {
+            return SBuild::Fail;
+        }
+    } else {
+        return SBuild::Fail;
+    }
+    sarg_ok(SArg::Varsize(name.to_string()))
+}
+
+/// SP_SAVECHARA（`ArgBuilders.kt:1458-1475`，spec `ArgumentParser.cs:2287-2333`）：
+/// `checkTypes([STR,STR,INT], 3, argAny=true)`，第 3 参起的常量角色号要
+/// `0 ≤ v ≤ Int.MAX` 且互不重复；构造的是 `ExpressionArrayArgument`（`ArgTag.EXPRESSION_ARRAY`=3，
+/// 写侧 `ErbcWriter.kt:896` `exprListOptWire`，与串化路径 `args.rs` 的 `save_chara` 同判据）。
+fn save_chara_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
+    let list = match pop_terms_instr(text, line, loose, cfg) {
+        PopTerms::Terms(v) => v,
+        PopTerms::Fail => return SBuild::Fail,
+    };
+    if list.len() < 3 {
+        return SBuild::Fail;
+    }
+    for i in 0..list.len() {
+        let want = if i < 2 { OperandType::Str } else { OperandType::Int };
+        if !slot_ok(&list, i, want) {
+            return SBuild::Fail;
+        }
+    }
+    let nums: Vec<Option<i64>> = list[2..].iter().map(const_int_of).collect();
+    for (k, v) in nums.iter().enumerate() {
+        let Some(id) = *v else { continue };
+        if id < 0 || id > i32::MAX as i64 {
+            return SBuild::Fail;
+        }
+        for later in &nums[k + 1..] {
+            if *later == *v {
+                return SBuild::Fail;
+            }
+        }
+    }
+    sarg_ok(SArg::ExprArray(list))
+}
+
+/// SP_SAVEDATA（`ArgBuilders.kt:724-729`，spec `ArgumentParser.cs:1445-1470`）：
+/// `checkTypes([INT,STR], -1, argAny=false)` ⇒ 至少 2 项；构造 `SpSaveDataArgument(target, str)`
+/// （`Argument.kt:336`；写侧 `ErbcWriter.kt:1056-1059` 两个 `internOpt`）。
+fn save_data_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
+    let list = match pop_terms_instr(text, line, loose, cfg) {
+        PopTerms::Terms(v) => v,
+        PopTerms::Fail => return SBuild::Fail,
+    };
+    if list.len() < 2 || !slot_ok(&list, 0, OperandType::Int) || !slot_ok(&list, 1, OperandType::Str) {
+        return SBuild::Fail;
+    }
+    sarg_ok(SArg::Opts { tag: 34, items: vec![list[0].clone(), list[1].clone()] })
+}
+
+/// SP_SETIMAGELAYERL（`ArgBuilders.kt:501-510`，spec `ArgumentBuilder.cs:2679-2728`）：
+/// 不走通用 `checkTypes` —— 只验第 1 槽 STR、第 2 槽「非空且非 STR」，第 3..8 槽不验类型，
+/// 超 8 个实参**静默丢弃**；类型表取 `LAYER_L_TYPES`（`ArgBuilders.kt:486-491`）的前 n 项，
+/// 构造 `ExpressionsArgument`（写侧 `ErbcWriter.kt:897-913`）。
+fn set_image_layer_l_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
+    let list = match pop_terms_instr(text, line, loose, cfg) {
+        PopTerms::Terms(v) => v,
+        PopTerms::Fail => return SBuild::Fail,
+    };
+    if list.len() < 2 {
+        return SBuild::Fail;
+    }
+    if !slot_ok(&list, 0, OperandType::Str) {
+        return SBuild::Fail;
+    }
+    match &list[1] {
+        None => return SBuild::Fail,
+        Some(x) if x.operand_type() == OperandType::Str => return SBuild::Fail,
+        _ => {}
+    }
+    // `LAYER_L_TYPES` = STR, INT×6, VOID（`WireEnum.TYPE_STR=2 / TYPE_INT=1 / TYPE_VOID=3`，
+    // `ErbcFormat.kt` 的 `WireEnum`）。
+    const LAYER_L_TYPES: [u8; 8] = [2, 1, 1, 1, 1, 1, 1, 3];
+    let n = list.len().min(LAYER_L_TYPES.len());
+    let items = (0..n).map(|i| (LAYER_L_TYPES[i], list[i].clone())).collect();
+    sarg_ok(SArg::Expressions(items))
+}
+
+/// DT_COLUMN_OPTIONS（`ArgBuilders.kt:1668-1700`，spec `ArgumentParser.cs:233-324`）：
+/// `DT, COL, 选项名, 值[, …]`，选项名只认 `default`（`SpDtColumnOptions.DTOption.DEFAULT`，
+/// 线值 `WireEnum.DT_DEFAULT=0`）；dt / column 与每个值都保留表达式项
+/// （写侧 `ErbcWriter.kt:1001-1013`：`internOpt` ×2 + `u32 选项数` + `u8` 列 + `exprListOptWire`）。
+fn dt_column_options_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
+    let tokens = match lex_words(text, line, cfg) {
+        Ok(t) => t,
+        Err(_) => return SBuild::Fail,
+    };
+    if tokens.is_empty() {
+        return SBuild::Fail;
+    }
+    let (dt, p1) = match split_term(&tokens, 0, false, loose) {
+        Ok((Some(dt), p1)) => (dt, p1),
+        _ => return SBuild::Fail,
+    };
+    if p1 >= tokens.len() {
+        return SBuild::Fail;
+    }
+    let pos2 = p1 + 1;
+    let (col, p2) = match split_term(&tokens, pos2, false, loose) {
+        Ok((Some(col), p)) => (col, p),
+        _ => return SBuild::Fail,
+    };
+    if p2 >= tokens.len() {
+        return SBuild::Fail;
+    }
+    let mut pos = p2 + 1;
+    let mut cols: Vec<u8> = Vec::new();
+    let mut exprs: Vec<Option<Expr>> = Vec::new();
+    while pos < tokens.len() {
+        let id = tokens[pos].text.to_lowercase();
+        pos += 1;
+        if pos < tokens.len() && tokens[pos].kind == TokKind::Sym && tokens[pos].text == "," {
+            pos += 1;
+        }
+        if pos >= tokens.len() {
+            return SBuild::Fail;
+        }
+        if id != "default" {
+            return SBuild::Fail;
+        }
+        cols.push(0);
+        let e = find_top_level_comma(&tokens, pos);
+        match reduce_slice(&tokens, pos, e, loose) {
+            Ok(v) => exprs.push(Some(v)),
+            Err(_) => return SBuild::Fail,
+        }
+        pos = e;
+        if pos < tokens.len() && tokens[pos].kind == TokKind::Sym && tokens[pos].text == "," {
+            pos += 1;
+        }
+    }
+    sarg_ok(SArg::DtColumn { dt: Some(dt), column: Some(col), cols, exprs })
+}
+
+/// INT_EXPRESSION(_NULLABLE)（SKIPDISP / FONTSTYLE / TOOLTIP_* 等）：与 build_inner:352-391
+/// 同口径，只把词法换成放行 FORM 的版本；省略实参补 IntLiteral(0)（ArgBuilders.kt:362-412）。
+fn int_instr_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
+    let terms = match pop_terms_instr(text, line, loose, cfg) {
+        PopTerms::Terms(v) => v,
+        PopTerms::Fail => return SBuild::Fail,
+    };
+    let first = terms.into_iter().next();
+    if matches!(first, Some(None)) {
+        return SBuild::Fail;
+    }
+    let term = first.flatten();
+    if let Some(t) = &term {
+        if t.operand_type() != OperandType::Int {
+            return SBuild::Fail;
+        }
+    }
+    let term = term.unwrap_or(Expr::IntLiteral(0));
+    let ci = const_int_of(&Some(term.clone()));
+    SBuild::Ok(SBuilt {
+        is_const: ci.is_some(),
+        const_str: String::new(),
+        const_int: ci.unwrap_or(0),
+        arg: SArg::Expr(Some(term)),
+    })
+}
+
+/// STR_EXPRESSION(_NULLABLE)（LOADCHARA / PLAYBGM / SETFONT）：与 str_expr:1004-1042 同口径，
+/// 只把词法换成放行 FORM 的版本（ArgBuilders.kt:337-347）。
+fn str_instr_ast(text: &str, line: i32, loose: &LooseTables, nullable: bool, cfg: &LexerConfig) -> SBuild {
+    let terms = match pop_terms_instr(text, line, loose, cfg) {
+        PopTerms::Terms(v) => v,
+        PopTerms::Fail => return SBuild::Fail,
+    };
+    if terms.is_empty() && !nullable {
+        return SBuild::Fail;
+    }
+    if terms.is_empty() {
+        return SBuild::Ok(SBuilt {
+            is_const: true,
+            const_str: String::new(),
+            const_int: 0,
+            arg: SArg::Expr(Some(Expr::StrLiteral(String::new()))),
+        });
+    }
+    if matches!(terms[0], None) {
+        return SBuild::Fail;
+    }
+    let term = terms.into_iter().next().flatten();
+    match &term {
+        Some(t) if t.operand_type() == OperandType::Str => SBuild::Ok(SBuilt {
+            is_const: false,
+            const_str: String::new(),
+            const_int: 0,
+            arg: SArg::Expr(term),
+        }),
+        _ => SBuild::Fail,
+    }
+}
+
+/// STR / STR_NULLABLE / FORM_STR / FORM_STR_NULLABLE：原文直取或表单折常量，判据与
+/// build_inner:200-227 完全同源，直接委托（这几条不走 pop_terms，无 FORM 预闸问题）。
+fn delegate_instr(
+    code_name: &str,
+    arg_type: &str,
+    arg_text: &str,
+    line: i32,
+    loose: &LooseTables,
+    cfg: &LexerConfig,
+) -> SBuild {
+    match build_inner(code_name, arg_type, arg_text, line, loose, cfg) {
+        ArgBuild::Ok(a) => SBuild::Ok(SBuilt {
+            is_const: a.is_const,
+            const_str: a.const_str,
+            const_int: a.const_int,
+            arg: SArg::Expr(a.term),
+        }),
+        ArgBuild::Fail => SBuild::Fail,
+        ArgBuild::Skip => SBuild::Skip,
+    }
+}
+
+/// 本族 ArgType → 结构化构造器。返回 None 的交给 build_ast 既有分支
+/// （VOID / SP_COLOR / SP_TIMES / SP_VAR_SET / INT_ANY / SP_PRINTV 等）。
+fn instr_ast(
+    code_name: &str,
+    arg_type: &str,
+    arg_text: &str,
+    line: i32,
+    loose: &LooseTables,
+    cfg: &LexerConfig,
+) -> Option<SBuild> {
+    Some(match arg_type {
+        "BIT_ARG" => bit_ast(arg_text, line, loose, cfg),
+        "SP_BUTTON" => button_ast(arg_text, line, loose, cfg),
+        "SP_HTML_PRINT" => html_print_ast(arg_text, line, loose, cfg),
+        "SP_SPLIT" => split_ast(arg_text, line, loose, cfg),
+        "SP_HTMLSPLIT" => html_split_ast(arg_text, line, loose, cfg),
+        "SP_CONTROL_ARRAY" => control_array_ast(arg_text, line, loose, cfg),
+        "SP_SHIFT_ARRAY" => shift_array_ast(code_name, arg_text, line, loose, cfg),
+        "SP_COPY_ARRAY" => copy_array_ast(arg_text, line, loose, cfg),
+        "SP_SORTARRAY" => sort_array_ast(arg_text, line, loose, cfg),
+        "SP_CVAR_SET" => c_var_set_ast(arg_text, line, loose, cfg),
+        "SP_SWAP" => swap_ast(arg_text, line, loose, cfg),
+        "SP_SWAPVAR" => swap_var_ast(arg_text, line, loose, cfg),
+        "SP_POWER" => power_ast(arg_text, line, loose, cfg),
+        "SP_TINPUTS" => t_inputs_ast(arg_text, line, loose, cfg),
+        "SP_PRINT_RECT" | "SP_PRINT_SPACE" => print_shape_ast(arg_text, line, loose, cfg),
+        "SP_VAR" => var_size_ast(arg_text, line, loose, cfg),
+        // R-6（l06-instr）：存档 / 图层 / DT 列选项四型（写侧 ArgTag 3 / 34 / 4 / 24）。
+        "SP_SAVECHARA" => save_chara_ast(arg_text, line, loose, cfg),
+        "SP_SAVEDATA" => save_data_ast(arg_text, line, loose, cfg),
+        "SP_SETIMAGELAYERL" => set_image_layer_l_ast(arg_text, line, loose, cfg),
+        "SP_DT_COLUMN_OPTIONS" => dt_column_options_ast(arg_text, line, loose, cfg),
+        "STR" | "STR_NULLABLE" | "FORM_STR" | "FORM_STR_NULLABLE" => {
+            delegate_instr(code_name, arg_type, arg_text, line, loose, cfg)
+        }
+        "STR_EXPRESSION" => str_instr_ast(arg_text, line, loose, false, cfg),
+        "STR_EXPRESSION_NULLABLE" => str_instr_ast(arg_text, line, loose, true, cfg),
+        "INT_EXPRESSION" | "INT_EXPRESSION_NULLABLE" => int_instr_ast(arg_text, line, loose, cfg),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -4153,6 +5329,60 @@ mod tests {
                 }
             }
             _ => panic!("含子词应构造成功"),
+        }
+    }
+
+
+    /// `@"…"` 是 **FORM 串**（不是原样串）：`RETURNF @"自己的"` 经 `pop_terms` 落
+    /// `FormStringTerm`（Kotlin `ParseSupport.kt:210` → `Parser.kt:355-360`），
+    /// 基线 entry 34159 走 `_EVAL_STR` + `_RETS`，**不折** `StrLiteral`。
+    #[test]
+    fn returnf_form_string_is_form_term() {
+        let t = tables();
+        match build("RETURNF", "EXPRESSION_NULLABLE", "@\"自己的\"", 1, &t) {
+            ArgBuild::Ok(a) => {
+                assert_eq!(a.shape, "EXPRESSION");
+                assert_eq!(a.const_str, "", "FORM 串不得折成 StrLiteral 常量");
+                match &a.term {
+                    Some(Expr::Form { parts }) => assert_eq!(parts.len(), 1, "纯文本 = 单个 Text 段"),
+                    _ => panic!("RETURNF @\"…\" 应落 Form 项"),
+                }
+            }
+            _ => panic!("RETURNF @\"…\" 应构造成功"),
+        }
+    }
+
+    /// `@"…%…%…"` 的子词照样展开（C# `LexicalAnalyzer.cs:886-903` →
+    /// `AnalyseFormattedString` `:1073-1229`）：基线 entry 34175 的
+    /// `RETURNF @"%CALLNAME:(L_SRC)%的"` = `_EVAL_STR`。
+    #[test]
+    fn returnf_form_string_expands_subword() {
+        let t = tables();
+        match build("RETURNF", "EXPRESSION_NULLABLE", "@\"%CALLNAME:(L_SRC)%的\"", 1, &t) {
+            ArgBuild::Ok(a) => match &a.term {
+                Some(Expr::Form { parts }) => {
+                    assert!(parts.len() >= 3, "子词串应切成 Text/子词/Text 段，实际 {parts:?}");
+                }
+                _ => panic!("应落 Form 项"),
+            },
+            _ => panic!("应构造成功"),
+        }
+    }
+
+    /// 表达式位**嵌套** FORM 也放行：`IF SPRITECREATED(@"…{spriteID}")`（INT_EXPRESSION）。
+    /// 旧预闸按「出现 FORM token」整条判不量，连累整函数退出可覆盖。
+    #[test]
+    fn int_expression_accepts_nested_form_arg() {
+        let t = tables();
+        match build("IF", "INT_EXPRESSION", "SPRITECREATED(@\"bodyGraph_A_wing_{spriteID}\")", 1, &t) {
+            ArgBuild::Ok(a) => match &a.term {
+                Some(Expr::FuncCall { name, args, .. }) => {
+                    assert_eq!(name, "SPRITECREATED");
+                    assert!(matches!(args.first().and_then(|a| a.as_ref()), Some(Expr::Form { .. })), "实参应是 Form 项");
+                }
+                _ => panic!("应落 FuncCall"),
+            },
+            _ => panic!("应构造成功"),
         }
     }
 
@@ -4420,6 +5650,44 @@ mod tests {
         assert!(matches!(build_stmt("SET", "SP_SET", "1", Some(&a), 1, &t), ArgBuild::Fail));
     }
 
+    /// `#DIM REF` 形参的维数决定下标够不够：2 维声明的 `集合:人数:0` 是合法整型左值，
+    /// 1 维声明会把同一行判「变量 集合 的下标过多」整条掉出可覆盖（`expr.rs:1594-1600`）。
+    ///
+    /// 语料判例（staging 副本 `コマンド関連/集合.ERB`）：`SYUGOS_GETDATA` 的 `#DIM REF 集合, , `
+    /// 是 2 维（C# `UserDefinedVariableData.cs:309-322` 每个逗号一个尺寸槽 + `:437` `list.Count`），
+    /// 该函数 `:99` `集合:人数:0 = LOCAL` / `:100` `C_ID = 集合:人数:0` 与 `:103` 起 6 条
+    /// `SETBIT 集合:人数:1, 0` 全部依赖它。
+    #[test]
+    fn ref_decl_dimension_gates_set_and_setbit() {
+        let cfg = LexerConfig::default();
+        let two_dim = tables().with_decls(&[("集合".to_string(), OperandType::Int, 2, false)]);
+        let one_dim = tables().with_decls(&[("集合".to_string(), OperandType::Int, 1, false)]);
+        // 左值：`集合:人数:0 = LOCAL`（人数 是私有 `#DIM REF 人数`，1 维整型）。
+        let a = set_of("集合:人数:0", "ASSIGNMENT");
+        match build_stmt("SET", "SP_SET", "LOCAL", Some(&a), 1, &two_dim) {
+            ArgBuild::Ok(b) => {
+                assert_eq!(b.class, "SpSetArgument");
+                assert_eq!(b.shape, "SP_SET");
+                assert!(b.multi.as_deref().unwrap_or("").contains("集合"), "左值原样进夹具：{:?}", b.multi);
+            }
+            _ => panic!("2 维 REF 声明下 `集合:人数:0 = LOCAL` 应构造成功"),
+        }
+        // 反证：同一行在 1 维声明下必须失败 —— 证明读数确实由声明维数决定，不是被放行。
+        assert!(
+            matches!(build_stmt("SET", "SP_SET", "LOCAL", Some(&a), 1, &one_dim), ArgBuild::Fail),
+            "1 维声明下两个下标必须判「下标过多」"
+        );
+        // 同一维数口径也守 `SETBIT`（BIT_ARG 的第 1 参同样走变量引用解析）。
+        assert!(
+            matches!(build_ast("SETBIT", "BIT_ARG", "集合:人数:1, 0", None, 1, &two_dim, &cfg), SBuild::Ok(_)),
+            "2 维 REF 声明下 `SETBIT 集合:人数:1, 0` 应构造成功"
+        );
+        assert!(
+            matches!(build_ast("SETBIT", "BIT_ARG", "集合:人数:1, 0", None, 1, &one_dim, &cfg), SBuild::Fail),
+            "1 维声明下 SETBIT 必须失败"
+        );
+    }
+
     /// `x += 常量` / `x -= 常量`：折成 `AddConst` + `constInt = ±常量`，且右值不留在 `term`
     /// （`ArgBuilders.kt:1833-1841`）。
     #[test]
@@ -4520,6 +5788,102 @@ mod tests {
         // 缺闭合 `%` ⇒ 词法错误 ⇒ 失败（不是 skip）。
         let a = set_of("STR:0", "ASSIGNMENT");
         assert!(matches!(build_stmt("SET", "SP_SET", "a%X", Some(&a), 1, &t), ArgBuild::Fail));
+    }
+
+    /// A 路（FORM 作字符串 term）：字符串左值 `'=`（`ASSIGNMENT_STR`）右值为 FORM 时，
+    /// 经 `popTerms` 表达式通道成 [`Expr::Form`]（`ArgBuilders.kt:1931-1944` +
+    /// `Parser.kt:355-360`）。`%R%` 走 Percent 子词（要求串型），`{I}` 走 Curly 子词（数值），
+    /// 多子词与内嵌 `+`/`*` 混合都应构造成功。
+    #[test]
+    fn set_str_assign_form_rhs_builds_form_term() {
+        let t = tables().with_local_decls(&[
+            ("R".to_string(), crate::expr::OperandType::Str, 0),
+            ("I".to_string(), crate::expr::OperandType::Int, 0),
+            ("J".to_string(), crate::expr::OperandType::Int, 0),
+        ]);
+        let cfg = LexerConfig::default();
+        for text in [
+            r#"@"%R%""#,
+            r#"@"X{I}""#,
+            r#"@"%R%({I})""#,
+            r#"@"%R%({I+1}*{J})""#,
+        ] {
+            let a = set_of("STR:0", "ASSIGNMENT_STR");
+            match build_ast("SET", "SP_SET", text, Some(&a), 1, &t, &cfg) {
+                SBuild::Ok(b) => {
+                    assert!(!b.is_const, "{text} 含子词不应置常量身份");
+                    match b.arg {
+                        SArg::Set { term: Some(Expr::Form { .. }), .. } => {}
+                        other => panic!("{text} 应落 Expr::Form，实际 {other:?}"),
+                    }
+                }
+                other => panic!("{text} 应构造成功，实际 {other:?}"),
+            }
+        }
+    }
+
+    /// `'=` 与 `=` 的常量口径差异（`ArgBuilders.kt:1922-1928` vs `:1934-1944`）：
+    /// `=` 走整行 FORM 解析，无子词时显式置 `isConst/constStr`；`'=` 走 `popTerms`，
+    /// FORM 恒为 `FormStringTerm`，而 `constStr()` 只认 `StrLiteral`（`ParseSupport.kt:394`），
+    /// 故**纯文本 FORM**（`@"T"`）经 `'=` 也不置 `isConst`，term 仍是 `Expr::Form`。
+    #[test]
+    fn set_str_assign_plain_form_does_not_fold_const() {
+        let t = tables();
+        let cfg = LexerConfig::default();
+        let a = set_of("STR:0", "ASSIGNMENT_STR");
+        match build_ast("SET", "SP_SET", r#"@"T""#, Some(&a), 1, &t, &cfg) {
+            SBuild::Ok(b) => {
+                assert!(!b.is_const, "'= 纯文本 FORM 经 popTerms 仍是 FormStringTerm，不置常量");
+                assert!(matches!(
+                    b.arg,
+                    SArg::Set { term: Some(Expr::Form { .. }), .. }
+                ));
+            }
+            other => panic!("STR:0 '= @\"T\" 应构造成功，实际 {other:?}"),
+        }
+    }
+
+    /// 字符串左值复合赋值 `+=` 同样共用 `popTerms`（`ArgBuilders.kt:1931` / `:1963-1964`），
+    /// FORM 右值参与字符串拼接，合成 Binary term 且不记常量。
+    #[test]
+    fn set_str_plus_assign_form_rhs_builds_binary() {
+        let t = tables().with_local_decls(&[("R".to_string(), crate::expr::OperandType::Str, 0)]);
+        let cfg = LexerConfig::default();
+        let a = set_of("STR:0", "PLUS");
+        match build_ast("SET", "SP_SET", r#"@"%R%""#, Some(&a), 1, &t, &cfg) {
+            SBuild::Ok(b) => {
+                assert!(!b.is_const);
+                assert!(
+                    matches!(b.arg, SArg::Set { term: Some(Expr::Binary { .. }), .. }),
+                    "STR:0 += @\"%R%\" 应合成拼接 Binary，实际 {:?}",
+                    b.arg
+                );
+            }
+            other => panic!("STR:0 += @\"%R%\" 应构造成功，实际 {other:?}"),
+        }
+    }
+
+    /// 反向用例：FORM 不得泄漏到非字符串赋值通道。
+    /// 1) 字符串左值 `'=` 收到整数右值 ⇒ `e.isInteger()` 失败（`ArgBuilders.kt:1935`）；
+    /// 2) 整数左值 `'=` 收到 FORM ⇒ `set_ast_int` 在 `ASSIGNMENT_STR` 入口直接 Fail
+    ///    （`ArgBuilders.kt:1784` 的「不能把字符串赋给整数变量」）。
+    #[test]
+    fn set_str_assign_form_rejects_int_rhs_and_int_dest() {
+        let t = tables().with_local_decls(&[("R".to_string(), crate::expr::OperandType::Str, 0)]);
+        let cfg = LexerConfig::default();
+        let a = set_of("STR:0", "ASSIGNMENT_STR");
+        assert!(
+            matches!(build_ast("SET", "SP_SET", "5", Some(&a), 1, &t, &cfg), SBuild::Fail),
+            "字符串左值 '= 整数右值应 Fail"
+        );
+        let a = set_of("A", "ASSIGNMENT_STR");
+        assert!(
+            matches!(
+                build_ast("SET", "SP_SET", r#"@"%R%""#, Some(&a), 1, &t, &cfg),
+                SBuild::Fail
+            ),
+            "整数左值 '= FORM 应 Fail"
+        );
     }
 
     /// 没有左值面 ⇒ 失败（`ArgBuilders.kt:1772` 的「赋值语句缺少左值」）。

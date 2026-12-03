@@ -1,6 +1,8 @@
 package com.eratw.port.erbcc
 
+import com.eratw.port.core.compat.NativePluginData
 import com.eratw.port.core.lexer.CharStream
+import com.eratw.port.core.policy.NativePluginAssembly
 import com.eratw.port.erbcc.audit.Finding
 import com.eratw.port.erbcc.audit.FindingKind
 import com.eratw.port.erbcc.audit.ReachabilityAudit
@@ -65,7 +67,7 @@ private val USAGE_TEXT: String = """erbcc - EraBasic 编译器 (eratw-android)
 用法:
   erbcc scan --corpus <ERB目录> [--use-index <lazyloadingfiles.dat>] [--rename <_Rename.csv>] [--out <报告目录>]
   erbcc symbols --corpus <ERB目录> [--json <输出文件>]
-  erbcc compile --corpus <ERB目录> --out <产物目录> [--limit <N>] [--mode strict|compat] [--allow-parse-failures <容错清单>] [--require-fold] [--foreign-corpus]
+  erbcc compile --corpus <ERB目录> --out <产物目录> [--limit <N>] [--mode strict|compat] [--allow-parse-failures <容错清单>] [--require-fold] [--foreign-corpus] [--native-plugins <id[,id...]>]
   erbcc check --corpus <ERB目录> [--out <产物目录>]
   erbcc audit --corpus <ERB目录> [--game-root <游戏根>] [--out <TSV文件>] [--limit <N>] [--strict] [--allow <白名单>]
   erbcc audit --corpus <ERB目录> [--game-root <游戏根>] --roundtrip [--artifact-dir <产物目录>] [--limit <N>]
@@ -110,6 +112,13 @@ compile 选项（全量语料 → .erbc 产物 + 确定性 manifest，规约见 
                 声明本语料根是第三方游戏（= gradle `-PeratwForeignCorpus=1` 同一身份）。
                 ERD 一项随之按官方口径放宽：没有用户 ERD 表不是错误（ErhLoader.cs:274-283），
                 只对 eraTW 语料保留「ERD 表必须非空」的打包判据。
+  --native-plugins <id[,id...]>
+                本次编译启用的 NativePlugin id 逗号表（清单源 specs/native-plugins.input.yaml）。
+                消费 NativePluginAssembly 的装配结果：启用插件的 ERB 目录不再整体禁载
+                （disabled-erb 归零）、其 constOverrides 在两处常量折叠面生效（中和语料里
+                烧死的 API key 等敏感字面值，不改磁盘字节）。缺省/空表 = 全部禁载，
+                与旧 DisabledErbPatchCatalog 行为逐字节一致；未知 id 退出码 2。
+                与 app 的 -PeratwNativePlugins / BuildConfig.eratwNativePlugins 同一口径。
   --engine-report <json 路径>
                 输出目标档缺口报告（形状契约见 ENGCOMPAT §8.0.3；必须与 --engine-profile
                 同用，否则退出码 2）。即使 compile 按 strict 模式解析失败退出非零，
@@ -435,9 +444,12 @@ internal fun cmdCompile(args: List<String>): Int {
     var engineReport: Path? = null
     /** Markdown 渲染落点（可选；与 [engineReport] 同一份内存报告的另一个人读出口）。 */
     var engineReportMd: Path? = null
+    /** 本次启用的 NativePlugin id 逗号表；缺省空 = 全部禁载（同旧 DisabledErbPatchCatalog）。 */
+    var nativePluginsRaw: String? = null
     var i = 0
     while (i < args.size) {
         when (args[i]) {
+            "--native-plugins" -> nativePluginsRaw = args.getOrNull(++i) ?: err("--native-plugins 需要参数")
             "--corpus" -> corpus = Path(args.getOrNull(++i) ?: err("--corpus 需要参数"))
             "--out" -> out = Path(args.getOrNull(++i) ?: err("--out 需要参数"))
             "--limit" -> limit = (args.getOrNull(++i) ?: err("--limit 需要参数"))
@@ -475,12 +487,28 @@ internal fun cmdCompile(args: List<String>): Int {
     allowList?.let { if (!Files.isRegularFile(it)) err("容错清单不是文件: $it") }
     if (limit != null) System.err.println("降级模式：只编译前 $limit 个文件（正式产物必须全量）")
 
+    // NativePlugin 装配：清单 + 启用集合 → 禁载表 / 常量覆盖，与 app 宿主同一份纯函数。
+    // 未知 id 是拼写错误，必须挡在落盘之前，不许静默当「插件没写」。
+    val assembly = NativePluginAssembly.resolve(
+        NativePluginData.PLUGINS,
+        NativePluginAssembly.parseEnabledIds(nativePluginsRaw),
+    )
+    if (!assembly.ok) {
+        err("--native-plugins 含未知 id: ${assembly.unknownIds.joinToString("、")}（清单在 specs/native-plugins.input.yaml）")
+    }
+    System.err.println(
+        "[native-plugins] 启用 ${assembly.activePlugins.map { it.id }.ifEmpty { listOf("(无)") }.joinToString("、")}" +
+            "  禁载条目 ${assembly.disabledEntries.size}  常量覆盖 ${assembly.constOverrides.size} 项",
+    )
+
     val t0 = System.currentTimeMillis()
     val result = try {
         CorpusCompile.compile(
             root,
             limit,
             degradedStub = mode == "compat",
+            patchPolicy = assembly.disabledEntries,
+            constOverrides = assembly.constOverrides,
             requireConstantFolding = requireFold,
             foreignCorpus = foreignCorpus,
             engineProfile = profile,
@@ -637,6 +665,8 @@ internal fun cmdCompile(args: List<String>): Int {
         disabledErb = result.disabledErbFiles,
         // P15S 余量三：base 签名段随标准产物落盘（M2-5 旁路块；装载侧 BootMetadata.read 已容差）。
         signatures = result.signatures,
+        nativePlugins = assembly.activePlugins.map { it.id },
+        constOverrides = assembly.constOverrides,
     )
     if (result.disabledErbFiles.isNotEmpty()) {
         System.err.println(

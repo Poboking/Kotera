@@ -301,6 +301,7 @@ fn 全量语料_rust编排_墙钟与内容寻址开销() {
         &sources,
         &artifacts,
         None,
+        &Default::default(),
     )
     .expect("清单文本");
     let addressing_ms = started.elapsed().as_millis();

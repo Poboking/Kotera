@@ -132,6 +132,12 @@ tasks.register<JavaExec>("compileCorpus") {
     // 不许复用另一档的绿缓存。
     val engineProfileProvider = project.providers.gradleProperty("eratwEngineProfile")
     inputs.property("engineProfile", engineProfileProvider.orElse(""))
+    // NativePlugin 启用集合透传（与 app 的 -PeratwNativePlugins / BuildConfig 同一口径）：
+    // -PeratwNativePlugins=ai-chat 时在 doFirst 给 erbcc 追加 --native-plugins，
+    // 启用插件的 ERB 目录不再禁载、constOverrides 生效。缺省/空 = 全部禁载，args 与
+    // 不带它时逐字一致（出厂路径零干扰）。声明为输入：换档必须重跑，不许复用另一档产物。
+    val nativePluginsProvider = project.providers.gradleProperty("eratwNativePlugins")
+    inputs.property("nativePlugins", nativePluginsProvider.orElse(""))
     // 引擎缺口报告落点，与 `--engine-profile` **同生共死**（组长裁定 1 落地）：带 profile
     // 编译时 doFirst 同步追加 `--engine-report <本子工程 build 根>/engine-report.json`
     // （CONTRACT §8.0.3 的 JSON 形状，erbcc 侧实现归 B6-ERBCC lane）；缺省/空 ⇒ 不追加，
@@ -225,6 +231,10 @@ tasks.register<JavaExec>("compileCorpus") {
         engineProfileProvider.orNull?.trim()?.takeIf { it.isNotEmpty() }?.let { profile ->
             taskArgs += listOf("--engine-profile", profile)
             taskArgs += listOf("--engine-report", engineReportPath)
+        }
+        // NativePlugin 启用集合：非空才追加；缺省/空与不带时逐字一致。
+        nativePluginsProvider.orNull?.trim()?.takeIf { it.isNotEmpty() }?.let { plugins ->
+            taskArgs += listOf("--native-plugins", plugins)
         }
         setArgs(taskArgs)
     }

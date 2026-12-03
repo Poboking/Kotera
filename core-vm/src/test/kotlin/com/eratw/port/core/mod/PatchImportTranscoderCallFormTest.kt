@@ -32,7 +32,7 @@ import kotlin.test.assertTrue
  * ## 真源触发面（第三方字节不入库，只引形状与行号）
  *
  * kojo-community 三包共 13 处 `CALLFORM`/`TRYCALLFORM`（摩卡橙 3 / 蕾米莉亚 7 /
- * 风神少女 3）；代表行：`蕾米莉亚色情特化v1.4.1/M_KOJO_K16_5_日记（简易版）.ERB:94`
+ * 风神少女 3）；代表行：`蕾米莉亚色情特化v1.4.2/M_KOJO_K16_5_日记（简易版）.ERB:94`
  * 的 `CALLFORM DIARY_色情特化_K16_{PAGENUM}` 与 `:43` 的
  * `TRYCALLFORM DIARY_色情特化_K16_{LOCAL}_HAPPEN`。PatchCompiler 经
  * [com.eratw.port.core.compile.ErbProgramCompiler] 对 FORM 调用发射

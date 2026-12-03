@@ -1,0 +1,441 @@
+//! FORM 串表达式位的带参用户方法调用（%USERFUNC(實參)%，P2-4e-3）。
+//!
+//! 缺口样本（gap-samples-start.tsv，PRINTFORML 共 13,540 条）里最大的一类：
+//!
+//!   PRINTFORML %NAME_FROM_PLACE(TFLAG:宴会場)%因为宴会变得一片狼藉……
+//!   PRINTFORML %CALLNAME:(FLAG:地主)%的%STR_NOUMIN(FLAG:地主, "田的种类")%里的
+//!
+//! 解析侧的形状（reduce_identifier → Expr::FuncCall → FormPart::Embedded）与发射侧的降级
+//! （family::lower_expr 的 FuncCall 分支：stageArgs + _CALL + STR_RET_BIT）都已就位，
+//! 缺的只有解析期的用户函数返回类型：
+//!
+//! - %expr% 的类型闸要求操作数返回类型 = STRING（spec StrForm.cs:147-148 的 IsNotStringPer；
+//!   Kotlin FormStringTerm.kt:239-243），{expr} 要求 INT/FLOAT（StrForm.cs:140-146 /
+//!   FormStringTerm.kt:235）；
+//! - 宽松档 LooseTables 只有内建 funcodes，resolve_function 对未知名字一律折 INT
+//!   （expr.rs:644-646），于是 %NAME_FROM_PLACE(...)% 被判非字符串型、整条 PRINTFORML
+//!   丢弃 → 空体。
+//!
+//! 权威语义：编译期本来就【知道】用户方法的返回类型 —— 它来自函数头声明
+//! （#FUNCTION / #FUNCTIONS / #FUNCTIONF，ErbLoader.cs:415-424 的 logicalLine2 挂接），
+//! Kotlin 全量/补丁编译也是两遍：先预扫函数头，再带着签名表解析语句
+//! （PatchCompiler.kt:280-364 的 FuncHead/PatchSourceResolver、:690-723 的两遍结构；
+//! 非补丁路径 = ParseSupport.kt:136-187 的 SymbolTable.resolveFunction，同样是
+//! funcs[name] ?: BuiltinSymbols.function(name)）。
+//!
+//! 本模块就是那张【函数头签名表】：#FUNCTION* 声明 → 返回类型（键大写，与 Config.cs:33 的
+//! StrComper 同口径），交给 [CallResolver] 叠在 LooseTables 之上，由 FORM 串展开点
+//! （args::form_str）取用。表的作用域用 thread-local + RAII 守卫（[install] / [SigsGuard]）：
+//! 语料解析是单线程逐文件的，守卫一掉就恢复旧行为，并行跑多个语料的测试互不污染。
+//!
+//! 只登记 #FUNCTION* 声明过的名字（= Kotlin SymbolTable.funcs），普通 @标签（无 #FUNCTION）
+//! 不登记：Kotlin 侧它们同样不在 funcs 里，表达式位仍按内建/未知回落（ParseSupport.kt:165-181）。
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use crate::expr::{Expr, LooseTables, OperandType, Resolver, VarInfo};
+
+/// 用户函数的返回类型表（#FUNCTION* 声明；键一律大写）。
+///
+/// 三态与 FuncHead（PatchCompiler.kt:280-319）一致：
+/// #FUNCTION → INT、#FUNCTIONS → STR、#FUNCTIONF → FLOAT。
+#[derive(Clone, Debug, Default)]
+pub struct FuncSigs {
+    map: BTreeMap<String, OperandType>,
+}
+
+impl FuncSigs {
+    /// 登记一条函数头声明（同名重复以最后一次为准；语料内重复声明本身是装载期错误）。
+    pub fn declare(&mut self, label: &str, ty: OperandType) {
+        self.map.insert(label.to_uppercase(), ty);
+    }
+
+    /// 查返回类型（大小写不敏感）。
+    pub fn get(&self, name: &str) -> Option<OperandType> {
+        self.map.get(&name.to_uppercase()).copied()
+    }
+
+    /// 该名字是否声明过返回类型。
+    pub fn contains(&self, name: &str) -> bool {
+        self.map.contains_key(&name.to_uppercase())
+    }
+
+    /// 已登记条数（测试与读数用）。
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    /// 空表（未装载任何语料时的回落形态）。
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+}
+
+/// #FUNCTION* 关键字 → 返回类型；其余 # 指令返回 None。
+fn sharp_return_type(kw: &str) -> Option<OperandType> {
+    match kw {
+        "FUNCTION" => Some(OperandType::Int),
+        "FUNCTIONS" => Some(OperandType::Str),
+        "FUNCTIONF" => Some(OperandType::Float),
+        _ => None,
+    }
+}
+
+/// 扫一个文件的字节，把函数头声明并进 sigs。
+///
+/// 逐行口径照抄 family::parse_units 的用户方法预扫（family.rs:604-645，其本身对齐
+/// CorpusScan.kt:157-186）：@标签 开块，#FUNCTION* 挂到当前标签上；@"..."（FORM 串）不是
+/// 标签，标签后没有 #FUNCTION* 的名字不进表。
+pub fn scan_into(bytes: &[u8], sigs: &mut FuncSigs) {
+    for (label, ty) in scan_labels(bytes) {
+        sigs.declare(&label, ty);
+    }
+}
+
+/// 扫一个文件的字节，按出现顺序给出 `(标签, 返回类型)`。
+///
+/// 口径 = Kotlin 装载期 `CorpusScan.kt:157-186`：`@标签` 开块，块内**首个**
+/// `#FUNCTION`/`#FUNCTIONS`/`#FUNCTIONF` 决定该标签的返回类型，同块内重复声明「先到者胜」
+/// （C# `LogicalLineParser.cs:151-180`）。`@"..."`（FORM 串）不是函数标签；标签名须 ≥2 字符
+/// 且不以半角数字起头。
+///
+/// 首行的 BOM 经 [`strip_bom`] 先剥掉：语料实测 648 个 `.erb` 是「BOM + 第 1 行 @标签」，
+/// 其中 256 个紧随 `#FUNCTION*` —— 不剥就等于这 256 个函数没有返回类型声明。
+pub fn scan_labels(bytes: &[u8]) -> Vec<(String, OperandType)> {
+    let mut out: Vec<(String, OperandType)> = Vec::new();
+    let mut cur_label: Option<String> = None;
+    // 首行 BOM 必须先剥：String::from_utf8_lossy 会保留 U+FEFF，而 trim / is_whitespace
+    // 都不认它（Cf 格式符，非 White_Space），EF BB BF 40 … 的 @标签会静默失配。
+    let text = String::from_utf8_lossy(bytes);
+    for line in strip_bom(&text).lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix('@') {
+            let first = rest.chars().next();
+            if matches!(first, Some(c) if c.is_alphabetic() || c == '_') {
+                let name: String = rest
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                cur_label = if name.len() >= 2 && !name.chars().next().unwrap().is_ascii_digit() {
+                    Some(name)
+                } else {
+                    None
+                };
+            } else if first != Some('"') {
+                // `@` 行恒开新块：C# `LogicalLineParser.cs:322-329` 先吃掉 '@' 再取一个**新的**
+                // IdentifierWord 作标签名、:351 `new FunctionLabelLine`，属性行只归属这个新块。
+                // 拿不出标签名时也必须清掉上一个标签，否则后面的 `#FUNCTION*` 会回挂到前一个函数。
+                // `@"…"` 是 FORM 串行不是标签行（`CorpusScan.kt:157`），保持原判。
+                cur_label = None;
+            }
+        } else if let Some(body) = t.strip_prefix('#') {
+            let kw: String = body
+                .trim()
+                .chars()
+                .take_while(|c| !c.is_whitespace())
+                .collect::<String>()
+                .to_uppercase();
+            if let (Some(label), Some(ty)) = (cur_label.as_deref(), sharp_return_type(&kw)) {
+                out.push((label.to_string(), ty));
+            }
+        }
+    }
+    out
+}
+
+/// 剥掉文本开头的一个 UTF-8 BOM（U+FEFF）。
+///
+/// 原版装载期**看不到** BOM：`Preload.cs:50-51` 用
+/// `StreamReader(..., detectEncodingFromByteOrderMarks: true)` 读源文件，注释明写它「完美剥离
+/// 各种 BOM（包括 UTF-8 和 UTF-16）」；Kotlin 侧同一语义落在 `LogicalLineReader.kt:169`
+/// （本仓 `src/logical.rs:282-288` 只对**首物理行**剥一个）。
+///
+/// Rust 的 `str::trim` / `char::is_whitespace` **不认** U+FEFF（它是 Cf 格式符，不在 Unicode
+/// White_Space 里），所以带 BOM 的文件首行 trim 之后仍是 U+FEFF + `@标签`：
+/// `strip_prefix('@')` 失配 ⇒ 该标签的 `#FUNCTION*` 永远不入签名表 ⇒ 调用点返回类型折成 INT，
+/// `%USERFUNC(...)%` 判「非字符串型」⇒ 整条语句丢弃（RUSTFULL-12 B 类缺口根因）。
+pub fn strip_bom(s: &str) -> &str {
+    s.strip_prefix('\u{feff}').unwrap_or(s)
+}
+
+/// 扫一份【路径 → 字节】（family::parse_units 的预扫缓存）建表。
+///
+/// 只看已缓存的 .erb（= 本编译器实际解析的函数全集）：.erh 里的函数定义不参与语句构建，
+/// 登记进来会让解析期接受、发射期却查不到 Calls::kind，反而制造新的不一致。
+pub fn scan_corpus(file_bytes: &HashMap<PathBuf, Vec<u8>>) -> FuncSigs {
+    let mut paths: Vec<&PathBuf> = file_bytes.keys().collect();
+    paths.sort();
+    let mut sigs = FuncSigs::default();
+    for p in paths {
+        if let Some(bytes) = file_bytes.get(p) {
+            scan_into(bytes, &mut sigs);
+        }
+    }
+    sigs
+}
+
+thread_local! {
+    /// 当前线程正在解析的语料签名表（parse_units 安装，解析结束即卸）。
+    static SIGS: RefCell<Option<Rc<FuncSigs>>> = const { RefCell::new(None) };
+}
+
+/// 签名表的作用域守卫：掉出作用域即恢复安装前的状态。
+#[must_use = "守卫掉出作用域就等于立刻卸载签名表"]
+pub struct SigsGuard {
+    prev: Option<Rc<FuncSigs>>,
+}
+
+impl Drop for SigsGuard {
+    fn drop(&mut self) {
+        SIGS.with(|c| *c.borrow_mut() = self.prev.take());
+    }
+}
+
+/// 安装签名表（直到守卫被丢弃）。
+pub fn install(sigs: FuncSigs) -> SigsGuard {
+    let prev = SIGS.with(|c| c.borrow_mut().replace(Rc::new(sigs)));
+    SigsGuard { prev }
+}
+
+/// 扫语料字节缓存并安装（parse_units 的单行接线入口）。
+pub fn install_from_corpus(file_bytes: &HashMap<PathBuf, Vec<u8>>) -> SigsGuard {
+    install(scan_corpus(file_bytes))
+}
+
+/// 叠加了用户函数签名表的解析器（PatchSourceResolver，PatchCompiler.kt:322-364）。
+///
+/// 只有 resolve_function 一族的行为被签名表改写，其余全部委托给 [LooseTables]：
+///
+/// - resolve_function：签名表优先（= SymbolTable.resolveFunction 的 funcs[name] ?: 顺序，
+///   ParseSupport.kt:165-166），查不到再回落宽松档（未知仍折 INT）；
+/// - can_return_float：声明过就是 false（ParseSupport.kt:173-174：
+///   !funcs.containsKey(name) && BuiltinSymbols.canReturnFloat(name)）；
+/// - can_be_referenced_bare：声明过就是 true（ParseSupport.kt:180-181 的
+///   funcs.containsKey(name) || !isBuiltinMethod(name)）。
+pub struct CallResolver<'a> {
+    inner: &'a LooseTables,
+    sigs: Rc<FuncSigs>,
+}
+
+/// 取当前线程的解析器（未安装签名表时退化成纯 LooseTables，行为与接入前一致）。
+pub fn resolver(loose: &LooseTables) -> CallResolver<'_> {
+    let sigs = SIGS.with(|c| c.borrow().clone()).unwrap_or_default();
+    CallResolver { inner: loose, sigs }
+}
+
+impl Resolver for CallResolver<'_> {
+    fn resolve_variable(&self, name: &str, sub_key: Option<&str>) -> Option<VarInfo> {
+        self.inner.resolve_variable(name, sub_key)
+    }
+
+    fn resolve_function(&self, name: &str) -> Option<OperandType> {
+        self.sigs.get(name).or_else(|| self.inner.resolve_function(name))
+    }
+
+    /// 纯委托（与 [Self::resolve_function] 同构，不含任何判据）：签名表优先，其次内层 `user_funcs`。
+    ///
+    /// 存在的理由只有一个：`expr::reduce_identifier` 的裸零参函数引用腿要知道「名字**登记过**
+    /// 返回型」，而 `resolve_function` 对未知名折 INT 兜底、无法区分。没有这一跳，
+    /// `%COND_STR%`（`#FUNCTIONS`）这类 FORM 子词仍会被编成 VarRef(Int) 并被 `%…%` 的
+    /// 字符串闸整条拒掉（Kotlin `Parser.kt:514-524` 是 FuncCall）。
+    fn declared_func_type(&self, name: &str) -> Option<OperandType> {
+        self.sigs.get(name).or_else(|| self.inner.declared_func_type(name))
+    }
+
+    fn can_return_float(&self, name: &str) -> bool {
+        if self.sigs.contains(name) {
+            false
+        } else {
+            self.inner.can_return_float(name)
+        }
+    }
+
+    fn can_be_referenced_bare(&self, name: &str) -> bool {
+        if self.sigs.contains(name) {
+            true
+        } else {
+            self.inner.can_be_referenced_bare(name)
+        }
+    }
+
+    /// 纯委托：FORM 子词的表达式解析与语句层共用同一套关键字折叠
+    /// （C# VariableStrArgTerm.Restructure 在装载期折，FORM 与普通表达式无分叉）。
+    fn is_declared_var(&self, name: &str) -> bool {
+        self.inner.is_declared_var(name)
+    }
+
+    fn fold_keyword(&self, var_name: &str, pos: i32, keyword: &str) -> Option<i64> {
+        self.inner.fold_keyword(var_name, pos, keyword)
+    }
+
+    /// 纯委托：FORM 子词的调用点同样要按被调定义补省略实参。
+    ///
+    /// Kotlin 侧这条补位不是语句层专属 —— padRuntimeCalls 的 FuncCall 分支
+    /// （ErbProgramCompiler.kt:2307-2342）既作用在 FORM 串展开的子词上
+    /// （:2382 的 padRuntimeCalls(p.ast)、:2820 的 METHOD 项 padRuntimeCalls(term)），
+    /// 也作用在三目/短路等惰性位。本类若不转发，FORM 子词会走 trait 缺省的 None
+    /// ⇒ 与语句层出现两套补位行为。
+    fn call_defaults(&self, name: &str) -> Option<&Vec<Option<Expr>>> {
+        self.inner.call_defaults(name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::args::{build_ast, SArg, SBuild};
+    use crate::expr::{Expr, FormPart};
+    use crate::lexer::LexerConfig;
+    use crate::stmt::FunctionTables;
+
+    /// 函数头声明的**最小切片**，逐行照抄语料原文（NOUMIN.ERB:61-65、
+    /// PLACE_拠点別分岐.ERB:261-264），外加整型函数、浮点函数、无声明的普通标签各一个。
+    const SRC: &str = concat!(
+        "@NAME_FROM_PLACE(ARG, ARG:1) ;custom code\n",
+        "#FUNCTIONS\n",
+        "#LOCALSIZE 1\n",
+        "#DIM DYNAMIC MAPID\n",
+        "\n",
+        "@STR_NOUMIN(C_ID, TYPE)\n",
+        "#FUNCTIONS\n",
+        "#DIMS TYPE\n",
+        "\n",
+        "@INT_ONLY()\n",
+        "#FUNCTION\n",
+        "\n",
+        "@FLOAT_ONLY()\n",
+        "#FUNCTIONF\n",
+        "\n",
+        "@PLAIN_LABEL()\n",
+        "RETURN 1\n",
+    );
+
+    fn loose() -> LooseTables {
+        let ft: &'static FunctionTables = Box::leak(Box::new(
+            FunctionTables::from_tsv(include_str!("../tests/data/funcodes.tsv")).unwrap(),
+        ));
+        LooseTables::from_tables(ft)
+    }
+
+    fn cfg() -> LexerConfig {
+        LexerConfig::default()
+    }
+
+    /// 取第一个 %…% 子词降级出来的内嵌表达式。
+    fn embedded(term: &Option<Expr>) -> &Expr {
+        let Some(Expr::Form { parts }) = term else {
+            panic!("应折出 Form 项，实际 {term:?}");
+        };
+        parts
+            .iter()
+            .find_map(|p| match p {
+                FormPart::Embedded { expr, .. } => Some(&**expr),
+                FormPart::Text(_) => None,
+            })
+            .expect("应有一个内嵌子词")
+    }
+
+    /// 取第一个内嵌的**用户方法调用**子词（跳过 %VAR% 一类非调用子词）。
+    fn embedded_call(term: &Option<Expr>) -> &Expr {
+        let Some(Expr::Form { parts }) = term else {
+            panic!("应折出 Form 项，实际 {term:?}");
+        };
+        parts
+            .iter()
+            .find_map(|p| match p {
+                FormPart::Embedded { expr, .. } if matches!(**expr, Expr::FuncCall { .. }) => {
+                    Some(&**expr)
+                }
+                _ => None,
+            })
+            .expect("应有一个内嵌的用户方法调用子词")
+    }
+
+    #[test]
+    fn scan_marks_only_declared_methods() {
+        let mut sigs = FuncSigs::default();
+        scan_into(SRC.as_bytes(), &mut sigs);
+        assert_eq!(sigs.get("NAME_FROM_PLACE"), Some(OperandType::Str));
+        assert_eq!(sigs.get("STR_NOUMIN"), Some(OperandType::Str));
+        assert_eq!(sigs.get("int_only"), Some(OperandType::Int));
+        assert_eq!(sigs.get("FLOAT_ONLY"), Some(OperandType::Float));
+        // 无 #FUNCTION* 的普通标签不进表（= Kotlin SymbolTable.funcs 口径）。
+        assert_eq!(sigs.get("PLAIN_LABEL"), None);
+        assert_eq!(sigs.len(), 4);
+    }
+
+    #[test]
+    fn guard_restores_previous_state() {
+        let before = crate::form_call::resolver(&loose()).resolve_function("NAME_FROM_PLACE");
+        assert_eq!(before, Some(OperandType::Int), "未装载签名表时未知名折 INT");
+        {
+            let _g = install(FuncSigs::default());
+            let mid = crate::form_call::resolver(&loose()).resolve_function("NAME_FROM_PLACE");
+            assert_eq!(mid, Some(OperandType::Int), "空表仍是旧行为");
+        }
+        let after = crate::form_call::resolver(&loose()).resolve_function("NAME_FROM_PLACE");
+        assert_eq!(after, Some(OperandType::Int));
+    }
+
+    /// 缺口样本 1（ANOTHER_TALK.ERB:189）：装载签名表后 %NAME_FROM_PLACE(TFLAG:宴会場)% 判 STR、
+    /// 整条 PRINTFORML 可建，且实参按 CALL 同套保留。
+    #[test]
+    fn percent_sub_word_user_str_call_builds() {
+        let mut sigs = FuncSigs::default();
+        scan_into(SRC.as_bytes(), &mut sigs);
+        let _g = install(sigs);
+        let text = "%NAME_FROM_PLACE(TFLAG:宴会場)%因为宴会变得一片狼藉……";
+        let built = build_ast("PRINTFORML", "PRINT", text, None, 1, &loose(), &cfg());
+        let SBuild::Ok(b) = built else {
+            panic!("装载签名表后应可建，实际 Fail");
+        };
+        let SArg::Expr(term) = &b.arg else { panic!("形态应为 SArg::Expr") };
+        match embedded(term) {
+            Expr::FuncCall { name, ty, args } => {
+                assert_eq!(name, "NAME_FROM_PLACE");
+                assert_eq!(*ty, OperandType::Str, "签名表判 STR 才能过 %% 的字符串闸");
+                assert_eq!(args.len(), 1);
+            }
+            other => panic!("应降级成 FuncCall，实际 {other:?}"),
+        }
+    }
+
+    /// 缺口样本 2（ANOTHER_TALK.ERB:400）：三子词、双实参、带字符串字面量实参。
+    #[test]
+    fn percent_sub_word_two_arg_str_call_builds() {
+        let mut sigs = FuncSigs::default();
+        scan_into(SRC.as_bytes(), &mut sigs);
+        let _g = install(sigs);
+        let text = "%CALLNAME:(FLAG:地主)%的%STR_NOUMIN(FLAG:地主, \"田的种类\")%里的";
+        let built = build_ast("PRINTFORML", "PRINT", text, None, 1, &loose(), &cfg());
+        let SBuild::Ok(b) = built else { panic!("应可建，实际 Fail") };
+        let SArg::Expr(term) = &b.arg else { panic!("形态应为 SArg::Expr") };
+        match embedded_call(term) {
+            Expr::FuncCall { name, ty, args } => {
+                assert_eq!(name, "STR_NOUMIN");
+                assert_eq!(*ty, OperandType::Str);
+                assert_eq!(args.len(), 2, "带参通道：两个实参都要留下");
+            }
+            other => panic!("应降级成 FuncCall，实际 {other:?}"),
+        }
+    }
+
+    /// 反证：整型函数在 %…% 里仍须拒（spec StrForm.cs:147-148 的 IsNotStringPer）。
+    #[test]
+    fn percent_sub_word_int_method_still_rejected() {
+        let mut sigs = FuncSigs::default();
+        scan_into(SRC.as_bytes(), &mut sigs);
+        let _g = install(sigs);
+        let built = build_ast("PRINTFORML", "PRINT", "%INT_ONLY()%", None, 1, &loose(), &cfg());
+        assert!(matches!(built, SBuild::Fail), "%…% 内的整型返回仍须判失败");
+    }
+
+    /// 反证：未装载签名表时（接入前的旧行为）同名调用折 INT，整条失败 —— 缺口就是这么来的。
+    #[test]
+    fn without_sigs_percent_str_call_fails() {
+        let built = build_ast("PRINTFORML", "PRINT", "%NAME_FROM_PLACE(1)%", None, 1, &loose(), &cfg());
+        assert!(matches!(built, SBuild::Fail));
+    }
+}

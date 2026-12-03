@@ -300,6 +300,27 @@ internal const val RUNTIME_STMT_ENTRY_BUDGET: Int = 1 shl 17
  */
 internal const val RUNTIME_STMT_PIN_BUDGET: Int = 1 shl 14
 
+/** 单条物化语句的常驻实测字节（277 B：壳 26 + 实参/表达式/串 251），口径同 [RUNTIME_STMT_ENTRY_BUDGET]。 */
+internal const val RUNTIME_STMT_ENTRY_BYTES: Long = 277L
+
+/** 单条钉住条目的增量字节（52 B：4 B 下标 + 48 B 表项摊薄），口径同 [RUNTIME_STMT_PIN_BUDGET]。 */
+internal const val RUNTIME_STMT_PIN_ENTRY_BYTES: Long = 52L
+
+/** 节点两表硬顶的账面字节（32 MiB）：`RUNTIME_NODE_ENTRY_BUDGET` 的真机口径读数，KDoc 在册。 */
+internal const val RUNTIME_NODE_TABLE_BYTES: Long = 32L * 1024L * 1024L
+
+/**
+ * 代码缓存三件的**账面字节**（账本用，W2）。
+ *
+ * 只做「条目 → 字节」这一个方向的折算，**不改任何条目硬顶**（条目才是武装接口的权威单位，
+ * 见 [Program.armRuntimeCodeCacheBudgets]）。折算口径全部来自上面四个常量的既有实测/算式，
+ * 不在这里新拍数：节点 32 MiB + 语句 `1 shl 17 × 277 B` + 钉住 `1 shl 14 × 52 B` ≈ 67.4 MiB。
+ */
+internal fun runtimeCodeCacheBudgetBytes(): Long =
+    RUNTIME_NODE_TABLE_BYTES +
+        RUNTIME_STMT_ENTRY_BUDGET.toLong() * RUNTIME_STMT_ENTRY_BYTES +
+        RUNTIME_STMT_PIN_BUDGET.toLong() * RUNTIME_STMT_PIN_ENTRY_BYTES
+
 /**
  * 单张字符串表数据块的映射上限（128 MiB）。
  *

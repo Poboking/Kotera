@@ -1,4 +1,4 @@
-// surface v29
+// surface v30
 // 由 ModApiSurfaceSnapshotTest 反射生成，勿手改；类名/签名/KDoc 版本表三处联动。
 // 刷新：.\gradlew.bat -Deratw.refreshApiSurface=true :mod-api:test，然后按提示 bump VERSION 并补 KDoc。
 // 行格式：<类型> | <kind> 为类型行；成员行为 [static ]fun|val|field，JVM 名原样保留。
@@ -468,6 +468,12 @@ com.eratw.port.modapi.HeirSelectionBridge | fun successionMode(): java.lang.Stri
 com.eratw.port.modapi.HeirSelectionBridge | val isManualSuccession: boolean
 com.eratw.port.modapi.HeirSelectionCapable | interface
 com.eratw.port.modapi.HeirSelectionCapable | val heirSelectionBridge: com.eratw.port.modapi.HeirSelectionBridge
+com.eratw.port.modapi.HimeraFramework | object
+com.eratw.port.modapi.HimeraFramework | val VERSION: int
+com.eratw.port.modapi.HimeraFramework | static field NAME: java.lang.String = "Himera Mod Framework"
+com.eratw.port.modapi.HimeraFramework | static field PROGRAM: java.lang.String = "HIMERA"
+com.eratw.port.modapi.HimeraFramework | static field TAGLINE_EN: java.lang.String = "Eisei Hime Family Expansion Framework for EraTW"
+com.eratw.port.modapi.HimeraFramework | static field TAGLINE_ZH: java.lang.String = "永世娘Mod框架 — EraTW 家族扩展 Mod 框架"
 com.eratw.port.modapi.HookApi | interface
 com.eratw.port.modapi.HookApi | fun knownFunctionKeys(): java.util.Set<java.lang.String>
 com.eratw.port.modapi.HookApi | fun register(java.lang.String, com.eratw.port.modapi.HookPhase, com.eratw.port.modapi.HookHandler): com.eratw.port.modapi.Registration
@@ -782,7 +788,7 @@ com.eratw.port.modapi.MilestoneHandler | interface
 com.eratw.port.modapi.MilestoneHandler | fun onDaily(com.eratw.port.modapi.MilestoneContext): void
 com.eratw.port.modapi.ModApi | object
 com.eratw.port.modapi.ModApi | val ALL_CAPABILITIES: java.util.Set<com.eratw.port.modapi.ModApiCapability>
-com.eratw.port.modapi.ModApi | static field VERSION: int = 29
+com.eratw.port.modapi.ModApi | static field VERSION: int = 30
 com.eratw.port.modapi.ModApiCapability | enum
 com.eratw.port.modapi.ModApiCapability | static fun valueOf(java.lang.String): com.eratw.port.modapi.ModApiCapability
 com.eratw.port.modapi.ModApiCapability | static fun values(): com.eratw.port.modapi.ModApiCapability[]

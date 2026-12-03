@@ -159,6 +159,18 @@ object ErbcArtifacts {
          * 字节与本参数加入之前逐字节相同（关态不变式，旧调用点/测试零变化）。
          */
         signatures: Map<String, String> = emptyMap(),
+        /**
+         * 本次启用的 NativePlugin id（[com.eratw.port.core.policy.NativePluginAssembly] 装配结果）。
+         * 非空时 manifest 追加 `native-plugins N` + 逐条 `native-plugin <id>`；空表不写，
+         * 干净产物（全部禁载）清单字节与加入本字段之前一致。
+         */
+        nativePlugins: List<String> = emptyList(),
+        /**
+         * 本次生效的编译期常量覆盖（名 → 值，来自启用插件的 constOverrides）。
+         * 非空时 manifest 追加 `const-overrides N` + 逐条 `const-override <名> <值>`，
+         * 让「语料里的烧死值被中和」跟着产物走、可被出包闸与事后取证读到。
+         */
+        constOverrides: Map<String, String> = emptyMap(),
     ): WriteReport {
         // 目录名版本号：冻结的跨模块路径常量（见 KDoc），非容器版本；容器真实版本走 manifest。
         val artifactDirVersion = ErbcFormat.VERSION_1
@@ -223,7 +235,7 @@ object ErbcArtifacts {
         val compiler = ErbcCompilerDigest.compute(compilerRoot)
         val manifest = manifestText(
             corpusRoot, artifacts, sources, compiler.digest, compiler.fileCount, stats, degraded,
-            disabledErb,
+            disabledErb, nativePlugins, constOverrides,
         )
         val manifestPath = artifactDir.resolve("manifest.txt")
         AtomicWrite.write(manifestPath, manifest.toByteArray(Charsets.UTF_8))
@@ -276,6 +288,8 @@ object ErbcArtifacts {
         stats: CompileStats? = null,
         degraded: List<CompileFailure> = emptyList(),
         disabledErb: List<String> = emptyList(),
+        nativePlugins: List<String> = emptyList(),
+        constOverrides: Map<String, String> = emptyMap(),
     ): String {
         val sb = StringBuilder()
         sb.append("# erbc compile manifest —— 确定性构建清单（同一语料两次编译逐字节相同）\n")
@@ -334,6 +348,21 @@ object ErbcArtifacts {
             sb.append("disabled-erb ").append(disabledErb.size).append('\n')
             for (rel in disabledErb.sorted()) {
                 sb.append("disabled-erb-file ").append(rel.replace('\r', ' ').replace('\n', ' ')).append('\n')
+            }
+        }
+        // NativePlugin 装配留痕：只在启用插件时写（干净产物字节不变，老对拍用例不受影响）。
+        // id 与常量名按字典序固定，值里可能出现的 CR/LF 归一成空格，保证确定性。
+        if (nativePlugins.isNotEmpty()) {
+            sb.append("native-plugins ").append(nativePlugins.size).append('\n')
+            for (id in nativePlugins.sorted()) {
+                sb.append("native-plugin ").append(id.replace('\r', ' ').replace('\n', ' ')).append('\n')
+            }
+        }
+        if (constOverrides.isNotEmpty()) {
+            sb.append("const-overrides ").append(constOverrides.size).append('\n')
+            for ((name, value) in constOverrides.toSortedMap()) {
+                sb.append("const-override ").append(name.replace('\r', ' ').replace('\n', ' '))
+                    .append(' ').append(value.replace('\r', ' ').replace('\n', ' ')).append('\n')
             }
         }
         return sb.toString()

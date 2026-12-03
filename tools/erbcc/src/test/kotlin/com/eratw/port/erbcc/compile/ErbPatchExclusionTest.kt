@@ -1,7 +1,9 @@
 package com.eratw.port.erbcc.compile
 
+import com.eratw.port.core.compat.NativePluginData
 import com.eratw.port.core.policy.DisabledErbPatchCatalog
 import com.eratw.port.core.policy.ErbPatchPolicy
+import com.eratw.port.core.policy.NativePluginAssembly
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.Test
@@ -269,5 +271,54 @@ class ErbPatchExclusionTest {
             "留痕段长度守恒（排序固定、无额外状态）",
         )
         assertEquals(listOf("ai-chat"), DisabledErbPatchCatalog.all.map { it.id })
+    }
+
+    @Test
+    fun `装配层启用档零禁载 缺省档与旧目录同值`(@TempDir root: Path) {
+        writeCorpus(root)
+        // 与 app 宿主 / CLI 同一份纯函数：启用集合 → 禁载表。
+        val enabled = NativePluginAssembly.resolve(NativePluginData.PLUGINS, setOf("ai-chat"))
+        val disabled = NativePluginAssembly.resolve(NativePluginData.PLUGINS, emptySet())
+
+        assertEquals(emptyList(), enabled.disabledEntries, "启用档必须清空禁载表")
+        assertEquals(enabled.constOverrides.size, 3, "启用档放出三条常量覆盖")
+        assertEquals(
+            DisabledErbPatchCatalog.all.map { it.id },
+            disabled.disabledEntries.map { it.id },
+            "缺省禁用档必须与旧目录同值（出厂行为零变化）",
+        )
+
+        val enabledResult = CorpusCompile.compile(root, patchPolicy = enabled.disabledEntries)
+        val disabledResult = CorpusCompile.compile(root, patchPolicy = disabled.disabledEntries)
+        assertTrue(enabledResult.ok, "启用档不得有编译失败：${enabledResult.failures}")
+        assertTrue(disabledResult.ok, "禁用档不得有编译失败：${disabledResult.failures}")
+
+        // 启用档：AI 补丁两个脚本进产物，禁载计数/留痕清零。
+        assertEquals(emptyList(), enabledResult.disabledErbFiles)
+        assertEquals(0, enabledResult.stats.disabledErbFiles)
+        assertTrue(
+            enabledResult.stats.slices > disabledResult.stats.slices,
+            "启用档恢复两个补丁脚本的切片（${enabledResult.stats.slices} > ${disabledResult.stats.slices}）",
+        )
+        // 禁用档：与旧口径同值（两脚本被排除）。
+        assertEquals(setOf(patchScriptA, patchScriptB), disabledResult.disabledErbFiles.toSet())
+        assertEquals(2, disabledResult.stats.disabledErbFiles)
+
+        // manifest 留痕：启用档不带 disabled-erb 段，带 native-plugins 段。
+        val enabledManifest = ErbcArtifacts.manifestText(
+            corpusRoot = root, artifacts = emptyList(), sources = enabledResult.sourceFiles,
+            compilerDigest = "0".repeat(64), compilerSources = 0, stats = enabledResult.stats,
+            disabledErb = enabledResult.disabledErbFiles,
+            nativePlugins = enabled.activePlugins.map { it.id },
+            constOverrides = enabled.constOverrides,
+        )
+        val disabledManifest = ErbcArtifacts.manifestText(
+            corpusRoot = root, artifacts = emptyList(), sources = disabledResult.sourceFiles,
+            compilerDigest = "0".repeat(64), compilerSources = 0, stats = disabledResult.stats,
+            disabledErb = disabledResult.disabledErbFiles,
+        )
+        assertFalse(enabledManifest.contains("disabled-erb"), "启用档清单不得有禁载段")
+        assertTrue(enabledManifest.contains("native-plugins 1\n"))
+        assertTrue(disabledManifest.contains("disabled-erb 2\n"), "禁用档清单照旧留禁载段")
     }
 }
