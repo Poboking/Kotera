@@ -1,5 +1,6 @@
 package com.eratw.port.core.save
 
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.createTempDirectory
@@ -58,6 +59,9 @@ class RootedSaveFileIoTest {
         val io = RootedSaveFileIo(root)
         val f = root.resolve("save01.sav").apply { writeBytes(byteArrayOf(9)) }
         f.toFile().setReadOnly()
+        // 某些 CI 文件系统（root / 特殊 overlay）不落实写位，此时写根本不会失败，
+        // 这条契约无法在该环境取证；按 assumption 跳过，而不是把生产代码判红。
+        assumeTrue(!Files.isWritable(f), "只读位未生效，跳过写失败断言")
 
         // 写失败（探测与写入是两层：isReadOnly 不拦写，write 自己吃 AccessDenied）。
         assertFalse(io.write("save01.sav", byteArrayOf(1)), "对只读文件 write 必须失败而不是部分写")

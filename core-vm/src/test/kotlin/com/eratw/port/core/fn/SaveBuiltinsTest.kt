@@ -37,6 +37,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.io.TempDir
 
 /**
@@ -281,6 +282,8 @@ class SaveBuiltinsTest {
 
         try {
             assertTrue(file.setWritable(false), "测试装置需要真的把文件置只读")
+            // root / 特殊 overlay 文件系统不落实写位时写不会失败，本契约在该环境无法取证。
+            assumeTrue(!file.canWrite(), "只读位未生效，跳过写失败断言")
             env.console.events.clear()
             env.run(instr(FunctionCode.SAVEDATA, SpSaveDataArgument(iLit(1), sLit("b"))))
             assertEquals(

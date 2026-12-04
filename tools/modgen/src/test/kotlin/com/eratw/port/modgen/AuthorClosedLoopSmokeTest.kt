@@ -184,12 +184,7 @@ class AuthorClosedLoopSmokeTest {
             return
         }
         if (FIXTURE_BASE64.isNotEmpty()) {
-            val expected = fixtureZip()
-            assertContentEquals(
-                expected,
-                bytes,
-                FIXTURE_MISMATCH_HINT + "\nACTUAL_ZIP_B64=" + Base64.getEncoder().encodeToString(bytes),
-            )
+            assertContentEquals(fixtureZip(), bytes, FIXTURE_MISMATCH_HINT)
             return
         }
         val dump = repoRoot().resolve("build/author-loop-fresh.b64")
