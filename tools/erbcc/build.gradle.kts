@@ -132,12 +132,18 @@ tasks.register<JavaExec>("compileCorpus") {
     // 不许复用另一档的绿缓存。
     val engineProfileProvider = project.providers.gradleProperty("eratwEngineProfile")
     inputs.property("engineProfile", engineProfileProvider.orElse(""))
-    // NativePlugin 启用集合透传（与 app 的 -PeratwNativePlugins / BuildConfig 同一口径）：
-    // -PeratwNativePlugins=ai-chat 时在 doFirst 给 erbcc 追加 --native-plugins，
-    // 启用插件的 ERB 目录不再禁载、constOverrides 生效。缺省/空 = 全部禁载，args 与
-    // 不带它时逐字一致（出厂路径零干扰）。声明为输入：换档必须重跑，不许复用另一档产物。
+    // NativePlugin 启用集合透传：erbcc 侧缺省即清单全量（2026-12-04 解耦重构后与禁载无关），
+    // 这里只在 -PeratwNativePlugins 非空时显式透传（想传 none 也行）。缺省/空 = erbcc 缺省，
+    // args 与不带它时逐字一致。声明为输入：换档必须重跑，不许复用另一档产物。
     val nativePluginsProvider = project.providers.gradleProperty("eratwNativePlugins")
     inputs.property("nativePlugins", nativePluginsProvider.orElse(""))
+    // ERB 禁载追加清单透传（PLUGIN-ENABLE-1）：-PeratwErbDisable=<清单路径> 非空时在 doFirst
+    // 给 erbcc 追加 --erb-disable <路径>（只写非插件补丁的 specs/erb-disable.list）。
+    // **缺省/空 = 不追加追加清单**；插件侧的禁载由账本 enabled=false 派生、在 erbcc 内恒生效，
+    // 与本参数无关（所以缺省 ≠ 零禁载，而是「只有账本派生那一层」）。
+    // 声明为输入：翻这个值必须重跑，不许复用另一档的产物。
+    val erbDisableProvider = project.providers.gradleProperty("eratwErbDisable")
+    inputs.property("erbDisable", erbDisableProvider.orElse(""))
     // 引擎缺口报告落点，与 `--engine-profile` **同生共死**（组长裁定 1 落地）：带 profile
     // 编译时 doFirst 同步追加 `--engine-report <本子工程 build 根>/engine-report.json`
     // （CONTRACT §8.0.3 的 JSON 形状，erbcc 侧实现归 B6-ERBCC lane）；缺省/空 ⇒ 不追加，
@@ -235,6 +241,10 @@ tasks.register<JavaExec>("compileCorpus") {
         // NativePlugin 启用集合：非空才追加；缺省/空与不带时逐字一致。
         nativePluginsProvider.orNull?.trim()?.takeIf { it.isNotEmpty() }?.let { plugins ->
             taskArgs += listOf("--native-plugins", plugins)
+        }
+        // ERB 禁载清单：显式声明制 —— 属性非空才追加，缺省 = 不传参数 = 禁载机制完全不启用。
+        erbDisableProvider.orNull?.trim()?.takeIf { it.isNotEmpty() }?.let { list ->
+            taskArgs += listOf("--erb-disable", list)
         }
         setArgs(taskArgs)
     }

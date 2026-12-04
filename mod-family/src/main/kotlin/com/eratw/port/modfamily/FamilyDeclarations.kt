@@ -202,7 +202,7 @@ object FamilyDeclarations : ModCarrierDeclaration {
             description = "家督继承时按年龄选长嗣（eldest）、幼嗣（youngest），或由上层调用者人工指定（manual）。",
         )
         // ADR-015 D6-C：时间驱动的死亡概率。缺省 0 = 关闭（日拍零随机数消耗），>0 才在日拍抽样。
-        // description 文字保持不变：入库资产 app/src/main/assets/mods/rt2/eratw.family.manifest 由
+        // description 文字保持不变：入库资产 app/src/main/assets-samples/mods/rt2/eratw.family.manifest 由
         // 本声明逐字节生成，本片按契约不动该资产（改描述必须同步 generateBuiltinRt2Manifest 并提交新字节）。
         intSetting(
             key = MORTALITY_PERMILLE_KEY,

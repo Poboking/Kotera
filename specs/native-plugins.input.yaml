@@ -1,26 +1,45 @@
 # NativePlugin 装配层的唯一手写权威（PLUGIN-ASSEMBLY）。
 #
-# 本文件只描述**插件的语料/原生方法身份、编译期常量中和值、配置面字段**，
-# 不写任何具体 native 实现，也不写开关默认值。`nativeMethods` 的名字只在
-# `NativeMethodRegistry` 这唯一一张表里注册/缺席；`erbPathPrefixes` 只在
-# `ErbPatchPolicy` 这一个机制里判禁载。新增一个 DLL 插件 = 这里加一条 +
-# 适配器一个 + 契约测试一组，不改 erbcc / GameHost / 设置页骨架。
+# ## 本文件同时是「插件启用账本」（PLUGIN-ENABLE-1，2026-12-04）
 #
-# `constOverrides` 是**编译期常量覆盖**，不是语料补丁：磁盘 ERB/ERH 一个字节不改，
-# 只在 erbcc 的常量折叠面把指定 `#DIMS CONST` 的值换成端口安全值。AI 对话补丁的
-# 上游 ERH 烧死了作者 API key，启用档必须把它中和；原生方法实现从玩家设置读
-# endpoint / key / model，不消费这三个哨兵值。
-schema: eratw.native-plugins-input/v1
+# 一条插件记录里有**唯一一个**启用布尔 `enabled`，其余一切从它派生，不得在别处再写一份：
+#
+#   enabled: true   ⇒ 进 ENABLED_IDS（app / 出包缺省集合）、其 constOverrides 折叠进产物、
+#                     其 erbPathPrefixes **不得**出现在任何禁载规则里；
+#   enabled: false  ⇒ 进 DISABLED_IDS、其 erbPathPrefixes 自动成为禁载规则（整体禁载）、
+#                     其 nativeMethods 不注册适配器。
+#
+# 因此「把一个被禁载的插件重新适配启用」= 只改这一行的 `enabled`，外加适配器实现与测试。
+# 禁载表、构建缺省、出包缺省、哨兵常量四处全部由生成器派生；漏改任何一处都会在
+# `devtools/test_native_plugins.py`（账本互斥）或出包前的 `preflight_native_plugins`
+# （三方对拍 + 哨兵闭环）里判红，不会静默出一个「插件没生效」的包。
+#
+# ## 字段
+#
+# - `nativeMethods`：宿主适配器按这些名字注册 CALLSHARP 方法。
+# - `transportId`：适配器实现的选择键（宿主按它注册，不在本文件写具体实现）。
+# - `constOverrides`：**编译期常量覆盖**，不是语料补丁——磁盘 ERB/ERH 一个字节不改，
+#   只在 erbcc 的常量折叠面把指定 `#DIMS CONST` 换成端口安全值。AI 对话补丁的上游 ERH
+#   烧死了作者 API key，启用档必须中和；原生方法从玩家设置读 endpoint / key / model，
+#   不消费这三个哨兵值。它同时是语料入口判据的开关（`模型API == "native:ai-chat"`）。
+# - `erbPathPrefixes`：本插件拥有/适配的、相对 ERB 根的路径（`/` 结尾 = 目录，
+#   否则精确文件）。启用时这些路径受保护（禁止被别的清单禁载），禁用时自动整体禁载。
+# - `configFields`：设置页按它渲染配置卡（`secret` = 密码输入 + 加密存储）。
+#
+# 不使用 `erbPathPrefixes` 的纯禁载补丁（没有适配器、也不打算适配）写在
+# `specs/erb-disable.list`，与本账本正交：那边管「永远不编译」，这边管「插件开没开」。
+schema: eratw.native-plugins-input/v2
 
 plugins:
   - id: ai-chat
+    enabled: true
     displayNameKey: aiChatName
-    erbPathPrefixes:
-      - 'DLC/AI对话补丁/'
     nativeMethods:
       - ModelSet
       - Chat
     transportId: openai-chat-completions
+    erbPathPrefixes:
+      - 'DLC/AI对话补丁/'
     constOverrides:
       模型API: 'native:ai-chat'
       模型Key: 'native:settings'

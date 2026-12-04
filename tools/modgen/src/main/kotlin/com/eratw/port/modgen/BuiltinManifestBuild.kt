@@ -79,11 +79,17 @@ object BuiltinManifestBuild {
     @JvmStatic
     fun main(args: Array<String>) {
         require(args.size <= 1) { "Usage: builtinManifest [outputDir]" }
+        // HIMERA-H2 起内置包默认不随包，`:mod-registry` 缺省生成空表。本工具是内置资产的
+        // 生产者，空表下跑下去只会写出 0 个文件、旧资产原样留着 —— 静默半成品比失败更难查。
+        require(carriers.isNotEmpty()) {
+            "内置载体表是空的（:mod-registry 缺省不装配样例）：本工具要在内置包档跑，" +
+                "请加 -PhimeraSamples=1 重新生成。"
+        }
         val outputDir = if (args.size == 1) {
             Path.of(args[0])
         } else {
             // 手动运行时相对 :tools:modgen 的模块目录；Gradle task 一律传绝对路径。
-            Path.of("../../app/src/main/assets/mods/rt2")
+            Path.of("../../app/src/main/assets-samples/mods/rt2")
         }
         writeAll(outputDir)
     }

@@ -34,7 +34,6 @@ import com.eratw.port.core.config.ConfigKey
 import com.eratw.port.core.config.ConfigStore
 import com.eratw.port.core.config.EffectiveConfig
 import com.eratw.port.core.config.EmueraConfigParser
-import com.eratw.port.core.policy.DisabledErbPatchCatalog
 import com.eratw.port.core.policy.ErbPatchPolicy
 import com.eratw.port.core.proc.FuncMeta
 import com.eratw.port.core.proc.RootedBuiltinHost
@@ -493,9 +492,12 @@ object CorpusCompile {
      *   （原版是「装载期标错误行、执行到才抛」，这里提前到函数入口，调用时立刻可见、
      *   可被 TRYC 捕获）。缺省 false = 严格档，失败切片只留空体桩且调用方必须拒落盘
      *   （`cmdCompile` 的严格档判据）。
-     * @param patchPolicy ERB 补丁整体禁载清单（引擎侧通用能力 [ErbPatchPolicy]）。缺省 =
-     *   [DisabledErbPatchCatalog.all]；传空表 = 完全关闭禁载（老语料/对拍装置用），
-     *   传自定义表 = 换一批补丁而不必改引擎代码。命中文件不生成任何切片，标签仍由
+     * @param patchPolicy ERB 整体禁载的**路径规则表**（引擎侧通用能力 [ErbPatchPolicy]）。
+     *   由 erbcc 合成后传入：账本派生规则（`enabled: false` 插件的 erbPathPrefixes，
+     *   见 `NativePluginData.DERIVED_ERB_DISABLE_RULES`，恒生效）+ 可选的追加清单
+     *   （`--erb-disable specs/erb-disable.list`，只写非插件补丁）。缺省空表 = 本函数
+     *   不做任何禁载，供对拍装置与单测直接给定规则用。命中 `.ERB` 的
+     *   脚本整体排除而不必改引擎代码。命中文件不生成任何切片，标签仍由
      *   `LabelTable` 登记为空体函数，`.ERH` 一律不排除（详见 `ErbPatchPolicy` KDoc）。
      */
     fun compile(
@@ -503,7 +505,7 @@ object CorpusCompile {
         fileLimit: Int? = null,
         uses: SymbolUses? = null,
         degradedStub: Boolean = false,
-        patchPolicy: List<ErbPatchPolicy.Entry> = DisabledErbPatchCatalog.all,
+        patchPolicy: List<String> = emptyList(),
         /**
          * 正式产物口径：要求常量关键字折叠的数据面完整（CSV/系统名表/ERD 表都在）。
          * 数据面掉了时折叠数会静默归零、产物悄悄退回「运行期按名查表」——正是
@@ -797,7 +799,7 @@ object CorpusCompile {
             if (excludedBy != null) {
                 disabledErbFiles.add(rel)
                 notes.add(
-                    "ERB 补丁整体禁载（${excludedBy.id}）：$rel —— 标签保留为空体函数，" +
+                    "ERB 补丁整体禁载（规则 $excludedBy）：$rel —— 标签保留为空体函数，" +
                         "脚本零切片（ERH 变量头与源文件清单均照常登记）",
                 )
                 continue

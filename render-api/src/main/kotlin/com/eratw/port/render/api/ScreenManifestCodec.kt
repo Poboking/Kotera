@@ -337,7 +337,10 @@ object ScreenManifestCodec {
         if (!hasShape && shapeHex.isNotEmpty()) {
             fail(lineNumber, "match 行未声明 shapeHash 却带指纹")
         }
-        val shapeHash = if (hasShape) shapeHex.toLong(SHAPE_HASH_RADIX) else null
+        // encode 侧用 java.lang.Long.toHexString（16 位无符号），高位为 1 的哈希会写成
+        // `8…`/`f…` 开头；decode 必须同口径按**无符号**解析，否则合法的自产声明在解码时
+        // 抛 NumberFormatException，被宿主折成整包拒载（R02 的 round-trip 不对称）。
+        val shapeHash = if (hasShape) java.lang.Long.parseUnsignedLong(shapeHex, SHAPE_HASH_RADIX) else null
         return ScreenMatch(
             function = groups[MATCH_FUNCTION_GROUP],
             minRows = groups[MATCH_MIN_ROWS_GROUP].toInt(),

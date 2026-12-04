@@ -94,7 +94,9 @@ class BackgroundBakeGuard {
         // bakedFrames 与 previous 逐层对齐：走到这里时层数必与上次一致。
         for (i in layers.indices) {
             val frame = frameAt(layers[i].resource)
-            val old = bakedFrames[i]
+            // 调用方若原地改动同一个 layers 列表（同一实例、长度变了），上面「层数一致」
+            // 的短路会失效、bakedFrames 比 layers 短 ⇒ 直接判脏重烘，绝不越界。
+            val old = bakedFrames.getOrNull(i) ?: return true
             if (frame == null) {
                 if (!old.missing) {
                     return true

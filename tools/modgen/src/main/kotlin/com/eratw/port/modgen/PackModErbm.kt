@@ -46,7 +46,7 @@ internal sealed interface ErbSource {
  * 复刻 DemoModuleBuild 的两件套路径：ErbModuleCompiler 编译（allowSuperCalls = true 是 Mod 包唯一档位）
  * ⇒ ErbModuleContainer.encode 得 .erbm 字节 ⇒ sha256 ⇒ ManifestSource(artifactSha256 = sha) ⇒
  * ManifestBuild.build 得 .manifest。文件名惯例同样是 packageId + 扩展名。因此包内自带的两件与
- * DemoModuleBuild 写进 assets/mods/rt2 的资产**同源同格式**；导入端 ModFinC3PackagedImport 的身份闸
+ * DemoModuleBuild 写进 assets-samples/mods/rt2 的资产**同源同格式**；导入端 ModFinC3PackagedImport 的身份闸
  * （manifest 解得开 / .erbm 解得开 / 两边 packageId 相等 / artifact-sha256 与 .erbm 实际摘要相符）逐条成立。
  *
  * ## 为什么 .ERB 源不进包

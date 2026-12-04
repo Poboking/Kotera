@@ -822,9 +822,13 @@ pub fn collect_with_user_methods(
     // FORM 子词的语料级符号表（ERH 全局 `#DIM` + 用户 `#FUNCTION[S/F]` 返回类型）：
     // 只在 `args::form_str` 的 FORM 子词解析处挂载，其它语句通道口径不动。
     crate::form_brace::init(root);
+    // 阶段计时（`ERBCC_TIMING=1` 才开）：纯度量，关闭态每次 lap 只是一次布尔判断，
+    // 可以长期留在主干。口径与用途见 `crate::timing` 的模块 KDoc。
+    let mut tm = crate::timing::Timing::from_env("collect");
     let mut files: Vec<PathBuf> = Vec::new();
     walk(root, &mut files);
     files.sort_by(|a, b| rel_of(root, a).cmp(&rel_of(root, b)));
+    tm.lap("walk+sort");
     // 用户方法名全集（Kotlin `SymbolTable.methods`，`ParseSupport.kt:157-159/183`）：语句层分派
     // 在 `StmtParser` 构造时就要拿到，而 `@标签` 跨文件前向引用，故先做一次只读预扫。
     // 口径严格对齐 Kotlin 装载期 `CorpusScan`（`CorpusScan.kt:157-186`）：只有 `@标签` 块内出现
@@ -850,6 +854,7 @@ pub fn collect_with_user_methods(
     // 全局 `#DIM/#DIMS/#DIMF` 声明（ERH 作用域）：预扫默认值折叠常量名要它，主循环后面
     // 的 `loose` 也要它，故提到最前面只扫一次。
     let gdecls = DeclTypes::scan(root);
+    tm.lap("decl-scan");
     for f in &files {
         let Ok(bytes) = fs::read(f) else { continue };
         {
@@ -947,6 +952,7 @@ pub fn collect_with_user_methods(
     prescan_defaults.retain(|_, row| row.iter().any(|d| d.is_some()));
     // 函数名与返回型同名过滤：FLOAT 方法在装载期已被排除，这里再兜一次（表由预扫独立维护）。
     prescan_defaults.retain(|k, _| !matches!(user_funcs.get(k), Some(OperandType::Float)));
+    tm.lap("prescan");
 
     // 全局 `#DIM/#DIMS/#DIMF`（ERH 作用域）注入语句层符号器：宽松档原本只有内建变量表，
     // 未知变量一律折成 1 维 INT（`expr.rs` 的 `resolve_variable` 兜底），于是 `X:i:j` 被判
@@ -989,6 +995,7 @@ pub fn collect_with_user_methods(
     // 改名表（`CSV/_Rename.csv`）：替换在**读行层**（原版 `EraStreamReader.cs:106-119` 的
     // `useRename`；口径 = `RenameDictionary.kt:42-54`），词法器永远看不到 `[[`。
     let rename = load_rename_dic(root);
+    tm.lap("setup");
     let mut all: Vec<Unit> = Vec::new();
     for f in &files {
         let rel = rel_of(root, f);
@@ -1091,6 +1098,18 @@ pub fn collect_with_user_methods(
         if let Some(u) = cur.take() {
             all.push(u);
         }
+    }
+    tm.lap("parse+lower");
+    if tm.is_on() {
+        tm.report();
+        // 规模读数与耗时同批打，避免「耗时对不上规模」的对账来回。
+        let stmts: usize = all.iter().map(|u| u.stmts.len()).sum();
+        eprintln!(
+            "[erbcc-timing] label=collect-scale files={} units={} stmts={}",
+            files.len(),
+            all.len(),
+            stmts
+        );
     }
     Ok(all)
 }
@@ -1842,12 +1861,14 @@ fn push_stmt(
         let upper = name.to_uppercase();
         let builtin = funcs.has_method(&upper);
         // 方法项 = `FuncCall(方法名, 实参表, 返回型)`；ArgTag9 写 `internOpt(methodTerm)`。
-        // 实参复用表达式层公开解析器 `expr::parse_arg_text`（与 `args::pop_terms` 同一词法/语法），
+        // 实参走表达式层的**唯一漏斗** `expr::parse_arg_text_with`（与 `args::pop_terms` 同一
+        // 词法/语法）：它吃真 `cfg`（`#DEFINE` 宏表随一级词法一起进来，否则 `DEF_DT_CID` 一类
+        // 会回落成未知变量）并在收尾补省略实参（`pad_method_arg_calls`）。
         // 不改 args.rs（B 路独占 family.rs / stmt.rs）。空实参文本 → 空表（无参方法）。
         let args = if rec.arg_text.trim().is_empty() {
             Vec::new()
         } else {
-            match expr::parse_arg_text(&rec.arg_text, line_no, loose) {
+            match expr::parse_arg_text_with(&rec.arg_text, line_no, loose, cfg) {
                 Ok(v) => v,
                 Err(e) => {
                     // 排期留痕（`ERATW_GAP_SAMPLES=<路径>`）：METHOD 实参解析失败的原文落盘，
@@ -2657,6 +2678,9 @@ pub struct Calls {
     /// `:296-303`），所以 `GET_MAPID(PID)` 在基线里根本不发 `_CALL`、整个被折成
     /// `PID / 100` 的表达式节点。不建这张表，带单参表达式位调用的函数就会成批多出
     /// 「暂存 + `_CALL`」三条。
+    ///
+    /// 两个消费点，缺一即漏：① 求值位（`lower_expr` 的 `FuncCall` 臂，`:2654`）；② **惰性求值位**
+    /// （[`fold_lazy`] —— 基线 `padRuntimeCalls` 的第一句就是 `tryInlineShape`，`:2309`）。
     inline: HashMap<String, InlineShape>,
 }
 
@@ -2681,6 +2705,14 @@ impl Calls {
                     *e = u.defaults.clone();
                 }
             }
+            // 形状内联表：**所有**有体的标签都登记（裸标签也算）。基线的
+            // `inlineShapeBodies` 是「所有有切片的函数体」（`CorpusCompile.kt:1186-1192`，
+            // 无 `#FUNCTION` 过滤），而 `tryInlineShape` 在 `lowerFuncCall` 的第一句
+            // （`:2654`）就查表 —— 形状命中时根本不走到「对 #FUNCTION 以外的标签做了行内
+            // 函数形式调用」那条拒载。故这一条必须在 `is_method` 闸**之前**。
+            if let Some(s) = inline_shape_of(u) {
+                c.inline.insert(u.name.clone(), s);
+            }
             if !u.is_method {
                 continue;
             }
@@ -2697,9 +2729,6 @@ impl Calls {
             let n = usize::try_from(u.arity).unwrap_or(0);
             let e = c.arity.entry(u.name.clone()).or_insert(0);
             *e = (*e).max(n);
-            if let Some(s) = inline_shape_of(u) {
-                c.inline.insert(u.name.clone(), s);
-            }
         }
         c
     }
@@ -2766,6 +2795,105 @@ impl Calls {
     /// （`ErbProgramCompiler.kt:3560`）；键大写。
     pub fn is_float(&self, name: &str) -> bool {
         self.float_methods.contains(&name.to_uppercase())
+    }
+
+    /// 形状内联（`tryInlineShape` 的前置，`ErbProgramCompiler.kt:2467-2471`）：单参 int 表达式位
+    /// 且实参无嵌套调用才查表。惰性位与求值位共用同一条判据。
+    pub fn inline_lazy(&self, name: &str, args: &[Option<Expr>], ty: OperandType) -> Option<Expr> {
+        if ty != OperandType::Int || args.len() != 1 {
+            return None;
+        }
+        let arg = args.first()?.as_ref()?;
+        self.inline_shape(name, arg)
+    }
+}
+
+/// 惰性求值位的降级（`padRuntimeCalls`，`ErbProgramCompiler.kt:2308-2420`）—— 本侧只做其中的
+/// **形状内联**与结构递归那一半。
+///
+/// 三目分支 / `&&`·`||`·`!&`·`!|` 右位 / `\@cond?真#假\@` 两分支在原版里是**惰性求值位**：
+/// `lowerExpr` 对这些位置不发射实参求值与 `_CALL`（`:2224-2231` / `:2261-2266` / `:2252-2258`），
+/// 只走 `padRuntimeCalls`。而 `padRuntimeCalls` 的**第一句**就是 `tryInlineShape(e)`（`:2309`）——
+/// 形状内联是纯 AST 改写、零发射，与「这段会不会被执行」无关，所以在惰性位照样生效。
+///
+/// 漏这一句的后果（B5 软差异 5 条）：`MAP_ID = GMF_IS_ODEKAKE(-1) ? GMF_HOME_MAP # GET_MAPID(…)`
+/// 的分支位留在 `FuncCall` 原节点上，基线却已折成 `CFLAG… / 100`
+/// （判例 `GMF_MOVEMENTS.ERB:109` → `GMF_IN_HOME` / `IN_HOME` / `COM626` / `MESSAGE_COM626` /
+/// `GMF_METHOD_UPDATE`）。
+///
+/// 缺省实参补位（`padOmittedArgs`）本侧走解析期通道（`LooseTables::call_defaults`），
+/// 不在这里重做 —— 这里只做形状内联与结构递归。
+pub fn fold_lazy(calls: &Calls, e: &Expr) -> Expr {
+    match e {
+        Expr::FuncCall { name, args, ty } => {
+            // `tryInlineShape(fc)?.let { return it }`（`:2309`）：命中即整棵折掉、不留 `FuncCall`。
+            if let Some(shape) = calls.inline_lazy(name, args, *ty) {
+                return shape;
+            }
+            Expr::FuncCall {
+                name: name.clone(),
+                args: args.iter().map(|a| a.as_ref().map(|x| fold_lazy(calls, x))).collect(),
+                ty: *ty,
+            }
+        }
+        Expr::Binary { op, left, right, ty } => Expr::Binary {
+            op: *op,
+            left: Box::new(fold_lazy(calls, left)),
+            right: Box::new(fold_lazy(calls, right)),
+            ty: *ty,
+        },
+        Expr::Ternary { cond, if_true, if_false, ty } => Expr::Ternary {
+            cond: Box::new(fold_lazy(calls, cond)),
+            if_true: Box::new(fold_lazy(calls, if_true)),
+            if_false: Box::new(fold_lazy(calls, if_false)),
+            ty: *ty,
+        },
+        Expr::Unary { op, operand } => {
+            Expr::Unary { op: *op, operand: Box::new(fold_lazy(calls, operand)) }
+        }
+        Expr::UnaryAfter { op, operand } => {
+            Expr::UnaryAfter { op: *op, operand: Box::new(fold_lazy(calls, operand)) }
+        }
+        Expr::KeywordIndexArg { expr, var_name, dim } => Expr::KeywordIndexArg {
+            expr: Box::new(fold_lazy(calls, expr)),
+            var_name: var_name.clone(),
+            dim: *dim,
+        },
+        Expr::VarRef { name, indices, is_no_arg, ty, is_const, sub_key } => Expr::VarRef {
+            name: name.clone(),
+            indices: indices.iter().map(|i| fold_lazy(calls, i)).collect(),
+            is_no_arg: *is_no_arg,
+            ty: *ty,
+            is_const: *is_const,
+            sub_key: sub_key.clone(),
+        },
+        Expr::Form { parts } => Expr::Form {
+            parts: parts
+                .iter()
+                .map(|p| match p {
+                    FormPart::Text(t) => FormPart::Text(t.clone()),
+                    FormPart::Embedded { expr, conv } => FormPart::Embedded {
+                        expr: Box::new(fold_lazy(calls, expr)),
+                        conv: match conv {
+                            FormConv::Curly { width, align_left } => FormConv::Curly {
+                                width: width.as_ref().map(|w| Box::new(fold_lazy(calls, w))),
+                                align_left: *align_left,
+                            },
+                            FormConv::Percent { width, align_left } => FormConv::Percent {
+                                width: width.as_ref().map(|w| Box::new(fold_lazy(calls, w))),
+                                align_left: *align_left,
+                            },
+                            FormConv::YenAt { if_true, if_false } => FormConv::YenAt {
+                                if_true: Box::new(fold_lazy(calls, if_true)),
+                                if_false: Box::new(fold_lazy(calls, if_false)),
+                            },
+                        },
+                    },
+                })
+                .collect(),
+        },
+        // 字面量 / `NullTerm`：无内含调用点。
+        _ => e.clone(),
     }
 }
 
@@ -5752,9 +5880,10 @@ fn lower_expr(e: &Expr, cx: &Ctx, em: &mut Emitter) -> Result<Expr, String> {
                 op,
                 OperatorCode::And | OperatorCode::Or | OperatorCode::Nand | OperatorCode::Nor
             ) {
-                // 短路右位不前移（`:2261-2266`）。
+                // 短路右位不前移（`:2261-2266`）；形状内联照做（`padRuntimeCalls:2308-2309`）。
                 let l = lower_expr(left, cx, em)?;
-                return Ok(Expr::Binary { op: *op, left: Box::new(l), right: right.clone(), ty: *ty });
+                let r = fold_lazy(cx.calls, right);
+                return Ok(Expr::Binary { op: *op, left: Box::new(l), right: Box::new(r), ty: *ty });
             }
             let right_first = matches!(op, OperatorCode::Div | OperatorCode::Mod)
                 || (matches!(op, OperatorCode::Mult)
@@ -5771,12 +5900,12 @@ fn lower_expr(e: &Expr, cx: &Ctx, em: &mut Emitter) -> Result<Expr, String> {
             }
         }
         Expr::Ternary { cond, if_true, if_false, ty } => {
-            // 两分支是短路位，不前移（`:2224-2231`）。
+            // 两分支是短路位，不前移（`:2224-2231`）；形状内联照做（`padRuntimeCalls:2308-2309`）。
             let c = lower_expr(cond, cx, em)?;
             Ok(Expr::Ternary {
                 cond: Box::new(c),
-                if_true: if_true.clone(),
-                if_false: if_false.clone(),
+                if_true: Box::new(fold_lazy(cx.calls, if_true)),
+                if_false: Box::new(fold_lazy(cx.calls, if_false)),
                 ty: *ty,
             })
         }
@@ -5824,10 +5953,10 @@ fn lower_expr(e: &Expr, cx: &Ctx, em: &mut Emitter) -> Result<Expr, String> {
                                 },
                                 align_left: *align_left,
                             },
-                            // `\@cond?真#假\@` 两分支是短路位（`:2252-2258`）。
+                            // `\@cond?真#假\@` 两分支是短路位（`:2252-2258`）；形状内联照做。
                             FormConv::YenAt { if_true, if_false } => FormConv::YenAt {
-                                if_true: if_true.clone(),
-                                if_false: if_false.clone(),
+                                if_true: Box::new(fold_lazy(cx.calls, if_true)),
+                                if_false: Box::new(fold_lazy(cx.calls, if_false)),
                             },
                         };
                         FormPart::Embedded { expr: Box::new(x), conv: c }

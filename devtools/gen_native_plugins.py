@@ -25,8 +25,12 @@ from pathlib import Path
 INPUT_REL = Path("specs") / "native-plugins.input.yaml"
 OUT_REL = Path("specs") / "native-plugins.yaml"
 DEFAULT_KOTLIN_REL = Path("core-vm/src/main/kotlin/com/eratw/port/core/compat/NativePluginData.kt")
-INPUT_SCHEMA = "eratw.native-plugins-input/v1"
-OUTPUT_SCHEMA = "eratw.native-plugins/v1"
+INPUT_SCHEMA = "eratw.native-plugins-input/v2"
+OUTPUT_SCHEMA = "eratw.native-plugins/v2"
+# 纯文本投影：给 Gradle 配置期与出包脚本读（两侧都不引 YAML 解析器，读同一份账本）。
+ENABLED_TXT_REL = Path("specs") / "native-plugins.enabled.txt"
+ERB_DISABLE_TXT_REL = Path("specs") / "native-plugins.erb-disable.txt"
+SENTINELS_TXT_REL = Path("specs") / "native-plugins.sentinels.txt"
 
 _PLUGIN_ID = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _DISPLAY_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
@@ -36,8 +40,8 @@ _CONFIG_ID = re.compile(r"^[a-z][A-Za-z0-9_]*$")
 _SECRET_RE = re.compile(r"sk-[A-Za-z0-9]{16,}", re.I)
 
 _PLUGIN_KEYS = {
-    "id", "displayNameKey", "erbPathPrefixes", "nativeMethods",
-    "transportId", "constOverrides", "configFields",
+    "id", "enabled", "displayNameKey", "nativeMethods",
+    "transportId", "erbPathPrefixes", "constOverrides", "configFields",
 }
 
 
@@ -77,6 +81,7 @@ def validate(doc, path: Path) -> None:
     if not isinstance(plugins, list) or not plugins:
         bad("plugins 必须是非空列表")
     ids: set[str] = set()
+    override_owners: dict[str, str] = {}
     for i, p in enumerate(plugins):
         label = f"plugins[{i}]"
         if not isinstance(p, dict):
@@ -91,13 +96,23 @@ def validate(doc, path: Path) -> None:
         if pid in ids:
             bad(f"{label}.id 重复：{pid}")
         ids.add(pid)
+        # 启用账本的唯一布尔：必须是真 bool（字符串 "true" 会让派生静默走错分支）。
+        if type(p["enabled"]) is not bool:
+            bad(f"{label}.enabled 必须是 true/false")
+        # 插件拥有的 ERB 路径：禁用时自动成为禁载规则，启用时受保护。
+        prefixes = p["erbPathPrefixes"]
+        if not isinstance(prefixes, list) or not prefixes:
+            bad(f"{label}.erbPathPrefixes 必须是非空列表（插件至少拥有一处 ERB 路径）")
+        for raw in prefixes:
+            if not isinstance(raw, str) or not raw.strip():
+                bad(f"{label}.erbPathPrefixes 含空规则")
+            norm = raw.replace("\\", "/")
+            if norm.startswith("/") or norm.startswith("./") or ".." in norm.split("/"):
+                bad(f"{label}.erbPathPrefixes 必须是相对 ERB 根、不含 '..'：{raw!r}")
+            if "\\" in raw:
+                bad(f"{label}.erbPathPrefixes 用 '/' 分隔：{raw!r}")
         if not isinstance(p["displayNameKey"], str) or _DISPLAY_KEY.fullmatch(p["displayNameKey"]) is None:
             bad(f"{label}.displayNameKey 非法：{p['displayNameKey']!r}")
-        prefixes = p["erbPathPrefixes"]
-        if not isinstance(prefixes, list) or not prefixes or any(
-                not isinstance(x, str) or not x or x.startswith(("/", "\\")) or ".." in x
-                or "\\" in x for x in prefixes):
-            bad(f"{label}.erbPathPrefixes 必须是非空相对路径列表（'/' 分隔）")
         methods = p["nativeMethods"]
         if not isinstance(methods, list) or not methods or any(
                 not isinstance(x, str) or _NATIVE_NAME.fullmatch(x) is None for x in methods):
@@ -114,6 +129,12 @@ def validate(doc, path: Path) -> None:
                 bad(f"{label}.constOverrides 变量名非法：{name!r}")
             if not isinstance(value, str):
                 bad(f"{label}.constOverrides[{name!r}] 必须是字符串")
+            # 常量名按大写归一后判重：两个插件抢同一常量时，哨兵归属与折叠结果都不确定，
+            # 必须在账本层拒绝（运行期 NativePluginAssembly 也 require，但那时已经晚了）。
+            owner = override_owners.get(name.strip().upper())
+            if owner is not None:
+                bad(f"{label}.constOverrides[{name!r}] 与插件 {owner} 抢同名常量")
+            override_owners[name.strip().upper()] = pid
         fields = p["configFields"]
         if not isinstance(fields, list) or not fields:
             bad(f"{label}.configFields 必须是非空列表")
@@ -236,11 +257,6 @@ def kotlin_text(doc: dict) -> str:
             "        NativePluginDescriptor(",
             f"            id = {kt_string(p['id'])},",
             f"            displayNameKey = {kt_string(p['displayNameKey'])},",
-            "            erbPathPrefixes = listOf(",
-        ])
-        lines.extend(f"                {kt_string(x)}," for x in p["erbPathPrefixes"])
-        lines.extend([
-            "            ),",
             "            nativeMethods = listOf(",
         ])
         lines.extend(f"                {kt_string(x)}," for x in p["nativeMethods"])
@@ -262,20 +278,56 @@ def kotlin_text(doc: dict) -> str:
             )
         lines.extend([
             "            ),",
+            f"            enabled = {'true' if p['enabled'] else 'false'},",
+            "            erbPathPrefixes = listOf(",
+        ])
+        lines.extend(f"                {kt_string(x)}," for x in p["erbPathPrefixes"])
+        lines.extend([
+            "            ),",
             "        ),",
         ])
     lines.extend([
         "    )",
+        "",
+        "    /** 账本 enabled=true 的插件 id（app BuildConfig 与出包缺省集合的唯一来源）。 */",
+        "    val ENABLED_IDS: List<String> = PLUGINS.filter { it.enabled }.map { it.id }",
+        "",
+        "    /** 账本 enabled=false 的插件 id（诊断面用；禁载规则见 [DERIVED_ERB_DISABLE_RULES]）。 */",
+        "    val DISABLED_IDS: List<String> = PLUGINS.filter { !it.enabled }.map { it.id }",
+        "",
+        "    /**",
+        "     * enabled=false 插件的路径规则并集 —— erbcc 禁载的**缺省规则表**。",
+        "     *",
+        "     * 派生自账本，不手写：改 `enabled` 就自动增删规则，不存在「清单改了、禁载表没改」；",
+        "     * `--erb-disable <文件>` 只用来追加**非插件**补丁的规则，永远无法覆盖或绕过本表",
+        "     * （否则「插件没启用却仍然编进去」会重新变成可能）。",
+        "     */",
+        "    val DERIVED_ERB_DISABLE_RULES: List<String> =",
+        "        PLUGINS.filter { !it.enabled }.flatMap { it.erbPathPrefixes }",
+        "",
+        "    /**",
+        "     * enabled=true 插件声明的常量覆盖并集（键大写归一）—— 哨兵闭环闸的期望表。",
+        "     *",
+        "     * 出包前用它逐条核对产物 manifest 的 `const-override` 段：缺一条或值不等，即",
+        "     * 「适配器注册了但语料入口判据没打开」，正是「插件没生效」的典型形态。",
+        "     */",
+        "    val ENABLED_CONST_OVERRIDES: Map<String, String> =",
+        "        PLUGINS.filter { it.enabled }",
+        "            .flatMap { it.constOverrides.entries }",
+        "            .associate { it.key.uppercase() to it.value }",
         "}",
         "",
         "data class NativePluginDescriptor(",
         "    val id: String,",
         "    val displayNameKey: String,",
-        "    val erbPathPrefixes: List<String>,",
         "    val nativeMethods: List<String>,",
         "    val transportId: String,",
         "    val constOverrides: Map<String, String>,",
         "    val configFields: List<NativePluginConfigField>,",
+        "    /** 账本启用布尔（缺省 true：老构造点不传即维持「登记即启用」）。 */",
+        "    val enabled: Boolean = true,",
+        "    /** 本插件拥有/适配的 ERB 路径（禁用时派生为禁载规则，启用时受保护）。 */",
+        "    val erbPathPrefixes: List<String> = emptyList(),",
         ")",
         "",
         "data class NativePluginConfigField(",
@@ -285,6 +337,38 @@ def kotlin_text(doc: dict) -> str:
         "",
     ])
     return "\n".join(lines)
+
+
+# ---------------- 纯文本投影（Gradle / Python 零 YAML 依赖地读同一账本） ----------------
+def text_projections(doc: dict, specs_dir: Path) -> list[tuple[Path, str]]:
+    """三份行式投影：启用 id / 派生禁载规则 / 哨兵期望表。
+
+    为什么不用 YAML：Gradle 配置期没有 YAML 解析器，出包脚本也不想为此再引一个依赖；
+    行式文本让两侧读同一份账本，且 `--check` 对它们做与 Kotlin 产物同等的过期判定。
+    空表写成 0 字节文件（不是缺文件）：读取方据此区分「账本说空」与「忘了生成」。
+    """
+    enabled = [p["id"] for p in doc["plugins"] if p["enabled"]]
+    rules: list[str] = []
+    for p in doc["plugins"]:
+        if p["enabled"]:
+            continue
+        for rule in p["erbPathPrefixes"]:
+            if rule not in rules:
+                rules.append(rule)
+    sentinels = [
+        f"{p['id']}\t{name}\t{value}"
+        for p in doc["plugins"] if p["enabled"]
+        for name, value in p["constOverrides"].items()
+    ]
+
+    def blob(rows: list[str]) -> str:
+        return "\n".join(rows) + ("\n" if rows else "")
+
+    return [
+        (specs_dir / ENABLED_TXT_REL.name, blob(enabled)),
+        (specs_dir / ERB_DISABLE_TXT_REL.name, blob(rules)),
+        (specs_dir / SENTINELS_TXT_REL.name, blob(sentinels)),
+    ]
 
 
 def compare(path: Path, text: str, quiet: bool) -> bool:
@@ -326,6 +410,8 @@ def main(argv: list[str] | None = None) -> int:
     if out.resolve() == kt.resolve():
         ap.error("--out and --emit-kotlin must target different files")
     outputs = [(out, yaml_text(doc)), (kt, kotlin_text(doc))]
+    # 纯文本投影与 YAML/Kotlin 同批生成、同批校验：落在 --out 同目录（缺省即 specs/）。
+    outputs += text_projections(doc, out.parent)
     if args.check:
         return 0 if all(compare(path, text, args.quiet) for path, text in outputs) else 1
     for path, text in outputs:

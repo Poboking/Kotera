@@ -68,11 +68,21 @@ class CellMetrics(
     requestedLineHeight: Int = DEFAULT_LINE_HEIGHT,
 ) {
 
-    /** 生效字号：小于 8 抬到 8（spec: `Config.cs:431-434`，原版这里还会弹配置错误对话框）。 */
-    val fontPixelSize: Int = if (requestedFontPixelSize < MIN_FONT_PIXEL_SIZE) MIN_FONT_PIXEL_SIZE else requestedFontPixelSize
+    /**
+     * 生效字号：小于 8 抬到 8（spec: `Config.cs:431-434`），大于 [MAX_FONT_PIXEL_SIZE] 压回上限。
+     *
+     * 上限是本端口的**内存/几何护栏**（原版没有）：字号直接决定字形位图与行高，配置损坏或
+     * 手改出天文数字时，`lineHeight` 会把整屏算成 1 行、字形位图按平方爆内存。
+     */
+    val fontPixelSize: Int =
+        requestedFontPixelSize.coerceIn(MIN_FONT_PIXEL_SIZE, MAX_FONT_PIXEL_SIZE)
 
-    /** 生效行高：小于字号抬到字号（spec: `Config.cs:436-439`）。 */
-    val lineHeight: Int = if (requestedLineHeight < fontPixelSize) fontPixelSize else requestedLineHeight
+    /**
+     * 生效行高：小于字号抬到字号（spec: `Config.cs:436-439`），大于
+     * `fontPixelSize × [MAX_LINE_HEIGHT_RATIO]` 压回上限（同上，防几何读数被天文行高吞掉）。
+     */
+    val lineHeight: Int =
+        requestedLineHeight.coerceIn(fontPixelSize, fontPixelSize * MAX_LINE_HEIGHT_RATIO)
 
     /** 一个半角格的像素宽（spec: `StringMeasure.cs:37`）。 */
     val cellPixelWidth: Float = fontPixelSize / 2f * CELL_PIXEL_FACTOR
@@ -293,6 +303,15 @@ class CellMetrics(
 
         /** 字号下限 8，低于它被抬到 8（spec: `Config.cs:431-434`）。 */
         const val MIN_FONT_PIXEL_SIZE: Int = 8
+
+        /**
+         * 字号上限（像素）。原版无上限；本端口用它把「配置损坏 / 手改出天文字号」挡在布局期，
+         * 避免行高把整屏算成 1 行、字形位图按平方吃内存。256px 已覆盖最大屏 × 最大显示倍率。
+         */
+        const val MAX_FONT_PIXEL_SIZE: Int = 256
+
+        /** 行高相对字号的上限倍数；超过按上限收（连带约束 `rows = 高 / 行高` 的荒谬读数）。 */
+        const val MAX_LINE_HEIGHT_RATIO: Int = 4
 
         /** `fontDisplaySize` 的 1.04 调参（spec: `StringMeasure.cs:37`）。 */
         const val CELL_PIXEL_FACTOR: Float = 1.04f

@@ -718,12 +718,20 @@ pub fn check_with_meta_leg(
     let compiler = check_compiler(&manifest, &root, &mut issues);
 
     // ---- 1. 容器字节 + 段表 ----
+    //
+    // `container_blocked` = Kotlin `ArtifactFreshness.CONTAINER_BLOCKED`（`ArtifactFreshness.kt:213-222`）
+    // 的 Rust 落点：`ARTIFACT_MISSING` / `ARTIFACT_SIZE` 任一出现就不再解容器 —— 写一半或被
+    // 截断的容器段表大概率越界，再解只会多报一条 `CONTAINER_INVALID`，比 Kotlin 严一格
+    // （`freshness_parity` truncated 档实测：Kotlin 1 条、Rust 2 条）。`CONTAINER_MAGIC` 与
+    // `ARTIFACT_SHA` **不在**名单：不符时仍要解头，侧车对账能给出更多定位信息。
+    let mut container_blocked = false;
     let artifact_path = root.join(&artifact_entry.rel_path);
     if !artifact_path.is_file() {
         issues.push(Issue::new(
             KIND_ARTIFACT_MISSING,
             format!("清单登记的 {} 不存在", artifact_entry.rel_path),
         ));
+        // 不解容器的闸在 else 分支内，文件不存在时根本进不去，无需再置 blocked。
     } else {
         let size = std::fs::metadata(&artifact_path)
             .map_err(|e| ErbccError::Io(format!("读容器尺寸失败: {e}")))?
@@ -736,6 +744,7 @@ pub fn check_with_meta_leg(
                     artifact_entry.rel_path, artifact_entry.bytes
                 ),
             ));
+            container_blocked = true;
         } else {
             let sha = crate::digest::sha256_file(&artifact_path)?;
             if sha != artifact_entry.sha256 {
@@ -748,17 +757,19 @@ pub fn check_with_meta_leg(
                 ));
             }
         }
-        // 头层单源（= Kotlin `MappedErbc.open`，`ArtifactFreshness.kt:207-215` 只走到这一层）。
-        // **装载层段布局判据（`container::validate_section_layout`）不在这里调**：Kotlin 的
-        // `erbcc check` 腿不做段布局（`checkSectionLayout` 只在装载链与 `estimateHeap` 上），
-        // 加进来会让 `check` 腿比 Kotlin 更严（一侧收紧过头 + `CONTAINER_INVALID` 文案错位）。
-        // 那条闸的 Rust 侧落点是**区间消费方** `incremental::container_regions`。
-        match container::open(&artifact_path) {
-            Err(message) => issues.push(Issue::new(
-                KIND_CONTAINER_INVALID,
-                format!("{} 段表不可信: {message}", artifact_entry.rel_path),
-            )),
-            Ok(container) => check_sidecars(&artifact_dir, &container, &artifact_entry, &meta_leg, &mut issues)?,
+        if !container_blocked {
+            // 头层单源（= Kotlin `MappedErbc.open`，`ArtifactFreshness.kt:207-215` 只走到这一层）。
+            // **装载层段布局判据（`container::validate_section_layout`）不在这里调**：Kotlin 的
+            // `erbcc check` 腿不做段布局（`checkSectionLayout` 只在装载链与 `estimateHeap` 上），
+            // 加进来会让 `check` 腿比 Kotlin 更严（一侧收紧过头 + `CONTAINER_INVALID` 文案错位）。
+            // 那条闸的 Rust 侧落点是**区间消费方** `incremental::container_regions`。
+            match container::open(&artifact_path) {
+                Err(message) => issues.push(Issue::new(
+                    KIND_CONTAINER_INVALID,
+                    format!("{} 段表不可信: {message}", artifact_entry.rel_path),
+                )),
+                Ok(container) => check_sidecars(&artifact_dir, &container, &artifact_entry, &meta_leg, &mut issues)?,
+            }
         }
     }
 

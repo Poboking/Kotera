@@ -2147,15 +2147,89 @@ pub fn reduce_ternary_term(cond: Expr, if_true: Expr, if_false: Expr) -> Result<
     })
 }
 
-/// 便捷入口：参数原文 → 表达式列表（宽松档，`ArgsEndWith::EoL`）。
+/// 便捷入口：参数原文 → 表达式列表（宽松档，`ArgsEndWith::EoL`，出厂词法配置）。
+///
+/// **纯委派**：[`parse_arg_text_with`] 是唯一漏斗，省略实参补位（[`pad_method_arg_calls`]）
+/// 与词法配置都挂在那一侧 —— 本函数不得再补一遍（双补位虽然幂等，但会让「幂等」这条
+/// 测试退化成自证），也不得绕过漏斗自己建词法器（那样会漏补位 = D 簇静默回归）。
 pub fn parse_arg_text(text: &str, line_no: i32, resolver: &dyn Resolver) -> Result<Vec<Option<Expr>>, ExprError> {
-    let lexer = ErbLexer::new(LexerConfig::default());
+    parse_arg_text_with(text, line_no, resolver, &LexerConfig::default())
+}
+
+/// 同上，但吃**真词法配置**（含 `#DEFINE` 宏表）—— 第二级重词法必须与一级词法同口径。
+///
+/// 为什么需要它：`#DEFINE` 展开发生在词法器（`LexicalAnalyzer.cs:941-975` 的 `expandMacro`），
+/// 而本前端把语句实参切成**原文**再重词法一次。重词法若退到出厂配置，宏表就丢了，
+/// `DEF_DT_CID` 会被解析成 1 维 INT 变量（基线是 `S"COLUMN_CID"`）。
+///
+/// ## 为什么在解析期补省略实参（D 簇，2026-12-03）
+///
+/// Kotlin 的缺省实参补位（`padRuntimeCalls`）落在**降级相位**的两处：
+/// ① 惰性位（三目分支 `ErbProgramCompiler.kt:2227-2228`、短路右位 `:2264`、
+/// `\@…\#…\@` 分支 `:2441-2442`）——本文件在归约时用 [`pad_runtime_calls`] 复刻；
+/// ② **语句位内建方法的整棵 `methodTerm`**（`lowerPoolInstruction`，`:2817-2821`）：
+/// ```text
+/// if (s is MethodStmt && builtinView.needsExprArgs(s.methodName)) ...
+///     val kept = padRuntimeCalls(term)          // 只补位，不发射指令
+/// ```
+/// ②这一支声明了 `evalRef` 的内建方法（如 `FINDELEMENT` / `REPLACE`，`tests/data/builtins.tsv`
+/// 第 8 列 = 1）实参**不降级**：调用节点原样进池，运行期由方法体按需求值 ⇒ 省略位只能靠
+/// 这遍 `padRuntimeCalls` 补，否则被调形参的默认值整条丢失（全量对拍判例：
+/// `魔改内容/DokuToolLib/DOKU_DCCS.ERB:168` 的 `FINDELEMENT TARGET,DOKUDIM_REAL_TARGET(),1,CHARANUM`，
+/// 基线 `CDOKUDIM_REAL_TARGET/I(L0,L0)` vs 构造 `I()` —— 被调
+/// `@DOKUDIM_REAL_TARGET(ARG=0,ARG:1=0)` 两个默认值全丢）。
+///
+/// Rust 侧 MethodStmt 的整棵 `methodTerm` 就是**本函数**造出来的：`family.rs` 的
+/// `MethodStmt` 分支直接调 `expr::parse_arg_text_with(&rec.arg_text, line_no, loose, cfg)`
+/// 拿实参表、再包成 `Expr::FuncCall { name, args, ty }`（另一入口 [`parse_arg_text`] 是
+/// 本函数的薄委派）。所以补位落在本函数 = 落在 `methodTerm` 的实参表上，与 Kotlin 同名同义。
+///
+/// **为什么选这里而不是降级相位**：Kotlin 那一侧的宿主是 `family.rs` 的 evalRef 内建支
+/// （`:4108-4132`，现只 `term.clone()`），但那里拿不到 `Resolver`（`Ctx` 不带补位表），
+/// 要落进去得先给 `Ctx` 通整条 `Resolver` 链 —— 那是重构，不是一行。语句实参的构造面
+/// 是本文件，把补位放在这个唯一的漏斗尾部是同一语义下的最小落点。
+///
+/// **补位口径**沿用 [`Resolver::call_defaults`]：表里的值**已折成可注入字面量**
+/// （`LooseTables::with_call_defaults` 的 KDoc：折不开的位是 `None`，`None` 不补）。
+/// 这与 `family.rs` 的 `pad_omitted_args`（staged 实参行的同一份表）逐位一致，故对
+/// CALL/CALLF 这类**走 `stageArgs` 的调用点**是幂等的：解析期先补成 `Some(字面量)`，
+/// 降级期 `pad_omitted_args` 见「长度已齐且无省略位」直接原样返回，发射的
+/// `_EVAL_*` / `_MOV_*` 条数与补位前完全相同（全量对拍：硬差异 0，见
+/// `tests/expr_arg_loss_parity.rs`）。
+///
+/// **边界**：本条修的是「影子前端（`family::collect` + 本漏斗）与基线逐条一致的忠实度」，
+/// 产品面编译走 JVM kernel，玩家可见行为不变。
+pub fn parse_arg_text_with(
+    text: &str,
+    line_no: i32,
+    resolver: &dyn Resolver,
+    cfg: &LexerConfig,
+) -> Result<Vec<Option<Expr>>, ExprError> {
+    let lexer = ErbLexer::new(cfg.clone());
     let mut st = CharStream::new(text);
     let tokens = lexer
         .analyse(&mut st, LexEnd::EoL, flag::NONE, line_no)
         .map_err(|e| ExprError::parse(line_no, e.column, e.message))?;
     let mut p = ExprParser::new(&tokens, resolver);
-    p.reduce_arguments(ArgsEnd::Eol)
+    let args = p.reduce_arguments(ArgsEnd::Eol)?;
+    Ok(pad_method_arg_calls(args, resolver))
+}
+
+/// MethodStmt 实参表的省略实参补位（Kotlin `ErbProgramCompiler.kt:2817-2821`）。
+///
+/// 逐实参递归 [`pad_runtime_calls`]：只补**节点上**的 `FuncCall.args`，不发射任何指令、
+/// 不改任何非调用结点（`VarRef` / 字面量 / FORM 文本段），因此对「实参本身不是调用」的行
+/// 是恒等变换。补位表缺席（`Resolver::call_defaults` → `None`）或默认值位不可注入
+/// （`None`）时逐位原样返回 —— 不猜、不填零。
+///
+/// 调用点只有一个：[`parse_arg_text_with`] 的收尾（D 簇的唯一漏斗）。
+pub fn pad_method_arg_calls(
+    args: Vec<Option<Expr>>,
+    resolver: &dyn Resolver,
+) -> Vec<Option<Expr>> {
+    args.into_iter()
+        .map(|a| a.map(|e| pad_runtime_calls(&e, resolver)))
+        .collect()
 }
 
 /// 便捷入口：已切好的 token 流 → CASE 分支列表（`ArgBuilders.case` 的 token 面）。

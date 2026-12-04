@@ -111,11 +111,16 @@ class ModChainSessionWireTest {
         modChain = plan,
     )
 
-    /** `ProcessRuntime.table` 是 private；只读实例身份，不改生产可见性。 */
+    /**
+     * `ProcessRuntime.table` 是 private 的**委托属性**（`get() = view.functionTable`），
+     * 编译后只有 getter、没有 backing field —— HOTRELOAD-P1 把它从字段改成 getter 之后，
+     * `getDeclaredField("table")` 恒抛 NoSuchFieldException。这里改取 getter，语义不变
+     * （只读实例身份，不改生产可见性）。
+     */
     private fun runtimeTableOf(session: GameSession): FunctionTable {
-        val field = ProcessRuntime::class.java.getDeclaredField("table")
-        field.isAccessible = true
-        return field.get(session.runtime) as FunctionTable
+        val getter = ProcessRuntime::class.java.getDeclaredMethod("getTable")
+        getter.isAccessible = true
+        return getter.invoke(session.runtime) as FunctionTable
     }
 
     // ------------------------------------------------------------------

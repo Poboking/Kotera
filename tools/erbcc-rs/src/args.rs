@@ -6,7 +6,7 @@
 //!
 //! 错误面**只比分类、不比文案**：官方的错误文本来自 `LangKey` 资源表，需要单独建表才能逐字可比，
 //! 属语义面（方案 1）。夹具因此只落 `F`（该参数构造成立/不成立）而不落错误文本。
-use crate::expr::{self, Expr, LooseTables, OperandType, Resolver};
+use crate::expr::{self, Expr, LooseTables, OperandType, Resolver, VarInfo};
 use crate::lexer::{flag, CharStream, ErbLexer, FormEnd, LexEnd, LexerConfig, OperatorCode, StrEnd, TokKind, Token};
 use crate::stmt::FunctionTables;
 
@@ -141,7 +141,7 @@ fn build_inner(
             // 走 `FormStringTerm`（P2-2c）。空实参按 Kotlin 的 `FORM_STR_NULLABLE` 落空串常量
             // （`ArgBuilders.kt:313-319`）—— nullable 必须随形态给真，否则 `PRINTFORM` / `PRINTFORML`
             // 的空参数会被判失败而让整函数不可覆盖。
-            Some(PrintKind::FormStrNullable) => form_str(arg_text, line, true, loose, cfg),
+            Some(PrintKind::FormStrNullable) => form_str(code_name, arg_text, line, true, loose, cfg),
             Some(PrintKind::PrintV) => print_v(arg_text, line, loose, cfg),
             Some(PrintKind::StrExpr) => str_expr(arg_text, line, loose, false, cfg),
             Some(PrintKind::StrNullable) => ArgBuild::Ok(BuiltArg {
@@ -200,7 +200,7 @@ fn build_inner(
     }
     // FORM 串族（`PRINTFORM` 与 `PUTFORM`/`DATAFORM` 一类）：常量形态本批直接折 `StrLiteral`。
     if matches!(arg_type, "FORM_STR" | "FORM_STR_NULLABLE") {
-        return form_str(arg_text, line, arg_type == "FORM_STR_NULLABLE", loose, cfg);
+        return form_str(code_name, arg_text, line, arg_type == "FORM_STR_NULLABLE", loose, cfg);
     }
     // INT_ANY：可变个数的整型实参（`ArgBuilders.kt:415-435`，`ExpressionArrayArgument`）。
     if arg_type == "INT_ANY" {
@@ -425,12 +425,75 @@ pub fn print_kind(code_name: &str) -> Option<PrintKind> {
     Some(kind)
 }
 
+/// 数据节（`DataStmt` 族）的语句码。
+///
+/// 出处 = Kotlin `lowerPoolInstruction` 的**数据节豁免**（`ErbProgramCompiler.kt:2802`：
+/// `PrintDataStmt` / `DataStmt` / `DataListStmt` 整条不降级）。本表逐字等于
+/// `funcodes.tsv` 里 `kind == DATA` 的全部语句码，`tests/form_subword_args_parity.rs` 有
+/// 等价性判据钉住（表换代/new code 落地时那条会红，逼着重看这里）。其中只有 `DATAFORM`
+/// 带 FORM 参数；`DATA`/`STRDATA`/`DATALIST`/`ENDLIST`/`ENDDATA` 是 STR/VOID，不进 FORM 解析。
+const DATA_SECTION_CODES: &[&str] = &["DATA", "DATAFORM", "DATALIST", "ENDDATA", "ENDLIST", "STRDATA"];
+
+/// 该语句的 FORM 参数要不要做「惰性位缺省实参补位」。
+///
+/// **不是**行为白名单，而是 Kotlin 的相位差：补位属于**降级相位**（`lowerFormString` 的
+/// `\@?#\@` 分支 `padRuntimeCalls`，`ErbProgramCompiler.kt:2441-2442`），数据节在
+/// `lowerPoolInstruction`（`:2802`）就被整条豁免 ⇒ 它的 FORM 参数永远保持源码里写的省略形态。
+/// Rust 侧补位前移到解析点（见 [`Resolver::call_defaults`] 的 KDoc），故这一档必须在解析入口
+/// 关掉，否则 `DATAFORM …\@c?%F(...)%#…\@` 里的调用会被多补尾部默认值
+/// （判例 `M_KOJO_K11_FUNC.ERB:2500` 的 `CFSYN_CN(S"anus")` → 构造侧 `(S"anus",_,L-1,L1)`）。
+fn form_lazy_pad_enabled(code_name: &str) -> bool {
+    !is_data_section_code(code_name)
+}
+
+/// 该语句码是否属数据节（`funcodes.tsv` 的 `kind == DATA` 那一族）。
+///
+/// 对外只给判据/测试用：库内的消费者是 [`form_lazy_pad_enabled`]。
+pub fn is_data_section_code(code_name: &str) -> bool {
+    DATA_SECTION_CODES.iter().any(|c| c.eq_ignore_ascii_case(code_name))
+}
+
+/// 剥掉「调用点缺省实参补位表」的解析器装饰器：除 [`Resolver::call_defaults`] 一律纯委托。
+///
+/// 只服务 [`form_lazy_pad_enabled`] 判假的那一档（数据节的 FORM 参数）。其余解析行为
+/// （函数头签名表、变量/关键字折叠）必须逐字保留 —— 剥错了会让 `%…%` 的类型定向失准、
+/// 整条 `DATAFORM` 掉出可覆盖面。
+struct NoPad<'a>(&'a dyn Resolver);
+
+impl Resolver for NoPad<'_> {
+    fn resolve_variable(&self, name: &str, sub_key: Option<&str>) -> Option<VarInfo> {
+        self.0.resolve_variable(name, sub_key)
+    }
+    fn resolve_function(&self, name: &str) -> Option<OperandType> {
+        self.0.resolve_function(name)
+    }
+    fn can_return_float(&self, name: &str) -> bool {
+        self.0.can_return_float(name)
+    }
+    fn can_be_referenced_bare(&self, name: &str) -> bool {
+        self.0.can_be_referenced_bare(name)
+    }
+    fn declared_func_type(&self, name: &str) -> Option<OperandType> {
+        self.0.declared_func_type(name)
+    }
+    fn is_declared_var(&self, name: &str) -> bool {
+        self.0.is_declared_var(name)
+    }
+    fn fold_keyword(&self, var_name: &str, pos: i32, keyword: &str) -> Option<i64> {
+        self.0.fold_keyword(var_name, pos, keyword)
+    }
+    fn call_defaults(&self, _name: &str) -> Option<&Vec<Option<Expr>>> {
+        None
+    }
+}
+
 /// FORM 串（`ArgBuilders.kt` 的 `formStr`，到行尾语义见 `Forms.kt:30-116`）。
 ///
 /// 纯文本（无 `%…%` / `{…}` / `\@…\@` / 三连记号）⇒ `StrForm.IsConst` 成立，
 /// 生产路径折成 `StrLiteral`（CMP-51，`ArgBuilders.kt:296-310` 的 KDoc）；
 /// 带子词的仍等 `FormStringTerm`（P2-2c），本批记 `Skip`。
 fn form_str(
+    code_name: &str,
     text: &str,
     line: i32,
     nullable: bool,
@@ -462,10 +525,25 @@ fn form_str(
     // FORM 子词的类型定向：本表（内建变量 + 函数私有声明）优先，缺名才补语料级符号
     // （ERH 全局 `#DIM[S/F]` + 用户 `#FUNCTION[S/F]` 返回类型，见 `crate::form_brace`）。
     // 只在首轮失败时重试补表：成功路径零额外开销（全表灌入单次约 10.8 ms，不能无条件做）。
-    let mut parsed = expr::form_string_term(&form, &crate::form_call::resolver(loose), line, 0);
+    //
+    // 惰性位补位随宿主语句分档（[`form_lazy_pad_enabled`]）：数据节的 FORM 参数**不补**，
+    // 与 Kotlin 「数据节整条不降级 ⇒ 从不进 `lowerFormString`」同口径。这一档只剥
+    // `call_defaults`（[`NoPad`]），类型定向/关键字折叠照旧。
+    let pad_lazy = form_lazy_pad_enabled(code_name);
+    let base = crate::form_call::resolver(loose);
+    let mut parsed = if pad_lazy {
+        expr::form_string_term(&form, &base, line, 0)
+    } else {
+        expr::form_string_term(&form, &NoPad(&base), line, 0)
+    };
     if parsed.is_err() {
         if let Some(aug) = crate::form_brace::augment_for(loose, text) {
-            parsed = expr::form_string_term(&form, &crate::form_call::resolver(&aug), line, 0);
+            let augr = crate::form_call::resolver(&aug);
+            parsed = if pad_lazy {
+                expr::form_string_term(&form, &augr, line, 0)
+            } else {
+                expr::form_string_term(&form, &NoPad(&augr), line, 0)
+            };
         }
     }
     match parsed {

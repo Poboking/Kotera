@@ -72,8 +72,9 @@ private data class BucketKey(val fontName: String, val styleMask: Int, val sizeP
  *   命中即 [GlyphSource.FALLBACK]；
  * - 后端默认族（[GlyphRaster.defaultFontName]）不在链里时才作为末跳，命中即
  *   [GlyphSource.DEFAULT]；
- * - 每一跳都不许抛：光栅化器异常按「这一跳没拿到字形」处理，
- *   照抄 `FontFactory.cs:52-54` 的 `catch` 后 `return null`。
+ * - 每一跳的**普通异常**都不许穿出：按「这一跳没拿到字形」处理，
+ *   照抄 `FontFactory.cs:52-54` 的 `catch` 后 `return null`；`Error`（OOM / StackOverflowError）
+ *   不吞，交崩溃处理面（与 [GlyphRaster] 契约 1 同口径）。
  *
  * 与原版的差异（如实记录，不静默）：原版当 **Font 对象本身构造失败** 时把整段标 `Error`，
  * 宽度归 0 且完全不绘制（spec: `ConsoleStyledString.cs:26-30,77-81,99-102`）；
@@ -377,7 +378,7 @@ class GlyphCache(
         return notdef(key, converter)
     }
 
-    /** 光栅化并吞掉一切异常：照抄 `FontFactory.cs:52-54`（catch 后当"这一跳没有字形"）。 */
+    /** 光栅化并吞掉普通异常：照抄 `FontFactory.cs:52-54`（catch 后当"这一跳没有字形"）。 */
     private fun rasterizeSafely(fontName: String, styleMask: Int, codePoint: Int, sizePx: Int): RasterizedGlyph? =
         try {
             raster.rasterize(fontName, styleMask, codePoint, sizePx)

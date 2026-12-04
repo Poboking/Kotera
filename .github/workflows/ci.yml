@@ -11,6 +11,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 打包字体是 Git LFS 指针；不拉 LFS 时 BundledFontAssetTest 读到 132 字节指针而假红。
+          lfs: true
 
       - uses: actions/setup-java@v4
         with:

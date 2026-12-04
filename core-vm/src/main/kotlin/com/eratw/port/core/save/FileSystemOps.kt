@@ -694,6 +694,18 @@ class FileSystemOps(
     private fun saveDirContext(): String = saveDirContextOf(io, config)
 
     /**
+     * 本类落盘目录的绝对形（Lane asm4）：与 `.sav` / `global.sav` 同一个目录。
+     *
+     * 外部装配点（如 mod 的侧车落盘）取真实存档目录时用它，不要在装配点另拼一遍 `sav`
+     * 目录：目录口径（`UseSaveFolder` 分支）只此一处，诊断快照 [saveDirContext] 与它同源
+     * （铁律 11：调用点不该记得「再算一次目录」）。
+     *
+     * @return 绝对目录；`io` 不带目录面（内存假体 / 无根的假体）时 null —— 那种场合没有真实
+     *   落盘目录，伴生件也无处可放。
+     */
+    fun saveSlotDir(): java.nio.file.Path? = saveSlotDirOf(io, config)
+
+    /**
      * [SystemOps.loadData]：成功即把整帧写回变量池；失败按原版抛 [CodeEE]。
      *
      * @throws CodeEE 文件不存在 / 头探测非 OK（`LoadCorruptedData`），或装载中途异常
@@ -1466,10 +1478,27 @@ private fun saveDirContextOf(io: SaveFileIo, config: SaveConfig): String = try {
     "现场不可用"
 }
 
-private fun describeSaveDirOf(io: SaveFileIo, config: SaveConfig): String {
-    val rooted = io as? RootedSaveFileIo ?: return "io=${io.javaClass.simpleName}（无目录面）"
-    val dir = if (config.useSaveFolder) rooted.rootedPath.resolve(SaveFolderMigration.SAV_FOLDER)
+/**
+ * 存档目录（`SavDir`）的绝对形 —— **目录口径的唯一实现**（Lane asm4 收拢）。
+ *
+ * 分支照 `Config.cs:470-481`：`UseSaveFolder` 为真 ⇒ `<root>/sav`，否则 ⇒ `<root>`；
+ * 与 [SaveConfig.saveFolderPrefix] 同源，只是加了根。
+ *
+ * 为什么单拎出来：诊断快照 [saveDirContextOf] 与 HIMERA 伴生件的槽目录绑定点
+ * （[FileSystemOps.saveSlotDir]）必须落在**同一个**目录上。此前这段分支只活在诊断函数里，
+ * 装配层要绑伴生件就得自己再写一遍 `sav` 分支 —— 那就是第二个目录口径来源，漏一处就变成
+ * 「存档在 sav 下、伴生件落在根下」的静默错位。
+ *
+ * @return 绝对目录；`io` 不带目录面（内存假体 / 无根假体）时 null：那种场合没有真实落盘目录。
+ */
+fun saveSlotDirOf(io: SaveFileIo, config: SaveConfig): java.nio.file.Path? {
+    val rooted = io as? RootedSaveFileIo ?: return null
+    return if (config.useSaveFolder) rooted.rootedPath.resolve(SaveFolderMigration.SAV_FOLDER)
     else rooted.rootedPath
+}
+
+private fun describeSaveDirOf(io: SaveFileIo, config: SaveConfig): String {
+    val dir = saveSlotDirOf(io, config) ?: return "io=${io.javaClass.simpleName}（无目录面）"
     val label = if (config.useSaveFolder) "sav/" else "<root>"
     val entries = runCatching {
         if (!java.nio.file.Files.isDirectory(dir)) emptyList()

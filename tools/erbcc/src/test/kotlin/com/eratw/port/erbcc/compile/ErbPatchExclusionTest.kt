@@ -1,9 +1,5 @@
 package com.eratw.port.erbcc.compile
 
-import com.eratw.port.core.compat.NativePluginData
-import com.eratw.port.core.policy.DisabledErbPatchCatalog
-import com.eratw.port.core.policy.ErbPatchPolicy
-import com.eratw.port.core.policy.NativePluginAssembly
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.Test
@@ -14,21 +10,23 @@ import kotlin.test.assertTrue
 import org.junit.jupiter.api.io.TempDir
 
 /**
- * ERB 补丁**整体禁载**的编译期行为闸（PLUGIN-POLICY 第二轮，2026-11-07）。
+ * ERB **整体禁载**的编译期行为闸（2026-12-04 解耦重构后的语义：显式声明制）。
  *
  * 判据不是 grep 源码，而是同一份合成小语料**真编译两遍**对拍：
- * - 默认档吃 [DisabledErbPatchCatalog]：命中目录的 `.ERB` 一个函数体都不进产物；
- * - 空清单档（`patchPolicy = emptyList()`）完全关闭能力，同一批脚本正常编译。
+ * - 缺省档（`patchPolicy = emptyList()`，即 CLI 不带 `--erb-disable`）= 禁载机制
+ *   完全不启用，全部脚本正常编译——这是生产缺省；
+ * - 规则档（`patchPolicy = listOf("DLC/AI对话补丁/")`，即清单里取消注释那一行）
+ *   命中目录的 `.ERB` 一个函数体都不进产物。
  *
  * 三条例外必须同时成立，否则「整体禁载」会把游戏编坏：
  * 1. `.ERH` 变量头照常装载 —— 未被禁载的 `OTHER/正常.ERB` 引用 `PATCH_SWITCH`，
- *    若 ERH 被一起排除，两档都会出现解析失败（这条判据有判定力，不是摆设）；
+ *    若 ERH 被一起排除，规则档会出现解析失败（这条判据有判定力，不是摆设）；
  * 2. 被禁脚本的 `@` 标签仍在函数表里（编成零语句空体），目录外的静态
  *    `CALL AI_MESSAGE` 才不会撞「未定义函数」；
  * 3. 源文件清单仍登记被排除的脚本（freshness 对账口径不变），可见性由 manifest 留痕承担。
  *
- * 另钉「换一张清单就换一批补丁」：传自定义策略时默认清单的文件反而正常编译 ——
- * 证明这是引擎侧通用能力，不是给 AI对话补丁写死的特判。
+ * 另钉「换一张清单就换一批补丁」：传自定义规则时 AI 目录反而正常编译 ——
+ * 证明这是引擎侧通用机制，不是给任何补丁写死的特判。
  */
 class ErbPatchExclusionTest {
 
@@ -36,6 +34,9 @@ class ErbPatchExclusionTest {
     private val patchScriptB = "DLC/AI对话补丁/参数返回.ERB"
     private val patchHeader = "DLC/AI对话补丁/AI返回参数.ERH"
     private val outsideScript = "OTHER/正常.ERB"
+
+    /** 与 specs/erb-disable.list 缺省示例一致的那一行规则。 */
+    private val patchRule = "DLC/AI对话补丁/"
 
     /** 合成语料：两个被禁脚本 + 一个变量头 + 一个目录外脚本（引用变量头与空体标签）。
      *
@@ -98,23 +99,23 @@ class ErbPatchExclusionTest {
     }
 
     @Test
-    fun `默认清单整体禁载 两档真编译对拍`(@TempDir root: Path) {
+    fun `规则表整体禁载 两档真编译对拍`(@TempDir root: Path) {
         writeCorpus(root)
-        val excluded = CorpusCompile.compile(root)
-        val plain = CorpusCompile.compile(root, patchPolicy = emptyList())
+        val excluded = CorpusCompile.compile(root, patchPolicy = listOf(patchRule))
+        val plain = CorpusCompile.compile(root)
 
         val ep = assertNotNull(excluded.program, "禁载档必须编得出 Program")
-        val pp = assertNotNull(plain.program, "关闭禁载的对照档必须编得出 Program")
+        val pp = assertNotNull(plain.program, "缺省档（零禁载）必须编得出 Program")
         assertTrue(excluded.ok, "禁载档不得有编译失败：${excluded.failures}")
-        assertTrue(plain.ok, "对照档不得有编译失败：${plain.failures}")
+        assertTrue(plain.ok, "缺省档不得有编译失败：${plain.failures}")
 
         assertEquals(
             setOf(patchScriptA, patchScriptB),
             excluded.disabledErbFiles.toSet(),
-            "命中清单的脚本必须逐条留痕",
+            "命中规则的脚本必须逐条留痕",
         )
         assertEquals(2, excluded.stats.disabledErbFiles)
-        assertEquals(emptyList(), plain.disabledErbFiles, "空清单档零禁载")
+        assertEquals(emptyList(), plain.disabledErbFiles, "缺省档零禁载（显式声明制）")
         assertEquals(0, plain.stats.disabledErbFiles)
         assertTrue(
             excluded.notes.any { it.contains("ERB 补丁整体禁载") },
@@ -125,7 +126,7 @@ class ErbPatchExclusionTest {
         // 但函数表条目数不变（标签保留为空体，目录外的 CALL 仍解析得过）。
         assertTrue(
             ep.instructionCount < pp.instructionCount,
-            "禁载档指令数必须少于对照档（${ep.instructionCount} < ${pp.instructionCount}）",
+            "禁载档指令数必须少于缺省档（${ep.instructionCount} < ${pp.instructionCount}）",
         )
         assertTrue(
             ep.statementCount < pp.statementCount,
@@ -215,8 +216,8 @@ class ErbPatchExclusionTest {
         // Main.cmdCompile 在 compat 档传 degradedStub=true；无切片函数按既有口径会被编成
         // 「函数在装载时出错，无法使用」的 THROW 桩。禁载标签必须绕开这条链保持零语句空体，
         // 否则玩家一碰残留按钮就会吃新报错（比原缺插件形态更糟）。
-        val strict = CorpusCompile.compile(root)
-        val compat = CorpusCompile.compile(root, degradedStub = true)
+        val strict = CorpusCompile.compile(root, patchPolicy = listOf(patchRule))
+        val compat = CorpusCompile.compile(root, degradedStub = true, patchPolicy = listOf(patchRule))
         assertEquals(strict.disabledErbFiles, compat.disabledErbFiles)
         assertTrue(strict.ok && compat.ok)
         val a = assertNotNull(strict.program)
@@ -227,98 +228,68 @@ class ErbPatchExclusionTest {
     }
 
     @Test
-    fun `自定义清单换一批补丁 默认清单不再生效`(@TempDir root: Path) {
+    fun `自定义规则换一批补丁 原规则不再生效`(@TempDir root: Path) {
         writeCorpus(root)
-        val custom = listOf(ErbPatchPolicy.Entry("outside-only", listOf("OTHER/")))
+        val custom = listOf("OTHER/")
         val result = CorpusCompile.compile(root, patchPolicy = custom)
-        val defaultResult = CorpusCompile.compile(root)
+        val plain = CorpusCompile.compile(root)
 
-        assertEquals(listOf(outsideScript), result.disabledErbFiles, "自定义清单只命中自己那条规则")
-        assertTrue(result.ok, "自定义清单档不得有编译失败：${result.failures}")
+        assertEquals(listOf(outsideScript), result.disabledErbFiles, "自定义规则只命中自己那条")
+        assertTrue(result.ok, "自定义规则档不得有编译失败：${result.failures}")
         assertEquals(emptyList<String>(), result.disabledErbFiles.filter { it.startsWith("DLC/AI对话补丁/") })
         assertTrue(
-            result.stats.slices > defaultResult.stats.slices,
-            "换成自定义清单后，AI对话补丁的两个脚本应恢复解析（切片数 " +
-                "${result.stats.slices} > ${defaultResult.stats.slices}）",
+            result.stats.slices < plain.stats.slices,
+            "自定义规则只排除 OTHER（切片数 ${result.stats.slices} < 零禁载档 ${plain.stats.slices}；" +
+                "AI 目录不受它影响、照常解析）",
         )
-        assertFalse(result.notes.any { it.contains("（ai-chat）") })
     }
 
     @Test
     fun `manifest 留痕 非空才写且空表字节不变`(@TempDir root: Path) {
         writeCorpus(root)
-        val result = CorpusCompile.compile(root)
+        val excluded = CorpusCompile.compile(root, patchPolicy = listOf(patchRule))
+        val plain = CorpusCompile.compile(root)
         fun text(disabled: List<String>) = ErbcArtifacts.manifestText(
             corpusRoot = root,
             artifacts = emptyList(),
-            sources = result.sourceFiles,
+            sources = excluded.sourceFiles,
             compilerDigest = "0".repeat(64),
             compilerSources = 0,
-            stats = result.stats,
+            stats = excluded.stats,
             degraded = emptyList(),
             disabledErb = disabled,
         )
-        val withTrace = text(result.disabledErbFiles)
+        val withTrace = text(excluded.disabledErbFiles)
         val clean = text(emptyList())
         assertTrue(withTrace.contains("disabled-erb 2\n"))
         assertTrue(withTrace.contains("disabled-erb-file $patchScriptA\n"))
         assertTrue(withTrace.contains("disabled-erb-file $patchScriptB\n"))
-        assertFalse(clean.contains("disabled-erb"), "空表时清单字节必须与老产物一致")
+        assertFalse(clean.contains("disabled-erb"), "零禁载时清单字节必须与无禁载产物一致")
         assertEquals(
             clean.length + ("disabled-erb 2\n".length) +
-                result.disabledErbFiles.sorted().sumOf { "disabled-erb-file $it\n".length },
+                excluded.disabledErbFiles.sorted().sumOf { "disabled-erb-file $it\n".length },
             withTrace.length,
             "留痕段长度守恒（排序固定、无额外状态）",
         )
-        assertEquals(listOf("ai-chat"), DisabledErbPatchCatalog.all.map { it.id })
+        assertEquals(emptyList(), plain.disabledErbFiles, "缺省档（不带 --erb-disable）零禁载")
     }
 
     @Test
-    fun `装配层启用档零禁载 缺省档与旧目录同值`(@TempDir root: Path) {
+    fun `native-plugins 段只随插件启用走 与禁载无关`(@TempDir root: Path) {
         writeCorpus(root)
-        // 与 app 宿主 / CLI 同一份纯函数：启用集合 → 禁载表。
-        val enabled = NativePluginAssembly.resolve(NativePluginData.PLUGINS, setOf("ai-chat"))
-        val disabled = NativePluginAssembly.resolve(NativePluginData.PLUGINS, emptySet())
-
-        assertEquals(emptyList(), enabled.disabledEntries, "启用档必须清空禁载表")
-        assertEquals(enabled.constOverrides.size, 3, "启用档放出三条常量覆盖")
-        assertEquals(
-            DisabledErbPatchCatalog.all.map { it.id },
-            disabled.disabledEntries.map { it.id },
-            "缺省禁用档必须与旧目录同值（出厂行为零变化）",
+        // manifest 的 native-plugins / const-overrides 段由插件装配给出（erbcc --native-plugins），
+        // disabled-erb 段由 --erb-disable 清单给出：两个来源互不影响，这是解耦的产物面判据。
+        val base = CorpusCompile.compile(root)
+        val manifest = ErbcArtifacts.manifestText(
+            corpusRoot = root, artifacts = emptyList(), sources = base.sourceFiles,
+            compilerDigest = "0".repeat(64), compilerSources = 0, stats = base.stats,
+            disabledErb = emptyList(),
+            nativePlugins = listOf("ai-chat"),
+            constOverrides = mapOf("模型API" to "native:ai-chat"),
         )
-
-        val enabledResult = CorpusCompile.compile(root, patchPolicy = enabled.disabledEntries)
-        val disabledResult = CorpusCompile.compile(root, patchPolicy = disabled.disabledEntries)
-        assertTrue(enabledResult.ok, "启用档不得有编译失败：${enabledResult.failures}")
-        assertTrue(disabledResult.ok, "禁用档不得有编译失败：${disabledResult.failures}")
-
-        // 启用档：AI 补丁两个脚本进产物，禁载计数/留痕清零。
-        assertEquals(emptyList(), enabledResult.disabledErbFiles)
-        assertEquals(0, enabledResult.stats.disabledErbFiles)
-        assertTrue(
-            enabledResult.stats.slices > disabledResult.stats.slices,
-            "启用档恢复两个补丁脚本的切片（${enabledResult.stats.slices} > ${disabledResult.stats.slices}）",
-        )
-        // 禁用档：与旧口径同值（两脚本被排除）。
-        assertEquals(setOf(patchScriptA, patchScriptB), disabledResult.disabledErbFiles.toSet())
-        assertEquals(2, disabledResult.stats.disabledErbFiles)
-
-        // manifest 留痕：启用档不带 disabled-erb 段，带 native-plugins 段。
-        val enabledManifest = ErbcArtifacts.manifestText(
-            corpusRoot = root, artifacts = emptyList(), sources = enabledResult.sourceFiles,
-            compilerDigest = "0".repeat(64), compilerSources = 0, stats = enabledResult.stats,
-            disabledErb = enabledResult.disabledErbFiles,
-            nativePlugins = enabled.activePlugins.map { it.id },
-            constOverrides = enabled.constOverrides,
-        )
-        val disabledManifest = ErbcArtifacts.manifestText(
-            corpusRoot = root, artifacts = emptyList(), sources = disabledResult.sourceFiles,
-            compilerDigest = "0".repeat(64), compilerSources = 0, stats = disabledResult.stats,
-            disabledErb = disabledResult.disabledErbFiles,
-        )
-        assertFalse(enabledManifest.contains("disabled-erb"), "启用档清单不得有禁载段")
-        assertTrue(enabledManifest.contains("native-plugins 1\n"))
-        assertTrue(disabledManifest.contains("disabled-erb 2\n"), "禁用档清单照旧留禁载段")
+        assertTrue(manifest.contains("native-plugins 1\n"))
+        assertTrue(manifest.contains("native-plugin ai-chat\n"))
+        assertFalse(manifest.contains("disabled-erb"), "零禁载时不得出现 disabled-erb 段")
+        assertTrue(manifest.contains("const-override 模型API native:ai-chat\n"))
     }
 }

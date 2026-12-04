@@ -7,7 +7,6 @@ import com.eratw.port.core.compile.ErbProgramCompiler
 import com.eratw.port.core.compile.ExprCallTable
 import com.eratw.port.core.compile.FuncSig
 import com.eratw.port.core.expr.OperandType
-import com.eratw.port.core.fn.nativeMethods
 import com.eratw.port.core.host.LineBufferConsoleSink
 import com.eratw.port.core.lexer.LineKind
 import com.eratw.port.core.lexer.LogicalLine
@@ -40,14 +39,9 @@ import org.junit.jupiter.api.Assumptions
  *     登记见 `specs/verify-notes.md` §35）：官方在此抛 `CodeEE` 中断脚本，本移植版改为把
  *     同一句 `No native method ModelSet found` 打一行错误行后跳过；事件继续跑到物理 :36
  *     的第二条 `CALLSHARP Chat`（同样提示）—— 两条顺序都在 ⇒ 脚本没被打断。
- *   * 策略缺席一侧 = PLUGIN-POLICY（2026-11-07）后的生产形态：目录内名字（宿主
- *     `PluginPolicyCatalog` 打 `markPolicyAbsent`）装载不警告、执行整句空转 ⇒ 整段事件
- *     跑完不抛、屏面零噪声，`返回对话` 保持原值；宿主桩时代私加的降级提示已随桩链拆除
- *     （46dd382e），本波钉死它不再回屏。
- *     历史注记：桩时代这一侧曾抓出第二发缺陷面 —— `ModelSet` 三实参是真语料
- *     `#DIMS CONST`（AI返回参数.ERH:6-8），移植侧存储层曾有常量闸（B5 已删），桩装上后
- *     报错换成「变量 模型API 是常量，不能赋值」；策略缺席语义下该行整体不执行，常量位
- *     自然原值，常量闸相位仍由 `CallSharpConstWriteBackTest` 独立钉住。
+ *     旧「策略缺席」侧（运行期名单静默空转）已随 2026-12-04 禁载解耦重构删除：
+ *     被禁载脚本根本不进 `.erbc`（编译期 specs/erb-disable.list 显式声明制），
+ *     运行期不再有宿主策略名单；未注册名字统一走本用例钉住的通用策略。
  *     上报的抛点行号在上报构建（0.2.39 = 4899130-dirty）里就是「No native method」
  *     那一发；本钉按 **0 基逻辑行号** 定位 `REPORTED_LINE == 34`（= 物理 `对话调用.erb:35`），
  *     若后续波次挪动语料行号口径，这个常量要跟着改。
@@ -225,15 +219,6 @@ class ChatActionRealCorpusReproTest {
         assertTrue(result.declared >= 12, "登记条数异常（实得 ${result.declared}）")
     }
 
-    /**
-     * app `GameHost.wireCorpusNativeMethods` 打策略缺席位的逐字复刻（PLUGIN-POLICY，
-     * 2026-11-07）：目录内容 = app `PluginPolicyCatalog` 的 4.981 档（AI对话补丁 ⇒
-     * `ModelSet` + `Chat`）。
-     */
-    private fun markPolicyAbsent(store: VariableStore) {
-        nativeMethods(store.aux).markPolicyAbsent(listOf("ModelSet", "Chat"))
-    }
-
     private fun runtime(store: VariableStore, program: Program, console: LineBufferConsoleSink) =
         ProcessRuntime(
             program,
@@ -285,33 +270,5 @@ class ChatActionRealCorpusReproTest {
             errors,
             "上报文案必须由真语料 + 真链原样产出",
         )
-    }
-
-    @Test
-    fun `策略缺席语义下真语料 CHAT_ACTION 整段跑完且屏面零噪声`() {
-        val root = GameRoot981.erb()
-        Assumptions.assumeTrue(root != null, "缺 4.981 语料根（ERATW_GAMEDIR / ERATW_CORPUS 都没指到 4.981）：跳过")
-        val eventLines = chatActionEventLines(realLogicalLines(root!!, ERB_REL))
-        val store = freshStore(root, eventLines)
-        markPolicyAbsent(store)
-        // 策略缺席（PLUGIN-POLICY，2026-11-07）= 生产形态：目录内名字整句空转 ——
-        // 不抛（用例 1 是通用策略：错误行 + 跳过；本用例连错误行都不出）、不求实参、不回写。`模型API` 三槽是真语料
-        // `#DIMS CONST`（AI返回参数.ERH:6-8），空转不碰它们 ⇒ 原值；常量闸相位本身由
-        // `CallSharpConstWriteBackTest` 独立钉住，与本用例无关。
-        val modelApiBefore = store.readStr("模型API", longArrayOf(0))
-        assertTrue(modelApiBefore.isNotEmpty(), "CONST 初值没吃到：语料口径变了")
-        val returnedBefore = store.readStr("返回对话", longArrayOf(0))
-        val console = LineBufferConsoleSink(136, 25, 900)
-        runtime(store, compile(eventLines), console).execute()
-
-        // 出参保持原值：CALLSHARP Chat 整句没发生过。
-        assertEquals(returnedBefore, store.readStr("返回对话", longArrayOf(0)), "空转不回写出参")
-        assertEquals(modelApiBefore, store.readStr("模型API", longArrayOf(0)), "空转不碰常量槽")
-        // 屏面零噪声：PRINTFORML %返回对话%（物理 :38）打出的是原值（空串 ⇒ 空行），
-        // 全屏不得出现官方报错或任何降级文案残留。
-        val printed = console.lines().map { console.textOf(it) }
-        assertTrue(printed.none { "No native method" in it }, "官方报错不得上屏（策略位只在执行期拦截），屏面：$printed")
-        assertTrue(printed.none { "不可用" in it || "AI对话功能" in it }, "降级文案不得回屏，屏面：$printed")
-        assertTrue(printed.all { it.isBlank() }, "空转语义下屏面只剩语料自己的空行，实得：$printed")
     }
 }

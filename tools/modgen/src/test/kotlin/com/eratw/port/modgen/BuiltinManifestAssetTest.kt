@@ -30,10 +30,10 @@ class BuiltinManifestAssetTest {
 
     private fun assetDir(): File {
         val candidates = listOf(
-            File("../app/src/main/assets/mods/rt2"),
-            File("../../app/src/main/assets/mods/rt2"),
+            File("../app/src/main/assets-samples/mods/rt2"),
+            File("../../app/src/main/assets-samples/mods/rt2"),
             // 公开分仓：app 资产在 pocket 仓（单体布局作回落）；单仓检出（CI）无资产 ⇒ 计 skipped。
-            File("../../../eratw-pocket/app/src/main/assets/mods/rt2"),
+            File("../../../eratw-pocket/app/src/main/assets-samples/mods/rt2"),
         )
         val dir = candidates.firstOrNull { it.isDirectory }
         Assumptions.assumeTrue(
@@ -45,11 +45,18 @@ class BuiltinManifestAssetTest {
     }
 
     /** 全部内置载体逐个对账（真源清单 = BuiltinManifestBuild.carriers，不加第二份点名）。 */
-    private fun assets(): List<Pair<String, File>> =
-        BuiltinManifestBuild.carriers.map { (packageId, _) ->
+    private fun assets(): List<Pair<String, File>> {
+        // HIMERA-H2：缺省档不装配内置载体（`:mod-registry` 空表）⇒ 本闸没有对账面。
+        // 用 skip 而不是空循环绿：空循环会让「资产没重生」这类失败静默消失。
+        Assumptions.assumeTrue(
+            BuiltinManifestBuild.carriers.isNotEmpty(),
+            "缺省档未装配内置载体（-PhimeraSamples=1 才有）；本闸只在内置包档生效",
+        )
+        return BuiltinManifestBuild.carriers.map { (packageId, _) ->
             val file = File(assetDir(), packageId + BuiltinManifestBuild.MANIFEST_EXTENSION)
             packageId to file
         }
+    }
 
     @Test
     fun `入库资产与声明真源逐字节一致`() {

@@ -838,6 +838,19 @@ class QueueInputSink(
         get() = awaiting != null || awaitingAnyKey
 
     /**
+     * 一次取值等待**结算**的观察口（诊断埋点；纯观察，零行为改变）。
+     *
+     * 参数 = (吃下的提交原文, 该笔的鼠标键, 是否超时推进)。三样正好是「玩家点了却没生效」
+     * 的分叉点：原文错 ⇒ 命中/世代层；原文对而鼠标键空 ⇒ 按钮通道没走 [submitButtonClick]；
+     * 超时推进 ⇒ 幽灵输入把等待提前结掉了。宿主接到 [com.eratw.port.android.EventJournal]，
+     * 打到 `input.resolve` 事件。core 层不引 Android（铁律 4），只开一个可空 lambda。
+     */
+    @Volatile
+    var onWaitResolved: (
+        (request: InputRequest, entryText: String?, mouseButton: Int?, timerFired: Boolean) -> Unit
+    )? = null
+
+    /**
      * 提交一条「回车文本」。
      *
      * ## 多段切分（原版 `PressEnterKey` 的指令集语义）
@@ -1314,6 +1327,8 @@ class QueueInputSink(
         // 与 onTurnReady 同一条锁外纪律（宿主实现会拿控制台的锁，见 onEchoInput 的 KDoc）。
         var deliveredOutcome: InputOutcome? = null
         var pendingEcho: String? = null
+        var resolvedText: String? = null
+        var resolvedButton: Int? = null
         lock.lock()
         try {
             awaiting = request
@@ -1377,6 +1392,8 @@ class QueueInputSink(
                         // 画面按钮点击在原版窗口侧多写的 RESULT:1 / RESULTS:1
                         // （MainWindow.cs:834/:847）：形态闸见 [applyMouseSlots]。
                         deliveredOutcome = applyMouseSlots(request, entry, outcome)
+                        resolvedText = entry?.text
+                        resolvedButton = entry?.mouseButton
                         // 键入回显文本（echoTextFor 是纯函数，只读本方法局部量）：
                         // 原版 = doInputToEmueraProgram 末尾 `Print(str)`（:1280），
                         // 先于 :1097 `state = Running` 的脚本恢复执行；本类在返回前交付。
@@ -1403,6 +1420,9 @@ class QueueInputSink(
             awaitingAnyKey = false
             lock.unlock()
         }
+        // 结算观察口在锁外：宿主回调做文件 I/O，锁内跑会挡 UI 线程的下一次 submit
+        // （同 onWaitEntered / onEchoInput 的锁外纪律）。
+        onWaitResolved?.invoke(request, resolvedText, resolvedButton, timerFired)
         deliverEcho(pendingEcho)
         return deliveredOutcome!!
     }

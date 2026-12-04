@@ -603,11 +603,20 @@ impl Program {
     }
 
     /// 从结构编码成容器字节（`ErbcWriter.Encoder.build` 的对应物）。
+    pub fn encode(&self) -> Result<Vec<u8>, String> {
+        Ok(self.encode_digested()?.0)
+    }
+
+    /// [`Self::encode`] 的流式摘要版（PERF-03）：写出容器字节的同时把每一段正文喂进
+    /// sha256，返回（容器字节, 32 B 摘要）。写入序与 `encode` 完全一致——喂哈希不改变
+    /// 任何字节，调用方拿摘要做 `same_as_source` 自检即可省掉第二趟全量编码。
     ///
     /// 三条不变量（与 Kotlin 写侧一致）：函数表非空、入口在函数表内、`arity <= slotCount`；
     /// 另加本模块自己的：`entryPc`/标签 pc 落在本段 pc 区间、行表长度 == 指令条数、
     /// 调用点 pc 升序且各自实参非空。任一条破了都当场报错，绝不产出「自己读不回」的文件。
-    pub fn encode(&self) -> Result<Vec<u8>, String> {
+    pub fn encode_digested(&self) -> Result<(Vec<u8>, [u8; 32]), String> {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
         let section_count = match self.version {
             1 => 7usize,
             2 => 9usize,
@@ -708,16 +717,21 @@ impl Program {
                 cursor += b.len();
             }
         }
-        let mut out = Out::new();
-        out.extend(&container::MAGIC);
-        out.u16(self.version);
-        out.u16(flags);
-        out.u16(section_count as u16);
+        // 头部（MAGIC + 版本/标志/段数 + 段表）与各段正文按写出序喂哈希——这就是
+        // 容器的全部字节，无需再对成品做第二遍扫描。
+        let mut header = Vec::with_capacity(container::first_section_offset(section_count));
+        header.extend_from_slice(&container::MAGIC);
+        header.extend_from_slice(&self.version.to_le_bytes());
+        header.extend_from_slice(&flags.to_le_bytes());
+        header.extend_from_slice(&(section_count as u16).to_le_bytes());
         for off in &offsets {
-            out.u32(*off);
+            header.extend_from_slice(&off.to_le_bytes());
         }
+        hasher.update(&header);
+        let mut out = header;
         for body in bodies.iter().flatten() {
-            out.extend(body);
+            hasher.update(body);
+            out.extend_from_slice(body);
         }
         if out.len() != cursor {
             return Err(format!(
@@ -725,7 +739,8 @@ impl Program {
                 out.len()
             ));
         }
-        Ok(out.into_vec())
+        let digest: [u8; 32] = hasher.finalize().into();
+        Ok((out, digest))
     }
 
     fn validate_functions(&self) -> Result<(), String> {
@@ -948,6 +963,9 @@ pub struct CodeBuilder {
     functions: Vec<FuncInfo>,
     name_to_index: HashMap<String, usize>,
     call_args: Vec<CallSite>,
+    /// `pc → call_args` 下标（PERF-06）：同 pc 覆盖语义不变，免去 15 万调用点的线性
+    /// `find`（全量语料上是 O(n²)，实测占装配「build」相位的大头）。
+    call_site_index: HashMap<u32, usize>,
     global_slots: i32,
     /// 表达式节点 arena（结构相等即共享，`ExprArena`）。
     expr_arena: ExprArena,
@@ -963,6 +981,20 @@ pub struct CodeBuilder {
 impl CodeBuilder {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 预分配构造器（PERF-06 两遍法）：装配方在开工前已能从源模型数出 code / 函数表 /
+    /// 调用点的精确条数，一次 `with_capacity` 到位，免去 5.4M 条指令增长期的多次 realloc。
+    /// 标签挂在各 `FuncInfo` 内部，容量不在此预置（每函数标签极少，分配可忽略）。
+    pub fn with_capacity(code_count: usize, function_count: usize, call_site_count: usize) -> Self {
+        CodeBuilder {
+            code: Vec::with_capacity(code_count),
+            lines: Vec::with_capacity(code_count),
+            functions: Vec::with_capacity(function_count),
+            call_args: Vec::with_capacity(call_site_count),
+            call_site_index: HashMap::with_capacity(call_site_count),
+            ..Default::default()
+        }
     }
 
     /// 下一条要发射的指令下标（`CodeBuilder.kt:2570` `here()`）。
@@ -1187,10 +1219,11 @@ impl CodeBuilder {
         if args.is_empty() {
             return;
         }
-        if let Some(site) = self.call_args.iter_mut().find(|s| s.pc == pc) {
-            site.args = args;
+        if let Some(&i) = self.call_site_index.get(&pc) {
+            self.call_args[i].args = args;
             return;
         }
+        self.call_site_index.insert(pc, self.call_args.len());
         self.call_args.push(CallSite { pc, args });
     }
 

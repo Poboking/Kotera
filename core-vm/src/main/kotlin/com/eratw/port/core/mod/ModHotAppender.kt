@@ -12,7 +12,8 @@ import com.eratw.port.core.vars.DimSpec
  * 模块，产出新的 [ModChainRuntimePlan]（program / FunctionTable / dispatch / catalog /
  * eventRegistry 五视图同源）。
  *
- * 语义依据：原版 `EmueraConsole.ReloadErb` 在进程存活时把 ERB 重新装进既有
+ * 语义依据（下列 C# 行号是 **1.824 已退役** 的原始锚点；4.981 对照按 `specs/verify-notes.md` 的在册判据）：
+ * 原版 `EmueraConsole.ReloadErb` 在进程存活时把 ERB 重新装进既有
  * labelDic、完成后恢复控制台状态继续（`reference/emuera-cs/.../EmueraConsole.cs:2645-2694`、
  * `Process.cs:350-367`）；本类只复刻「重注册」的前半段，真正的运行期换视图由
  * [com.eratw.port.core.proc.ProcessRuntime.installHotViews] 在会话页边界完成。

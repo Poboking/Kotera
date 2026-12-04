@@ -10,6 +10,11 @@
 // 以及 `:mod-template` / `:mod-testing` 两个作者工具链模块 —— 模板的 `@ModCarrier` 是给人
 // 抄的样例，不该被装进生产注册表；测试台架根本不是载体），依赖也据此自动挂上 ——
 // 新增载体模块不需要在这里登记。
+//
+// HIMERA-H2（2026-12-03 主人令「内置 MOD 默认不随包」）：这份名单整体受 `-PhimeraSamples`
+// 控制，**缺省关** —— 关时本模块连 `implementation(project(":mod-*"))` 都不挂，生成的
+// `ModRegistry.carriers` 是空表，release/debug 的 dex 里都没有样例类。要内置载体
+// （开发档、载体相关单测、modgen 资产对账）显式给 `-PhimeraSamples=1`。
 plugins {
     alias(libs.plugins.kotlin.jvm)
 }
@@ -22,14 +27,26 @@ dependencies {
     api(project(":mod-api"))
 }
 
-/** 载体模块目录（`mod-*`，排除契约层 `:mod-api` 与本模块）。 */
+/** `-PhimeraSamples` 缺省关（内置包不随包）；只认 1/0、true/false、on/off，写错当场失败。 */
+val himeraSamples: Boolean =
+    when (val raw = providers.gradleProperty("himeraSamples").orNull?.trim()?.lowercase()) {
+        null, "", "0", "false", "off", "no" -> false
+        "1", "true", "on", "yes" -> true
+        else -> throw GradleException("-PhimeraSamples 只认 1/0（true/false），实际给的是「$raw」")
+    }
+
+/** 载体模块目录（`mod-*`，排除契约层 `:mod-api` 与本模块）；样例关时为空表。 */
 val carrierModuleDirs: List<File> =
-    (rootProject.projectDir.listFiles() ?: emptyArray())
-        .filter { it.isDirectory && it.name.startsWith("mod-") }
-        .filter { it.name != "mod-api" && it.name != "mod-registry" }
-        .filter { it.name != "mod-template" && it.name != "mod-testing" }
-        .filter { rootProject.findProject(":${it.name}") != null && it.resolve("build.gradle.kts").isFile }
-        .sortedBy { it.name }
+    if (!himeraSamples) {
+        emptyList()
+    } else {
+        (rootProject.projectDir.listFiles() ?: emptyArray())
+            .filter { it.isDirectory && it.name.startsWith("mod-") }
+            .filter { it.name != "mod-api" && it.name != "mod-registry" }
+            .filter { it.name != "mod-template" && it.name != "mod-testing" }
+            .filter { rootProject.findProject(":${it.name}") != null && it.resolve("build.gradle.kts").isFile }
+            .sortedBy { it.name }
+    }
 
 // 依赖自动挂：每个载体模块都要在**运行期**可见（生成的注册表直接引用它的声明 object）。
 //
@@ -53,6 +70,10 @@ val generateModRegistry by tasks.registering {
         }
     }
     outputs.dir(modRegistryOutput)
+    // 开关本身也是输入：从「关」翻到「开」时输入目录集合会变，但显式钉一条属性更稳 ——
+    // 否则一次 `-PhimeraSamples=1` 生成过的文件在下次缺省跑时可能被误判 UP-TO-DATE，
+    // 留下带载体的旧注册表（这正是「默认不进包」最怕的静默回流）。
+    inputs.property("himeraSamples", himeraSamples)
     doLast {
         val declarations = carrierModuleDirs.flatMap { dir ->
             scanCarriers(dir.resolve("src/main/kotlin"))
@@ -72,9 +93,16 @@ val generateModRegistry by tasks.registering {
             append(" */\n")
             append("object ModRegistry {\n")
             append("    /** 全部内置载体，按 packageId 升序（与目录扫描顺序无关，保证逐位确定）。 */\n")
-            append("    val carriers: List<ModCarrierDeclaration> = listOf(\n")
-            if (body.isNotEmpty()) append(body).append('\n')
-            append("    ).sortedBy { it.packageId }\n")
+            if (declarations.isEmpty()) {
+                // 空表要写成 emptyList()，不能写成 listOf().sortedBy { it.packageId }：
+                // 后者在 Kotlin 里推不出元素类型（`it` 是 Nothing），缺省档直接编译失败
+                // （2026-12-03 首次实测）。
+                append("    val carriers: List<ModCarrierDeclaration> = emptyList()\n")
+            } else {
+                append("    val carriers: List<ModCarrierDeclaration> = listOf(\n")
+                append(body).append('\n')
+                append("    ).sortedBy { it.packageId }\n")
+            }
             append("}\n")
         }
         targetDir.resolve("ModRegistry.kt").writeText(source)

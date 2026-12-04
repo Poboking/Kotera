@@ -369,6 +369,18 @@ object SystemVariableBootstrap {
                 }
                 try {
                     store.declareUserVar(spec)
+                    // 编译期常量覆盖（NativePlugin 的 `模型API` 哨兵等）必须压过语料里的
+                    // 字面初值。`strConstants`/`intConstants` 只喂解析期的名字折叠，
+                    // 变量池仍按 ERH 原文 declare —— 不在这里回写，运行期读到的就是
+                    // 语料烧死的 DeepSeek URL，哨兵判据恒假、按钮永远不出现。
+                    if (spec.isConst && spec.dims.size == 1 && spec.totalSize == 1) {
+                        val key = spec.name.uppercase()
+                        if (spec.isStr) {
+                            config.strConstants[key]?.let { store.writeStr(spec.name, longArrayOf(0L), it) }
+                        } else if (!spec.isFloat) {
+                            config.intConstants[key]?.let { store.writeInt(spec.name, longArrayOf(0L), it) }
+                        }
+                    }
                 } catch (e: CodeEE) {
                     it.remove()
                     failures.add(Failure(d.file, d.line, d.raw, e.message ?: "注册失败"))
@@ -474,10 +486,11 @@ object SystemVariableBootstrap {
         val key = spec.name.uppercase()
         if (spec.isStr) {
             val first = spec.defaultsStr?.firstOrNull() ?: return
-            strSink[key] = first
+            // 编译期覆盖是种子，语料字面初值不得把它盖回去。
+            strSink.putIfAbsent(key, first)
             return
         }
         val first = spec.defaultsInt?.firstOrNull() ?: return
-        intSink[key] = first
+        intSink.putIfAbsent(key, first)
     }
 }

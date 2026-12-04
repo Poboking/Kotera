@@ -63,10 +63,11 @@ def fixture_doc() -> dict:
         "schema": g.INPUT_SCHEMA,
         "plugins": [{
             "id": "test-plugin",
+            "enabled": True,
             "displayNameKey": "testName",
-            "erbPathPrefixes": ["DLC/TEST/"],
             "nativeMethods": ["ModelSet", "Chat"],
             "transportId": "openai-chat-completions",
+            "erbPathPrefixes": ["DLC/TEST_PLUGIN/"],
             "constOverrides": {"模型API": "native:test", "模型Key": "native:settings"},
             "configFields": [
                 {"id": "endpoint", "secret": False},
@@ -121,9 +122,38 @@ def check_real_sync() -> None:
     check("real input has exactly one ai-chat plugin",
           [x["id"] for x in doc["plugins"]] == ["ai-chat"])
     check("ai-chat identity pinned",
-          p["erbPathPrefixes"] == ["DLC/AI对话补丁/"]
-          and p["nativeMethods"] == ["ModelSet", "Chat"]
+          p["nativeMethods"] == ["ModelSet", "Chat"]
           and p["transportId"] == "openai-chat-completions", str(p))
+    check("ledger fields pinned",
+          p["enabled"] is True and p["erbPathPrefixes"] == ["DLC/AI对话补丁/"], str(p))
+
+    # 三份纯文本投影必须与账本逐字一致：Gradle 与出包脚本读的是它们，不是 YAML。
+    for path, text in g.text_projections(doc, repo / "specs"):
+        check(f"projection {path.name} exact bytes",
+              path.is_file() and path.read_text(encoding="utf-8") == text,
+              str(path))
+
+    kt_text = kt.read_text(encoding="utf-8")
+    check("kotlin declares derived ledger views",
+          "val ENABLED_IDS" in kt_text
+          and "val DISABLED_IDS" in kt_text
+          and "val DERIVED_ERB_DISABLE_RULES" in kt_text
+          and "val ENABLED_CONST_OVERRIDES" in kt_text)
+
+    # 账本互斥（PLUGIN-ENABLE-1 闸 1）：enabled 插件拥有的路径不得出现在 erb-disable.list。
+    disable_list = repo / "specs" / "erb-disable.list"
+    if not disable_list.is_file():
+        check("erb-disable.list present", False, str(disable_list))
+    else:
+        rules = [ln.strip() for ln in disable_list.read_text(encoding="utf-8").splitlines()
+                 if ln.strip() and not ln.strip().startswith("#")]
+        enabled = [x for x in doc["plugins"] if x["enabled"]]
+        hits = [(x["id"], rule, owned)
+                for x in enabled for rule in rules for owned in x["erbPathPrefixes"]
+                if rules_conflict(rule, owned)]
+        check("ledger exclusive: enabled plugin paths absent from erb-disable.list",
+              not hits, str(hits))
+
     all_text = "".join(x.read_text(encoding="utf-8") for x in (inp, out, kt))
     check("no upstream API key in plugin products",
           "sk-fc6f3fcb8dbb497f90a5796b4433ae55" not in all_text
@@ -147,10 +177,28 @@ def main() -> int:
     bad_cases.append(("empty plugins", d))
     d = copy.deepcopy(fixture); d["plugins"].append(copy.deepcopy(d["plugins"][0]))
     bad_cases.append(("duplicate id", d))
+    d = copy.deepcopy(fixture); d["plugins"][0]["enabled"] = "true"
+    bad_cases.append(("non-bool enabled", d))
+    d = copy.deepcopy(fixture); del d["plugins"][0]["enabled"]
+    bad_cases.append(("missing enabled", d))
     d = copy.deepcopy(fixture); d["plugins"][0]["erbPathPrefixes"] = []
-    bad_cases.append(("empty prefixes", d))
-    d = copy.deepcopy(fixture); d["plugins"][0]["erbPathPrefixes"] = ["../ERB/"]
-    bad_cases.append(("parent path prefix", d))
+    bad_cases.append(("empty erbPathPrefixes", d))
+    d = copy.deepcopy(fixture); d["plugins"][0]["erbPathPrefixes"] = ["/DLC/TEST/"]
+    bad_cases.append(("absolute erbPathPrefixes", d))
+    d = copy.deepcopy(fixture); d["plugins"][0]["erbPathPrefixes"] = ["../DLC/TEST/"]
+    bad_cases.append(("dotdot erbPathPrefixes", d))
+    d = copy.deepcopy(fixture)
+    d["plugins"].append({
+        "id": "test-plugin-2",
+        "enabled": False,
+        "displayNameKey": "testName2",
+        "nativeMethods": ["Other"],
+        "transportId": "openai-chat-completions",
+        "erbPathPrefixes": ["DLC/OTHER/"],
+        "constOverrides": {"模型API": "native:other"},
+        "configFields": [{"id": "endpoint", "secret": False}],
+    })
+    bad_cases.append(("cross-plugin const override conflict", d))
     d = copy.deepcopy(fixture); d["plugins"][0]["nativeMethods"] = ["modelSet"]
     bad_cases.append(("lowercase native name", d))
     d = copy.deepcopy(fixture); d["plugins"][0]["constOverrides"] = {"X": 5}
@@ -167,13 +215,14 @@ def main() -> int:
         inp = root / g.INPUT_REL
         inp.parent.mkdir(parents=True, exist_ok=True)
         inp.write_text(
-            "schema: 'eratw.native-plugins-input/v1'\n"
+            "schema: 'eratw.native-plugins-input/v2'\n"
             "plugins:\n"
             "  - id: test-plugin\n"
+            "    enabled: true\n"
             "    displayNameKey: testName\n"
-            "    erbPathPrefixes: ['DLC/TEST/']\n"
             "    nativeMethods: [ModelSet, Chat]\n"
             "    transportId: openai-chat-completions\n"
+            "    erbPathPrefixes: ['DLC/TEST_PLUGIN/']\n"
             "    constOverrides: {'模型API': 'native:test'}\n"
             "    configFields:\n"
             "      - {id: endpoint, secret: false}\n",
@@ -227,6 +276,26 @@ def main() -> int:
         return 1
     print("ALL OK")
     return 0
+
+
+def normalize_rule(raw: str) -> str:
+    """与 core `ErbPatchPolicy.normalize` 同语义：`\\` → `/`、去前导 `./` 与 `/`、小写比较。"""
+    return raw.replace("\\", "/").removeprefix("./").lstrip("/").lower()
+
+
+def rules_conflict(rule: str, owned: str) -> bool:
+    """一条禁载规则是否覆盖了插件拥有的路径（覆盖 = 任一方是另一方的前缀目录）。
+
+    与 erbcc `rejectEnabledPluginConflicts` 的判定逐条同形：目录 ↔ 目录双向包含、
+    精确文件落在目录里、目录盖住精确文件。只用于账本互斥闸，不参与运行期语义。
+    """
+    r, o = normalize_rule(rule), normalize_rule(owned)
+    r_dir, o_dir = r.endswith("/"), o.endswith("/")
+    if not r_dir:
+        return o.startswith(r) if o_dir else r == o
+    if o_dir:
+        return r.startswith(o) or o.startswith(r)
+    return o.startswith(r)
 
 
 def yaml_schema(text: str) -> str:

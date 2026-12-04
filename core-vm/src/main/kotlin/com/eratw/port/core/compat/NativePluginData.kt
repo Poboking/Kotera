@@ -6,9 +6,6 @@ object NativePluginData {
         NativePluginDescriptor(
             id = "ai-chat",
             displayNameKey = "aiChatName",
-            erbPathPrefixes = listOf(
-                "DLC/AI对话补丁/",
-            ),
             nativeMethods = listOf(
                 "ModelSet",
                 "Chat",
@@ -24,18 +21,52 @@ object NativePluginData {
                 NativePluginConfigField(id = "apiKey", secret = true),
                 NativePluginConfigField(id = "model", secret = false),
             ),
+            enabled = true,
+            erbPathPrefixes = listOf(
+                "DLC/AI对话补丁/",
+            ),
         ),
     )
+
+    /** 账本 enabled=true 的插件 id（app BuildConfig 与出包缺省集合的唯一来源）。 */
+    val ENABLED_IDS: List<String> = PLUGINS.filter { it.enabled }.map { it.id }
+
+    /** 账本 enabled=false 的插件 id（诊断面用；禁载规则见 [DERIVED_ERB_DISABLE_RULES]）。 */
+    val DISABLED_IDS: List<String> = PLUGINS.filter { !it.enabled }.map { it.id }
+
+    /**
+     * enabled=false 插件的路径规则并集 —— erbcc 禁载的**缺省规则表**。
+     *
+     * 派生自账本，不手写：改 `enabled` 就自动增删规则，不存在「清单改了、禁载表没改」；
+     * `--erb-disable <文件>` 只用来追加**非插件**补丁的规则，永远无法覆盖或绕过本表
+     * （否则「插件没启用却仍然编进去」会重新变成可能）。
+     */
+    val DERIVED_ERB_DISABLE_RULES: List<String> =
+        PLUGINS.filter { !it.enabled }.flatMap { it.erbPathPrefixes }
+
+    /**
+     * enabled=true 插件声明的常量覆盖并集（键大写归一）—— 哨兵闭环闸的期望表。
+     *
+     * 出包前用它逐条核对产物 manifest 的 `const-override` 段：缺一条或值不等，即
+     * 「适配器注册了但语料入口判据没打开」，正是「插件没生效」的典型形态。
+     */
+    val ENABLED_CONST_OVERRIDES: Map<String, String> =
+        PLUGINS.filter { it.enabled }
+            .flatMap { it.constOverrides.entries }
+            .associate { it.key.uppercase() to it.value }
 }
 
 data class NativePluginDescriptor(
     val id: String,
     val displayNameKey: String,
-    val erbPathPrefixes: List<String>,
     val nativeMethods: List<String>,
     val transportId: String,
     val constOverrides: Map<String, String>,
     val configFields: List<NativePluginConfigField>,
+    /** 账本启用布尔（缺省 true：老构造点不传即维持「登记即启用」）。 */
+    val enabled: Boolean = true,
+    /** 本插件拥有/适配的 ERB 路径（禁用时派生为禁载规则，启用时受保护）。 */
+    val erbPathPrefixes: List<String> = emptyList(),
 )
 
 data class NativePluginConfigField(

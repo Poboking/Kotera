@@ -2850,10 +2850,9 @@ class StatementExecutor {
      * 4.980 语料零处 CALLSHARP ⇒ 无可比读数；4.981 起 AI对话补丁 3 处
      * （`对话调用.erb:35-36`），宿主侧接线见 app GameHost.wireCorpusNativeMethods。
      *
-     * 策略缺席（PLUGIN-POLICY，2026-11-07）：名字打过 `NativeMethodRegistry.markPolicyAbsent`
-     * （宿主目录，app `PluginPolicyCatalog`）时整句**静默空转** —— 不抛、不求实参、不回写
-     * （[resolveSharpMethod] 返回 null 即早退，出参变量保持原值，屏面零噪声）；
-     * 目录外未知名字仍走上面第 1 步的官方拒载形态。
+     * 未注册名字（2026-12-04 起「策略缺席位」已随禁载解耦重构删除）：统一走上面第 1 步的
+     * 通用策略 —— [resolveSharpMethod] 返回 null 即早退，不抛、不求实参、不回写
+     * （出参变量保持原值），同一句官方文案每行只出一次。
      *
      * @param rowKey 行级联结记录的行键：扁平通道 = 语句池下标（装箱 Long，
      *   [execCallSharpFlat]），对象树通道 = `SpCallSharpArgument` 实例身份
@@ -2873,8 +2872,7 @@ class StatementExecutor {
     private val sharpUnavailableNoticed = HashSet<Any>()
 
     private fun callSharpRows(funcNameTerm: Expr?, rowArgs: List<Expr?>, ctx: ExecContext, rowKey: Any) {
-        // 策略缺席 = 整句空转；目录外未提供本机方法 ⇒ 提示已出、跳过（实参不求值、不回写）。
-        // 见 resolveSharpMethod。
+        // 未提供本机方法 ⇒ 提示已出、跳过（实参不求值、不回写）。见 resolveSharpMethod。
         val method = resolveSharpMethod(ctx, funcNameTerm, rowKey) ?: return
         val params = Array(rowArgs.size) { i -> toNativeParam(rowArgs[i], ctx) }
         method.execute(params)
@@ -2933,16 +2931,12 @@ class StatementExecutor {
      * （ExprTag.STR_LITERAL 往返，ErbcReader.kt:958）名字都是 StrLiteral；
      * 非 StrLiteral 只可能是装置手工构造，走「现求现查」不记行错（防御支，不可达自生产）。
      *
-     * 策略缺席（PLUGIN-POLICY，2026-11-07）：查表未命中但名字打过
-     * `NativeMethodRegistry.markPolicyAbsent`（宿主目录，app `PluginPolicyCatalog`）⇒
-     * 返回 null，调用方（[callSharpRows]）整句静默空转。缺席行**永不落裁决**
-     * （[com.eratw.port.core.fn.prefillSharpLinks] 同口径跳过），每执行现查策略位 ——
-     * 策略位由宿主装配段在装载趟之前定型、会话内不变，故与「裁决落笔固定」不变式
-     * 无冲突（该不变式只约束已落笔的行）。
+     * 未注册名字（2026-12-04 起「策略缺席位」已随禁载解耦重构删除）：统一走
+     * 通用策略（2026-11-09，ADR-005 有意偏离，`specs/verify-notes.md` §35）——
+     * 同一句官方文案打一行错误行后跳过，不抛不中断；行按 [SharpLinkTable] 落裁决。
      *
      * @param rowKey 行键（语句池下标 / `SpCallSharpArgument` 实例），见 [SharpLinkTable]。
-     * @return 命中 = 方法本体；策略缺席 / 未命中 = **null**（策略缺席静默；未命中已提示，
-     *   调用方跳过该语句）。
+     * @return 命中 = 方法本体；未命中 = **null**（已提示，调用方跳过该语句）。
      */
     private fun resolveSharpMethod(
         ctx: ExecContext,
@@ -2963,7 +2957,6 @@ class StatementExecutor {
         val registry = nativeMethods(ctx.variables.aux)
         val found = registry.find(name)
         if (found == null) {
-            if (registry.isPolicyAbsent(name)) return null // 策略缺席：不记行错、不抛
             val msg = "No native method $name found"
             if (literal != null) links.bind(rowKey, SharpLinkTable.Link(null, msg))
             noticeSharpUnavailable(ctx, rowKey, msg)

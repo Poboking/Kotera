@@ -1,16 +1,17 @@
-schema: 'eratw.native-plugins/v1'
+schema: 'eratw.native-plugins/v2'
 meta:
   generated_by: 'devtools/gen_native_plugins.py'
   plugins: 1
 plugins:
   - id: 'ai-chat'
+    enabled: true
     displayNameKey: aiChatName
-    erbPathPrefixes:
-      - 'DLC/AI对话补丁/'
     nativeMethods:
       - ModelSet
       - Chat
     transportId: 'openai-chat-completions'
+    erbPathPrefixes:
+      - 'DLC/AI对话补丁/'
     constOverrides:
       '模型API': 'native:ai-chat'
       '模型Key': 'native:settings'

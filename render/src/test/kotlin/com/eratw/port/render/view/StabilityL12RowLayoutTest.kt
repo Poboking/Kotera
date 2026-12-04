@@ -5,6 +5,7 @@ import com.eratw.port.render.displaylist.DrawCmd
 import com.eratw.port.render.displaylist.InlineGraphic
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 
 /**
  * 稳定性波 L12：`RowLayout.plan` 的**入参边界**（纯图行压缩下限 > 执行行高）。
@@ -80,6 +81,21 @@ class StabilityL12RowLayoutTest {
         assertEquals(2, plan.tops.size)
         assertEquals(8f, plan.heights[0], 1e-4f)
         assertEquals(8f, plan.heights[1], 1e-4f)
+    }
+
+    /** R08：执行行高是整张行表的唯一纵向刻度，非有限值必须在布局期显式拒收。 */
+    @Test
+    fun `执行行高非有限时显式拒收`() {
+        assertFailsWith<IllegalArgumentException> {
+            RowLayout.plan(
+                cmds = emptyList(),
+                windowRows = 2,
+                contentTop = 0f,
+                contentBottom = 100f,
+                lineHeightPx = Float.NaN,
+                minArtRowHeightPx = 6f,
+            )
+        }
     }
 
     /**

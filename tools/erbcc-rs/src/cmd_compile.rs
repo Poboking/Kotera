@@ -14,8 +14,11 @@ use std::path::{Path, PathBuf};
 ///
 /// ## 分工（本路与 rust-manifest 的交界）
 ///
-/// - **产物三件套**（容器 / `program.meta` / `program.stmt.idx`）由 JVM kernel 落盘：
+/// - **缺省档**：产物三件套（容器 / `program.meta` / `program.stmt.idx`）由 JVM kernel 落盘：
 ///   语义权威在 core-vm 前端，Rust 不重实现（CONTRACT-RUST1 §0.1）。
+/// - **`--native` 档**（Lane A）：kernel 只负责产出同一批编译期模型，三件套改由
+///   [crate::emit_driver] / [crate::meta_gen] / [crate::sidecars] 从模型装配落盘；
+///   与桥写副本逐字节不等就报红，不静默回落。
 /// - **`manifest.txt` 由本函数重算并覆盖**：源条目走 rust-manifest 路的
 ///   [manifest::source_entries]（`listCorpusFiles` 口径单源，本路不另立规则），产物条目由
 ///   [artifact_entries] 按 Kotlin 的固定序登记，`compiler-digest` 取 [digest::compiler_digest]，
@@ -59,6 +62,11 @@ pub const PRODUCTION: Deps = Deps {
 };
 
 /// 解析完的 `compile` 参数（`Main.kt:321-339`）。
+///
+/// `--native` 是 Lane A 的**隐藏接线开关**（Kotlin CLI 没有它，不进 `cli::USAGE`）：
+/// 让 kernel 先出编译期模型，再由 Rust [crate::emit_driver] 装配 `program.erbc` /
+/// [crate::meta_gen] 派生 `program.meta` / [crate::sidecars] 出 `program.stmt.idx`。
+/// JVM 腿保留作对照；这条开关是把它从默认产物路径上摘下来的接线点。
 pub struct CompileArgs {
     /// 原样传入的语料参数（报红文案要用它，Kotlin 的 `corpus 不是目录: $corpusDir`
     /// 打的是**未经绝对化**的原始串，见 `Main.kt:337`）
@@ -69,6 +77,8 @@ pub struct CompileArgs {
     pub out_dir: PathBuf,
     /// `--limit` 请求值（`Main.kt:330-331` 的 Int 口径：非正整数直接报红）
     pub limit: Option<i32>,
+    /// Lane A 隐藏档：Rust 自产跨 unit 装配 + 侧车（默认关闭 = 原 JVM 桥产物）。
+    pub native: bool,
 }
 
 pub fn execute(args: &[String]) -> Outcome<i32> {
@@ -139,6 +149,9 @@ pub fn orchestrate(
         ))
     })?;
     let extras = manifest::extras_from_manifest(&kernel_manifest)?;
+    if parsed.native {
+        native_assembly(&artifact_dir, deps.atomic_write)?;
+    }
     let build_mode = manifest_field(&kernel_manifest, "build-mode")?
         .ok_or_else(|| ErbccError::Io(format!("{manifest_path:?} 缺 build-mode 行（清单格式不是 manifest-format 2）")))?;
     let file_limit = manifest_u64(&kernel_manifest, "file-limit").ok().flatten();
@@ -241,6 +254,39 @@ pub fn orchestrate(
     Ok(EXIT_OK)
 }
 
+/// Lane A 的 native 装配落点：从 kernel 刚产出的同一批模型装配三件，任何逐字节差异都报红，
+/// **不静默用桥写副本顶替**（`--native` 不许退化成「看着自产、其实抄桥」）。
+fn native_assembly(artifact_dir: &Path, atomic_write: fn(&Path, &[u8]) -> Outcome<()>) -> Outcome<()> {
+    let program_path = artifact_dir.join("program.erbc");
+    let meta_path = artifact_dir.join("program.meta");
+    let idx_path = artifact_dir.join("program.stmt.idx");
+    let erbc = std::fs::read(&program_path).map_err(|e| {
+        ErbccError::Io(format!("native 装配读不到 {program_path:?}: {e}"))
+    })?;
+    let meta = std::fs::read(&meta_path).map_err(|e| {
+        ErbccError::Io(format!("native 装配读不到 {meta_path:?}: {e}"))
+    })?;
+    let native = crate::emit_driver::emit_native(&erbc, &meta).map_err(|e| {
+        ErbccError::Io(format!("native 装配失败（不回落 JVM 桥写副本）: {e}"))
+    })?;
+    if !native.report.same_as_source || !native.erbc_same_as_bridge || !native.meta_same_as_bridge {
+        return Err(ErbccError::Io(format!(
+            "native 装配与桥写产物不一致（容器同构 {}, erbc 逐字节 {}, meta 逐字节 {}），拒绝落盘",
+            native.report.same_as_source, native.erbc_same_as_bridge, native.meta_same_as_bridge
+        )));
+    }
+    atomic_write(&program_path, &native.erbc)?;
+    atomic_write(&meta_path, &native.meta)?;
+    atomic_write(&idx_path, &native.stmt_idx)?;
+    eprintln!(
+        "native 装配：unit {} 个（defIndex {}..{}），指令 {} 条；事件成员 {}；\
+         erbc/meta/stmt.idx 均由 Rust 同一批模型落盘",
+        native.report.unit_count, native.report.def_index_min, native.report.def_index_max,
+        native.report.code_count, native.report.event_members
+    );
+    Ok(())
+}
+
 /// 转发 kernel 的 stderr（编译进度、`#DIM` 告警、装载期告警、失败逐条 `文件:行号`）。
 ///
 /// 唯一去重的是「降级模式」那一行：本路已经按 `Main.kt:339` 自己打过一次，kernel 子进程
@@ -268,6 +314,7 @@ pub fn parse_args(args: &[String]) -> Outcome<CompileArgs> {
     let mut corpus_raw: Option<String> = None;
     let mut out_raw = "tools/erbcc/erbc-out".to_string();
     let mut limit: Option<i32> = None;
+    let mut native = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -297,6 +344,9 @@ pub fn parse_args(args: &[String]) -> Outcome<CompileArgs> {
                 );
                 i += 1;
             }
+            "--native" => {
+                native = true;
+            }
             other => {
                 return Err(ErbccError::Usage(format!("无法识别的 compile 参数: {other}")))
             }
@@ -318,6 +368,7 @@ pub fn parse_args(args: &[String]) -> Outcome<CompileArgs> {
         out_dir: absolutize(Path::new(&out_raw)),
         corpus_raw,
         limit,
+        native,
     })
 }
 

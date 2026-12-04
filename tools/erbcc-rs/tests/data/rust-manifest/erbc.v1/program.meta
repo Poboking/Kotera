@@ -24,3 +24,6 @@ const "G_FLAG" 1
 str-constants 0
 load-warnings 0
 end
+signatures 2
+signature MINI_UTIL SIG1|ret:U
+signature SYSTEM_TITLE SIG1|ret:U

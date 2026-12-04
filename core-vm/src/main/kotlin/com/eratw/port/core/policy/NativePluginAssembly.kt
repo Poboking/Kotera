@@ -4,26 +4,24 @@ import com.eratw.port.core.compat.NativePluginConfigField
 import com.eratw.port.core.compat.NativePluginDescriptor
 
 /**
- * NativePlugin 装配层：把「清单 + 本次启用集合」投影成编译期/运行期共用的四份结果。
+ * NativePlugin 装配层：把「清单 + 本次启用集合」投影成编译期/运行期共用的结果。
  *
- * 这是 [NativePluginDescriptor] 的唯一消费入口。`DisabledErbPatchCatalog` 不再承担
- * 「哪个插件被禁用」的真相，只在无装配结果的旧调用点作兼容缺省；app / erbcc 一律
- * 经本对象拿到同一份判定：
+ * 这是 [NativePluginDescriptor] 的唯一消费入口。erbcc / app 一律经本对象拿到同一份判定：
  *
- * - [disabledEntries]：未启用插件的 ERB 禁载条目，直接喂 [ErbPatchPolicy.isExcluded]；
- * - [absentMethods]：未启用插件的 CALLSHARP 名字，宿主打进策略缺席位静默空转；
- * - [activePlugins]：启用插件的描述符，宿主按 [NativePluginDescriptor.transportId] 注册适配器；
- * - [constOverrides]：启用插件的编译期常量覆盖，erbcc 在不改磁盘语料的前提下中和硬编码 key。
+ * - [activePlugins]：启用插件的描述符，erbcc 按 [NativePluginDescriptor.constOverrides]
+ *   做常量覆盖，宿主按 [NativePluginDescriptor.transportId] 注册适配器；
+ * - [constOverrides]：启用插件的编译期常量覆盖，erbcc 在不改磁盘语料的前提下中和硬编码 key；
+ * - [unknownIds]：启用集合里清单未登记的 id，调用方必须判红。
  *
- * 启用集合为空 ⇒ [disabledEntries] 与当前 `DisabledErbPatchCatalog.all` 等价，
- * 出厂禁用档行为零变化；启用集合含未知 id ⇒ [unknownIds] 非空，调用方必须判红，
- * 不许把拼写错误静默当成「插件没写」。
+ * **与 ERB 禁载的关系（PLUGIN-ENABLE-1，2026-12-04）**：本对象只管插件装配，不从「未启用」
+ * 反推任何禁载/缺席位。禁载由**账本同一个布尔**派生（[com.eratw.port.core.compat.NativePluginData
+ * .DERIVED_ERB_DISABLE_RULES]：`enabled: false` 插件的 erbPathPrefixes），在 erbcc 侧恒生效。
+ * 于是「启用状态」只有一个真源，而消费它的两条链（适配器装配 / 编译期禁载）各自从账本取，
+ * 不再互相推导 —— 也就不会出现「改了一处、另一处没跟上」的静默失效。
  */
 object NativePluginAssembly {
 
     data class Result(
-        val disabledEntries: List<ErbPatchPolicy.Entry>,
-        val absentMethods: List<String>,
         val activePlugins: List<NativePluginDescriptor>,
         val constOverrides: Map<String, String>,
         val unknownIds: List<String>,
@@ -61,8 +59,6 @@ object NativePluginAssembly {
         val unknown = (normalizedEnabled - known).sorted()
 
         val active = descriptors.filter { it.id.lowercase() in normalizedEnabled }
-        val disabled = descriptors.filter { it.id.lowercase() !in normalizedEnabled }
-
         val overrides = LinkedHashMap<String, String>()
         val owners = LinkedHashMap<String, String>()
         active.forEach { plugin ->
@@ -77,14 +73,6 @@ object NativePluginAssembly {
         }
 
         return Result(
-            disabledEntries = disabled.map {
-                ErbPatchPolicy.Entry(
-                    id = it.id,
-                    erbPathPrefixes = it.erbPathPrefixes,
-                    nativeMethodNames = it.nativeMethods,
-                )
-            },
-            absentMethods = disabled.flatMap { it.nativeMethods }.distinct(),
             activePlugins = active,
             constOverrides = overrides.toMap(),
             unknownIds = unknown,

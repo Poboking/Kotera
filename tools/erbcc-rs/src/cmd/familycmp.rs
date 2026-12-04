@@ -522,9 +522,10 @@ fn report(
     let mut degraded = 0usize;
     let mut macro_units = 0usize;
     let mut macro_units_names: Vec<String> = Vec::new();
-    // `#DEFINE` 宏名表（ERH/ERB 声明面）：本侧前端**尚未**接宏表
-    // （`ErbLoader.cs` 的 macroDic + `LexicalAnalyzer.cs:724-765` 展开），
-    // 含宏名的函数整族不进本批判红 —— 见契约 §6.52「未纳判据」。
+    // `#DEFINE` 宏名表（ERH 声明面）：宏表已由 `attach_erh_macros` 灌进词法器（见 `main` 侧
+    // `erh-macros:` 行），故本计数器只兜**声明了但没装载成功**的名字（链级中止 / 参数化宏 /
+    // 重名弃后）——`unresolved_macro_names` 的差集口径。RUST8 C1 起，
+    // 二级重词法（语句实参原文 → 表达式）也吃同一份 cfg，METHOD 语句里的宏不再回落成变量。
     let mut degraded_names: Vec<String> = Vec::new();
     let mut arg_stage_names: Vec<String> = Vec::new();
     let mut entry_gap_names: Vec<String> = Vec::new();
@@ -949,7 +950,7 @@ fn report(
         }
     }
     println!(
-        "族级读数：函数 {} 个（可覆盖 {covered} / 覆盖语句 {covered_stmts}）；语句面 {sup_stmts}/{total_stmts}（{:.1}%）；与基线对上 {checked} 个（{checked_stmts} 条语句）；缺失 {missing}；未纳判据：带参表达式位调用 {arg_stage} / FORM 子词未量 {form_skips}（函数 {} 个）/ 基线降级空体 {degraded} / 事件入口无成员体 {entry_gap} / 宏名未展开 {macro_units}",
+        "族级读数：函数 {} 个（可覆盖 {covered} / 覆盖语句 {covered_stmts}）；语句面 {sup_stmts}/{total_stmts}（{:.1}%）；与基线对上 {checked} 个（{checked_stmts} 条语句）；缺失 {missing}；未纳判据：带参表达式位调用 {arg_stage} / FORM 子词未量 {form_skips}（函数 {} 个）/ 基线降级空体 {degraded} / 事件入口无成员体 {entry_gap} / 宏名未装载 {macro_units}",
         units.len(),
         (sup_stmts as f64) * 100.0 / (total_stmts.max(1) as f64),
         form_skip_units.len()
@@ -973,7 +974,7 @@ fn report(
     }
     if !macro_units_names.is_empty() {
         println!(
-            "  · 宏名未展开（#DEFINE，前端宏表缺口，归 P2-4e）{} 个: {}",
+            "  · 宏名未装载（#DEFINE 声明了但表里没有，链级中止/参数化/重名弃后）{} 个: {}",
             macro_units_names.len(),
             macro_units_names.join(", ")
         );
@@ -1044,7 +1045,8 @@ fn span_of(prog: &Program, order: &[usize], pos: usize) -> (usize, usize) {
 ///
 /// 本侧前端还没有宏表（`ErbLoader.cs:415-424` 的 macroDic 装载 +
 /// `LexicalAnalyzer.cs:724-765` 的展开），含宏名的函数预测必然少指令；这些函数
-/// **整族**剔出本批判红面并单列读数（`宏名未展开`），不拿「少了几条」冒充 d-8b-2 的账。
+/// **整族**剔出本批判红面并单列读数（`宏名未装载`；表里有的宏已在词法层展开），
+/// 不拿「少了几条」冒充 d-8b-2 的账。
 /// 只做名字扫描、不做预处理器判定 ⇒ 只会**多剔**不会少剔（偏保守）。
 fn load_define_names(root: &Path) -> HashSet<String> {
     let mut files: Vec<PathBuf> = Vec::new();

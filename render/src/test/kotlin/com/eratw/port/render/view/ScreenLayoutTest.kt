@@ -186,6 +186,26 @@ class ScreenLayoutTest {
         assertEquals(35, layout.lineHeight)
     }
 
+    /** R07：坏配置（天文字号/行距）必须被显式上界收住，几何读数保持有限且可排版。 */
+    @Test
+    fun `解算_夸张字号与行距被显式上界收住`() {
+        val layout = ScreenLayout.resolve(
+            widthPx = 1080,
+            heightPx = 1920,
+            densityDpi = 160,
+            configFontPx = Int.MAX_VALUE,
+            configLineHeightPx = Int.MAX_VALUE,
+            minColumns = 0,
+        )
+        assertEquals(CellMetrics.MAX_FONT_PIXEL_SIZE, layout.fontPixelSize)
+        assertTrue(layout.lineHeight >= layout.fontPixelSize)
+        assertTrue(
+            layout.lineHeight <= CellMetrics.MAX_FONT_PIXEL_SIZE * CellMetrics.MAX_LINE_HEIGHT_RATIO,
+            "行高=${layout.lineHeight}",
+        )
+        assertTrue(layout.heightLinesFor(1920) >= 1)
+    }
+
     // ------------------------------------------------------------------
     // 不变式：常见屏宽都放得下 128 格地图行
     // ------------------------------------------------------------------

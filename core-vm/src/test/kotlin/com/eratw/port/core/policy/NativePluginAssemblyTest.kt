@@ -9,11 +9,12 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 /**
- * NativePlugin 装配纯函数闸（PLUGIN-ASSEMBLY）。
+ * NativePlugin 装配纯函数闸（PLUGIN-ASSEMBLY；2026-12-04 解耦重构后只管插件面）。
  *
- * 这里不碰 Android / 网络 / 语料，只钉住「同一份清单 + 启用集合 → 同一份四元组」的确定性：
- * 禁用档与旧目录同值、启用档禁载清零、常量覆盖只在启用档生效、未知 id 不静默吞、
- * 两个插件抢同一常量直接判红。app 与 erbcc 都消费本函数，行为分歧首先在这里暴露。
+ * 这里不碰 Android / 网络 / 语料，只钉住「同一份清单 + 启用集合 → 同一份结果」的确定性：
+ * 启用档放出常量覆盖、未启用插件不产生任何禁载/缺席位（与 ERB 禁载解耦）、
+ * 未知 id 不静默吞、两个插件抢同一常量直接判红。app 与 erbcc 都消费本函数，
+ * 行为分歧首先在这里暴露。
  */
 class NativePluginAssemblyTest {
 
@@ -24,7 +25,6 @@ class NativePluginAssemblyTest {
     ) = NativePluginDescriptor(
         id = id,
         displayNameKey = "${id}Name",
-        erbPathPrefixes = listOf("DLC/$id/"),
         nativeMethods = methods,
         transportId = "openai-chat-completions",
         constOverrides = overrides,
@@ -45,31 +45,19 @@ class NativePluginAssemblyTest {
     }
 
     @Test
-    fun `缺省禁用档与旧目录同值`() {
+    fun `未启用插件不产生任何禁载或缺席面`() {
         val result = NativePluginAssembly.resolve(NativePluginData.PLUGINS, emptySet())
         assertTrue(result.ok)
-        assertEquals(listOf("ai-chat"), result.disabledEntries.map { it.id })
-        assertEquals(listOf("ModelSet", "Chat"), result.absentMethods)
         assertEquals(emptyList(), result.activePlugins)
         assertEquals(emptyMap(), result.constOverrides)
-        // Entry 是普通 class（identity equals），逐字段对拍而不是对象相等。
-        assertEquals(DisabledErbPatchCatalog.all.map { it.id }, result.disabledEntries.map { it.id })
-        assertEquals(
-            DisabledErbPatchCatalog.all.map { it.erbPathPrefixes },
-            result.disabledEntries.map { it.erbPathPrefixes },
-        )
-        assertEquals(
-            DisabledErbPatchCatalog.all.map { it.nativeMethodNames },
-            result.disabledEntries.map { it.nativeMethodNames },
-        )
+        // 解耦判据：Result 只有三字段（activePlugins/constOverrides/unknownIds），不存在
+        // disabledEntries/absentMethods —— 字段级收窄由编译期保证（本文件能编译即判据成立）。
     }
 
     @Test
-    fun `启用档禁载清零并放出常量覆盖`() {
+    fun `启用档放出常量覆盖`() {
         val result = NativePluginAssembly.resolve(NativePluginData.PLUGINS, setOf("AI-CHAT"))
         assertTrue(result.ok)
-        assertEquals(emptyList(), result.disabledEntries)
-        assertEquals(emptyList(), result.absentMethods)
         assertEquals(listOf("ai-chat"), result.activePlugins.map { it.id })
         assertEquals(
             mapOf(
@@ -87,7 +75,6 @@ class NativePluginAssemblyTest {
         assertEquals(false, result.ok)
         assertEquals(listOf("typo"), result.unknownIds)
         assertEquals(listOf("ai-chat"), result.activePlugins.map { it.id })
-        assertEquals(emptyList(), result.disabledEntries)
     }
 
     @Test

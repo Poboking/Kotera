@@ -78,19 +78,26 @@ class RandSfCorpusE2ETest {
         Assumptions.assumeTrue(file.isFile, "语料根缺 魔改内容/Misc.ERB：跳过")
 
         val corpusLines = file.readLines(Charsets.UTF_8)
-        // 1 基行号核对（0 基下标 = 行号-1）：函数头 / #FUNCTION / 核心累加与概率行 / 收口
-        assertEquals("@RANDSF(ARG,ARG:1)", corpusLines[319].trim(), "1 基 320 = 函数头（原文锚点）")
-        assertEquals("#FUNCTION", corpusLines[323].trim(), "1 基 324 = #FUNCTION（表达式位调用的前提）")
-        assertEquals("LOCAL += RAND:(1+ARG)", corpusLines[333].trim(), "1 基 334 = 正幅度累加行")
-        assertEquals("SIF !RAND:(1-ARG)", corpusLines[338].trim(), "1 基 339 = 负幅度概率行")
-        assertEquals("RETURNF LOCAL * RESULT_SIGN", corpusLines[342].trim(), "1 基 343 = 收口行")
+        // 行号锚点**按函数头动态定位**：语料换代（261111→261116）会挪动 Misc.ERB 的行号，
+        // 但函数体形状不变。硬编码 320 会让「换语料」变成假红，而这里要求的是
+        // 「函数还在、且体形未变」，位置由内容决定。
+        val base = corpusLines.indexOfFirst { it.trim() == "@RANDSF(ARG,ARG:1)" }
+        assertTrue(
+            base >= 0,
+            "语料里必须存在 @RANDSF(ARG,ARG:1) 函数头（换代只允许挪行号，不允许删函数）",
+        )
+        // 相对函数头的偏移（原 1 基 320/324/334/339/343 ⇒ 0/4/14/19/23）
+        assertEquals("#FUNCTION", corpusLines[base + 4].trim(), "函数头 +4 = #FUNCTION（表达式位调用的前提）")
+        assertEquals("LOCAL += RAND:(1+ARG)", corpusLines[base + 14].trim(), "函数头 +14 = 正幅度累加行")
+        assertEquals("SIF !RAND:(1-ARG)", corpusLines[base + 19].trim(), "函数头 +19 = 负幅度概率行")
+        assertEquals("RETURNF LOCAL * RESULT_SIGN", corpusLines[base + 23].trim(), "函数头 +23 = 收口行")
 
-        // 现读原文行（1 基 320-343 = 0 基 319..343）替换镜像片段的同段，其余原样
+        // 现读原文行（函数头起 24 行）替换镜像片段的同段，其余原样
         val mirror = ErbSnippetHarness.lines("rand_sf_corpus.erb")
         val iAt = mirror.indexOf("@RANDSF(ARG,ARG:1)")
         val iDrv = mirror.indexOf("@RANDSF_DRIVER")
         check(iAt >= 0 && iDrv > iAt) { "镜像片段结构异常：@RANDSF=$iAt @RANDSF_DRIVER=$iDrv" }
-        val spliced = mirror.subList(0, iAt) + corpusLines.subList(319, 343) + mirror.subList(iDrv, mirror.size)
+        val spliced = mirror.subList(0, iAt) + corpusLines.subList(base, base + 24) + mirror.subList(iDrv, mirror.size)
 
         assertWitness(runDriver(spliced))
     }
