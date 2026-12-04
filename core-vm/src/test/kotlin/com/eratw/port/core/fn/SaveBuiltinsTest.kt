@@ -282,8 +282,9 @@ class SaveBuiltinsTest {
 
         try {
             assertTrue(file.setWritable(false), "测试装置需要真的把文件置只读")
-            // root / 特殊 overlay 文件系统不落实写位时写不会失败，本契约在该环境无法取证。
-            assumeTrue(!file.canWrite(), "只读位未生效，跳过写失败断言")
+            // 某些 CI 文件系统报告只读却仍允许 owner 覆盖写：真写一次探测，
+            // 写得进去就说明该环境无法验证 SAVEDATA 的写失败分支，跳过。
+            assumeTrue(runCatching { file.writeBytes(byteArrayOf(1)) }.isFailure, "写位未落实，跳过写失败断言")
             env.console.events.clear()
             env.run(instr(FunctionCode.SAVEDATA, SpSaveDataArgument(iLit(1), sLit("b"))))
             assertEquals(
