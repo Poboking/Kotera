@@ -64,7 +64,7 @@ private const val ERH_EXTENSION = ".ERH"
 /** DOS 时间下限的年份；月/日/时/分/秒都是 1/1/0/0/0（0 与 1 不是魔术数）。 */
 private const val DOS_EPOCH_YEAR = 1980
 
-/** 固定条目时间戳：DOS 时间能表达的最小值。用 setTimeLocal 写本地字段，换时区不改字节。 */
+/** 固定条目时间戳：DOS 时间能表达的最小值。用 setTimeLocal 写本地字段，换时区不改 DOS 字段（扩展字段另说）。 */
 private val FIXED_ENTRY_TIMESTAMP: LocalDateTime = LocalDateTime.of(DOS_EPOCH_YEAR, 1, 1, 0, 0, 0)
 
 /** 十六进制基数。 */
@@ -90,8 +90,12 @@ private const val SHA_256 = "SHA-256"
  * ## 确定性（同输入两次打包字节完全相同）
  *
  * 1. 条目按 zip 内路径字典序写入（[collect] 末尾 `sortedBy`）；
- * 2. 时间戳固定为 DOS 时间下限 1980-01-01 00:00:00，用 [ZipEntry.setTimeLocal] 写**本地字段**，
- *    不落任何扩展时间戳字段 —— 换时区也不改字节；
+ * 2. 时间戳固定为 DOS 时间下限 1980-01-01 00:00:00，用 [ZipEntry.setTimeLocal] 写**本地字段**。
+ *    注意这个值正好等于 JDK 的「无 DOS 时间」哨兵（`ZipEntry.DOSTIME_BEFORE_1980`）：走哨兵分支时
+ *    `setTimeLocal` 不清 mtime，`ZipOutputStream` 会按**系统时区**把 1980-01-01 00:00 换算成 unix 秒
+ *    写进 UT 扩展字段（0x5455，JDK 版本间是否写也不一样）⇒ **同机两次逐字节相同，跨时区/跨 JDK 的
+ *    原始字节不同、解包后内容相同**。跨机对拍一律比内容（条目名 + 未压缩字节），见
+ *    `AuthorClosedLoopSmokeTest.assertFixture` / `RealCodeProductFixtureTest`；
  * 3. 不写目录条目（空目录自然不出现），压缩级别固定 [Deflater.BEST_COMPRESSION]；
  * 4. 摘要里打印整份字节的 sha256，两次打包直接对拍。
  *

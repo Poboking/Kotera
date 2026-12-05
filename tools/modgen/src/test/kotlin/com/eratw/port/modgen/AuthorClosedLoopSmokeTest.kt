@@ -20,9 +20,9 @@ import org.junit.jupiter.api.io.TempDir
  * 2. 作者动作：接生成器写 `src/generated`（`AccessorEmit`，与入库生成物同口径）、写一个 `.ERB` 源、
  *    往 `<PACKAGE_ID>.assets/` 放一张图；
  * 3. `ModCheck.runCli`（`check-mod` 真实实现）⇒ 0 error；
- * 4. `PackMod.runCli`（`pack-mod` 真实实现）出包两次 ⇒ 字节完全相同，且与冻结夹具
- *    [FIXTURE_BASE64] 逐字节相同（产物含打包器写的包级元数据 `eratw-pack.json`，它不计入
- *    摘要的「条目 N（源 X / 资源 Y）」，另有独立摘要行）；
+ * 4. `PackMod.runCli`（`pack-mod` 真实实现）出包两次 ⇒ 字节完全相同，且**内容**与冻结夹具
+ *    [FIXTURE_BASE64] 相同（跨机不比原始字节，见 [assertFixture]；产物含打包器写的包级元数据
+ *    `eratw-pack.json`，它不计入摘要的「条目 N（源 X / 资源 Y）」，另有独立摘要行）；
  * 5. 反向：`PACKAGE_ID` 改成空白串（资源目录同步成 `.assets`，即 check-mod 文案要求作者做的
  *    「同步重命名」）⇒ `pack-mod` 退出码 1 拒包，消息点名条目 `.assets` 与判据「来源目录名」。
  *
@@ -177,7 +177,14 @@ class AuthorClosedLoopSmokeTest {
         )
     }
 
-    /** 冻结夹具：第二段 app 导入用同一份字节；带刷新旋钮时改走自刷新（见 [FIXTURE_BASE64] KDoc）。 */
+    /**
+     * 冻结夹具：第二段 app 导入用同一份字节；带刷新旋钮时改走自刷新（见 [FIXTURE_BASE64] KDoc）。
+     *
+     * 比**包内容**（条目名 + 未压缩字节），不比 zip 原始字节：`ZipEntry.setTimeLocal` 是否落 UT
+     * 扩展时间戳（0x5455）由 JDK 实现决定，而落的时候按**系统时区**把本地时间换算成 unix 秒 ⇒
+     * 同一份输入在 UTC（CI）与 +08（本机）产出的字节不同、内容相同；压缩流还随 JDK 自带 zlib
+     * 版本变。跨机合同是内容，同机合同才是字节（见 [assertSameBytesTwice]）。
+     */
     private fun assertFixture(bytes: ByteArray) {
         if (refreshRequested()) {
             refreshPackFixtureSources(bytes)
@@ -185,9 +192,9 @@ class AuthorClosedLoopSmokeTest {
         }
         if (FIXTURE_BASE64.isNotEmpty()) {
             // 夹具按平台重钉时需要在失败现场拿到真产物字节（见 FIXTURE_BASE64 的 §刷新夹具）。
-            assertContentEquals(
-                fixtureZip(),
-                bytes,
+            assertEquals(
+                zipContentDigest(fixtureZip()),
+                zipContentDigest(bytes),
                 FIXTURE_MISMATCH_HINT + "\nACTUAL_ZIP_B64=" + Base64.getEncoder().encodeToString(bytes),
             )
             return
@@ -287,7 +294,7 @@ class AuthorClosedLoopSmokeTest {
 
         /** 夹具漂移提示（两段接力共用一份字节；模板改正文属预期漂移，别当 bug 排查）。 */
         private const val FIXTURE_MISMATCH_HINT =
-            "pack-mod 产物与冻结夹具不一致：骨架模板或打包合同改了？属预期漂移，一条命令重钉：" +
+            "pack-mod 产物**内容**与冻结夹具不一致：骨架模板或打包合同改了？属预期漂移，一条命令重钉：" +
                 "给测试 JVM 置位 -Deratw.refreshPackFixture=true（或环境变量 " +
                 "ERATW_REFRESH_PACK_FIXTURE=true）后单跑本类，两份源文件的锚点区会被一起重写；" +
                 "详见本文件 FIXTURE_BASE64 的 §刷新夹具"
@@ -299,13 +306,15 @@ class AuthorClosedLoopSmokeTest {
          * `<PACKAGE_ID>.assets/README.txt`（骨架自带，含 `NewModTemplates.assetsReadmeFaces()`
          * 的设置/服务/耗时/日志四面正文）+ `<PACKAGE_ID>.assets/img/logo.bin`（作者资源）。
          *
-         * 本夹具逐字节冻结 scaffold 全部生成物（含 `<pkg>.assets/README.txt`），任何修改
+         * 本夹具冻结 scaffold 全部生成物（含 `<pkg>.assets/README.txt`）的**内容**，任何修改
          * `NewModTemplates` 正文的波次都必须同步刷新它（CA 加根条目、CE 补日志面各撞过一次）。
+         * 比对口径见 [assertFixture]：跨机比内容，不比 zip 原始字节（UT 扩展时间戳按系统时区换算、
+         * 压缩流随 JDK zlib 版本变，两者都不属于打包合同）。
          *
          * §刷新夹具：夹具常量正文夹在两行锚点注释 `// @eratw-pack-fixture-begin` /
          * `// @eratw-pack-fixture-end` 之间。给测试 JVM 置位刷新旋钮 `-Deratw.refreshPackFixture=true`
          * （或环境变量 `ERATW_REFRESH_PACK_FIXTURE=true`；Gradle 命令行 `-D` 默认不进 fork 的
-         * test worker）后单跑本类 ⇒ 跳过逐字节比对，把真产物按 96 列重写本文件与 app 侧
+         * test worker）后单跑本类 ⇒ 跳过夹具比对，把真产物按 96 列重写本文件与 app 侧
          * `ModImportAuthorPackEndToEndTest.kt` 的锚点区（两份逐字节相同），再不带旋钮跑一次确认。
          * 清空常量仍会落盘 `<eratw-android>/build/author-loop-fresh.b64`（手工排障用）。
          */
