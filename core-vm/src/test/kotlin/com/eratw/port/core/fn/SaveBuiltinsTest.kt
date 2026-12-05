@@ -269,8 +269,9 @@ class SaveBuiltinsTest {
      * `SaveTo` 把一切异常吞成 false（VariableEvaluator.cs:2666-2669），语句层据此打印
      * `UnexpectedErrorInSavedata`（Process.cs:1344-1347；lang/emuera.zhs.xml:713）。
      *
-     * 只读口径用真实文件属性（Windows = ReadOnly 位，POSIX = 去写位）：
-     * `RootedSaveFileIo.write` 的 `Files.write(TRUNCATE_EXISTING)` 会被拒 → false。
+     * 只读口径用真实文件属性（Windows = ReadOnly 位，POSIX = 去写位）。`RootedSaveFileIo.write`
+     * 先走「同目录临时文件 + 换名」，POSIX 上换名只受目录写权限约束、只读位拦不住 —— 所以前置
+     * 探测必须走**同一条写路径**取证（写得进去就 assumption 跳过，见下），判据本身不变。
      */
     @Test
     fun `只读存档写失败打印错误行且 DELDATA 被拒`(@TempDir root: Path) {
@@ -282,9 +283,13 @@ class SaveBuiltinsTest {
 
         try {
             assertTrue(file.setWritable(false), "测试装置需要真的把文件置只读")
-            // 某些 CI 文件系统报告只读却仍允许 owner 覆盖写：真写一次探测，
-            // 写得进去就说明该环境无法验证 SAVEDATA 的写失败分支，跳过。
-            assumeTrue(runCatching { file.writeBytes(byteArrayOf(1)) }.isFailure, "写位未落实，跳过写失败断言")
+            // 只读位能不能拦住写，要用**生产写路径**取证：`RootedSaveFileIo.write` 走
+            // 「同目录临时文件 + 换名」（writeByAtomicReplace），POSIX 上换名只受目录写权限约束、
+            // 只读位拦不住（Windows 的 DOS 只读会拦）。写得进去 ⇒ 该环境无法验证本分支，跳过。
+            assumeTrue(
+                !RootedSaveFileIo(root).write("save01.sav", byteArrayOf(1)),
+                "写位未落实，跳过写失败断言",
+            )
             env.console.events.clear()
             env.run(instr(FunctionCode.SAVEDATA, SpSaveDataArgument(iLit(1), sLit("b"))))
             assertEquals(

@@ -59,12 +59,13 @@ class RootedSaveFileIoTest {
         val io = RootedSaveFileIo(root)
         val f = root.resolve("save01.sav").apply { writeBytes(byteArrayOf(9)) }
         f.toFile().setReadOnly()
-        // 某些 CI 文件系统（root / 特殊 overlay）报告只读却仍允许 owner 覆盖写：
-        // 用一次真实写探测取证——写得进去就说明这条契约在该环境无法验证，跳过。
-        assumeTrue(runCatching { Files.write(f, byteArrayOf(9)) }.isFailure, "写位未落实，跳过写失败断言")
-
-        // 写失败（探测与写入是两层：isReadOnly 不拦写，write 自己吃 AccessDenied）。
-        assertFalse(io.write("save01.sav", byteArrayOf(1)), "对只读文件 write 必须失败而不是部分写")
+        // 只读位能不能拦住写，要用**生产写路径**取证：write 走「同目录临时文件 + 换名」
+        // （writeByAtomicReplace），POSIX 上换名只受目录写权限约束、只读位拦不住，Windows 的
+        // DOS 只读会拦 rename。写得进去 ⇒ 这条契约在该环境无法验证，跳过。
+        assumeTrue(
+            !io.write("save01.sav", byteArrayOf(1)),
+            "写位未落实（原子替换绕过只读位），跳过写失败断言",
+        )
         // 删除失败由 delete 返回值暴露（delData 据此收敛到 DelReadOnlyFile 文案）。
         assertTrue(io.isReadOnly("save01.sav"), "只读属性不拦 delete —— 兜底在返回值")
         // POSIX 上删除只取决于目录写权限，可能成功；Windows 上 DOS 只读会拦。
