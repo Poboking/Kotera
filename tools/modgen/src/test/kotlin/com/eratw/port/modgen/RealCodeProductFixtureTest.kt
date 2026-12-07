@@ -103,8 +103,9 @@ class RealCodeProductFixtureTest {
         assertEquals(SHA16_HEX, sha256Hex(codeBytes).take(SHA16_CHARS))
 
         val base64 = Base64.getEncoder().encodeToString(Files.readAllBytes(first))
-        // app 侧对本侧解码字节复算同一整包 sha256（跨模块哨兵），只重钉一侧时那一侧必红。
-        assertEquals(FIXTURE_ZIP_SHA256, sha256Hex(Files.readAllBytes(first)))
+        // 跨模块哨兵只钉**冻结字节自身**：本类对 [REAL_PACK_BASE64] 解码后复算同一 sha256，app 侧对
+        // 同一份 Base64 独立复算同值。**不**拿真产物的原始字节去比 —— 原始字节跨机不可比（见下条）。
+        assertEquals(FIXTURE_ZIP_SHA256, sha256Hex(Base64.getDecoder().decode(REAL_PACK_BASE64)))
         // 内层清单键序/入口的写侧 pin：app 侧装载面靠 `entrypoint` 解析入口类，键序由
         // `encodeInnerManifest` 固定（改序 = 同步重钉两侧的显式契约，不是读侧依赖）。
         assertEquals(

@@ -184,7 +184,12 @@ class AuthorClosedLoopSmokeTest {
             return
         }
         if (FIXTURE_BASE64.isNotEmpty()) {
-            assertContentEquals(fixtureZip(), bytes, FIXTURE_MISMATCH_HINT)
+            // 夹具按平台重钉时需要在失败现场拿到真产物字节（见 FIXTURE_BASE64 的 §刷新夹具）。
+            assertEquals(
+                zipContentDigest(fixtureZip()),
+                zipContentDigest(bytes),
+                FIXTURE_MISMATCH_HINT + "\nACTUAL_ZIP_B64=" + Base64.getEncoder().encodeToString(bytes),
+            )
             return
         }
         val dump = repoRoot().resolve("build/author-loop-fresh.b64")

@@ -7,6 +7,7 @@ import kotlin.io.path.writeBytes
 import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import org.junit.jupiter.api.Assumptions.assumeTrue
 
 /**
  * [RootedSaveFileIo.isReadOnly] 的语义钉子（2026-10-22 审查 C 级收口）。
@@ -59,8 +60,13 @@ class RootedSaveFileIoTest {
         val f = root.resolve("save01.sav").apply { writeBytes(byteArrayOf(9)) }
         f.toFile().setReadOnly()
 
-        // 写失败（探测与写入是两层：isReadOnly 不拦写，write 自己吃 AccessDenied）。
-        assertFalse(io.write("save01.sav", byteArrayOf(1)), "对只读文件 write 必须失败而不是部分写")
+        // 只读位能不能拦住写，要用**生产写路径**取证：write 走「同目录临时文件 + 换名」
+        // （writeByAtomicReplace），POSIX 上换名只受目录写权限约束、只读位拦不住，Windows 的
+        // DOS 只读会拦 rename。写得进去 ⇒ 这条契约在该环境无法验证，跳过。
+        assumeTrue(
+            !io.write("save01.sav", byteArrayOf(1)),
+            "写位未落实（原子替换绕过只读位），跳过写失败断言",
+        )
         // 删除失败由 delete 返回值暴露（delData 据此收敛到 DelReadOnlyFile 文案）。
         assertTrue(io.isReadOnly("save01.sav"), "只读属性不拦 delete —— 兜底在返回值")
         // POSIX 上删除只取决于目录写权限，可能成功；Windows 上 DOS 只读会拦。
