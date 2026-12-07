@@ -42,8 +42,10 @@ class RasterizedGlyph(
  *
  * ## 契约
  *
- * 1. **不许抛**：字体不可用、码位缺字、内部异常一律返回 null，由 [GlyphCache] 走回退链。
- *    这条照抄 `FontFactory.GetFont` 的 `try`/`catch` 后 `return null`（spec: `FontFactory.cs:52-54`）。
+ * 1. **普通异常不许穿出**：字体不可用、码位缺字、内部普通异常一律返回 null，由 [GlyphCache]
+ *    走回退链。这条照抄 `FontFactory.GetFont` 的 `try`/`catch` 后 `return null`（spec:
+ *    `FontFactory.cs:52-54`）。`Error`（OOM / StackOverflowError）不在此列：按项目 Error 纪律
+ *    原样上抛，交给崩溃处理面 —— 把堆耗尽伪装成「缺字」会让崩溃报告彻底失真。
  * 2. 字体名**区分大小写**：原版所有字体查找都是 `FontFamily.Name == text` 的序号比较
  *    （spec: `FontFactory.cs:40`、`FunctionMethodCreator.cs:3493,3502` 的 CHKFONT）。
  *    注意官方不一致：`StringStyle` 的相等判定是**忽略大小写**的

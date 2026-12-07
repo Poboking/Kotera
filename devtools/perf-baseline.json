@@ -1,0 +1,108 @@
+{
+  "schema": 1,
+  "updated": "2026-12-06T06:00:26",
+  "host": "devmachine-B",
+  "erbcc_head": "abdc3df4c",
+  "method": "median of N runs; family-cmp.exe <staging>/ERB --baseline rust8-baseline ERBCC_TIMING=1; wall includes 402MB-baseline compare overhead; peak RSS via parent-side PowerShell Get-Process WorkingSet64 polling",
+  "tiers": {
+    "1": {
+      "runs": 3,
+      "wall_s_median": 3.975,
+      "wall_s_all": [
+        4.009,
+        3.975,
+        3.64
+      ],
+      "rss_peak_mb_median": 1495.8,
+      "rss_peak_mb_all": [
+        1496.6,
+        1495.8,
+        1403.6
+      ],
+      "collect_total_ms_median": 399,
+      "collect_total_ms_all": [
+        394,
+        415,
+        399
+      ],
+      "collect_phases_ms_median": {
+        "decl-scan": 226,
+        "parse+lower": 45,
+        "prescan": 0,
+        "setup": 25,
+        "total": 399,
+        "walk+sort": 117
+      },
+      "tally_median": {
+        "hard": 3,
+        "soft": 0
+      }
+    },
+    "500": {
+      "runs": 3,
+      "wall_s_median": 8.787,
+      "wall_s_all": [
+        8.787,
+        8.911,
+        8.772
+      ],
+      "rss_peak_mb_median": 1746.3,
+      "rss_peak_mb_all": [
+        1746.3,
+        1732.8,
+        1751.6
+      ],
+      "collect_total_ms_median": 3776,
+      "collect_total_ms_all": [
+        3736,
+        3776,
+        3795
+      ],
+      "collect_phases_ms_median": {
+        "decl-scan": 164,
+        "parse+lower": 3418,
+        "prescan": 39,
+        "setup": 64,
+        "total": 3776,
+        "walk+sort": 83
+      },
+      "tally_median": {
+        "hard": 452,
+        "soft": 8
+      }
+    },
+    "full": {
+      "runs": 3,
+      "wall_s_median": 102.756,
+      "wall_s_all": [
+        103.096,
+        102.756,
+        97.876
+      ],
+      "rss_peak_mb_median": 9080.3,
+      "rss_peak_mb_all": [
+        9194.6,
+        9080.3,
+        9056.9
+      ],
+      "collect_total_ms_median": 19904,
+      "collect_total_ms_all": [
+        19904,
+        20016,
+        19781
+      ],
+      "collect_phases_ms_median": {
+        "decl-scan": 486,
+        "parse+lower": 17345,
+        "prescan": 1173,
+        "setup": 598,
+        "total": 19904,
+        "walk+sort": 393
+      },
+      "tally_median": {
+        "hard": 0,
+        "soft": 0
+      }
+    }
+  }
+}

@@ -151,6 +151,9 @@ pub fn run(args: &[String]) -> i32 {
         // symbols：RUST1-B / rust-symbols 车道接线（`Main.kt:131` 的等价物，组长落的分派臂）。
         // 装载序与比较器判定仍在 JVM kernel，本臂只做参数面、读数转发与 JSON 序列化。
         "symbols" => finish(crate::cmd_symbols::execute(&args[1..])),
+        // symbols-native：R9-B 源侧符号装载器（纯 Rust，不启动 JVM），
+        // 产出与 Kotlin `symbols --json` 逐字段全等；`--compare` 出逐字段比对报告。
+        "symbols-native" => finish(crate::symbols_native::run(&args[1..])),
         _ => {
             // Main.kt:135-139 文案原样
             eprintln!("错误: 无法识别的参数: {}", args.join(" "));

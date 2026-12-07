@@ -51,6 +51,7 @@ import com.eratw.port.modapi.render.RenderApi
 import com.eratw.port.modapi.RelationshipApi
 import com.eratw.port.modapi.RosterProjectionApi
 import com.eratw.port.modapi.RuntimeScheduler
+import com.eratw.port.modapi.SceneSignal
 import com.eratw.port.modapi.SettingsApi
 import com.eratw.port.modapi.StorageApi
 import com.eratw.port.modapi.StringsApi
@@ -128,6 +129,12 @@ class ModContextImpl(
      * [HookDeclarationException]，精确键声明不消费目录、行为与引入 selector 前逐位一致。
      */
     hookUniverse: Set<String>? = null,
+    /**
+     * 切场景显式信号端口（ASYNC-B2，v31）。缺省 null = 台架 / 未接线形态 ⇒ [sceneSignal]
+     * getter 抛 UOE（fail-closed，与 audio/render 同口径）；生产由 [ModRuntimeHost.install]
+     * 下传 app 装配的 ProcessRuntimeSceneSignal。
+     */
+    sceneSignal: SceneSignal? = null,
 ) : ModContext {
 
     init {
@@ -471,6 +478,15 @@ class ModContextImpl(
     // 本类成员函数数已抵 detekt TooManyFunctions 阈值。
     internal val renderApi: RebindableRenderApi = RebindableRenderApi(FailClosedRenderApi(packageId))
     override val render: RenderApi get() = renderApi
+
+    // 切场景显式信号面（ASYNC-B2，v31）：宿主在 install 里、onLoad 之前下传适配器；未注入时
+    // 显式 fail-closed（不返回静默 no-op —— 那会让 Mod 以为扳机已扣、实际代际从未跃迁）。
+    private val sceneSignalImpl: SceneSignal? = sceneSignal
+    override val sceneSignal: SceneSignal
+        get() = sceneSignalImpl ?: throw UnsupportedOperationException(
+            "切场景信号面未装配：$packageId（宿主未注入 SceneSignal；本会话/旧装配路径不提供切场景扳机）。" +
+                "不返回静默 no-op 兜底。",
+        )
 
     override val ui: UiApi = object : UiApi {
         override fun registerInteraction(

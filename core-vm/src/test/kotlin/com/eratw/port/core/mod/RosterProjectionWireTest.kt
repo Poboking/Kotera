@@ -52,7 +52,7 @@ private val MANIFEST: ModManifest = ModManifest(
  * [VariableStore] 的三行原生角色、真 [RealCharaSlotProjector]（M5-2）、真 [ModRuntimeHost]
  * 与真 [EraMod]。**没有 fake 自证** —— fake 与适配器同源时失败模式为 0，量不出接线断点。
  * 从 mod 侧只看得到 `ModContext.roster` / `ModContext.entities`（mod-api 类型），
- * 业务零耦合的形状由 :mod-family 的 Gradle 依赖方向另行编译期保证。
+ * 业务零耦合的形状由 :samples:family 的 Gradle 依赖方向另行编译期保证。
  *
  * 反向证明：把 [KernelRosterProjectionApi] 的转发退化成硬编码 -1/0，本文件
  * `realEngineVerticalSlice...` 必红；把 [KernelEntityApi.getRef] 改成错位包装，

@@ -150,6 +150,16 @@ class ConsoleBeginHost(
     var onSaveLoadedHook: (() -> Unit)? = null
 
     /**
+     * 同一局内换地图/换场景完成通知的后端（ASYNC-A2）。
+     *
+     * 语义与 [onSaveLoadedHook] / [onNewGameStartedHook] 严格区分：本钩子只在**本局进行中**的
+     * 场景/地图切换触发；读档走 [onSaveLoadedHook]、新游戏开局走 [onNewGameStartedHook]，
+     * 三条通道互不复用、互不串。口径同 [onNewGameStartedHook]：可变字段而非构造参数
+     * （本类生产 1 处 + 测试约 20 处构造点，加形参会拖垮全部调用点）。
+     */
+    var onSceneChangedHook: (() -> Unit)? = null
+
+    /**
      * 消息跳过态槽（原版 `Console.MesSkip`；本移植 = 每 VM aux 的 `skipState` 槽，
      * 见 `core/fn/InputMethods.kt` 的 [SkipStateSlot]）。装配期由 [GameSession] 在
      * [com.eratw.port.core.proc.ProcessRuntime.execContext] 建好后回填；缺省 null = 未接线
@@ -171,6 +181,11 @@ class ConsoleBeginHost(
     /** 转发读档通知，隔离口径同 [onNewGameStarted]。 */
     override fun onSaveLoaded() {
         runCatching { onSaveLoadedHook?.invoke() }
+    }
+
+    /** 转发切场景通知，隔离口径同 [onNewGameStarted]；语义不含读档/新局开局。 */
+    override fun onSceneChanged() {
+        runCatching { onSceneChangedHook?.invoke() }
     }
 
     /**

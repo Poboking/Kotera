@@ -119,7 +119,12 @@ object ModDispatchRunner {
         val timing = metrics?.timing
         return when {
             budget == null && timing == null -> block()
-            budget == null -> timing!!.measureValue(packageId, scopeOf(domain, operation), block)
+            // `timing` 在上一分支已证非空，但编译器不跨分支收窄；用 `?:` 兜底而不是 `!!`：
+            // 万一将来 DispatchMetrics 的不变量被改动，这里退回「不记账直跑」而不是 NPE。
+            budget == null -> {
+                val ledger = timing ?: return block()
+                ledger.measureValue(packageId, scopeOf(domain, operation), block)
+            }
             else -> budget.run(packageId, domain, operation) {
                 if (timing == null) block() else timing.measureValue(packageId, scopeOf(domain, operation), block)
             }

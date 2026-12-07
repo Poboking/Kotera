@@ -28,7 +28,8 @@ import java.nio.file.Path
  * - ERD 快照表：4.980 六张 / 4.981 十四张（UserKeywordTablesTest 两根实跑读数）；
  * - smoke 清单与切片：4.980=3,971 文件 / 110,066 切片、4.981=4,324 文件 / 118,527 切片
  *   （`:core-vm:corpusSmoke` 两根单跑统计行；4.981 于 2026-11-14 L34 重测 —— 同一
- *   `NOW_VERSION=20261017` 下语料加了口上包，4,258→4,324 文件、117,055→118,527 切片）；
+ *   `NOW_VERSION=20261017` 下语料加了口上包，4,258→4,324 文件、117,055→118,527 切片；
+ *   2026-12-01 换代 261116 并取消整合露米娅 Moe茗 扩展包后的当前值见 V4_981 列（4,517/122,200））；
  * - `emuera.config` 行数 / 匹配不上条目表的行数：4.980=97/1、4.981=103/6
  *   （configroot 波 2026-11-05 两根单跑三层链逐行打印，bthook 波 2026-11-26 翻面：
  *   4.981 独有 6 条新键行中 `DISABLE BEFORE_ERROR/THROW EVENTS`（:78）已注册进移植侧条目表
@@ -122,18 +123,21 @@ enum class CorpusProfile(
         emueraConfigTouchedKeyCount = 96,
     ),
     V4_981(
-        // 2026-11-14 语料换代 261017→261111（蛇版官方仓提交 278662ced，NOW_VERSION 20261111）：
-        // 本列改钉 261111 实测值。261017 转退役留档（golden 基准采集根、回归对拍根），
+        // 2026-11-14 语料换代 261017→261111（蛇版官方仓提交 278662ced，NOW_VERSION 20261111）。
+        // 2026-12-01 语料换代 261111→261116（上游 main 提交 5ff5a7758，NOW_VERSION 20261116）：
+        // 本列改钉 261116 实测值，261111 转退役留档。261017 更早已退役（golden 采集根/回归对拍根），
         // 不再持有审计列 —— 对退役根跑审计族按红线 2 判红属预期（换根=显式事件）。
-        // 实测出处（2026-11-14 本机 261111 根）：NOW_VERSION=DIM.ERH:2；
-        // smoke = erbcc compileCorpus 读数（文件 4365 / 切片 119124，含本机口上包）；
-        // als 25/20 = CSV 目录清点（新增 EI_BASE.als / EI_FLAG.als；二者不在 GameDataLoader.SLOT_FILES
-        // 槽位表内，只计入物理数、不计入可装载槽 —— AliasLoaderTest 读数）；
-        // ITEM/ITEMNAME 尺寸与五处名字表锚：两根 CSV 逐格对照同值；
-        // emuera.config 两根逐字节相同 ⇒ config 族读数不变。
-        nowVersion = 20261111L,
-        smokeFileCount = 4_365,
-        smokeSliceFloor = 119_124,
+        // 实测出处（2026-12-01 本机 261116 根）：NOW_VERSION=DIM.ERH:2；
+        // smoke = erbcc compileCorpus 读数（文件 4517 / 切片 122200，含 36 条语料补丁与本机口上包：
+        // 上游内置摩卡橙/风神少女/三妖精 + 本仓补入蕾米特化 65/大酱 61；
+        // 2026-12-01 主人裁定取消整合「露米娅~宵暗之花（Moe茗）」23 文件，删后重编实测
+        // 4540→4517 / 124196→122200，strict 档仍 0 失败；上游内置 012 Rumia 基座 9 文件保留）；
+        // als 25/20 = CSV 目录清点（与 261111 同集）；ITEM/ITEMNAME 尺寸 1200/1200；
+        // 五处名字表锚与 emuera.config 族读数（103 行 / 未匹配 6 / 尾随空格 92 / MAXLOG 1500 /
+        // 落条目 97）在 261116 上逐项实跑同值 —— EmueraConfigGoldenTest 2/0 + UserKeywordTablesTest 10/0。
+        nowVersion = 20261116L,
+        smokeFileCount = 4_517,
+        smokeSliceFloor = 122_200,
         alsPhysical = 25,
         alsLoadableSlots = 20,
         itemNameSize = 1_200,

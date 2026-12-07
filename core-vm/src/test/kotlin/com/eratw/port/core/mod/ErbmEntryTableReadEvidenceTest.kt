@@ -18,7 +18,7 @@ import kotlin.test.assertTrue
  * 内部 :101 调 ErbcWriter.encode，与 core-vm/src/test/kotlin/com/eratw/port/core/patch/
  * ModuleContainerFixture.kt:147 legacyErbcBytes() 同一编码器路径）。
  * 本装置用两个手写字节游标（外层大端、内层小端）逐字段扫出偏移/stride/条目数，
- * 落盘 mod-api/build/evidence/embed-read.txt，供 DESIGN-ERBM-RESOURCES v2 引用。
+ * 落盘 himera-api/build/evidence/embed-read.txt，供 DESIGN-ERBM-RESOURCES v2 引用。
  *
  * 钉住三件事（v1 设计稿写错或没证的点，以实测为准）：
  * 1. version 与 flags 都是 writeShort（I2 大端）：version 占 5..6、flags 占 7..8，
@@ -461,7 +461,7 @@ class ErbmEntryTableReadEvidenceTest {
     private fun writeEvidence(lines: MutableList<String>) {
         val text = lines.joinToString("\n") + "\n"
         val cwd = Paths.get(System.getProperty("user.dir"))
-        val primary = cwd.resolve("../mod-api/build/evidence/embed-read.txt").normalize()
+        val primary = cwd.resolve("../himera-api/build/evidence/embed-read.txt").normalize()
         Files.createDirectories(primary.parent)
         Files.write(primary, text.toByteArray(Charsets.UTF_8))
         val backup = cwd.resolve("build/evidence/embed-read.txt").normalize()

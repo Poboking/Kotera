@@ -21,6 +21,12 @@ macro "G_FLAG" "1"
 constants 2
 const "G_CONST" 7
 const "G_FLAG" 1
-str-constants 0
+str-constants 3
+str-const "模型API" "native:ai-chat"
+str-const "模型KEY" "native:settings"
+str-const "模型名称" "native:settings"
 load-warnings 0
 end
+signatures 2
+signature MINI_UTIL SIG1|ret:U
+signature SYSTEM_TITLE SIG1|ret:U

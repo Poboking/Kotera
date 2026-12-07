@@ -94,7 +94,7 @@ object DemoModuleBuild {
         val dir = if (args.size == 1) {
             Path.of(args[0])
         } else {
-            Path.of("../../app/src/main/assets/mods/rt2")
+            Path.of("../../app/src/main/assets-samples/mods/rt2")
         }
         write(dir)
     }

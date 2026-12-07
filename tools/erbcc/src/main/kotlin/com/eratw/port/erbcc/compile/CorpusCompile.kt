@@ -34,7 +34,6 @@ import com.eratw.port.core.config.ConfigKey
 import com.eratw.port.core.config.ConfigStore
 import com.eratw.port.core.config.EffectiveConfig
 import com.eratw.port.core.config.EmueraConfigParser
-import com.eratw.port.core.policy.DisabledErbPatchCatalog
 import com.eratw.port.core.policy.ErbPatchPolicy
 import com.eratw.port.core.proc.FuncMeta
 import com.eratw.port.core.proc.RootedBuiltinHost
@@ -493,9 +492,12 @@ object CorpusCompile {
      *   （原版是「装载期标错误行、执行到才抛」，这里提前到函数入口，调用时立刻可见、
      *   可被 TRYC 捕获）。缺省 false = 严格档，失败切片只留空体桩且调用方必须拒落盘
      *   （`cmdCompile` 的严格档判据）。
-     * @param patchPolicy ERB 补丁整体禁载清单（引擎侧通用能力 [ErbPatchPolicy]）。缺省 =
-     *   [DisabledErbPatchCatalog.all]；传空表 = 完全关闭禁载（老语料/对拍装置用），
-     *   传自定义表 = 换一批补丁而不必改引擎代码。命中文件不生成任何切片，标签仍由
+     * @param patchPolicy ERB 整体禁载的**路径规则表**（引擎侧通用能力 [ErbPatchPolicy]）。
+     *   由 erbcc 合成后传入：账本派生规则（`enabled: false` 插件的 erbPathPrefixes，
+     *   见 `NativePluginData.DERIVED_ERB_DISABLE_RULES`，恒生效）+ 可选的追加清单
+     *   （`--erb-disable specs/erb-disable.list`，只写非插件补丁）。缺省空表 = 本函数
+     *   不做任何禁载，供对拍装置与单测直接给定规则用。命中 `.ERB` 的
+     *   脚本整体排除而不必改引擎代码。命中文件不生成任何切片，标签仍由
      *   `LabelTable` 登记为空体函数，`.ERH` 一律不排除（详见 `ErbPatchPolicy` KDoc）。
      */
     fun compile(
@@ -503,7 +505,7 @@ object CorpusCompile {
         fileLimit: Int? = null,
         uses: SymbolUses? = null,
         degradedStub: Boolean = false,
-        patchPolicy: List<ErbPatchPolicy.Entry> = DisabledErbPatchCatalog.all,
+        patchPolicy: List<String> = emptyList(),
         /**
          * 正式产物口径：要求常量关键字折叠的数据面完整（CSV/系统名表/ERD 表都在）。
          * 数据面掉了时折叠数会静默归零、产物悄悄退回「运行期按名查表」——正是
@@ -526,6 +528,21 @@ object CorpusCompile {
          * `builtinUnknownSink` 收集函数面缺口进 [unknownFunctions]。
          */
         engineProfile: EngineProfileView? = null,
+        /**
+         * NativePlugin 编译期常量覆盖（常量名 → 覆盖值），由 `cmdCompile --native-plugins`
+         * 从 [com.eratw.port.core.policy.NativePluginAssembly.constOverrides] 注入。
+         *
+         * **不改磁盘语料字节**：只在这两处常量折叠面覆盖同名 ERH `#DIMS CONST`：
+         * ① [foldErhStringConsts] 的产出（喂 [ParamConsts.strs]，解析期默认值折叠）；
+         * ② [foldStringConstants] 的产出（喂 dimCfg.strConstants → [bootMetadata]，
+         * 运行期由 `SystemVariableBootstrap.install` 据此初始化 CONST 变量 ——
+         * CALLSHARP 的实参是变量引用位，走的就是这条链）。
+         *
+         * 用途：第三方插件在 ERH 里烧死的 API key 之类敏感字面值，用覆盖值中和，
+         * 让产出物不含真实凭据、运行期改用插件自带的安全配置。名按大写归一后覆盖
+         * （[String.uppercase] 对中文名无副作用）。缺省空表 ⇒ 两处折叠逐字节不变。
+         */
+        constOverrides: Map<String, String> = emptyMap(),
     ): CompileResult {
         val notes = ArrayList<String>()
         val failures = ArrayList<CompileFailure>()
@@ -718,7 +735,11 @@ object CorpusCompile {
                 // erhDimConsts 里，先折成名→值表喂给本解析器，供 `@F(ARGS:1 = X)` 省略位折叠。
                 // 与下方 `foldStringConstants`（依赖解析后的 globalDimDecls）分开，避免时序倒置；
                 // 只取「标量 + CONST + 字符串字面量初值」的项，前向引用/非字面量初值留空不猜。
-                strs = foldErhStringConsts(symbolTable.erhDimConsts),
+                // NativePlugin 常量覆盖最后写入：即使同名常量在语料里有烧死值，也以
+                // 清单注入的哨兵为准（不改磁盘字节，只改这一张折叠表）。
+                strs = foldErhStringConsts(symbolTable.erhDimConsts).toMutableMap().apply {
+                    constOverrides.forEach { (name, value) -> this[name.uppercase(Locale.ROOT)] = value }
+                },
                 // 浮点标量 CONST 表（ERH `#DIMF CONST X = 1.5`）：同一条「解析前即在册」理由，
                 // 供 `@F(#DIMF 形参 = X)` 的省略位折叠。PC 判词见 ParamConsts.floats 的 KDoc。
                 floats = foldErhFloatConsts(symbolTable.erhDimConsts),
@@ -778,7 +799,7 @@ object CorpusCompile {
             if (excludedBy != null) {
                 disabledErbFiles.add(rel)
                 notes.add(
-                    "ERB 补丁整体禁载（${excludedBy.id}）：$rel —— 标签保留为空体函数，" +
+                    "ERB 补丁整体禁载（规则 $excludedBy）：$rel —— 标签保留为空体函数，" +
                         "脚本零切片（ERH 变量头与源文件清单均照常登记）",
                 )
                 continue
@@ -1541,14 +1562,24 @@ object CorpusCompile {
         // 会让该用例红（folder 无 equals 重写，恒不等）。
         // ⇒ 侧车字段保持无回调；运行期注册点（GameSession 调 metadata.dimParseConfig 装
         // SystemVariableBootstrap.install）按同一快照口径自己再挂一次。
+        // NativePlugin 常量覆盖作为**不动点种子**注入：语料里的 `#DIMS CONST 模型Key = "sk-..."`
+        // 会在不动点里被解析，但 putIfAbsent 见到种子里的哨兵就不再写入真实值；别名链
+        // （`#DIMS CONST 别名 = 模型Key`）也随之折到哨兵。名统一大写归一。
+        val normalizedOverrides = constOverrides.mapKeys { (name, _) -> name.uppercase(Locale.ROOT) }
         val foldCfg = foldSnapshot.apply(
             DimParseConfig(
                 macros = symbolTable.config.macros,
                 intConstants = consts,
+                strConstants = normalizedOverrides,
                 systemSaveInBinary = saveInBinary,
             ),
         )
-        val strConsts = foldStringConstants(globalDimDecls, foldCfg, dimWarnings)
+        // 第二处 NativePlugin 常量覆盖：foldStringConstants 的不动点结果写进侧车
+        // dimCfg.strConstants（运行期 SystemVariableBootstrap.install 据此初始化 CONST 变量）。
+        // 种子已在 foldCfg 内生效，这里再显式写一遍兜底（含语料里根本不存在的覆盖名）。
+        val strConsts = foldStringConstants(globalDimDecls, foldCfg, dimWarnings).toMutableMap().apply {
+            putAll(normalizedOverrides)
+        }
         val dimCfg = DimParseConfig(
             macros = symbolTable.config.macros,
             intConstants = consts,

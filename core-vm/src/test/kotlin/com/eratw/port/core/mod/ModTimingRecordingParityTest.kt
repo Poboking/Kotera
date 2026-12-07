@@ -11,7 +11,7 @@ import kotlin.test.assertTrue
  * 台架耗时替身 × 生产耗时账本的**语义对拍**（Lane BB + 写侧扩展）。
  *
  * 左边 = `:core-vm` 的 [ModTimingLedger]（生产框架账本；`context.timing.samples()` / `reset()` 的底）；
- * 右边 = `:mod-testing` 的 [RecordingTiming]（作者单测用的录制替身）。两边吃同一串 `record` /
+ * 右边 = `:himera-testing` 的 [RecordingTiming]（作者单测用的录制替身）。两边吃同一串 `record` /
  * `measure` 输入、同一份假时钟，断言「scope 集合、次数、聚合量、降序、校验、上限」逐项一致 ——
  * 台架替身一旦漂移，这里先红。
  *

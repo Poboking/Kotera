@@ -1,12 +1,16 @@
 --- a/イベント関連/妊娠関連/PREGNANCY.ERB
 +++ b/イベント関連/妊娠関連/PREGNANCY.ERB
-@@ -389,10 +389,18 @@
+@@ -394,6 +394,7 @@
  ;無自覚への処理
  @PERCIEVE(ARG)
  #DIM DADDY
 +#DIM CONST CB_PREG_MILESTONE_FLAG = 985
  
  DADDY = CFLAG:ARG:誰の子
+ 
+@@ -402,7 +403,14 @@
+ 	CFLAG:ARG:産休中 = 0
+ ENDIF
  
 -IF CFLAG:ARG:妊娠経過日数 == 71
 +; 【CB-038】里程碑一次性旗标：TCVAR 单槽位位掩码（bit0=30日/bit1=40日/bit2=60日/bit3=71日；
@@ -20,7 +24,7 @@
  	DRAWLINE
  	PRINTFORMW %CALLNAME:ARG%即将临产了。
  	PRINTFORMW 最好请避免激烈的行为…
-@@ -404,7 +412,8 @@
+@@ -414,7 +422,8 @@
  		ENDIF
  	ENDIF
  		;卵生孵化进度到 60 日
@@ -30,7 +34,7 @@
  	DRAWLINE
  	IF TALENT:ARG:胸围 < 2
  		TALENT:ARG:胸围 += 1
-@@ -434,7 +443,8 @@
+@@ -444,7 +453,8 @@
  	MAXBASE:ARG:体力 -= 200
  	BASE:ARG:気力 -= 200
  	MAXBASE:ARG:気力 -= 200
@@ -39,8 +43,8 @@
 +	TCVAR:ARG:CB_PREG_MILESTONE_FLAG += 2
  	DRAWLINE
  	PRINTFORML %CALLNAME:ARG%腹部的隆起变得很明显了…
- 	IF !CFLAG:ARG:無自覚妊娠 && CFLAG:ARG:産休タイプ == 1
-@@ -459,7 +469,8 @@
+ 	IF ARG != MASTER && !CFLAG:ARG:無自覚妊娠 && CFLAG:ARG:産休タイプ == 1
+@@ -469,7 +479,8 @@
  	MAXBASE:ARG:気力 -= 200
  
  
@@ -50,7 +54,7 @@
  	DRAWLINE
  	PRINTFORML %CALLNAME:ARG%腹部的隆起还不是很明显…
  	;PRINTFORMW %CALLNAME:ARG%的身体好象进入了安定期…
-@@ -481,7 +492,7 @@
+@@ -491,7 +502,7 @@
  	MAXBASE:ARG:体力 -= 100
  	BASE:ARG:気力 -= 100
  	MAXBASE:ARG:気力 -= 100

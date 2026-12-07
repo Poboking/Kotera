@@ -130,8 +130,10 @@ data class ScreenLayout(
          * **真机唯一入口**：字号/行距是输入，列数与行数是输出（推导见类文档「单向派生」）。
          *
          * 夹取顺序固定为：
-         * 1. `font = round(configFont × density × [PC_PIXEL_TO_DP] × fontScale)`，下限 [CellMetrics.MIN_FONT_PIXEL_SIZE]；
-         * 2. `line = round(font × configLineHeight / configFont)`，下限 = font；
+         * 1. `font = round(configFont × density × [PC_PIXEL_TO_DP] × fontScale)`，夹在
+         *    `[CellMetrics.MIN_FONT_PIXEL_SIZE, CellMetrics.MAX_FONT_PIXEL_SIZE]`；
+         * 2. `line = round(font × configLineHeight / configFont)`，行距比夹在
+         *    `[1, CellMetrics.MAX_LINE_HEIGHT_RATIO]`，行高下限 = font；
          * 3. 列数守护：若 `font` 铺不下 [minColumns] 列，把 font 压到
          *    `floor(width / (minColumns × 半角格宽))` 并复核，行高按同一比例重算
          *    （[minColumns] ≤ 0 或宽 ≤ 0 = 不守护）；
@@ -184,15 +186,18 @@ data class ScreenLayout(
             contentMarginPx: Int = 0,
         ): ScreenLayout {
             val density = densityDpi.toFloat() / DENSITY_BASE_DPI
+            // 行距比与字号都夹在**显式上下界**内：配置损坏/手改出天文数字时，
+            // 行高会把 rows 算成 1、字形位图按平方吃内存（R07）。上界见 CellMetrics 常量。
             val ratio = if (configLineHeightPx > 0 && configFontPx > 0) {
-                configLineHeightPx.toFloat() / configFontPx
+                (configLineHeightPx.toFloat() / configFontPx)
+                    .coerceIn(1f, CellMetrics.MAX_LINE_HEIGHT_RATIO.toFloat())
             } else {
-                LINE_HEIGHT_RATIO
+                LINE_HEIGHT_RATIO.coerceIn(1f, CellMetrics.MAX_LINE_HEIGHT_RATIO.toFloat())
             }
             val scale = if (fontScale > 0f && fontScale.isFinite()) fontScale else 1f
             var font = (configFontPx.coerceAtLeast(CellMetrics.MIN_FONT_PIXEL_SIZE) *
                 density * PC_PIXEL_TO_DP * scale).roundToInt()
-                .coerceAtLeast(CellMetrics.MIN_FONT_PIXEL_SIZE)
+                .coerceIn(CellMetrics.MIN_FONT_PIXEL_SIZE, CellMetrics.MAX_FONT_PIXEL_SIZE)
             // 守护看**去留白宽**：留白是屏的模拟边框，玩家可见的屏 = 去留白区域
             // （2026-11-14 用户裁定）。不是第二把尺——只修正守护的输入宽，守护逻辑本身不变。
             val guardWidth = if (contentMarginPx > 0) {

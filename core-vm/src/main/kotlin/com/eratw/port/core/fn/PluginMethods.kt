@@ -38,7 +38,18 @@ class NativeParam(
     val isString: Boolean = false,
     var intValue: Long = 0L,
     var strValue: String = "",
-)
+) {
+    /**
+     * 逐字段快照（异步派发用）。
+     *
+     * `CALLSHARP` 的异步形态在工作线程跑方法体，而出参靠改本类字段带回语句层
+     * （见类 KDoc）。工作线程**不许**直接写 VM 线程拥有、语句层随后读回的实参数组 ——
+     * 那是无同步的跨线程写，超时/取消与写回的窗口内会让语料读到「"" 与整段回复之间」的
+     * 抖动（同输入不同结果）。故 [com.eratw.port.core.host.async.AsyncWait] 只把快照交给
+     * 工作线程，完成事件到达后再由 VM 线程按出参槽合并。
+     */
+    fun copy(): NativeParam = NativeParam(isString = isString, intValue = intValue, strValue = strValue)
+}
 
 /**
  * 宿主注册的本地方法（原版 `IPluginMethod` 的 core 侧等价物，spec: `IPluginMethod.cs:5-14`）。
@@ -46,6 +57,44 @@ class NativeParam(
  */
 fun interface NativeMethod {
     fun execute(args: Array<NativeParam>)
+}
+
+/**
+ * 「这次调用会原地阻塞」的本地方法标记（装饰器，转发之外不添任何语义）。
+ *
+ * ## 为什么需要它
+ *
+ * `CALLSHARP` 是**同步**语句：方法本体在 VM 线程上一直等到返回。AI 对话这类打网络的
+ * 方法一等等几秒，这段时间里页中检查点不再发（VM 线程就在本方法里），控制台上的长页
+ * 忙碌横带（`少女祈祷中`）也停在最后一拍 —— 玩家看到的是「整屏不动」。
+ *
+ * 语句层（`StatementExecutor.callSharpRows`）识别本标记后，会在调用窗内把控制台指示器
+ * 换成**运行中读数**（[com.eratw.port.core.host.BusyIndicator.startedNow]）：带起点戳，
+ * UI 每帧按自己的时钟推进呼吸与动点 ⇒ VM 线程被阻塞，横带照常走。调用返回或抛出后
+ * 原样放回进去之前那个读数（可能 null）。
+ *
+ * ## 不是给谁用的
+ *
+ * 只在**方法本体确实会阻塞数秒**时标记（网络、跨进程 IO）。快方法标了没坏处但要
+ * 吃一次 set/clear 的两次 @Volatile 写与一次读回 —— 不需要就别标。设置页「测试连接」
+ * 之类的后台调用不走本语句，与它无关。
+ *
+ * ## 与异步形态的分工（ASYNC-A 第一期）
+ *
+ * 新的长耗时方法优先实现 [com.eratw.port.core.host.async.AsyncNativeMethod]（suspend 体 +
+ * AsyncWait 等待循环：分片上屏 / 可取消 / 可超时）；本类保留给「方法体自己阻塞、且不接
+ * 异步运行时」的同步形态。语句层 `StatementExecutor.callSharpRows` 对两者都点亮调用窗横带，
+ * 但只有 AsyncNativeMethod 走 AsyncWait 事件循环；无 AsyncDispatcher 时 AsyncWait 会把
+ * AsyncNativeMethod 静默降级为 VM 线程同步执行，行为与本类等价。
+ */
+class BlockingNativeMethod(
+    private val delegate: NativeMethod,
+) : NativeMethod {
+
+    override fun execute(args: Array<NativeParam>) = delegate.execute(args)
+
+    /** 取回被装饰的方法（诊断与测试用；装配面只认 [NativeMethod]）。 */
+    fun unwrap(): NativeMethod = delegate
 }
 
 /**
@@ -61,26 +110,15 @@ fun interface NativeMethod {
  * 重名：原版 `methods.Add(text, method)` 命中已有键直接抛 `ArgumentException`
  * （spec: `PluginManager.cs:557`）—— 装载期就崩，不是静默覆盖。此处同口径抛 [CodeEE]。
  *
- * ## 策略缺席位（PLUGIN-POLICY，2026-11-07，主人指令）
+ * ## 与 ERB 禁载的关系（2026-12-04 解耦重构）
  *
- * 官方对「语料带 CALLSHARP 但进程内无此插件」的呈现是**缺插件报错**（装载警告 + 执行
- * CodeEE，`FunctionIdentifier.cs:1201-1204`）；但移植版结构性装不了 .NET 插件 DLL，
- * 4.981 的 AI对话补丁又默认随语料在场（指令列表常驻按钮，`OPTION_COM_FILTER.ERB:76-88`）
- * ⇒ 官方形态变成全体玩家每次装载都吃两句英文警告、误触 AI 链就吃 CodeEE（上报簇
- * 9bcc9efd）。主人裁定：**已知不内置的插件按目录显式禁用**——目录内名字装载不警告、
- * 执行静默空转；目录外未知名字仍走官方形态（收窄而非废除 ADR-005）。
- * 目录内容是宿主策略（app `PluginPolicyCatalog`），core 只认「打过缺席位的方法名」，
- * 语义在三处消费：[prefillSharpLinks]（装载趟不警告不落裁决）、
- * `StatementExecutor.resolveSharpMethod`（执行不抛、整句空转）。
- *
- * 与 [clear] 的关系：缺席位是**宿主策略**不是插件状态，[clear]（重载插件语义）不清它；
- * 注册表每会话随 `store.aux` 新生，宿主装配段每会话重打标记（三段序不变）。
+ * ERB 整体禁载是**编译期独立机制**（`ErbPatchPolicy` + erbcc `--erb-disable` 单一
+ * 配置文件，缺省零禁载）：被禁脚本根本不进 `.erbc`，运行期自然遇不到它的 CALLSHARP。
+ * 本表不再有「策略缺席位」——未注册名字统一走官方缺插件形态（装载警告 + 执行期
+ * 错误行后跳过，见上），没有任何宿主策略名单。
  */
 class NativeMethodRegistry {
     private val methods = HashMap<String, NativeMethod>()
-
-    /** 策略缺席名单（大写化键，与 [methods] 同口径）。 */
-    private val policyAbsent = HashSet<String>()
 
     /** 被 [replace] 覆盖过的名字（大写化键；会话内累计，观测面用）。 */
     private val overriddenKeys = HashSet<String>()
@@ -158,21 +196,6 @@ class NativeMethodRegistry {
     /** 被 [replace] 覆盖过的名字（排序，便于测试与调试输出稳定；[clear] 后归零）。 */
     fun overriddenNames(): List<String> = overriddenKeys.sorted()
 
-    /**
-     * 打策略缺席位（宿主接线点，装配段在装载趟预填**之前**调用）。键口径同 [register]。
-     * 打过位的名字：[find] 仍返回 null（没有方法本体），但装载/执行两侧按「已知缺席、
-     * 有意禁用」处理，不再走官方缺插件报错。
-     */
-    fun markPolicyAbsent(names: Collection<String>) {
-        names.forEach { policyAbsent.add(it.uppercase()) }
-    }
-
-    /** 该名字是否被策略禁用（目录内）。 */
-    fun isPolicyAbsent(name: String): Boolean = policyAbsent.contains(name.uppercase())
-
-    /** 已禁用名单（排序，便于测试与调试输出稳定）。 */
-    fun absentNames(): List<String> = policyAbsent.sorted()
-
     /** 查表；未注册返回 null（调用方决定报错口径，见 StatementExecutor 的 CALLSHARP 分支）。 */
     fun find(name: String): NativeMethod? = methods[name.uppercase()]
 
@@ -184,7 +207,7 @@ class NativeMethodRegistry {
 
     /**
      * 清空（RESTART / 重载插件后用；同原版 `ClearMethods`，spec: `PluginManager.cs:545-548`）。
-     * 策略缺席位不清，见类 KDoc；覆盖留痕随表归零（表都空了留痕就是谎报）。
+     * 覆盖留痕随表归零（表都空了留痕就是谎报）。
      */
     fun clear() {
         methods.clear()
@@ -296,11 +319,6 @@ fun sharpLinks(aux: RuntimeAux): SharpLinkTable = aux.slot(SHARP_LINK_SLOT) { Sh
  *   ParserMediator.cs:129-130）：把文案绑进 [SharpLinkTable.Link.errMes]，此后**不重查** ——
  *   注册表再长出同名也不复活；已裁决过的行（该语句池下标已有记录）直接跳过，
  *   绝不二次裁决（原版 CallFunc/IsError 在联结期绑死，`:1208`）。
- * - **策略缺席**（PLUGIN-POLICY，2026-11-07）= 查表未命中但名字打过
- *   [NativeMethodRegistry.markPolicyAbsent]：**不记警告、不落裁决**，行保持未裁决态，
- *   执行期由 `StatementExecutor.resolveSharpMethod` 现查策略位整句空转。目录内已知
- *   不内置的插件（宿主策略，app `PluginPolicyCatalog`）不再以官方缺插件形态打扰玩家；
- *   目录外未注册名字仍走上一条的官方形态。
  * - 命中 = 方法本体绑死（[SharpLinkTable.Link.method]），`NativeMethodRegistry.clear` 不影响
  *   已绑定行（原版 `PluginManager.ClearMethods` 同口径，PluginManager.cs:545-548）。
  *
@@ -327,8 +345,7 @@ fun sharpLinks(aux: RuntimeAux): SharpLinkTable = aux.slot(SHARP_LINK_SLOT) { Sh
  * 物化与绑定的常驻都是个位数语句；标签字节扫 ≈ 一次顺序映射读（LazyStatementRecords 的
  * override KDoc 有成本账）。
  *
- * @return 未命中的警告文案（语句池序 = 原版装载序）；空表 = 全部命中、无 CALLSHARP、
- *   或未命中者全在策略缺席名单内（PLUGIN-POLICY，目录内名字不产生警告）。
+ * @return 未命中的警告文案（语句池序 = 原版装载序）；空表 = 全部命中或无 CALLSHARP。
  *   已裁决过的行不重复上报（幂等：重复调用返回值只含新增未裁决行的未命中）。
  */
 fun prefillSharpLinks(
@@ -345,8 +362,6 @@ fun prefillSharpLinks(
         val literal = arg.funcNameTerm as? StrLiteral ?: continue // 非常量名 = useCallForm 通道
         val name = literal.value
         val found = registry.find(name)
-        // 策略缺席：不警告、不落裁决（行保持未裁决态，执行期现查策略位，见 resolveSharpMethod）。
-        if (found == null && registry.isPolicyAbsent(name)) continue
         val link = if (found != null) {
             SharpLinkTable.Link(found, null)
         } else {

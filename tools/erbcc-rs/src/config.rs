@@ -267,6 +267,115 @@ pub fn config_path_of_game_root(root: &Path) -> PathBuf {
     root.join("emuera.config")
 }
 
+// ======================== ERH `#DEFINE` 宏表装载（RUST4-C） ========================
+
+/// 一次宏表预扫的结果。
+#[derive(Clone, Debug, Default)]
+pub struct ErhMacroTable {
+    /// 宏名（已大写归一）→ 展开体原文（顶层注释已剥）。
+    pub macros: std::collections::BTreeMap<String, String>,
+    /// 留痕：缺名 / 参数化宏 / 重名 / 非 `#` 行等（不改成败，供回读与排期）。
+    pub issues: Vec<crate::logical::ErhIssue>,
+    /// 实际扫过的 ERH 份数。
+    pub files: usize,
+    /// 第一条链级错误所在文件（`ErhLoader.cs:57-61` 口径：其后再无 ERH 被装载）。
+    pub aborted_at: Option<PathBuf>,
+}
+
+impl ErhMacroTable {
+    /// 命中链级中止时的说明行（无中止返回 `None`）。
+    pub fn abort_note(&self) -> Option<String> {
+        let p = self.aborted_at.as_ref()?;
+        Some(format!(
+            "ERH 宏表在 {} 处遇链级错误：其后 ERH 未装载（ErhLoader.cs:57-61）",
+            p.display()
+        ))
+    }
+}
+
+/// 递归列出语料里的 `.erh`（后缀大小写不敏感），按路径排序保证可复现。
+fn list_erh_files(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for ent in rd.flatten() {
+            let p = ent.path();
+            // 不跟随符号链接成环：`file_type()` 不解析链接目标。
+            let Ok(ft) = ent.file_type() else { continue };
+            if ft.is_dir() {
+                stack.push(p);
+            } else if ft.is_file()
+                && p.extension()
+                    .map(|e| e.eq_ignore_ascii_case("erh"))
+                    .unwrap_or(false)
+            {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// 语料根 → `#DEFINE` 宏表（`Symbols.kt:1193-1265` + `loadErhSymbols:809-829` 的 Rust 腿）。
+///
+/// 口径：
+/// - 只扫 `.erh`（原版 `#DEFINE` 只在头文件里合法：`ErbLoader.cs:415-424`）。
+/// - 逐份 `collect_define_macros`，重名**先到者胜**；遇到链级错误即止（`stop_at_chain_error`）。
+/// - 宏名大写归一、`macro_ignore_case = true`（原版 `Config.StrComper` = OrdinalIgnoreCase）。
+///
+/// TODO(verify)：文件序用「路径排序」，而原版是 `ErhLoader.LoadHeaderFiles` 的
+/// `Config.GetFiles` 序（`erhOrder`）。仅当**跨文件重名**时才影响「谁先到」，本语料实测 0 例
+/// 重名（`issues` 里可查）；`lazyloadingfiles.dat` 索引序接入后按原版替换。
+pub fn load_erh_macros(corpus_root: &Path) -> ErhMacroTable {
+    let mut table = ErhMacroTable::default();
+    let files = list_erh_files(corpus_root);
+    table.files = files.len();
+    for path in files {
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                table.issues.push(crate::logical::ErhIssue {
+                    line_no: 0,
+                    message: format!("读盘失败 {}: {e}", path.display()),
+                });
+                table.aborted_at = Some(path);
+                break;
+            }
+        };
+        let text = crate::logical::decode_bytes_to_text(&bytes);
+        let lines = crate::logical::erh_logical_lines(&text);
+        // 先到者胜：把「先前装载的 ERH 已定义的名字」快照给本文件用，避免同时借同一张表。
+        let prior = table.macros.clone();
+        let aborted = crate::logical::collect_define_macros(
+            &lines,
+            &prior,
+            &mut table.macros,
+            &mut table.issues,
+            true,
+        );
+        if aborted {
+            table.aborted_at = Some(path);
+            break;
+        }
+    }
+    table
+}
+
+/// 把宏表灌进 [`crate::lexer::LexerConfig`]（`macro_ignore_case` 恒真，见 `Config.StrComper`）。
+pub fn attach_erh_macros(cfg: &mut crate::lexer::LexerConfig, corpus_root: &Path) -> ErhMacroTable {
+    let table = load_erh_macros(corpus_root);
+    cfg.macro_ignore_case = true;
+    cfg.macros = std::sync::Arc::new(table.macros.clone());
+    // 预置归一化查找表（键全大写）：`expand_macros` 每次 `analyse` 都重扫重键曾是 macros
+    // 相位 ~18s CPU 的主因；此处一次性建好、`Arc` 共享给逐语句克隆的配置副本。
+    cfg.macro_lookup = Some(std::sync::Arc::new(
+        table.macros.iter().map(|(k, v)| (k.to_uppercase(), v.clone())).collect(),
+    ));
+    table
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,5 +452,57 @@ mod tests {
         let (f, w) = SystemLexerFlags::from_config_text("WHITESPACE INCLUDES FULL-WIDTH SPACE NO\n");
         assert_eq!(f, SystemLexerFlags::default());
         assert!(w.is_empty());
+    }
+
+    // ---------------- ERH `#DEFINE` 宏表装载（RUST4-C） ----------------
+
+    /// 造一个临时语料根：`ERB/a.ERH` + `ERB/sub/b.erh` + 一份 `.ERB`（不该被扫）。
+    fn temp_corpus(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("erbcc-macro-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("ERB/sub")).unwrap();
+        std::fs::write(
+            root.join("ERB/a.ERH"),
+            ";コメント\n#DEFINE A1 7\n#DEFINE A2 1 + 2 ;尾注释\n#DEFINE A3 \"x;y\"\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("ERB/sub/b.erh"), "#DEFINE B1 A1\n#DEFINE a1 9\n").unwrap();
+        // 非 ERH 后缀不参与宏表（原版 `#DEFINE` 只在头文件里合法）
+        std::fs::write(root.join("ERB/c.ERB"), "#DEFINE C1 1\n").unwrap();
+        root
+    }
+
+    #[test]
+    fn load_erh_macros_reads_all_erh_and_expands_uppercase() {
+        let root = temp_corpus("basic");
+        let t = load_erh_macros(&root);
+        assert_eq!(t.files, 2, "只剩两份 ERH（`.ERB` 不算）");
+        assert_eq!(t.macros.get("A1").map(String::as_str), Some("7"));
+        assert_eq!(t.macros.get("A2").map(String::as_str), Some("1 + 2"));
+        assert_eq!(t.macros.get("A3").map(String::as_str), Some("\"x;y\""));
+        // 跨文件重名：先到者胜（路径排序把 `a.ERH` 排在 `sub/b.erh` 之前）
+        assert_eq!(t.macros.get("A1").map(String::as_str), Some("7"));
+        assert!(t.issues.iter().any(|i| i.message.contains("先到者胜")), "{:?}", t.issues);
+        assert!(!t.macros.contains_key("C1"), "非 ERH 文件不贡献宏");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn attach_erh_macros_fills_lexer_config() {
+        let root = temp_corpus("attach");
+        let mut cfg = crate::lexer::LexerConfig::default();
+        let t = attach_erh_macros(&mut cfg, &root);
+        assert!(cfg.macro_ignore_case, "原版 Config.StrComper = OrdinalIgnoreCase");
+        assert_eq!(cfg.macros.len(), t.macros.len());
+        assert_eq!(cfg.macros.get("A1").map(String::as_str), Some("7"));
+        // 空语料目录不得 panic 且保留空表
+        let empty = std::env::temp_dir().join(format!("erbcc-macro-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&empty).unwrap();
+        let mut cfg2 = crate::lexer::LexerConfig::default();
+        let t2 = attach_erh_macros(&mut cfg2, &empty);
+        assert!(t2.macros.is_empty() && cfg2.macros.is_empty());
+        assert!(t2.abort_note().is_none());
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&empty);
     }
 }

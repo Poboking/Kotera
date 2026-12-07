@@ -33,7 +33,7 @@ object BuiltinManifestBuild {
      * 内置载体真源清单（packageId → 编码后的 manifest 字节），由 [ModRegistry] 展开。
      *
      * **这里不再点名任何载体**：名单来自各 `mod-*` 模块里打了 `@ModCarrier` 的声明 object
-     * （注解自动发现，见 `:mod-registry`）。原先是「本文件 carriers 一行 + 设备侧
+     * （注解自动发现，见 `:himera-runtime`）。原先是「本文件 carriers 一行 + 设备侧
      * ModCarrierRegistry.providers() 一行」的双登记，漏一处就静默不生效；现在两处都只读
      * `ModRegistry.carriers`，登记面只剩声明 object 自身。
      */
@@ -79,11 +79,17 @@ object BuiltinManifestBuild {
     @JvmStatic
     fun main(args: Array<String>) {
         require(args.size <= 1) { "Usage: builtinManifest [outputDir]" }
+        // 本工具是内置资产的生产者：空表下跑下去只会写出 0 个文件、旧资产原样留着 ——
+        // 静默半成品比失败更难查。双仓形态下名单由本仓 generateModRegistry 就地扫描，
+        // 空表只可能是 samples/ 声明被删光（或目录不存在），那是要当场看见的事故。
+        require(carriers.isNotEmpty()) {
+            "内置载体表是空的（samples 下没有任何 @ModCarrier 声明被扫到）：先检查载体声明还在不在。"
+        }
         val outputDir = if (args.size == 1) {
             Path.of(args[0])
         } else {
             // 手动运行时相对 :tools:modgen 的模块目录；Gradle task 一律传绝对路径。
-            Path.of("../../app/src/main/assets/mods/rt2")
+            Path.of("../../../eratw-pocket/app/src/main/assets-samples/mods/rt2")
         }
         writeAll(outputDir)
     }

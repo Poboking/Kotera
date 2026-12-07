@@ -8,7 +8,15 @@ import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.LockSupport
+
+/** [PngPayloadStore.awaitIdle] 的缺省等待上限：一张降级 PNG 写盘是毫秒级，5 s 已是「卡死」判据。 */
+private const val DEFAULT_AWAIT_IDLE_MS: Long = 5_000L
 
 /**
  * 降级态 PNG 载荷的**堆外存放通道**（OOM-B 波，2026-11-08）。
@@ -29,11 +37,16 @@ import java.util.concurrent.atomic.AtomicLong
  * （纯 JVM 闸 / 语料对拍 / 桌面装置）`aux.peek` 为 null，降级行为与今天逐字相同
  * （PNG 留堆内闭包、照旧记账）—— 本波是减量优化，不是行为变更。
  *
- * ## 线程
+ * ## 线程（2026-12-06 改：IO 一律不许压锁）
  *
- * [spill] 与 [Payload.decode] 都只在缓冲实例监视器内被调（demote 的编码段 / pixels 的
- * 解码段全程持锁），实现方无需自锁；[Payload.close] 由换代口在锁内调、由
- * [MappedPngPayloadStore.close] 在宿主退出清场时调（两条路幂等）。
+ * [Payload.decode] 只在缓冲实例监视器内被调（`pixels` 的解码段全程持锁）；
+ * [Payload.close] 由换代口在锁内调、由出堆落地没被采用时在锁外直接调、由
+ * [MappedPngPayloadStore.close] 在宿主退出清场时调（三条路幂等、只做引用置空 + 删文件）。
+ * 而**写盘这一半改走 [spillAsync]**：
+ * [spill] 本体要 `Files.write` + `FileChannel.map`，0.2.488 把它放在缓冲监视器里同步调，
+ * UI 线程读同一张图的像素就得排队等这段磁盘 IO —— 真机「没玩几分钟就很卡很卡，然后崩」。
+ * 现在 [GraphicsBuffer.demotePixelsToPng] 只在锁内编码、发布堆内载荷，IO 交给本接口的
+ * 后台车道，落地后短锁换代。
  */
 interface PngPayloadStore {
     /**
@@ -41,8 +54,42 @@ interface PngPayloadStore {
      * 调用方回落堆内闭包。实现方不得把异常抛给降级路径 —— 那一发的 OOM 捕住口径
      * 写在 [GraphicsBuffer.demotePixelsToPng] 里，本通道再抛一层会把「这张退不了」
      * 升级成「VM 线程炸穿」。
+     *
+     * 同步形态：调用方是 demote 的第二段（**锁外**），但仍在 VM 线程上 ——
+     * 生产路径走 [spillAsync]，本函数留给单测与「自带线程」的实现。
      */
     fun spill(png: ByteArray): Payload?
+
+    /**
+     * 异步出堆：写盘 + mmap 交给实现方的后台车道，落地后回调（[done] 可能就在调用线程
+     * 同步回调，也可能在后台线程回调）。
+     *
+     * ## 为什么要拆这一步（2026-12-06，「0.2.488 一进游戏就卡死」）
+     *
+     * 降级的发起点是 [GraphicsPool.get]（**每条 G 语句取图**）与预算闸，两处都持着池锁；
+     * 而 [spill] 的 `Files.write` + `FileChannel.map` 0.2.488 是同步做的。于是取一次图
+     * 可能要付一次磁盘 IO，且全程压着池锁与缓冲锁，UI 线程读像素（同一把缓冲锁）排队
+     * 等 IO。玩家读数「装载期就在卡、一页脚本都没跑」与这条热路径吻合。
+     *
+     * 契约三条，缺一条都会退化成 0.2.488：
+     * - **回调非 null 时不许持调用方的锁**：调用方是锁外发起的，实现方也不许把
+     *   「已落地」的载荷回调塞进它缓存的锁里（`done(null)` 无此约束 —— 那个分支不改任何状态，
+     *   允许在调用线程、任何锁内同步发生，生产实现正是用它处理「通道满额 / 已关门」）；
+     * - **落地不保证**：通道满额 / 后台线程不可用 ⇒ 回调 `null`，调用方保持堆内闭包
+     *   （0.2.487 的形态），语义不变、不排队不阻塞；
+     * - **不得抛**：任何异常都要吞掉换成 `done(null)`，理由同 [spill]。
+     *
+     * 缺省实现直接同步 [spill]（纯 JVM 装置 / 测试替身不必造线程）。
+     */
+    fun spillAsync(png: ByteArray, done: (Payload?) -> Unit) {
+        done(spill(png))
+    }
+
+    /**
+     * 等后台车道把已提交的出堆任务跑完（装配期 / 单测对拍「载荷真的出堆了」用）。
+     * 返回值 = 在 [timeoutMs] 内跑完。缺省实现没有队列，恒 true。
+     */
+    fun awaitIdle(timeoutMs: Long = DEFAULT_AWAIT_IDLE_MS): Boolean = true
 
     /** 一份已出堆的载荷。 */
     interface Payload : AutoCloseable {
@@ -122,6 +169,29 @@ class MappedPngPayloadStore(
     @Volatile
     private var closed = false
 
+    /** 出堆车道（本实例私有：单线程 + 有界队列）。本体见 [OffloadLane]。 */
+    private val lane = OffloadLane()
+
+    /**
+     * 出堆不再在 demote 的锁内做：提交进 [lane]，写盘 + mmap 在后台线程，落地回调换代。
+     * 队列满 / 进程正在收场 ⇒ 当次不出堆（回调 null，调用方保持堆内闭包）。
+     */
+    override fun spillAsync(png: ByteArray, done: (PngPayloadStore.Payload?) -> Unit) {
+        if (closed || png.isEmpty()) {
+            done(null)
+            return
+        }
+        val accepted = lane.submit {
+            runCatching { spill(png) }
+                .getOrNull()
+                .also { payload -> runCatching { done(payload) } }
+        }
+        // 车道拒收不是错误：0.2.488 之前本来就是「不出堆、PNG 留堆内闭包」。
+        if (!accepted) done(null)
+    }
+
+    override fun awaitIdle(timeoutMs: Long): Boolean = lane.awaitIdle(timeoutMs)
+
     override fun spill(png: ByteArray): PngPayloadStore.Payload? {
         if (closed || png.isEmpty()) return null
         val path = dir.resolve("payload-${seq.incrementAndGet()}.png")
@@ -131,19 +201,7 @@ class MappedPngPayloadStore(
             FileChannel.open(path, StandardOpenOption.READ).use { ch ->
                 val mapped = ch.map(FileChannel.MapMode.READ_ONLY, 0L, png.size.toLong())
                 val payload = MappedPayload(path, mapped, png.size)
-                synchronized(live) {
-                    // 映射没有公开 unmap（ART 无 Cleaner 入口），丢弃引用后要活到 GC。
-                    // 因此活跃映射数必须**有界**：满额就回落堆内闭包（调用方按 png.size
-                    // 照旧记账），不许随游玩时长线性爬。close 会把刚写的文件删掉。
-                    if (closed || live.size >= maxLiveMappings) {
-                        rejected.incrementAndGet()
-                        payload.close()
-                        return null
-                    }
-                    live.add(payload)
-                    if (live.size > peakLive) peakLive = live.size
-                }
-                payload
+                if (admit(payload)) payload else null
             }
         } catch (_: IOException) {
             runCatching { Files.deleteIfExists(path) }
@@ -160,11 +218,33 @@ class MappedPngPayloadStore(
     }
 
     /**
+     * 满额 / 已关门 ⇒ 当场 `close()` 这一发载荷（连刚写的文件一起删）并返回 false，
+     * 调用方回落堆内闭包；收下才进 `live` 并更新峰值。
+     *
+     * 映射没有公开 unmap（ART 无 Cleaner 入口），丢弃引用后要活到 GC ⇒ 活跃映射数必须
+     * **有界**，不许随游玩时长线性爬（满额回落是本通道的正常分支，不是错误）。
+     */
+    private fun admit(payload: MappedPayload): Boolean = synchronized(live) {
+        if (closed || live.size >= maxLiveMappings) {
+            rejected.incrementAndGet()
+            payload.close()
+            false
+        } else {
+            live.add(payload)
+            if (live.size > peakLive) peakLive = live.size
+            true
+        }
+    }
+
+    /**
      * 收掉本实例还活着的载荷（宿主退出清场调；幂等）。已走 [Payload.close] 的不在这里。
      * 不收 [dir] 本身 —— 目录是宿主的 cacheDir 子目录，下次装配还要用。
      */
     override fun close() {
         closed = true
+        // 先停车道（不再接新任务、丢掉没跑的），再收已有映射：顺序反了会让后台线程
+        // 往已经清空的 live 里塞新载荷，那些映射就没人收了。
+        lane.shutdown()
         val remaining = synchronized(live) {
             val copy = live.toList()
             live.clear()
@@ -257,6 +337,81 @@ class MappedPngPayloadStore(
             "堆外载荷：活跃 $live / 峰值 $peak / 上界 $maxLiveMappings 张，满额回落 $rejected 次"
     }
 
+    /**
+     * 出堆车道：单线程 + **有界**队列，满即拒。
+     *
+     * ## 为什么有界、且满即拒
+     *
+     * 降级在堆贴顶时才发起，一次预算闸可能连降十几张。队列不设界就等于把「省堆」做成
+     * 「把还没跑的那几份 PNG 攒在队列里」—— 它们在跑之前仍在 Java 堆，队列又强引用着，
+     * 账本外再压一层，正好复现 2026-11-06 判死的形态。上界 32 够吸收一次预算闸的量，
+     * 超出的直接回落堆内闭包（0.2.487 的既有路径，语义逐字不变）。
+     *
+     * ## 为什么每条 store 一条线程，不是全局单例
+     *
+     * 项目铁律「无静态可变状态」：线程与队列随 store（= 每会话一份）生灭，
+     * [shutdown] 由 [MappedPngPayloadStore.close] 收尾。daemon 线程，不挡进程退出。
+     */
+    private class OffloadLane {
+        private val executor = ThreadPoolExecutor(
+            1,
+            1,
+            LANE_KEEP_ALIVE_SECONDS,
+            TimeUnit.SECONDS,
+            ArrayBlockingQueue<Runnable>(LANE_QUEUE_CAPACITY),
+            { runnable ->
+                Thread(runnable, LANE_THREAD_NAME).apply {
+                    isDaemon = true
+                    // 比 UI / VM 低一档：写盘不该跟游戏循环抢 CPU（同 ChatExecutors 口径）。
+                    priority = Thread.NORM_PRIORITY - 1
+                }
+            },
+            ThreadPoolExecutor.AbortPolicy(),
+        )
+
+        /** true = 已入队；false = 队列满 / 已停车 ⇒ 调用方回落堆内闭包，**不许**在这里等。 */
+        fun submit(task: () -> Unit): Boolean = try {
+            executor.execute(task)
+            true
+        } catch (_: RejectedExecutionException) {
+            // 队列满 / 已 shutdown：正常分支。
+            false
+        } catch (_: OutOfMemoryError) {
+            // 连线程都起不来（Android 上 `pthread_create failed` 就是这个 Error）。
+            // 本方法的返回类型已经把「不出堆」表达清楚了，绝不许把 Error 抛回降级路径。
+            false
+        }
+
+        /**
+         * 哨兵任务法：往队尾塞一个空任务再等它跑完 —— 单线程 FIFO，它跑完就意味着排在
+         * 它前面的都跑完了。队列满时哨兵自己会被拒，按 1 ms 退避重试到超时为止。
+         */
+        fun awaitIdle(timeoutMs: Long): Boolean {
+            if (executor.isShutdown) return true
+            val budget = timeoutMs.coerceAtLeast(1L)
+            val deadline = System.nanoTime() + budget * NANOS_PER_MILLI
+            var queued = false
+            var settled = true
+            while (!queued && System.nanoTime() < deadline) {
+                val sentinel = runCatching { executor.submit(Runnable {}) }.getOrNull()
+                if (sentinel == null) {
+                    LockSupport.parkNanos(RETRY_BACKOFF_NS)   // 队列满：退避后再试
+                } else {
+                    queued = true
+                    settled = runCatching {
+                        sentinel.get(budget, TimeUnit.MILLISECONDS)
+                        true
+                    }.getOrDefault(false)
+                }
+            }
+            return queued && settled
+        }
+
+        fun shutdown() {
+            executor.shutdownNow()
+        }
+    }
+
     private companion object {
         /**
          * 活跃映射上界。单张降级 PNG 是几十至几百 KiB，256 张的映射与文件都在可控量级；
@@ -264,5 +419,24 @@ class MappedPngPayloadStore(
          * 而活到 GC 的无界映射谁也收不掉。取值可用构造参数覆写（测试用小数验证边界）。
          */
         const val DEFAULT_MAX_LIVE_MAPPINGS: Int = 256
+
+        /** 出堆队列上界：一次预算闸的量级，够用且不攒载荷。 */
+        const val LANE_QUEUE_CAPACITY: Int = 32
+
+        /** 出堆线程名（真机线程 dump 里能一眼认出是谁在写盘）。 */
+        const val LANE_THREAD_NAME: String = "eratw-png-offload"
+
+        /**
+         * 非核心线程的保活上限。本车道 `core == max == 1` 且**不**开 core 超时 ⇒ 线程随 store
+         * 常驻（每会话一条 daemon；Android 上一个闲线程只是几十 KB 栈，比「出堆时现建线程」
+         * 的可预测性更划算），由 [MappedPngPayloadStore.close] 的 [shutdown] 停车。
+         * 这个值是池的通用参数，不是「闲置就退」的承诺 —— 别按后者理解。
+         */
+        const val LANE_KEEP_ALIVE_SECONDS: Long = 30L
+
+        const val NANOS_PER_MILLI: Long = 1_000_000L
+
+        /** 队列满时等哨兵的退避间隔。 */
+        const val RETRY_BACKOFF_NS: Long = 1_000_000L
     }
 }

@@ -287,7 +287,9 @@ class SaveRoundTripTest {
     )
 
     /**
-     * 4.981 新注册、经 4.981 池面写回 4.980 时代样本档时允许多出的角色字段（9 个）。
+     * 4.981 新注册、经 4.981 池面写回 4.980 时代样本档时允许多出的角色字段（9 条：
+     * 4.981 本体/DLC/fromEN）。2026-12-01 主人裁定取消整合露米娅 Moe茗 扩展包后，
+     * 该包贡献的 11 条已从此表移除。
      * 全部取证为 4.981 新增 `CHARADATA SAVEDATA`（4.980 语料全库无此声明）：
      * - `MP_GRADE`：4.980 `DLC/魔法DLC/魔法相关参数.ERH:20` 为 `#DIM SAVEDATA MP_GRADE`（全局），
      *   4.981 `:23` 改 `#DIM SAVEDATA CHARADATA MP_GRADE`（转角色级）；
@@ -363,9 +365,9 @@ class SaveRoundTripTest {
             globalBonusTailZeros = 0,
             note = "4.980 池面 = 样本同代，写回应逐项全等（2026-11-06 实读）",
         )
-        // 4.981 列：池按新增 SAVEDATA 面重写样本 + L15 未认领键回写 ⇒ 下表逐条对账（751 = 749 + 2）。
+        // 4.981 列：池按新增 SAVEDATA 面重写样本 + L15 未认领键回写 ⇒ 下表逐条对账（917 = 915 + 2）。
         CorpusProfile.V4_981 -> CorpusColumns(
-            writtenGlobalCount = 787,
+            writtenGlobalCount = 917,
             // `SAVE_CORPUS_DRIFT` 冻结在 2026-11-06 的形态，仍列着两条已由 L15 回写覆盖的「缺」；
             // 这里把它们**扣掉**，使「回写回归 ⇒ 原档侧又出现缺」照旧落进下面的子集判定（红）。
             globalOrigSideDrift = SAVE_CORPUS_DRIFT - unclaimedPassthroughKeys.map { "缺 $it" }.toSet(),
@@ -378,7 +380,11 @@ class SaveRoundTripTest {
                 "全局 多 KOJO_PRESET_NAME",
             ),
             globalBonusTailZeros = 4,
-            note = "4.981（261111）池面把 4.980 时代样本按新注册面重写，并回写未认领顶层键（787 = 785 + 2）",
+            note = "4.981（261116）池面把 4.980 时代样本按新注册面重写，并回写未认领顶层键" +
+                "（917 = 915 + 2；378 条「多」全是 261116 新注册的全局 SAVEDATA，实测按族：" +
+                "武道大会 59 / 生活系统大修 57 / K13 口上 57 / 锻税 35 / 月虹市場 27 / 宴会 21 / " +
+                "设置·妄想族 19 / 触碰扩展 16 / 料理 16 / LMT+SKM 12 / 其它 59；" +
+                "原档侧差异仍逐条命中 SAVE_CORPUS_DRIFT，零新增；2026-12-01 取消整合露米娅 Moe茗 后重测同值）",
         )
     }
 

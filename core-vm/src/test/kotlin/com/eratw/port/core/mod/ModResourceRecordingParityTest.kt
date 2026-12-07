@@ -19,7 +19,7 @@ import kotlin.test.assertTrue
  * 台架资源面（`context.resources`）× 生产资源面的**语义对拍**（Lane CP / task-87）。
  *
  * 左边 = 生产 `ModResourceStore`（真宿主实现，`core-vm/src/main/kotlin/com/eratw/port/core/mod/
- * ModResourceStore.kt`）；右边 = `:mod-testing` 的台架（`mod-testing/src/main/kotlin/com/eratw/
+ * ModResourceStore.kt`）；右边 = `:himera-testing` 的台架（`himera-testing/src/main/kotlin/com/eratw/
  * port/modtesting/TestWorld.kt` + `TestWorldState.kt` + `TestResourceFiles.kt`）。台架不重写名字 /
  * 上限语义，直接复用同一个 `ModResourceStore`；本用例锁的是**接线**：根目录布局、WARN 汇、
  * 默认上限、投放不产 WARN、close 后按新根重建 —— 这些一旦漂移，作者单测的读数就与真机不同。

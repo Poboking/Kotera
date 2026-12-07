@@ -8,7 +8,7 @@ import kotlin.io.path.readText
  *
  * ## 为什么要有这个小求值器
  *
- * D4「限额单一真相」（`mod-host/.../ModImportLimits.kt`）把两个常量从字面量改成了**引用**：
+ * D4「限额单一真相」（`himera-runtime/.../ModImportLimits.kt`）把两个常量从字面量改成了**引用**：
  *
  * ```
  * ModZipGuard.MAX_TOTAL_BYTES = ModImportLimits.ARCHIVE_TOTAL_BYTES

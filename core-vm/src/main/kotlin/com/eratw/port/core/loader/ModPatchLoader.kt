@@ -1,5 +1,6 @@
 package com.eratw.port.core.loader
 
+import com.eratw.port.core.code.ErbcDecodeException
 import com.eratw.port.core.code.ErbcReader
 import com.eratw.port.core.code.Instruction
 import com.eratw.port.core.code.Program
@@ -11,7 +12,9 @@ import com.eratw.port.core.frontend.Symbols
 import com.eratw.port.core.patch.FunctionMetaRecord
 import com.eratw.port.core.patch.ModuleContainerFormat
 import com.eratw.port.core.patch.PatchArtifacts
+import com.eratw.port.core.patch.PatchFormatException
 import com.eratw.port.core.patch.PatchHeader
+import com.eratw.port.core.patch.PatchIdentityMismatchException
 import com.eratw.port.core.patch.patchBaseIdentity
 import com.eratw.port.core.stmt.DataListStmt
 import com.eratw.port.core.stmt.DataStmt
@@ -303,9 +306,14 @@ object ModPatchLoader {
                 current = overlay
             } catch (e: Exception) {
                 // I5 全或无：任一步失败 ⇒ 整体回退（已叠加的补丁一并作废），fail-fast。
-                // 全部拒绝路（PatchFormatException / PatchIdentityMismatchException /
-                // ErbcDecodeException / overlay 与重名闸的 IllegalArgumentException）都是
-                // RuntimeException；IOException 同样只可能是这份补丁读不出来 —— 一律回退。
+                // **只折「这份补丁读不出来」的已知失败族**（格式 / 身份 / 解码 / IO / 叠加与
+                // 重名闸的 IllegalArgumentException）。旧实现 catch 全部 Exception，把引擎自身的
+                // NPE / IndexOutOfBounds / IllegalState 也折成「补丁格式错误」：玩家被指成肇事者、
+                // 缺陷被藏起来，而且全量回退会把上一份可用补丁一起作废。
+                if (!isRejectablePatchFailure(e)) {
+                    LOGGER.log(java.util.logging.Level.SEVERE, "补丁装载遇到非补丁类异常（引擎缺陷）", e)
+                    throw e
+                }
                 return Result(
                     program = base,
                     labels = emptyMap(),
@@ -535,4 +543,21 @@ object ModPatchLoader {
             }
         }
     }
+}
+/**
+ * 「这份补丁读不出来」的**已知失败族**：格式 / 身份 / 解码 / IO / 叠加与重名闸的参数校验。
+ *
+ * 只有这些才该被折成「补丁格式错误 + 整包回退」。其余 `Exception`（`NullPointerException` /
+ * `IndexOutOfBoundsException` / `IllegalStateException` …）是引擎自身的缺陷，必须原样抛：
+ * 折成玩家包的问题会让诊断面只剩一句「xxx.erbm: NullPointerException」，既误导玩家，
+ * 也让缺陷再也不会被当成缺陷修。
+ */
+private fun isRejectablePatchFailure(e: Exception): Boolean = when (e) {
+    is PatchFormatException,
+    is PatchIdentityMismatchException,
+    is ErbcDecodeException,
+    is IOException,
+    is IllegalArgumentException,
+    -> true
+    else -> false
 }

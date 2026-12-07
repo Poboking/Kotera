@@ -6,7 +6,7 @@
 移植来源：本文件自 Kotera 起是**本仓权威副本**，从
 eratw-pocket@087e9a952dbbe1c5cf5629a728453414d3a3157d 的 devtools/gen_engine_profiles.py
 （该文件最后改动 b623c1afe88df9cbd49396dae76f149ea91a2431）整体移植，并加 schema v2 能力面；
-同步策略见 C:/DSH/compat-series/research/SCHEMA-CONTRACT.md §1（不自动跟随上游，人工 diff + --check 过闸）。
+同步策略见 /nonexistent/work-root/compat-series/research/SCHEMA-CONTRACT.md §1（不自动跟随上游，人工 diff + --check 过闸）。
 
 本脚本是**唯一**生成入口，目的是让兼容层配置项划分可复现、可审计：
 - 输入表是手写权威 `specs/engine-profiles.input.yaml`（引擎身份 / 档位 / 语料身份 / 方言），

@@ -193,7 +193,7 @@ class ModCheckRequiresTest {
     @Test
     fun builtinCarriersHaveNoDependencyFindings() {
         val root = repoRoot()
-        val carriers = listOf("mod-family", "mod-memory", "mod-template", "mod-livingworld")
+        val carriers = listOf("family", "memory", "template", "livingworld").map { "samples/$it" }
         val offenders = carriers.flatMap { name ->
             dependencyFindings(root.resolve(name)).map { finding ->
                 "$name: ${finding.severity} ${finding.message}"
@@ -205,13 +205,10 @@ class ModCheckRequiresTest {
 
     @Test
     fun builtinCarrierIdsStayInSyncWithRepoDeclarations() {
-        // 真源 = 会随包分发的载体模块；示例模块（mod-template / mod-testing）只是给作者抄的样例，
-        // 不随 app 分发，故与 :mod-registry 构建期扫描同样排除。
-        val excluded = setOf("mod-api", "mod-registry", "mod-template", "mod-testing")
-        val modules = repoRoot().toFile()
-            .listFiles { file ->
-                file.isDirectory && file.name.startsWith("mod-") && file.name !in excluded
-            }
+        // 真源 = 会随包分发的载体模块（`samples/` 下的样例）；`samples/template` 只是给作者抄的骨架，
+        // 不随 app 分发，故与 :himera-runtime 的显式 himeraCarriers 清单同样排除。
+        val modules = repoRoot().resolve("samples").toFile()
+            .listFiles { file -> file.isDirectory && file.name != "template" }
             .orEmpty()
         val extracted = modules.flatMap { module ->
             module.resolve("src/main").walkTopDown()
@@ -225,13 +222,13 @@ class ModCheckRequiresTest {
         assertEquals(
             6,
             extracted.size,
-            "内置载体个数变了：BUILTIN_CARRIER_PACKAGE_IDS 要同步（真源 = 随包分发的 mod-* 模块 " +
-                "Declarations.kt，排除示例模块）：$extracted",
+            "内置载体个数变了：BUILTIN_CARRIER_PACKAGE_IDS 要同步（真源 = samples 下随包分发的载体模块 " +
+                "Declarations.kt，排除 template）：$extracted",
         )
         assertEquals(
             ModCheckRequires.BUILTIN_CARRIER_PACKAGE_IDS.sorted(),
             extracted,
-            "mod-* 模块 const val PACKAGE_ID 与 check-mod 内置载体集合漂移",
+            "samples 载体模块 const val PACKAGE_ID 与 check-mod 内置载体集合漂移",
         )
     }
 

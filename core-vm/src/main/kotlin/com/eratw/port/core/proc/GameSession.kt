@@ -25,6 +25,7 @@ import com.eratw.port.core.fn.EngineSurface
 import com.eratw.port.core.fn.IdleInputState
 import com.eratw.port.core.fn.InputState
 import com.eratw.port.core.fn.TextMeasureRequest
+import com.eratw.port.core.fn.nativeMethods
 import com.eratw.port.core.fn.skipStateSlot
 import com.eratw.port.core.host.FontDisplayWidth
 import com.eratw.port.core.host.GlyphMaskHost
@@ -38,7 +39,10 @@ import com.eratw.port.core.host.mouseStateOf
 import com.eratw.port.core.lexer.installLexerMacros
 import com.eratw.port.core.loader.BootMetadata
 import com.eratw.port.core.loader.ModPatchLoader
+import com.eratw.port.core.mod.CompiledModule
 import com.eratw.port.core.mod.ModChainRuntimePlan
+import com.eratw.port.core.mod.ModHotAppender
+import com.eratw.port.core.patch.ManifestSource
 import com.eratw.port.core.save.EmSaveSets
 import com.eratw.port.core.save.FileSystemOps
 import com.eratw.port.core.save.RootedSaveFileIo
@@ -693,6 +697,102 @@ class GameSession(
 
     /** 运行期（语句/表达式/CALL 家族/BEGIN 状态机）。 */
     val runtime: ProcessRuntime
+
+    /**
+     * 口上包**热启用**：把单个已编译 `.erbm` 模块追加到当前运行中程序尾段，并原子
+     * 替换五视图（program / FunctionTable / dispatch / catalog / eventRegistry）。
+     *
+     * 只在 VM 线程的会话页边界（无活跃执行）调用；声明面非空、扩展全局槽、R7 补丁
+     * 共存等不安全情形一律返回 [ModHotAppender.Result.Rejected]，旧会话保持原样。
+     * 失败后产物仍在盘上，下次冷启会按既有链路装载（宿主据此回退「下次启动生效」）。
+     */
+    fun appendModModule(
+        manifest: ManifestSource,
+        module: CompiledModule,
+        baseSignatureOf: (String) -> String = { "" },
+        builtinVariableNames: Set<String> = emptySet(),
+    ): ModHotAppender.Result {
+        if (!patchLoadResult?.loadedPatches.isNullOrEmpty()) {
+            return ModHotAppender.Result.Rejected("R7 补丁已装载，不支持热启用")
+        }
+        val result = ModHotAppender.append(
+            ModHotAppender.HotAppendRequest(
+                baseProgram = runtime.program,
+                baseMetas = runtime.currentFunctionMetas(),
+                manifest = manifest,
+                module = module,
+                context = ModHotAppender.HotAppendContext(baseSignatureOf, builtinVariableNames),
+            ),
+        )
+        return if (result is ModHotAppender.Result.Applied) {
+            runCatching {
+                runtime.installHotViews(
+                    views = ProcessRuntime.LinkedViews.of(result.plan),
+                    change = ProcessRuntime.HotViewChange.Append,
+                )
+                result
+            }.getOrElse { e ->
+                ModHotAppender.Result.Rejected(
+                    "热追加换视图失败：${e.message ?: e.javaClass.simpleName}",
+                )
+            }
+        } else {
+            result
+        }
+    }
+
+    /**
+     * 构造期 base 程序的函数元数据（热摘除重建链接器的 baseMetas 供给面）。
+     *
+     * 热追加/热摘除都保持 base 段函数下标逐位不变，故运行期函数表的前
+     * `program.functions.size` 项就是 base 元数据；与 [program]（构造期 base 本体，
+     * 热变更从不替换它）逐下标对齐。
+     */
+    fun baseFunctionMetas(): List<FuncMeta> =
+        runtime.currentFunctionMetas().take(program.functions.size)
+
+    /**
+     * 口上包**热摘除/链重建**：把运行期五视图换成「同一 base + 盘上剩余模块」的链接产物，
+     * 被摘包从下一回合起不再被调用（无需重进游戏）。
+     *
+     * 前置（任一不满足返回 false，旧会话保持原样，宿主回退「下次进入游戏生效」）：
+     * - 没有装载 R7 `mods/` 补丁（与热启用同一互斥）；
+     * - 当前没有任何活跃帧落在会被重建的尾段函数上（帧下标 ≥ base 函数数；页边界是
+     *   WAIT 输入等待，ERB 帧仍在，不能假设无帧）；
+     * - 重建产物的全局槽数与当前会话一致（新增系统变量的包不能热摘）。
+     *
+     * @param plan 盘上剩余模块的链接产物；null = 一个模块都不剩（回 base 视图）。
+     */
+    fun rebuildModViews(plan: ModChainRuntimePlan?): Boolean {
+        val baseCount = program.functions.size
+        val blocked = !patchLoadResult?.loadedPatches.isNullOrEmpty() ||
+            runtime.hasActiveFramesAtOrAbove(baseCount)
+        return !blocked && runCatching {
+            if (plan == null) {
+                if (runtime.program.functions.size > baseCount) {
+                    runtime.installHotViews(
+                        views = ProcessRuntime.LinkedViews(
+                            program = program,
+                            functionTable = FunctionTable(baseFunctionMetas()),
+                            dispatch = null,
+                            catalog = null,
+                            eventRegistry = null,
+                        ),
+                        change = ProcessRuntime.HotViewChange.Rebuild(baseCount),
+                    )
+                }
+            } else {
+                // 与构造期同口径：链接产物的扁平语句开关跟随 base（见 init 里的同步）。
+                if (plan.program !== program) {
+                    plan.program.flatStatementsEnabled = program.flatStatementsEnabled
+                }
+                runtime.installHotViews(
+                    views = ProcessRuntime.LinkedViews.of(plan),
+                    change = ProcessRuntime.HotViewChange.Rebuild(baseCount),
+                )
+            }
+        }.isSuccess
+    }
 
     /**
      * [runtime] 的**就绪标记**（跨线程读，`@Volatile`）：装配完成前为 null，
@@ -1621,6 +1721,19 @@ class GameSession(
             // 这是 [metadata] 唯一的长期消费者（其余段在下面的 SidecarTables 收口后回收）。
             callDefaults = metadata.paramDefaults,
         )
+        // ASYNC-B2：切场景扳机的两条显式路径在会话构造期就位（铁律 11：宿主不用记得接线）。
+        // (1) CALLSHARP 剧本入口 SCENECHANGED：注册进本会话 store.aux 的原生方法表。装载期
+        // prefillSharpLinks 在宿主注册完之后裁决，故会话构造期注册必被语料 CALLSHARP 解析到。
+        // 已注册则跳过：重启 / 重建会话复用同一 aux 时不重复 register（重名会抛 CodeEE 崩会话）。
+        val sceneSharpRegistry = nativeMethods(store.aux)
+        for ((sceneMethodName, sceneMethod) in sceneSignalMethods(runtime)) {
+            if (!sceneSharpRegistry.has(sceneMethodName)) {
+                sceneSharpRegistry.register(sceneMethodName, sceneMethod)
+            }
+        }
+        // (2) Mod Kotlin facade 路径：把本会话 runtime 挂进 aux 槽，供 app ModRuntimeAssembly
+        // 在 install 前包成 ProcessRuntimeSceneSignal 注入 ModRuntimeHost（attach 只拿 store）。
+        store.aux.slot(SCENE_SIGNAL_RUNTIME_SLOT) { runtime }
         // 暂停开关的就绪发布（见 [setBackgroundPaused]）：先发布 runtime，再在**同一把锁**
         // 下消费装配期间收到的意图 —— 两个方向都走 [backgroundPauseLock]，意图不会丢。
         runtimeRef = runtime

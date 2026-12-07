@@ -40,5 +40,6 @@
 [事件] @EVENTTRAIN  2 处
   1. sub/C_サブ.ERB:13 (fileIndex=4) #ONLY 
   2. sub/C_サブ.ERB:17 (fileIndex=4) #PRI 
+  3. sub/C_サブ.ERB:13 (fileIndex=4) #ONLY 
 
-符号表摘要: Q:\wrk\eratw-android-workspace-001\eratw-android\tools\erbcc-rs\build\sym-probe\base\fixture-ja-nocheck.json
+符号表摘要: /nonexistent/work-root\eratw-android\tools\erbcc-rs\build\sym-probe\base\fixture-ja-nocheck.json

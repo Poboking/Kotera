@@ -329,6 +329,42 @@ class BeforeThrowChainTest {
     }
 
     @Test
+    fun `段4解析抛错后 位面不残留 后续 THROW 仍原样抛出`() {
+        val program = assemble(
+            """
+            .func main slots=1
+              _HALT
+
+            .func st slots=2
+              ASSERT stmt#0
+              _RET
+
+            .func errh slots=2
+              _PRINT_LITERAL "ERRH", 1
+              _RET
+            """,
+            listOf(assertStmt()),
+        )
+        // @BEFORE_ERROR 声明成普通函数 ⇒ 段 4 的 `CallEventFunction` 当场抛
+        // CalleventToNonEventFunc（CalledFunction.cs:143-149），从 DoScript catch 面穿出。
+        // 原版 state 随下一次 BeginTitle 重建、三位随之丢弃；端口 ProcessRuntime 跨局复用，
+        // 必须自己复位 —— 不复位时 inBeforeError 永久为 true，之后整局的 THROW 都会被
+        // throwCommandHook 当「BEFORE_* 帧内 THROW」打印后吞掉。
+        val rt = runtime(
+            program,
+            listOf(
+                meta(program, "ST", MetaSpec("SYSTEM_TITLE")),
+                meta(program, "ERRH", MetaSpec("BEFORE_ERROR")),
+            ),
+        )
+        val first = assertFailsWith<CodeEE> { rt.beginStep(BeginType.TITLE) }
+        assertTrue(first.message!!.contains("BEFORE_ERROR"), "文案应点名事件名：${first.message}")
+        val after = assertFailsWith<CodeEE> { rt.executeStatement(throwStmt("AFTER"), Env(5)) }
+        assertEquals("AFTER", after.message, "泄漏时 THROW 会被打印后吞掉，这里根本抛不出来")
+        assertEquals("", rt.output.toString(), "泄漏时这里会多出一行 AFTER")
+    }
+
+    @Test
     fun `BEFORE_ERROR 帧内 THROW 打印后继续 重投仍是原错误`() {
         val program = assemble(
             """

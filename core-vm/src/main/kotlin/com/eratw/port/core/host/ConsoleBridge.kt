@@ -147,6 +147,21 @@ internal class ConsoleBridge(
         delegate?.printTemporaryLine(text)
     }
 
+    /**
+     * 流式临时行透传（ASYNC-A 第二期）：生产路径 `ctx.console` 是本桥接器，漏覆写时
+     * [ConsoleSink.appendLiveLine] 落到接口默认 no-op，异步分片永远到不了背后的真 sink。
+     * 与 [printTemporaryLine] 不同：流式行是纯显示叠加层（不进 displayLines/revision/
+     * frameSnapshot/哈希链），故**不**写 [mirror]（镜像只为测试对账，不污染正式文本对拍）。
+     */
+    override fun appendLiveLine(text: String) {
+        delegate?.appendLiveLine(text)
+    }
+
+    /** 流式临时行清空透传（Done/Fail/取消/超时必调，幂等）；同样不进镜像。 */
+    override fun clearLiveLine() {
+        delegate?.clearLiveLine()
+    }
+
     override fun printBar() {
         delegate?.printBar()
     }
@@ -161,10 +176,14 @@ internal class ConsoleBridge(
     }
 
     override fun deleteLine(count: Int) {
+        // CLEARLINE：流式临时行是独立显示叠加层，删正式显示行时必须一并清掉，避免残影留屏。
+        delegate?.clearLiveLine()
         delegate?.deleteLine(count)
     }
 
     override fun clearText() {
+        // CLEAR_TEXTBOX：清空输入框时顺手清掉流式临时行（undo/回滚若经 deleteLine 同样覆盖）。
+        delegate?.clearLiveLine()
         delegate?.clearText()
     }
 
@@ -254,6 +273,12 @@ internal class ConsoleBridge(
     override fun setBusyIndicator(indicator: BusyIndicator?) {
         delegate?.setBusyIndicator(indicator)
     }
+
+    /**
+     * 读回转发：执行期短段（阻塞型本机方法）要先读旧值再改写，漏转发时读到的永远是
+     * 接口缺省的 null —— 长页自己的读数被当成「本来没有」，调用结束就把横带熄掉。
+     */
+    override fun busyIndicator(): BusyIndicator? = delegate?.busyIndicator()
 
     override fun printHtml(text: String, option: Boolean) {
         delegate?.printHtml(text, option)

@@ -6,7 +6,13 @@
 //! ```text
 //! erbcc dump-builtins --out <tsv>     # 函数表
 //! erbcc dump-opcodes  --out <tsv>     # 指令表（opcode 编号 / 别名 / kind 段）
+//! erbcc dump-fold     --out <tsv>     # fold 探针（输入→结果，不是名单）
+//! erbcc dump-funcodes --out <tsv>     # 函数码表（family-cmp 的族口径）
 //! ```
+//!
+//! 导出面只有 Kotlin 一条腿：`tools/erbcc` 的 `Main.kt` 子命令（`gradlew :tools:erbcc:run`
+//! 或 `installDist` 后的 `erbcc(.bat)`）。本 crate 没有 `dump-*` 的 bin，
+//! 所以「重新导出」不能写成 `cargo run --bin dump-builtins`——那是早期草稿的说法。
 //!
 //! 约定（导出一侧已钉住，读取一侧据此校验）：
 //! - 行首 `#` 是注释，`# section: <tag>` 开新段；
@@ -145,6 +151,15 @@ pub struct OpcodeTable {
     opcodes: Vec<OpcodeEntry>,
     aliases: Vec<AliasEntry>,
     kinds: Vec<(String, u32, u32)>,
+    /// 名字 → `opcodes` 下标（PERF-12/13 第 2 轮）。
+    ///
+    /// `opcode_by_name` 原本对每次查名做一次 `opcodes.iter().find(...)` 线性扫（表内约
+    /// 200 条），而 `resolve_ops` 每个 unit 要查 21 个名字、每个 unit 两遍（probe + 正式）
+    /// ⇒ 122,289 × 2 × 21 ≈ 514 万次线性扫。改为一次建表 + O(1) 查找。
+    /// 建表口径与线性扫**同一优先级**：同名只留第一条（`or_insert`，先到者胜）。
+    by_name: std::collections::HashMap<String, u32>,
+    /// 别名 → `aliases` 下标（同上口径：同名只留第一条）。
+    alias_by_name: std::collections::HashMap<String, u32>,
 }
 
 impl OpcodeTable {
@@ -222,6 +237,13 @@ impl OpcodeTable {
         } else {
             return Err("指令表缺 opcodeCount 声明".to_string());
         }
+        // 名字索引（与 `opcode_by_name` 原先的线性扫同口径：同名第一条胜）。
+        for (i, e) in t.opcodes.iter().enumerate() {
+            t.by_name.entry(e.name.clone()).or_insert(i as u32);
+        }
+        for (i, a) in t.aliases.iter().enumerate() {
+            t.alias_by_name.entry(a.name.clone()).or_insert(i as u32);
+        }
         Ok(t)
     }
 
@@ -241,9 +263,19 @@ impl OpcodeTable {
         self.opcodes.get(idx as usize).map(|e| e.name.as_str())
     }
 
+    /// 指令名 → 编号（`Opcode.NAMES` 反查）。原先的线性扫已换成建表查找。
+    pub fn opcode_index(&self, name: &str) -> Option<i32> {
+        self.by_name.get(name).map(|&i| self.opcodes[i as usize].idx as i32)
+    }
+
     /// 语句别名解析（对应 `StatementAliases.BY_NAME`，ERB 书写面大小写按原样）。
     pub fn alias(&self, name: &str) -> Option<&AliasEntry> {
-        self.aliases.iter().find(|a| a.name == name)
+        match self.alias_by_name.get(name) {
+            Some(&i) => self.aliases.get(i as usize),
+            // 兜底：`Default` 构造的空表 / 手工构造未建索引时仍走线性扫（行为不变）。
+            None if self.alias_by_name.is_empty() => self.aliases.iter().find(|a| a.name == name),
+            None => None,
+        }
     }
 }
 

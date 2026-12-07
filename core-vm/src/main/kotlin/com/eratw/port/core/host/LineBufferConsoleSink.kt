@@ -737,6 +737,9 @@ class LineBufferConsoleSink(
             val oldRowCount = displayLines.size
             clientWidth = newWidth
             stBar = barString(barUnit, newWidth)
+            // 流式临时行（ASYNC-A）不进 journal，宽度变化时按新宽度单独重排；
+            // 它是纯叠加层，不参与下面的 displayLines 重建与 revision 发布。
+            if (liveLineText.isNotEmpty()) liveLineRows = layoutLiveLine(liveLineText)
             // 1) 逐条 record 重排：可重排的用记录里的 span/样式/世代重新排版，其余原样。
             val rebuilt = ArrayList<DisplayLine>(oldRowCount)
             for (rec in journalRef) {
@@ -855,7 +858,75 @@ class LineBufferConsoleSink(
     }
 
     /** 当前忙碌指示器；null = 没有长页（UI 线程只读快照）。 */
-    fun busyIndicator(): BusyIndicator? = busy
+    override fun busyIndicator(): BusyIndicator? = busy
+
+    /**
+     * 流式临时行的**累积原文**（ASYNC-A）。
+     *
+     * 只由 VM 线程写（[appendLiveLine]），UI 线程经 [liveLineSnapshot] 读发布快照；
+     * `@Volatile` 保证读侧可见性。它与 [displayLines] / [revision] / [publishedLines]
+     * 完全无关：不进显示列表、不置版本、不进帧快照与金标哈希链。
+     */
+    @Volatile
+    private var liveLineText: String = ""
+
+    /** 流式临时行按当前列宽折行后的只读快照（UI 线程每帧取）；空表 = 当前无流式行。 */
+    @Volatile
+    private var liveLineRows: List<DisplayLine> = emptyList()
+
+    /**
+     * [ConsoleSink.appendLiveLine] 的生产实现：把分片追加进累积缓冲，复用唯一折行实现
+     * [layoutRows] 按 [clientWidth] 重排，发布不可变行表。
+     *
+     * 线程：VM 线程单写；与 [appendGroup] 共用 `displayLines` 锁，避免与 resize 的重排
+     * 并发读到半份宽度。**不**调 appendGroup / 不动 revision / 不进 displayLines。
+     */
+    override fun appendLiveLine(text: String) {
+        if (text.isEmpty()) return
+        synchronized(displayLines) {
+            liveLineText += text
+            liveLineRows = layoutLiveLine(liveLineText)
+        }
+    }
+
+    /** [ConsoleSink.clearLiveLine]：清空累积原文与折行快照，幂等；不动任何正式状态。 */
+    override fun clearLiveLine() {
+        synchronized(displayLines) {
+            if (liveLineText.isEmpty() && liveLineRows.isEmpty()) return
+            liveLineText = ""
+            liveLineRows = emptyList()
+        }
+    }
+
+    /**
+     * 流式临时行的渲染只读面（render-canvas 取帧用）：返回最近一次 [appendLiveLine]
+     * 折出的不可变行表；[clearLiveLine] 后为空表。**不**经过 [frameSnapshot]，
+     * 渲染层应把它作为叠加层单独绘制（位置/样式由 render-canvas 决定）。
+     */
+    fun liveLineSnapshot(): List<DisplayLine> = liveLineRows
+
+    /** 流式临时行的累积原文（测试与诊断用；UI 渲染请用 [liveLineSnapshot]）。 */
+    fun liveLineText(): String = liveLineText
+
+    /**
+     * 把流式原文按当前 [clientWidth] 折成显示行（复用 [layoutRows]，不另写折行）。
+     * 纯排版：不发按钮世代（capture/reuse 均 null）、不落列表、无副作用。
+     */
+    private fun layoutLiveLine(text: String): List<DisplayLine> {
+        if (text.isEmpty()) return emptyList()
+        val spans = listOf(
+            TextSpan(text, Kind.TEXT, currentFore(), currentStyle(), currentFont()),
+        )
+        return layoutRows(
+            spans = spans,
+            temporary = true,
+            nobr = false,
+            width = clientWidth,
+            alignment = align,
+            capture = null,
+            reuse = null,
+        )
+    }
 
     /** 显示行条数（含临时行与折行续行）。逻辑行数见 [lineCount]（LINECOUNT 口径）。 */
     // size 读虽然不会撕裂，但为了与写侧的增删互斥（避免读到同一次复合操作的中途态）、

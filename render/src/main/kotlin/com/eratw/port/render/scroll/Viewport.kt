@@ -236,28 +236,8 @@ class Viewport(heightLines: Int) {
     }
 
     /**
-     * 把窗口顶行对准保留区第 [rowIndex] 行（**页首对齐**，2026-11-28 真机反馈）。
-     *
-     * 原版只有「`Value = Maximum` 贴底」一种跟随态：PC 一屏 54 行恰好装得下一整页菜单
-     * （道具菜单 `ERB/fromEN/QOL/QoL_COM490_ITEMMENU.ERB:2-139` 约 53 行），缺陷从不显形；
-     * 手机窗口 28~34 行，同一页**整页一次落尾** ⇒ 贴底 = 窗口只取到页尾那几十行空白垫行
-     * 与指令区，道具行全落在窗口上方（玩家：打开背包一片黑，换成「查看」条目多到占满垫行区
-     * 就又能看见）。本函数是这层平台差异的代偿：整页落尾那一帧从**页首**看起。
-     *
-     * 只改 [offsetFromEnd]（等价原版 `Value = rowIndex + heightLines`），不动
-     * [lastLogicalLines] —— 页首锚是**一次性**的，下一帧照旧按守恒 / 弹底口径走，
-     * 上翻的读者不会被它拽着反复回页首。[rowIndex] 夹到 `[0, retainedLines - 1]`，
-     * 偏移再夹到 `[0, maxOffset]`（页尾不足一屏时自然退化为贴底）。
+     * 缓冲区清空 / `ClearDisplay` 后回到贴底初始态（spec: `EmueraConsole.cs:2801-2813` 末尾的 `verticalScrollBarUpdate`）。
      */
-    fun showPageHead(rowIndex: Int) {
-        if (retainedLines <= 0 || heightLines <= 0) {
-            return
-        }
-        val top = rowIndex.coerceIn(0, retainedLines - 1)
-        offsetFromEnd = (retainedLines - top - heightLines).coerceIn(0, maxOffset)
-    }
-
-    /** 缓冲区清空 / `ClearDisplay` 后回到贴底初始态（spec: `EmueraConsole.cs:2801-2813` 末尾的 `verticalScrollBarUpdate`）。 */
     fun onCleared() {
         retainedLines = 0
         offsetFromEnd = 0

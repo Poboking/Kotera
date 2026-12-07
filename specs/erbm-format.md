@@ -344,7 +344,8 @@ dex 产物树，永不进包成员枚举（`ModPackageInventory.kt:28-38`、:56-
   （ManifestCodec.kt:91-95）。卡点同 T1。
 - **T3**：四池容器补丁（ModuleContainerCodec）字节格式未入 specs；触发条件 = 需要第三方手工
   构造该形态时先立规约波（当前生产只有 M2-4 转码产线消费）。
-- **T4**：`mods/rt2/eratw.demo.erbm` 随包样件（app/src/main/assets/mods/rt2/）的版本与段面未
+- **T4**：`mods/rt2/eratw.demo.erbm` 随包样件（HIMERA-H2 起在 app/src/main/assets-samples/mods/rt2/，
+  仅 `-PhimeraSamples=1` 才挂进 APK）的版本与段面未
   逐字节核对进本文件；卡点 = 样件由产线重生成即漂移，冻结样件字节属出包链职责。
 - **T5（TODO(verify)，EMBED v2）**：真包条目数/名长分布——盘上无带资源的 `.erbm`，§2.3 实测
   数全部来自合成包口径；卡点 = 等真包来源后复测。
@@ -354,5 +355,5 @@ dex 产物树，永不进包成员枚举（`ModPackageInventory.kt:28-38`、:56-
 - **升级顺序红线（出包纪律，重打点与出包链归组长）**：先铺含 v2 读侧（收 {1,2}）的 App 版本，
   **后**才允许任何随包分发的 `.erbm` 重打为 v2（顺序倒置 = 旧 App 玩家整包拒载
   「.erbm 版本不符（期望 1，实为 2）」用户可见事故）；kojo-market 索引侧同步抬
-  `minAppVersion`（版本判式单源 `mod-host/src/main/kotlin/com/eratw/port/android/market/MarketFields.kt`：
+  `minAppVersion`（版本判式单源 `himera-runtime/src/main/kotlin/com/eratw/port/android/market/MarketFields.kt`：
   `compareVersionsOrNull :136`、minAppVersion 闸 :166）。

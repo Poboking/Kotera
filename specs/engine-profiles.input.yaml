@@ -6,12 +6,12 @@
 #
 # schema v2（2026-12-01）在每个 engines.<id> 下加**可选** capabilities 段（命令 / 语法扩展 /
 # 变量保留名 / 原生函数）；段形状、状态词表、anchor 规则与生成物投影见
-# C:/DSH/compat-series/research/SCHEMA-CONTRACT.md。缺该段 = 四轴全空（未宣称）。
+# 内部规格 SCHEMA-CONTRACT.md。缺该段 = 四轴全空（未宣称）。
 #
 # 能力面只收「引擎事实」：reference-tree 可锚的事实。探针推断 / exe 字符串 / 运行时实测
 # 都不得当 C# 锚写进来（信度分级见 SCHEMA-CONTRACT.md §11）。例：IM 四树全谱零命中，
 # 但 Eremuera 是 unknown-fork(0.22, 无公开源码) —— 「IM 是某引擎扩展」属未证实叙事，
-# 因此 IM 不进任何引擎的 capabilities 轴（只进 docs/compat-matrix.md 的「非事实区」）。
+# 因此 IM 不进任何引擎的 capabilities 轴（只进对账报告的非事实区）。
 #
 # 加一家 era 引擎 = 这里加一段 engines + 把参考树放到 <ERATW_ROOT>/reference/ 下；
 # 换一份语料 = 改 corpora 段。两者都不需要改 python/Kotlin 源码。
@@ -241,11 +241,22 @@ targets:
 # 2026-11-11 发行；磁盘 ERB/CSV 与仓树逐字节对账一致）：现行根换 261111，261017 转退役留档
 # （golden 基准采集根、回归对拍根仍指 261017，见 docs/golden-runbook.md）。两根同属
 # 引擎语义版 4.981（CorpusVersion.V4_981 不变、蛇版宿主同为 Skiav16 代），id 只区分内容日期。
+#
+# 2026-12-01 语料换代 261111→261116（上游 main 提交 5ff5a7758，2026-11-17 发行，
+# NOW_VERSION=20261116）：现行根换 261116，261111 转退役留档。**素材自 261116 起分仓**：
+# 上游把图片/音频/立绘映射拆到 `gitgud.io/dominare/eratw-resources`（分支 resources-clean，
+# 锁文件 resources.lock 固定 commit 8e76751f / 4,482 文件 / 782.1 MiB），本仓语料根的
+# `resources/` 是该资源仓的整目录镜像（tools/sync_resources.py 口径，root 层骨架文件不入镜像）；
+# 发行包里的 `resources.pak` 单文件包本移植侧不读（引擎只认磁盘树）。
 corpora:
   V4_981:
-    root_dir: eraTW4.981-261111-EAGLOV3
+    root_dir: eraTW4.981-261116-EAGLOV3
     marker_file: 'ERB/DLC/AI对话补丁/对话调用.erb'
     retired: false
+  V4_981_261111:
+    root_dir: eraTW4.981-261111-EAGLOV3
+    marker_file: 'ERB/DLC/AI对话补丁/对话调用.erb'
+    retired: true
   V4_981_261017:
     root_dir: eraTW4.981-261017-EAGLOV3
     marker_file: 'ERB/DLC/AI对话补丁/对话调用.erb'

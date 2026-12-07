@@ -43,9 +43,11 @@ class ExpBarBufferProbeTest {
             cur?.let { candidates.add(it) }
             cur = cur?.parent
         }
+        // 语料根名走生成物单源（EngineProfileData.CORPORA），换语料不用再改这里。
+        val activeRoot = com.eratw.port.core.compat.EngineProfileData.CORPORA["V4_981"]?.rootDir
         for (c in candidates) {
-            val named = listOf(
-                c.resolve("eraTW4.981-261111-EAGLOV3/CSV"),
+            val named = listOfNotNull(
+                activeRoot?.let { c.resolve("$it/CSV") },
                 c.resolve("CSV"),
             )
             for (p in named) {

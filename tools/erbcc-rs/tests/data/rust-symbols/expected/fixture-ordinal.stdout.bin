@@ -40,6 +40,7 @@
 [事件] @EVENTTRAIN  2 处
   1. sub/C_サブ.ERB:13 (fileIndex=4) #ONLY 
   2. sub/C_サブ.ERB:17 (fileIndex=4) #PRI 
+  3. sub/C_サブ.ERB:13 (fileIndex=4) #ONLY 
 
 === 比较器自检（ja-JP Collator vs ORDINAL）===
 文件数 4  绝对位置位移 3（含被动位移，仅供观察）
@@ -49,4 +50,4 @@
   翻转组(定义): EVENTCOM, G12_ARGS, G12_CTRL, G12_DUP, G12_ONLY, G12_PATH, G12_SINGLE, Z_PLAIN, 日本語ラベル
 结论: FAIL（需人工核对上面的翻转组）
 
-符号表摘要: Q:\wrk\eratw-android-workspace-001\eratw-android\tools\erbcc-rs\build\sym-probe\base\fixture-ordinal.json
+符号表摘要: /nonexistent/work-root\eratw-android\tools\erbcc-rs\build\sym-probe\base\fixture-ordinal.json

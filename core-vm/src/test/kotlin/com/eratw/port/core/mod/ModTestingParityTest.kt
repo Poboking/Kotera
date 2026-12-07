@@ -58,7 +58,7 @@ import com.eratw.port.modapi.InteractionPhase as ModInteractionPhase
  *   `HookPipeline.dispatch`、`InteractionPipeline.run`）与**真台架**（`TestWorld.newContext` 发
  *   `TestContext`，再经 `eventsRecorder` / `hooksRecorder` / `interactionsRecorder` 驱动），断言
  *   执行序 / 截断点 / 返回值一致。台架经 `core-vm/build.gradle.kts` 的
- *   `testImplementation(project(":mod-testing"))` 直接编进测试源集，调用点即签名锁。
+ *   `testImplementation(project(":himera-testing"))` 直接编进测试源集，调用点即签名锁。
  * - 台架入口本来就都是 public（`TestWorld.ofManifests` / `newContext` / 三面 recorder 的
  *   `register` / `dispatch` / `fireAll` / `depth`），`internal` 的只有 `MemorySchema`、
  *   `Normalize` 与各 `*RecordTable` 实现类；对拍只做行为观测，不需要直接摸这些内部件，故本 lane
@@ -157,7 +157,7 @@ class ModTestingParityTest {
      * 已收敛（原差异 2）：事件键归一 = **trim + uppercase(Locale.ROOT)**，注册侧与派发侧同口径。
      *
      * 引擎证据：`EventDispatchRegistry.kt:120`（`canonical = key.trim().uppercase(Locale.ROOT)`）；
-     * 台架证据：`mod-testing/.../Normalize.kt`（`normalize = name.trim().uppercase(Locale.ROOT)`，
+     * 台架证据：`himera-testing/.../Normalize.kt`（`normalize = name.trim().uppercase(Locale.ROOT)`，
      * 事件 register / fire / fireAll 全走它）。
      */
     @Test

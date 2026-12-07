@@ -149,7 +149,7 @@ private fun diagnosticSummaryKeyOf(s: DiagnosticSummary): String =
  * `Registration` 复用 `modapi` 的既有同类（`core/mod` 的 `HookPipeline` / `GameScheduler` /
  * `InteractionPipeline` / `ModRuntimeHost` 等六个订阅面同源），**不新定义** —— 契约 §2 末行的
  * 「有同类则复用既有」，避免同一角色出现两套注册类型。方向也合法：`:core-vm` 已 `api` 依赖
- * `:mod-api`（`core-vm/build.gradle.kts`）。
+ * `:himera-api`（`core-vm/build.gradle.kts`）。
  *
  * ## 线程安全
  *

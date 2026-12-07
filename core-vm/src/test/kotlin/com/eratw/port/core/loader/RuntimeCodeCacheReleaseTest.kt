@@ -95,7 +95,7 @@ class RuntimeCodeCacheReleaseTest {
             "重解出的语句形状必须逐条相同",
         )
         assertEquals(exprBefore, loaded.expr(0), "重解出的池根必须 data class 相等")
-        // 内容红线：整池再编码逐字节回到原容器（回收不落字）
+        // 不变量：整池再编码逐字节回到原容器（回收不落字）
         assertArrayEquals(
             original,
             ErbcWriter.encode(loaded, ErbcEncodeOptions(version = ErbcFormat.VERSION_2)),

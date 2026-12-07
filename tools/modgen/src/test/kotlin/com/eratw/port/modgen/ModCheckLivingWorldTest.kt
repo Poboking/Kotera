@@ -19,7 +19,7 @@ class ModCheckLivingWorldTest {
     private fun schemaPath(base: String): Path =
         repoRoot().resolve("tools/modgen-accessors/schemas/$base.schema.tsv")
 
-    private fun moduleDir(): Path = repoRoot().resolve("mod-livingworld")
+    private fun moduleDir(): Path = repoRoot().resolve("samples/livingworld")
 
     @Test
     fun `four schemas together report no findings`() {

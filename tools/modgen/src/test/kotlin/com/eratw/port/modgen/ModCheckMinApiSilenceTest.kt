@@ -92,7 +92,7 @@ class ModCheckMinApiSilenceTest {
     fun missingVersionConstantGoesSilent() {
         // mod-api 源码在，但没有 `const val VERSION`（抽取口径漂移的形态）：静默，不许拿默认值硬判。
         fakeRepoRoot(tempDir)
-        val api = tempDir.resolve("mod-api/src/main/kotlin/com/eratw/port/modapi/ModApi.kt")
+        val api = tempDir.resolve("himera-api/src/main/kotlin/com/eratw/port/modapi/ModApi.kt")
         Files.createDirectories(api.parent)
         Files.writeString(api, "package com.eratw.port.modapi\n\nobject ModApi {\n    val VERSION_TEXT = \"17\"\n}\n")
         val module = scaffoldModule(tempDir)

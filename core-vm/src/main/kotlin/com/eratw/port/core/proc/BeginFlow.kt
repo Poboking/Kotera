@@ -179,6 +179,21 @@ interface BeginHost {
      */
     fun onSaveLoaded() {}
 
+    /**
+     * 同一局内「换地图 / 换场景」完成后的通知（ASYNC-A2）。
+     *
+     * 语义边界（务必与相邻两个钩子区分，三条通道互不复用）：
+     * - **只**表示当前这一局进行中发生的地图/场景切换（例如 QOL 地图外出、场景转场）；
+     * - **不含**新游戏开局（那是 [onNewGameStarted]，相位在 `@EVENTFIRST` 跑完、SHOP 之前）；
+     * - **不含**读档（那是 [onSaveLoaded]，相位在 `EVENTLOAD` 跑完、SHOW_SHOP 之前）。
+     *
+     * 时序契约：由 VM 在「场景切换真正完成之后、下一条语句执行之前」调用。core-vm 侧入口为
+     * `ProcessRuntime.requestSceneChange()`：它只置一次性标志，真正的回调在语句执行共用体
+     * `ProcessRuntime.executeCore` 顶部、`statementExecutor.execute(...)` 之前消费，故不会插在
+     * 一条语句执行中途。缺省 no-op = 宿主没有该能力（所有测试假体与其它 [BeginHost] 实现零改动）。
+     */
+    fun onSceneChanged() {}
+
     /** `TITLE_LOADGAME` 缺失时的读档界面（Process.cs:2189）。true = 宿主已接管。 */
     fun beginLoadGameOpening(): Boolean = false
 

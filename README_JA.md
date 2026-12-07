@@ -49,10 +49,13 @@ EraTW をネイティブに遊びたい。[eratw-pocket](https://github.com/Pobo
 |---|---|
 | `core-vm` | ERA セマンティック VM：ERB バイトコード実行、変数・キャラクター、セーブ I/O、組み込み関数、SFMT 乱数、パッチ / Mod ランタイム |
 | `render` | 純 JVM レンダリング：グリフキャッシュ、テキストグリッド、ボタン当たり判定、ディスプレイリスト、グラフィックレイヤー |
-| `render-api` | レンダリング公開面：純 JVM のフラグメント値型と画面宣言ワイヤ形式（RT2SCREENS/1）。`core-vm` / `mod-api` / `render` の共通上流で JDK のみに依存 |
+| `render-api` | レンダリング公開面：純 JVM のフラグメント値型と画面宣言ワイヤ形式（RT2SCREENS/1）。`core-vm` / `himera-api` / `render` の共通上流で JDK のみに依存 |
 | `sqlite-adapter` | `SqlDriver` ポートの AndroidX SQLite アダプタ：同梱 seed DB を書き込み可能なコピーに落とし、原子リフレッシュ（SQLite 実エンジンのプラットフォーム接続） |
-| `mod-api` | RT2 Mod SDK の API 面：エンティティ / イベント / 関数 / Hook などの宣言とホストコンテキスト |
-| `mod-family` / `mod-memory` / `mod-livingworld` | 内蔵公式 Mod：家族系譜・記憶・生界（同梱 manifest の真のソース） |
+| `core-async` | エンジン非同期基盤：フレームポンプ / JobSystem / VmMailbox / TimerQueue（純 JVM、Android 非依存） |
+| `himera-api` | Himera Mod SDK の API 面：エンティティ / イベント / 関数 / Hook などの宣言とホストコンテキスト（HIMERA-W1 で `mod-api` から改名、パッケージと公開座標は不変） |
+| `samples/family` / `samples/memory` / `samples/livingworld` | 内蔵公式 Mod サンプル：家族系譜・記憶・生界（同梱 manifest の真のソース） |
+| `samples/template` / `himera-testing` | Mod 作者向けツールチェーン：そのまま写して使える最小キャリヤテンプレートと、エンジンを起動せずに業務ロジックを検証できる単体テストベンチ |
+| `desktop` | 窓なし JVM デスクトップホスト：同一の `erbc.v1` を実ロードし、boot と最低 1 ターンまで進めた検証可能な読みを stdout に出す |
 | `tools/erbcc` | ERB / ERH → `erbc.v1` バイトコードコンテナコンパイラ。コーパスコンパイル・シンボル監査・Rust 対拍接続を含む |
 | `tools/freshness-parity` | erbc 成果物の鮮度判定カーネル：コンパイラ指紋・パッチ面・期待値の単一ソース（`buildSrc` と `vmdbg` が同一ソースを compile） |
 | `tools/erbcc-rs` | erbcc の Rust 側実装（Cargo プロジェクト）。Kotlin コンパイラとのバイト単位対拍用 |
@@ -78,12 +81,14 @@ JDK 17 以上が必要です。コマンドはすべてリポジトリのルー�
 ./gradlew :tools:vmdbg:installDist  # デバッグ CLI
 ```
 
-CI と同等のコマンド（12 モジュールをまとめて実行）：
+CI と同等のコマンド（全モジュールをまとめて実行）：
 
 ```bash
 ./gradlew --no-daemon \
-  :core-vm:test :render:test :sqlite-adapter:test \
-  :mod-api:test :mod-family:test :mod-memory:test :mod-livingworld:test \
+  :core-vm:test :core-async:test :render:test :sqlite-adapter:test \
+  :himera-api:test :himera-testing:test \
+  :samples:family:test :samples:memory:test :samples:livingworld:test :samples:template:test \
+  :desktop:test \
   :tools:erbcc:test :tools:modgen:test :tools:modgen-accessors:test \
   :tools:vmdbg:test :tools:uipreview:test
 ```
@@ -122,10 +127,12 @@ cargo build --release --manifest-path tools/erbcc-rs/Cargo.toml
 
 ```
 Kotera（本リポジトリ、MIT）  eratw-pocket（GPL-3.0）
-├── core-vm   ←─────────────     ├── render-canvas
-├── render    ←─────────────     ├── platform
-├── sqlite-adapter / mod-*       └── app（Compose シェル）
-└── tools/erbcc
+├── core-vm        ←──────┬── render-canvas
+├── render         ←──────┼── platform
+├── core-async     ←──────┤
+├── sqlite-adapter        ├── himera-runtime（キャリヤ登録表を含む）
+├── himera-api / samples/* │
+└── tools/erbcc           └── app（Compose シェル）
 ```
 
 eratw-pocket がゲームの意味論を一切知らないのは、意図的な設計です。スクリプトの

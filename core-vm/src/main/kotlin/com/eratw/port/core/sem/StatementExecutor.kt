@@ -12,7 +12,14 @@ import com.eratw.port.core.expr.langCodecOf
 import com.eratw.port.core.lexer.longFromScaledDouble
 import com.eratw.port.core.expr.strLenLang
 import com.eratw.port.core.host.Alignment
+import com.eratw.port.core.host.BusyIndicator
 import com.eratw.port.core.host.CellWidth
+import com.eratw.port.core.host.async.AsyncNativeMethod
+import com.eratw.port.core.host.async.AsyncWait
+import com.eratw.port.core.host.async.AsyncWaitOutcome
+import com.eratw.port.core.host.async.NoopAsyncDispatcher
+import com.eratw.port.core.host.async.asyncCancelRegistry
+import com.eratw.port.core.host.async.asyncDispatcher
 import com.eratw.port.core.host.InputOutcome
 import com.eratw.port.core.host.InputRequest
 import com.eratw.port.core.host.InputRequest.InputType
@@ -22,6 +29,7 @@ import com.eratw.port.core.host.SaveLoadHandoff
 import com.eratw.port.core.host.SpritePool
 import com.eratw.port.core.fn.BuiltinContext
 import com.eratw.port.core.fn.BuiltinHost
+import com.eratw.port.core.fn.BlockingNativeMethod
 import com.eratw.port.core.fn.ColorNames
 import com.eratw.port.core.fn.EmDataPools
 import com.eratw.port.core.fn.NativeMethod
@@ -2850,10 +2858,9 @@ class StatementExecutor {
      * 4.980 语料零处 CALLSHARP ⇒ 无可比读数；4.981 起 AI对话补丁 3 处
      * （`对话调用.erb:35-36`），宿主侧接线见 app GameHost.wireCorpusNativeMethods。
      *
-     * 策略缺席（PLUGIN-POLICY，2026-11-07）：名字打过 `NativeMethodRegistry.markPolicyAbsent`
-     * （宿主目录，app `PluginPolicyCatalog`）时整句**静默空转** —— 不抛、不求实参、不回写
-     * （[resolveSharpMethod] 返回 null 即早退，出参变量保持原值，屏面零噪声）；
-     * 目录外未知名字仍走上面第 1 步的官方拒载形态。
+     * 未注册名字（2026-12-04 起「策略缺席位」已随禁载解耦重构删除）：统一走上面第 1 步的
+     * 通用策略 —— [resolveSharpMethod] 返回 null 即早退，不抛、不求实参、不回写
+     * （出参变量保持原值），同一句官方文案每行只出一次。
      *
      * @param rowKey 行级联结记录的行键：扁平通道 = 语句池下标（装箱 Long，
      *   [execCallSharpFlat]），对象树通道 = `SpCallSharpArgument` 实例身份
@@ -2872,15 +2879,99 @@ class StatementExecutor {
      */
     private val sharpUnavailableNoticed = HashSet<Any>()
 
+    /**
+     * 异步等待循环（[AsyncWait]）每轮的 VM 心跳回调（VM 线程，参数 = 当前墙钟毫秒）。
+     *
+     * 宿主（ProcessRuntime / GameHost 路，不在本文件所有权内）可在装配时写入，接
+     * StallSentinel / 看门狗；null = 不接。只在异步 CALLSHARP 等待期被调用，
+     * 同步阻塞分支与普通语句不受影响。@Volatile 保证装配线程写、VM 线程读的可见性。
+     */
+    @Volatile
+    var asyncWaitHeartbeat: ((Long) -> Unit)? = null
+
     private fun callSharpRows(funcNameTerm: Expr?, rowArgs: List<Expr?>, ctx: ExecContext, rowKey: Any) {
-        // 策略缺席 = 整句空转；目录外未提供本机方法 ⇒ 提示已出、跳过（实参不求值、不回写）。
-        // 见 resolveSharpMethod。
+        // 未提供本机方法 ⇒ 提示已出、跳过（实参不求值、不回写）。见 resolveSharpMethod。
         val method = resolveSharpMethod(ctx, funcNameTerm, rowKey) ?: return
         val params = Array(rowArgs.size) { i -> toNativeParam(rowArgs[i], ctx) }
-        method.execute(params)
+        // 阻塞型方法（[BlockingNativeMethod]，AI 对话这类打网络的）与异步型方法
+        // （[AsyncNativeMethod]，经 AsyncWait 泵事件）都在 VM 线程原地等调用结束：
+        // 调用窗内把控制台指示器换成**运行中读数**（带起点戳），UI 每帧按自己的时钟推进，
+        // 否则这段时间没有检查点、横带会连同 VM 线程一起冻住 —— 玩家看到的就是「整屏卡死」。
+        // 异步等待期横带**恒显示**（产品默认：不受「长页忙碌提示」开关约束，开关只作用于
+        // 页中检查点）；横带点击取消由 AsyncCancelRegistry 接到 token.cancel。
+        // 进去之前那个读数（通常是长页自己的）原样存下、出来原样放回：既不把它的已跑时长
+        // 冲回 0（横带会闪一下再回来），也不在调用结束后凭空熄掉一条本来正在走的横带。
+        val asyncMethod = method as? AsyncNativeMethod
+        val blocking = method is BlockingNativeMethod
+        val busy = blocking || asyncMethod != null
+        val previous = if (busy) ctx.console.busyIndicator() else null
+        if (busy) {
+            // 起点 = 进调用窗这一刻；基线带上进窗前的**已跑时长**（没有旧读数就是 0）。
+            // 必须用 elapsedAt() 而不是 elapsedMs：后者只是「检查点形态」（起点戳为 0）那
+            // 一半的读数；对「运行中形态」（startedAtNanos != 0）它恒为 0，拿它当基线会把
+            // 一条跑了几十秒的横带在调用窗里冲回 0（KDoc 明写不许的「闪一下再回来」）。
+            val baseline = previous?.elapsedAt() ?: 0L
+            ctx.console.setBusyIndicator(BusyIndicator(baseline, startedAtNanos = System.nanoTime()))
+        }
+        try {
+            when {
+                blocking -> method.execute(params)
+                asyncMethod != null -> runAsyncSharpCall(asyncMethod, params, ctx)
+                else -> method.execute(params)
+            }
+        } finally {
+            if (busy) ctx.console.setBusyIndicator(previous)
+        }
+        // 回写在调用结束后统一做：异步失败/取消/超时的空串已由 AsyncWait 写进对应出参槽，
+        // 这里按 VarRef 位置把 params 写回变量，同步契约（语料下一句读到返回值）不变。
         for (i in rowArgs.indices) {
             val ref = rowArgs[i] as? VarRef ?: continue
             writeBackNativeArg(ref, params[i], ctx)
+        }
+    }
+
+    /**
+     * 异步 CALLSHARP 分支：经 [AsyncWait] 在 VM 线程跑等待循环（设计稿 §3.3）。
+     *
+     * 本方法只在 [callSharpRows] 内被调，而 callSharpRows 是 flat 通道
+     * （[execCallSharpFlat]）与对象树通道（execCallSharp）**共用的唯一执行体**，
+     * 故两条通道同时覆盖，无需各改一边。
+     *
+     * - 运行时从 `ctx.variables.aux` 的 [asyncDispatcher] 槽取（未装 = [NoopAsyncDispatcher]，
+     *   AsyncWait 静默降级同步，行为等价今日 BlockingNativeMethod）；
+     * - 玩家取消注册表只在真实异步派发路径建槽（Noop 降级不需要，避免无谓 aux 槽进 L3 哈希）；
+     * - 失败/取消/超时的出参空串回写由 AsyncWait 按 [AsyncNativeMethod.outParamIndices] 完成，
+     *   诊断行经 `console.printError` 上屏（取消不写诊断）；
+     * - 等待循环本身阻塞 VM 线程、解释器不协程化，返回后 callSharpRows 照常续跑 pc+1，
+     *   顶层语句与块内调用点都能续跑；唯一「降级」是无运行时/派发被拒时的同步执行。
+     */
+    private fun runAsyncSharpCall(
+        method: AsyncNativeMethod,
+        params: Array<NativeParam>,
+        ctx: ExecContext,
+    ) {
+        val dispatcher = asyncDispatcher(ctx.variables.aux)
+        val generation = dispatcher.currentGeneration()
+        val registry = if (dispatcher !== NoopAsyncDispatcher) {
+            asyncCancelRegistry(ctx.variables.aux)
+        } else {
+            null
+        }
+        val outcome = AsyncWait.run(
+            method = method,
+            args = params,
+            console = ctx.console,
+            dispatcher = dispatcher,
+            generation = generation,
+            timeoutMs = method.defaultTimeoutMs,
+            cancelRegistry = registry,
+            heartbeat = asyncWaitHeartbeat,
+            diagnostic = { line -> ctx.console.printError(line) },
+        )
+        // 终态仅用于未来诊断/统计；回写与诊断已在 AsyncWait 内收口，这里不吞异常、不抛给语料。
+        when (outcome) {
+            is AsyncWaitOutcome.Completed -> Unit
+            is AsyncWaitOutcome.Failed -> Unit
         }
     }
 
@@ -2933,16 +3024,12 @@ class StatementExecutor {
      * （ExprTag.STR_LITERAL 往返，ErbcReader.kt:958）名字都是 StrLiteral；
      * 非 StrLiteral 只可能是装置手工构造，走「现求现查」不记行错（防御支，不可达自生产）。
      *
-     * 策略缺席（PLUGIN-POLICY，2026-11-07）：查表未命中但名字打过
-     * `NativeMethodRegistry.markPolicyAbsent`（宿主目录，app `PluginPolicyCatalog`）⇒
-     * 返回 null，调用方（[callSharpRows]）整句静默空转。缺席行**永不落裁决**
-     * （[com.eratw.port.core.fn.prefillSharpLinks] 同口径跳过），每执行现查策略位 ——
-     * 策略位由宿主装配段在装载趟之前定型、会话内不变，故与「裁决落笔固定」不变式
-     * 无冲突（该不变式只约束已落笔的行）。
+     * 未注册名字（2026-12-04 起「策略缺席位」已随禁载解耦重构删除）：统一走
+     * 通用策略（2026-11-09，ADR-005 有意偏离，`specs/verify-notes.md` §35）——
+     * 同一句官方文案打一行错误行后跳过，不抛不中断；行按 [SharpLinkTable] 落裁决。
      *
      * @param rowKey 行键（语句池下标 / `SpCallSharpArgument` 实例），见 [SharpLinkTable]。
-     * @return 命中 = 方法本体；策略缺席 / 未命中 = **null**（策略缺席静默；未命中已提示，
-     *   调用方跳过该语句）。
+     * @return 命中 = 方法本体；未命中 = **null**（已提示，调用方跳过该语句）。
      */
     private fun resolveSharpMethod(
         ctx: ExecContext,
@@ -2963,7 +3050,6 @@ class StatementExecutor {
         val registry = nativeMethods(ctx.variables.aux)
         val found = registry.find(name)
         if (found == null) {
-            if (registry.isPolicyAbsent(name)) return null // 策略缺席：不记行错、不抛
             val msg = "No native method $name found"
             if (literal != null) links.bind(rowKey, SharpLinkTable.Link(null, msg))
             noticeSharpUnavailable(ctx, rowKey, msg)

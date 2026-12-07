@@ -244,11 +244,16 @@ class WebpDecoderTest {
     // ==================================================================
 
     /**
-     * 遍历语料全部 `.webp`，按容器形态统计成败并打印清单。
+     * 遍历语料 **`resources/` 素材树**里的全部 `.webp`，按容器形态统计成败并打印清单。
      *
-     * 断言的是**两根 Python 头普查 + 本路 JVM 全量自查**对上的读数，全部按 `when (profile)` 两列：
-     * 总数 4.980 = 2548 / 4.981 = 2887（4.981 列 = 261111 出货根实扫，2026-11-17 随语料换代重采）；
-     * 动画 9 / 26 全部成功；有损 1893 / 1650 全部失败且失败码只能是
+     * 判定范围只到 `corpusResources()` 认出来的那棵 `resources/`，不走上溯到的游戏根全量：游戏根
+     * 旁边可能摆着第三方补丁包（本机两棵根里都有 `原版+前人整合等各种readme（…）/パッチ/…/resources/76_妊娠.webp`），
+     * 它既不是本路解码器的作用面对象，也不该让读数随「谁的根里多解包了一个包」而漂 —— 这两列此前
+     * 就是口径不一致才勉强对上的（4.980 列按根全量采、4.981 列按 `resources/` 采）。
+     *
+     * 断言的是**两根 Python 头普查 + 本路 JVM 全量自查**对上的读数，全部按 `when (profile)` 两列
+     * （2026-11-27 统一到 `resources/` 口径重钉；4.981 列 = 261111 出货根实扫）：
+     * 总数 4.980 = 2547 / 4.981 = 2887；动画 9 / 26 全部成功；有损 1892 / 1650 全部失败且失败码只能是
      * `WEBP-UNSUPPORTED-LOSSY`（或结构截断 / 超限），无损解通数见下方逐格断言。
      *
      * ⚠️ 「无损解通数 < 无损总数」是**当前已知缺口**（`WebpDecoder` 的 VP8L 位流层与 libwebp 不同步），
@@ -259,16 +264,17 @@ class WebpDecoderTest {
         val (root, profile) = corpusResources()
         val gameRoot = root.parentFile
 
-        val files = gameRoot.walkTopDown()
+        // 只数语料自己的素材树（口径见上）；路径仍按游戏根相对打印，跨根可比。
+        val files = root.walkTopDown()
             .filter { it.isFile && it.extension.equals("webp", ignoreCase = true) }
             .toList()
         assertEquals(
             when (profile) {
-                CorpusProfile.V4_980 -> 2548
+                CorpusProfile.V4_980 -> 2547
                 CorpusProfile.V4_981 -> 2887
             },
             files.size,
-            "语料 .webp 总数（$profile 实扫）",
+            "语料 resources/ 的 .webp 总数（$profile 实扫）",
         )
 
         val total = LinkedHashMap<String, Int>()
@@ -312,7 +318,7 @@ class WebpDecoderTest {
 
         assertEquals(
             when (profile) {
-                CorpusProfile.V4_980 -> 1148
+                CorpusProfile.V4_980 -> 1147
                 CorpusProfile.V4_981 -> 1733
             },
             total["VP8X-lossy"]!! + total["VP8X-lossless"]!! + total["VP8X-animated"]!!,
@@ -336,7 +342,7 @@ class WebpDecoderTest {
         )
         assertEquals(
             when (profile) {
-                CorpusProfile.V4_980 -> 1893
+                CorpusProfile.V4_980 -> 1892
                 CorpusProfile.V4_981 -> 1650
             },
             (total["bare/VP8 "] ?: 0) + (total["VP8X-lossy"] ?: 0),

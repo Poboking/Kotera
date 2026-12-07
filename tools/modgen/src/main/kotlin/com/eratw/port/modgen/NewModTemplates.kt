@@ -54,8 +54,8 @@ internal data class ScaffoldRequest(
  * 最小可编译 mod 骨架的模板：五个文件 + 一个资源包目录（`<packageId>.assets/` 里带一份示例文件）。
  *
  * 形状对着仓库里两份**能编译的真实样板**写：`mod-template`（手写键 + 生命周期四段）与
- * `mod-family`（`api(project(":mod-api"))` + `src/generated/kotlin` 源目录 + JUnit 测试面）。
- * 这里不引入任何新依赖：生成物只依赖 `:mod-api`，测试面只依赖 `kotlin("test")` + JUnit 5。
+ * `mod-family`（`api(project(":himera-api"))` + `src/generated/kotlin` 源目录 + JUnit 测试面）。
+ * 这里不引入任何新依赖：生成物只依赖 `:himera-api`，测试面只依赖 `kotlin("test")` + JUnit 5。
  *
  * 资源目录按**运行期口径**命名：`ModResourceStore` 用 `packageId + ".assets"` 派生包资源根
  * （`mods/rt2/<packageId>.assets/`），所以骨架目录是 `<packageId>.assets/`，不是类名前缀。
@@ -131,7 +131,7 @@ internal object NewModTemplates {
     )
 
     /**
-     * 模块构建脚本：照 `mod-family/build.gradle.kts` 的形状（`api(project(":mod-api"))`、
+     * 模块构建脚本：照 `samples/family/build.gradle.kts` 的形状（`api(project(":himera-api"))`、
      * 生成物源目录、JUnit 5）。`libs` 是根工程版本目录，新模块 `settings.gradle.kts` include 后即可用。
      */
     private val buildGradleKts: String = """
@@ -153,14 +153,14 @@ internal object NewModTemplates {
         |    kotlin.srcDir("src/generated/kotlin")
         |}
         |
-        |// 依赖方向铁律：mod 只依赖 :mod-api，不碰 :core-vm 等引擎内部。
+        |// 依赖方向铁律：mod 只依赖 :himera-api，不碰 :core-vm 等引擎内部。
         |dependencies {
-        |    api(project(":mod-api"))
+        |    api(project(":himera-api"))
         |
         |    testImplementation(kotlin("test"))
         |    testImplementation(libs.junit.jupiter)
         |    // 作者面台架（TestWorld + 录制替身），只在测试里用、不进产物 —— 生成物的行为断言靠它真跑。
-        |    testImplementation(project(":mod-testing"))
+        |    testImplementation(project(":himera-testing"))
         |    testRuntimeOnly(libs.junit.platform.launcher)
         |}
         |
@@ -250,13 +250,13 @@ internal object NewModTemplates {
     /**
      * 行为面自检（上半）：台架装配 + 事件 / 钩子 / 相位三面真派发断言。
      *
-     * 生成物测试用 `:mod-testing` 的 [TestWorld] 与录制替身（RecordingEvents / RecordingHooks ...），
+     * 生成物测试用 `:himera-testing` 的 [TestWorld] 与录制替身（RecordingEvents / RecordingHooks ...），
      * 断言的是「真调用」而不是文本里出现了某字符串 —— 只改注释、漏了注册时这里先红。
      */
     private fun modTestFacesWiring(request: ScaffoldRequest): String = """
         |
         |/**
-        | * 行为面自检：用 :mod-testing 的 TestWorld + 录制替身，断言各能力面**真的接上了** ——
+        | * 行为面自检：用 :himera-testing 的 TestWorld + 录制替身，断言各能力面**真的接上了** ——
         | * 只改注释、漏了真调用时这里先红。台架与生产同一份 rng / settings / timing 实现。
         | */
         |class ${request.className}FacesTest {
@@ -667,7 +667,7 @@ internal object NewModTemplates {
         |    （「日志超过 1000 条上限，后续同类日志静默（本行之前已抑制 N 条）」）。
         |
         |所以日志要写成「有信息量的少量行」，不要放在 onFrame / 每拍回调里当调试打印。
-        |:mod-testing 台架缺省逐条原样录制（断言看到原文）；要复现生产这三条就调
+        |:himera-testing 台架缺省逐条原样录制（断言看到原文）；要复现生产这三条就调
         |context.hardenLogger()（缺省参数 = 生产 1000/1000 口径），再断言 context.logEntries。
         |
     """.trimMargin()
@@ -696,7 +696,7 @@ internal object NewModTemplates {
 /**
  * 载体声明的前半段：包名 / import / KDoc / `@ModCarrier` 载体对象头 / 包身份常量 / newMod。
  *
- * `@ModCarrier` 独占一行（`:mod-registry` 的构建期扫描按行匹配注解与下一行 object 声明，
+ * `@ModCarrier` 独占一行（`:himera-runtime` 的构建期扫描按行匹配注解与下一行 object 声明，
  * 写在同行或塞进注释里都会漏扫 —— 漏扫不报错，只是 mod 静默不生效）。
  */
 private fun declarationsHeader(request: ScaffoldRequest): String = """

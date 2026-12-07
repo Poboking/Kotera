@@ -13,9 +13,9 @@
 脚本直接 `java -cp <dist>/lib/* com.eratw.port.erbcc.MainKt` 启动，**不调 gradle**。
 产物来自：
 
-    python C:/DSH/compat-series/tools/build_slot.py acquire <lane>   # 本仓多 lane 并发纪律
+    python /nonexistent/work-root/compat-series/tools/build_slot.py acquire <lane>   # 本仓多 lane 并发纪律
     ./gradlew --configure-on-demand :tools:erbcc:installDist
-    python C:/DSH/compat-series/tools/build_slot.py release <lane>
+    python /nonexistent/work-root/compat-series/tools/build_slot.py release <lane>
 
 落点 `tools/erbcc/build/install/erbcc`（脚本默认）。要做「修复前 vs 修复后」对比时，
 把其中一份产物整目录拷走，再用 `--dist <拷贝>` 指定 —— 不要在对比中途重编同一目录。
@@ -31,7 +31,7 @@
 
     # 全量（十几款，约 1 小时；建议后台跑）
     python devtools/erbcc_corpus_sweep.py --corpus-root C:/game \
-        --out C:/DSH/compat-series/verify --report-name corpus-sweep
+        --out /nonexistent/work-root/compat-series/verify --report-name corpus-sweep
 
 参数要点：`--only`（逗号分隔子串匹配）、`--timeout`（每款秒数，超时杀进程树）、
 `--out` / `--report-name`、`--dist` / `--classpath`、`--java`、

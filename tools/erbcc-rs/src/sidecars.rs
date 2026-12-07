@@ -126,6 +126,127 @@ pub fn rewrite_stmt_idx(idx: &[u8], erbc: &[u8]) -> Result<(Vec<u8>, IdxReport),
     ))
 }
 
+// ---------------------------------------------------------------------------
+// 生产侧：模型 → `program.stmt.idx` 字节（与上面的读侧 `rewrite_stmt_idx` 同一份格式）
+// ---------------------------------------------------------------------------
+//
+// 权威口径：`StmtOffsetSidecar.kt:24-27` 明写「偏移表本质上是构建期就已知的常量
+// （`ErbcWriter.writeStatements` 里每条记录写入前 `entries.size` 就是它的相对偏移）」，
+// 故偏移不是从产物里反扫出来的量，而是**编码记录区那一刻的副产物**——这就是本段与
+// `ir::encode_stmt_pool` 共用同一个 `ir::encode_stmt_records` 循环的原因：两份各自编码
+// 会让侧车与产物在「某条记录长度算错」时悄悄错位，而侧车是可选加速件，错位只表现为
+// 每个玩家多花 9.5 s（`StmtOffsetSidecar.kt:18-27` 的真机读数）。
+
+/// 由段 3 语句池产出 `program.stmt.idx` 的完整字节（v2 布局，`StmtOffsetSidecar.kt:34-45`）：
+/// magic(8) + u32 version=2 + u32 stmtCount + u32 recordBytes + u32 recordCrc32 + u32×count 偏移。
+///
+/// 三条自洽闸（任一条破都当场报错，不产出「读侧会对不上段 3」的侧车）：
+/// 偏移表长度 == 语句条数、首条偏移 == 0、记录区字节 == 最后一个偏移 + 最后一条记录长度。
+pub fn stmt_idx_bytes(pool: &crate::ir::StmtPool) -> Result<Vec<u8>, String> {
+    if pool.stmts.is_empty() {
+        // 段 3 为空时 `Program::encode` 根本不落该段（`bodies[SECTION_STATEMENTS] = None`），
+        // 侧车若还写一份 24 字节空头，读侧会拿它跟「段 3 缺失」对不上。
+        return Err("段 3 语句池为空 ⇒ 没有 `program.stmt.idx`（段本身不落盘）".to_string());
+    }
+    let (records, offsets) = crate::ir::encode_stmt_records(pool)?;
+    if offsets.len() != pool.stmts.len() {
+        return Err(format!(
+            "偏移表 {} 项 ≠ 语句条数 {}（编码器与计数分叉）",
+            offsets.len(),
+            pool.stmts.len()
+        ));
+    }
+    if let Some(first) = offsets.first() {
+        if *first != 0 {
+            return Err(format!(
+                "首条偏移 {first} ≠ 0（StmtOffsetSidecar.kt:34-45 的基址是记录区起点）"
+            ));
+        }
+    }
+    for i in 1..offsets.len() {
+        if offsets[i] <= offsets[i - 1] {
+            return Err(format!(
+                "第 {i} 条偏移 {} ≤ 前一条 {}（记录长度算成 0 或负数）",
+                offsets[i],
+                offsets[i - 1]
+            ));
+        }
+    }
+    if let Some(last) = offsets.last() {
+        if (*last as usize) >= records.len() && !records.is_empty() {
+            return Err(format!(
+                "末条偏移 {last} 不小于记录区 {} 字节（末条记录长度 0）",
+                records.len()
+            ));
+        }
+    }
+    let count = offsets.len();
+    let record_bytes = records.len();
+    let mut out = Vec::with_capacity(IDX_HEADER_BYTES + count * 4);
+    out.extend_from_slice(&IDX_MAGIC);
+    out.extend_from_slice(&IDX_VERSION_PAIRED.to_le_bytes());
+    out.extend_from_slice(&(count as u32).to_le_bytes());
+    out.extend_from_slice(&(record_bytes as u32).to_le_bytes());
+    // `StmtOffsetSidecar.kt:43`：CRC-32/ISO-HDLC 算的是**记录区**（不含段 3 头部/串池/节点区）。
+    out.extend_from_slice(&crc32(&records).to_le_bytes());
+    for o in &offsets {
+        out.extend_from_slice(&o.to_le_bytes());
+    }
+    if out.len() != IDX_HEADER_BYTES + count * 4 {
+        return Err(format!("侧车长度 {} 与头+表长度不符", out.len()));
+    }
+    Ok(out)
+}
+
+/// 由内存模型 `Program` 产出侧车；程序不带段 3（`stmts == None`）时没有侧车可言。
+pub fn stmt_idx_from_program(program: &crate::ir::Program) -> Result<Vec<u8>, String> {
+    let pool = program
+        .stmts
+        .as_ref()
+        .ok_or_else(|| "程序不带段 3（语句池为空 ⇒ 没有 `program.stmt.idx`）".to_string())?;
+    stmt_idx_bytes(pool)
+}
+
+/// 由容器字节产出侧车（先按 `ir::decode` 解成模型，再走 [stmt_idx_from_program]）。
+///
+/// 用于「已有 `.erbc`、想要一份与它严格配对的侧车」的场景（`stmt-idx <file> --out`）。
+///
+/// 本函数比 [stmt_idx_from_program] 多一道**对账闸**：重编码出来的记录区必须与容器段 3
+/// 记录区的真实字节逐字节相同。没有这道闸时，「模型 → 侧车」只是在信任「容器 → 模型」无损；
+/// 一旦模型漂了，侧车会安静地按错模型算偏移，而读侧只表现为「回落扫描、每局多花 9.5 s」。
+/// 有这道闸，漂移当场变成一条带首个不同偏移的报错。
+pub fn stmt_idx_from_container(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let program = crate::ir::decode(bytes)?;
+    let pool = program
+        .stmts
+        .as_ref()
+        .ok_or_else(|| "容器不带段 3（语句池为空 ⇒ 没有 `program.stmt.idx`）".to_string())?;
+    let idx = stmt_idx_bytes(pool)?;
+    let record_bytes = u32::from_le_bytes(idx[16..20].try_into().unwrap()) as usize;
+
+    let header = crate::container::parse(bytes).map_err(|e| crate::container::message_of(&e))?;
+    let (from, to) = header
+        .section_range(crate::container::SECTION_STATEMENTS, bytes.len())
+        .map_err(|e| crate::container::message_of(&e))?;
+    let body = &bytes[from..to];
+    if record_bytes > body.len() {
+        return Err(format!("侧车记录区 {record_bytes} 字节大于段 3 正文 {}", body.len()));
+    }
+    let actual = &body[body.len() - record_bytes..];
+    let (modeled, _) = crate::ir::encode_stmt_records(pool)?;
+    if actual != modeled.as_slice() {
+        let at = actual
+            .iter()
+            .zip(modeled.iter())
+            .position(|(a, b)| a != b)
+            .unwrap_or_else(|| actual.len().min(modeled.len()));
+        return Err(format!(
+            "段 3 记录区与模型重编码不同（首个不同字节 {at}，记录区 {record_bytes} 字节）——             容器 → 模型的往返已经不无损，侧车不能按这个模型出"
+        ));
+    }
+    Ok(idx)
+}
+
 /// `program.meta`：按行、按词元重建（引号串解转义后重新 `quote()`）。
 pub fn rewrite_meta(meta: &[u8]) -> Result<(Vec<u8>, MetaReport), String> {
     let text = std::str::from_utf8(meta).map_err(|e| format!("meta 不是合法 UTF-8：{e}"))?;

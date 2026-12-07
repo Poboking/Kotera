@@ -23,6 +23,14 @@ pub struct CodeRow {
     pub arg_type: String,
     pub flag: i32,
     pub kind: String,
+    /// `arg_type == "PRINT"` 时的后缀解析结果（装载期算一次）。
+    ///
+    /// PRINT 族占语料 40%（1.35M 行）：此前语句层与 family 层各 `PrintSpec::parse` 一次，
+    /// 每次都要建 `CharStream`（两笔按行长分配）并逐字符吃后缀。码名集合只有二十来个，
+    /// 结果按行缓存即可，两处都不再现场解析。
+    pub print_spec: Option<PrintSpec>,
+    /// `"print=" + spec.describe()` 的预格式化结果（`StmtRecord.extra` 原样使用）。
+    pub print_extra: Option<String>,
 }
 
 /// `funcodes.tsv` 的一行 `var` 段（内建变量的解析期静态类型）。
@@ -62,15 +70,23 @@ impl FunctionTables {
             let bad = |what: &str| format!("funcodes 第 {} 行{what}坏了: {}", lineno + 1, line);
             match cols[0] {
                 "code" if cols.len() == 6 => {
+                    let name = cols[2].to_string();
+                    let arg_type = cols[3].to_string();
+                    let print_spec =
+                        if arg_type == "PRINT" { PrintSpec::parse(&name) } else { None };
+                    let print_extra =
+                        print_spec.as_ref().map(|s| format!("print={}", s.describe()));
                     t.rows.push(CodeRow {
                         ordinal: cols[1].parse().map_err(|_| bad(" ordinal "))?,
-                        name: cols[2].to_string(),
-                        arg_type: cols[3].to_string(),
+                        name: name.clone(),
+                        arg_type,
                         flag: cols[4].parse().map_err(|_| bad(" flag "))?,
                         kind: cols[5].to_string(),
+                        print_spec,
+                        print_extra,
                     });
                     let idx = t.rows.len() - 1;
-                    t.by_code.insert(cols[2].to_string(), idx);
+                    t.by_code.insert(name, idx);
                 }
                 "code" => return Err(bad(" 列数 ")),
                 "byname" if cols.len() == 3 => {
@@ -155,7 +171,10 @@ impl FunctionTables {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StmtRecord {
     /// 语句类名（`AssignStmt` / `IfStmt` / `InstructionStmt` …）。
-    pub class: String,
+    ///
+    /// `&'static str`：全部取值来自 [`instruction_class`] 的静态表或字面量，语料 3.3M 行
+    /// 逐行 `to_string()` 曾是纯浪费（每条一次分配 + 释放）。
+    pub class: &'static str,
     /// `FunctionCode` 名（标签/`#` 行为 `__NULL__`）。
     pub code: String,
     /// 参数原文（`splitArgs` 结果；`VARI`/`VARS` 为名之后全部字符；自增减行空串）。
@@ -366,6 +385,11 @@ pub struct StmtParser<'a> {
     lexer: ErbLexer,
     use_scoped_variable_instruction: bool,
     system_allow_full_space: bool,
+    /// 用户 `#FUNCTION` 方法名集合（大写；Kotlin `SymbolTable.methods`，
+    /// `ParseSupport.kt:157-159` 的 `declareMethod` + `:183` 的 `isUserMethod`）。
+    /// `None` = 不做用户方法识别（既有调用点行为不变）；`Some(set)` 时行首标识符命中即
+    /// 分类为 `MethodStmt`（`LineParser.kt:211` 的 `resolver.isUserMethod(first)`）。
+    user_methods: Option<&'a BTreeSet<String>>,
 }
 
 impl<'a> StmtParser<'a> {
@@ -375,11 +399,18 @@ impl<'a> StmtParser<'a> {
             lexer: ErbLexer::new(crate::lexer::LexerConfig::default()),
             use_scoped_variable_instruction: false,
             system_allow_full_space: true,
+            user_methods: None,
         }
     }
 
     pub fn with_scoped_variables(mut self, enabled: bool) -> Self {
         self.use_scoped_variable_instruction = enabled;
+        self
+    }
+
+    /// 注入用户 `#FUNCTION` 方法名全集（大写），开启语句位用户方法调用分类。
+    pub fn with_user_methods(mut self, methods: &'a BTreeSet<String>) -> Self {
+        self.user_methods = Some(methods);
         self
     }
 
@@ -409,7 +440,7 @@ impl<'a> StmtParser<'a> {
             LineKind::FunctionLabel | LineKind::GotoLabel => {
                 let is_function = matches!(kind, LineKind::FunctionLabel);
                 Ok(StmtRecord {
-                    class: if is_function { "FuncLabelStmt" } else { "GotoLabelStmt" }.to_string(),
+                    class: if is_function { "FuncLabelStmt" } else { "GotoLabelStmt" },
                     code: "__NULL__".to_string(),
                     arg_text: String::new(),
                     extra: "-".to_string(),
@@ -417,7 +448,7 @@ impl<'a> StmtParser<'a> {
                 })
             }
             LineKind::Sharp => Ok(StmtRecord {
-                class: "SharpStmt".to_string(),
+                class: "SharpStmt",
                 code: "__NULL__".to_string(),
                 arg_text: String::new(),
                 extra: "-".to_string(),
@@ -437,20 +468,41 @@ impl<'a> StmtParser<'a> {
             return self.parse_increment_line(content, line_no);
         }
         // 2. 行首标识符
-        let first = match self.lexer.read_first_identifier(&mut CharStream::new(content), line_no) {
-            Ok(tok) => tok.text,
-            Err(e) => return Err(StmtError::new(line_no, 0, "", e.message)),
-        };
+        //    只为首个标识符建 CharStream 会把整行 collect 成 Vec<char>+u16 偏移（每行两次分配），
+        //    这里直接按 `is_identifier_terminator` 扫前缀，结果与
+        //    `read_first_identifier(CharStream::new(content))` 逐字节一致（列号恒 0）。
+        let first_end = content
+            .char_indices()
+            .find(|(_, c)| crate::lexer::is_identifier_terminator(*c))
+            .map(|(i, _)| i)
+            .unwrap_or(content.len());
+        if first_end == 0 {
+            return Err(StmtError::new(line_no, 0, "", "不正な文字で行が始まっています"));
+        }
+        let first = &content[..first_end];
         let name_end = first.len();
-        let upper = uppercase_str(&first);
+        let upper = uppercase_str(first);
         if let Some(code) = self.tables.code_of(&upper) {
-            return self.parse_instruction_line(code.clone(), &first, content, name_end, line_no);
+            return self.parse_instruction_line(code, first, content, name_end, line_no);
         }
         // 3. 内建方法名 → METHOD
         if self.tables.has_method(&upper) {
             let arg_text = self.split_args(content, name_end, line_no, &first)?;
             return Ok(StmtRecord {
-                class: "MethodStmt".to_string(),
+                class: "MethodStmt",
+                code: "METHOD".to_string(),
+                arg_text,
+                extra: format!("label={}", first),
+                dest_text: String::new(),
+            });
+        }
+        // 3b. 用户 `#FUNCTION` 方法名 → METHOD（`LineParser.kt:211`
+        // `first in BuiltinSymbols.methods || resolver.isUserMethod(first)` 的第二支）。
+        // 内建名已在步骤 3 先行返回，这里只接用户方法；未注入集合（`None`）时行为与旧版一致。
+        if self.user_methods.map(|s| s.contains(&upper)).unwrap_or(false) {
+            let arg_text = self.split_args(content, name_end, line_no, &first)?;
+            return Ok(StmtRecord {
+                class: "MethodStmt",
                 code: "METHOD".to_string(),
                 arg_text,
                 extra: format!("label={}", first),
@@ -491,7 +543,7 @@ impl<'a> StmtParser<'a> {
         // 首字符已由调用方判过 `+`/`-`，故源文本从第 2 个字符起。
         let dest_text = content.chars().skip(2).collect::<String>();
         Ok(StmtRecord {
-            class: "AssignStmt".to_string(),
+            class: "AssignStmt",
             code: "SET".to_string(),
             arg_text: String::new(),
             extra: format!("op={}", if is_inc { "INCREMENT" } else { "DECREMENT" }),
@@ -501,7 +553,7 @@ impl<'a> StmtParser<'a> {
 
     fn parse_instruction_line(
         &self,
-        code: CodeRow,
+        code: &CodeRow,
         name: &str,
         content: &str,
         name_end: usize,
@@ -527,9 +579,10 @@ impl<'a> StmtParser<'a> {
         };
         let mut extra = "-".to_string();
         if code.arg_type == "PRINT" {
-            let spec = PrintSpec::parse(&code.name)
-                .ok_or_else(|| StmtError::new(line_no, 0, name, abnormal_print_text()))?;
-            extra = format!("print={}", spec.describe());
+            if code.print_spec.is_none() {
+                return Err(StmtError::new(line_no, 0, name, abnormal_print_text()));
+            }
+            extra = code.print_extra.clone().unwrap_or_default();
         }
         let class = if code.arg_type == "PRINT" {
             "PrintStmt"
@@ -539,8 +592,8 @@ impl<'a> StmtParser<'a> {
             instruction_class(&code.name)
         };
         Ok(StmtRecord {
-            class: class.to_string(),
-            code: code.name,
+            class,
+            code: code.name.clone(),
             arg_text,
             extra,
             dest_text: String::new(),
@@ -606,7 +659,7 @@ impl<'a> StmtParser<'a> {
         })?;
         let arg_text = slice_from_char(content, st.pointer());
         Ok(StmtRecord {
-            class: "AssignStmt".to_string(),
+            class: "AssignStmt",
             code: "SET".to_string(),
             arg_text,
             extra: format!("op={name}"),

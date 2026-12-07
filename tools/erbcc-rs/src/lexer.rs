@@ -337,9 +337,15 @@ pub struct LexerConfig {
     pub system_allow_full_space: bool,
     pub system_ignore_triple_symbol: bool,
     pub debug_mode: bool,
-    pub replace_continuation_br: String,
-    pub macros: BTreeMap<String, String>,
+    /// 行连续块的替换串（默认 `"\" \""`）。`Arc<str>`：`pop_terms` 一族每次实参解析都会
+    /// `cfg.clone()`（全量语料 ~100 万次），String 字段会让每次克隆都多一笔堆分配。
+    pub replace_continuation_br: std::sync::Arc<str>,
+    pub macros: std::sync::Arc<BTreeMap<String, String>>,
     pub macro_ignore_case: bool,
+    /// 归一化（`macro_ignore_case` 时键全大写）后的宏表缓存：装载期一次性建好，
+    /// `expand_macros` 直接借用，避免每次 `analyse`（每行 + 每段实参文本）重扫重键。
+    /// `None` = 未预置，退回按 `macros` 现场归一（测试/手搭配置的兼容路径）。
+    pub macro_lookup: Option<std::sync::Arc<BTreeMap<String, String>>>,
 }
 
 impl Default for LexerConfig {
@@ -348,9 +354,10 @@ impl Default for LexerConfig {
             system_allow_full_space: true,
             system_ignore_triple_symbol: false,
             debug_mode: false,
-            replace_continuation_br: "\" \"".to_string(),
-            macros: BTreeMap::new(),
+            replace_continuation_br: std::sync::Arc::from("\" \""),
+            macros: std::sync::Arc::new(BTreeMap::new()),
             macro_ignore_case: true,
+            macro_lookup: None,
         }
     }
 }
@@ -1242,14 +1249,27 @@ impl ErbLexer {
         if self.config.macros.is_empty() {
             return Ok(tokens);
         }
-        let lookup: BTreeMap<String, String> = if self.config.macro_ignore_case {
-            self.config
-                .macros
-                .iter()
-                .map(|(k, v)| (k.to_uppercase(), v.clone()))
-                .collect()
+        // 归一化查找表：优先借用装载期预置的缓存（每次都重扫重键是 macros 相位 ~18s 的主因）；
+        // 未预置时才现场构建（等价兜底，供测试/手搭 LexerConfig）。
+        let owned: Option<BTreeMap<String, String>> = if self.config.macro_ignore_case
+            && self.config.macro_lookup.is_none()
+        {
+            Some(
+                self.config
+                    .macros
+                    .iter()
+                    .map(|(k, v)| (k.to_uppercase(), v.clone()))
+                    .collect(),
+            )
         } else {
-            self.config.macros.clone()
+            None
+        };
+        let lookup: &BTreeMap<String, String> = if !self.config.macro_ignore_case {
+            self.config.macros.as_ref()
+        } else if let Some(a) = &self.config.macro_lookup {
+            a.as_ref()
+        } else {
+            owned.as_ref().expect("owned lookup built above")
         };
         let mut current = tokens;
         let mut expanded = 0usize;
@@ -1258,8 +1278,18 @@ impl ErbLexer {
             let mut out: Vec<Token> = Vec::with_capacity(current.len());
             for t in current.iter() {
                 let key = if t.kind == TokKind::Ident {
-                    let k = if self.config.macro_ignore_case { t.text.to_uppercase() } else { t.text.clone() };
-                    lookup.get(&k).cloned()
+                    // 快路径：标识符已是 ASCII 大写（绝大多数内建/变量名）时零分配查表。
+                    if self.config.macro_ignore_case {
+                        if t.text.is_ascii()
+                            && !t.text.bytes().any(|b| b.is_ascii_lowercase())
+                        {
+                            lookup.get(t.text.as_str()).cloned()
+                        } else {
+                            lookup.get(&t.text.to_uppercase()).cloned()
+                        }
+                    } else {
+                        lookup.get(&t.text).cloned()
+                    }
                 } else {
                     None
                 };
@@ -1274,7 +1304,8 @@ impl ErbLexer {
                             ));
                         }
                         let mut cfg = self.config.clone();
-                        cfg.macros.clear();
+                        cfg.macros = std::sync::Arc::new(BTreeMap::new());
+                        cfg.macro_lookup = None;
                         let sub = ErbLexer::new(cfg).analyse(
                             &mut CharStream::new(&body),
                             LexEnd::EoL,
@@ -1689,6 +1720,65 @@ mod tests {
     fn comment_semicolon_ends_line() {
         assert_eq!(lex_line("A = 1 ; note"), vec!["A", "Assignment", "1"]);
         assert_eq!(lex_line("A = 1 ;!; B"), vec!["A", "Assignment", "1", "B"]);
+    }
+
+    /// `expand_macros` 与 Kotlin `LexicalAnalyzer.kt:724-765 expandMacros` 同口径的分支覆盖：
+    /// 大小写不敏感查表、`macro_ignore_case=false` 精确匹配、递归展开、展开体按
+    /// ALLOW_ASSIGNMENT 重词法（Kotlin :756-758 CMP-37）、自引用 100 次上限报错。
+    #[test]
+    fn expand_macros_branches_match_kotlin_expand_macros() {
+        // 大小写不敏感（默认 macro_ignore_case=true）：小写 foo 命中大写宏 FOO。
+        let mut cfg = LexerConfig::default();
+        std::sync::Arc::make_mut(&mut cfg.macros).insert("FOO".to_string(), "1".to_string());
+        let lex = ErbLexer::new(cfg);
+        let toks = lex
+            .analyse(&mut CharStream::new("foo"), LexEnd::EoL, flag::NONE, 1)
+            .unwrap();
+        assert_eq!(toks.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), vec!["1"]);
+
+        // 大小写敏感档：小写名不命中大写宏表，原样保留标识符（Kotlin :727-733 else 分支）。
+        let mut exact = LexerConfig::default();
+        exact.macro_ignore_case = false;
+        std::sync::Arc::make_mut(&mut exact.macros).insert("FOO".to_string(), "1".to_string());
+        let lex_exact = ErbLexer::new(exact);
+        let toks = lex_exact
+            .analyse(&mut CharStream::new("foo"), LexEnd::EoL, flag::NONE, 1)
+            .unwrap();
+        assert_eq!(toks.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), vec!["foo"]);
+
+        // 递归：A -> B + 1，B -> 2；外层循环把展开体里的 B 再展开（Kotlin :762-763 current=out）。
+        let mut rec = LexerConfig::default();
+        std::sync::Arc::make_mut(&mut rec.macros).insert("A".to_string(), "B + 1".to_string());
+        std::sync::Arc::make_mut(&mut rec.macros).insert("B".to_string(), "2".to_string());
+        let lex_rec = ErbLexer::new(rec);
+        let toks = lex_rec
+            .analyse(&mut CharStream::new("A"), LexEnd::EoL, flag::NONE, 2)
+            .unwrap();
+        assert_eq!(
+            toks.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(),
+            vec!["2", "Plus", "1"]
+        );
+
+        // 展开体按声明期 ALLOW_ASSIGNMENT 重词法：体内 `=` 必须落成 Assignment token，
+        // 而不是在 NONE flag 下报「予期しない文字 '='」。
+        let mut assign = LexerConfig::default();
+        std::sync::Arc::make_mut(&mut assign.macros).insert("M".to_string(), "X = 1".to_string());
+        let lex_assign = ErbLexer::new(assign);
+        let toks = lex_assign
+            .analyse(&mut CharStream::new("M"), LexEnd::EoL, flag::NONE, 3)
+            .unwrap();
+        let texts: Vec<&str> = toks.iter().map(|t| t.text.as_str()).collect();
+        assert!(texts.contains(&"Assignment"), "展开体 `=` 应按 ASSIGNMENT 词法：{texts:?}");
+        assert!(texts.contains(&"1"));
+
+        // 自引用 A -> A：展开计数超过 100 必须报与 Kotlin 同文案的上限错误（Kotlin :748-754）。
+        let mut cycle = LexerConfig::default();
+        std::sync::Arc::make_mut(&mut cycle.macros).insert("A".to_string(), "A".to_string());
+        let lex_cycle = ErbLexer::new(cycle);
+        let err = lex_cycle
+            .analyse(&mut CharStream::new("A"), LexEnd::EoL, flag::NONE, 4)
+            .unwrap_err();
+        assert!(err.message.contains("100"), "实际错误：{}", err.message);
     }
 }
 

@@ -1,6 +1,6 @@
 use crate::digest;
 use crate::kernel::{self, KernelOutput};
-use crate::manifest::{self, ProgramStats};
+use crate::manifest::{self, ManifestExtras, ProgramStats};
 use crate::types::{
     absolutize, current_dir, erbcc_version, find_repo_root, kotlin_path_text, ErbccError, HashEntry,
     Outcome, EXIT_OK,
@@ -14,8 +14,11 @@ use std::path::{Path, PathBuf};
 ///
 /// ## 分工（本路与 rust-manifest 的交界）
 ///
-/// - **产物三件套**（容器 / `program.meta` / `program.stmt.idx`）由 JVM kernel 落盘：
+/// - **缺省档**：产物三件套（容器 / `program.meta` / `program.stmt.idx`）由 JVM kernel 落盘：
 ///   语义权威在 core-vm 前端，Rust 不重实现（CONTRACT-RUST1 §0.1）。
+/// - **`--native` 档**（Lane A）：kernel 只负责产出同一批编译期模型，三件套改由
+///   [crate::emit_driver] / [crate::meta_gen] / [crate::sidecars] 从模型装配落盘；
+///   与桥写副本逐字节不等就报红，不静默回落。
 /// - **`manifest.txt` 由本函数重算并覆盖**：源条目走 rust-manifest 路的
 ///   [manifest::source_entries]（`listCorpusFiles` 口径单源，本路不另立规则），产物条目由
 ///   [artifact_entries] 按 Kotlin 的固定序登记，`compiler-digest` 取 [digest::compiler_digest]，
@@ -42,6 +45,7 @@ pub struct Deps {
         &[HashEntry],
         &[HashEntry],
         Option<&ProgramStats>,
+        &ManifestExtras,
     ) -> Outcome<String>,
     pub atomic_write: fn(&Path, &[u8]) -> Outcome<()>,
 }
@@ -58,6 +62,11 @@ pub const PRODUCTION: Deps = Deps {
 };
 
 /// 解析完的 `compile` 参数（`Main.kt:321-339`）。
+///
+/// `--native` 是 Lane A 的**隐藏接线开关**（Kotlin CLI 没有它，不进 `cli::USAGE`）：
+/// 让 kernel 先出编译期模型，再由 Rust [crate::emit_driver] 装配 `program.erbc` /
+/// [crate::meta_gen] 派生 `program.meta` / [crate::sidecars] 出 `program.stmt.idx`。
+/// JVM 腿保留作对照；这条开关是把它从默认产物路径上摘下来的接线点。
 pub struct CompileArgs {
     /// 原样传入的语料参数（报红文案要用它，Kotlin 的 `corpus 不是目录: $corpusDir`
     /// 打的是**未经绝对化**的原始串，见 `Main.kt:337`）
@@ -68,6 +77,35 @@ pub struct CompileArgs {
     pub out_dir: PathBuf,
     /// `--limit` 请求值（`Main.kt:330-331` 的 Int 口径：非正整数直接报红）
     pub limit: Option<i32>,
+    /// Lane A 隐藏档：Rust 自产跨 unit 装配 + 侧车（默认关闭 = 原 JVM 桥产物）。
+    pub native: bool,
+    /// R9-H-E1：**显式**要求无 java 源码侧编译（`--rust`）。R9-F 起缺省即走
+    /// [`crate::rustcompile`]，本开关只用于「即使带了 `--limit`/`--native` 也要 Rust」的
+    /// 显式表态（受限档与 Rust 链不兼容，见 [orchestrate]）。
+    pub rust_only: bool,
+    /// R9-F：JVM kernel（Kotlin 桥）显式档 `--kotlin`。默认档不再是它。
+    pub kotlin: bool,
+    /// `--jobs` 并行度（仅 Rust 前端 `collect_jobs` 使用）。
+    pub jobs: usize,
+}
+
+/// R9-F 路由裁决：返回 `Some(true)` = 走无 java Rust 链，`Some(false)` = 走 JVM kernel。
+///
+/// 口径：
+/// - `--rust` 显式要 Rust；它和 `--limit`/`--native` 同时出现是**用法错误**（Rust 全量链
+///   不支持受限编译，`--native` 也需要 kernel 模型），由 [orchestrate] 报 `--limit` 冲突；
+/// - `--kotlin` 或 `--native` 显式要 JVM；
+/// - 缺省 = Rust；但 `--limit` 受限调试档仍回 JVM kernel（唯一还能做「只编前 N 个文件」
+///   的实现，CMP-65 的 manifest `build-mode/file-limit` 也由 kernel 产出）——这是**显式
+///   调试开关**，不是缺省链。
+fn use_rust_chain(parsed: &CompileArgs) -> bool {
+    if parsed.rust_only {
+        return true;
+    }
+    if parsed.kotlin || parsed.native {
+        return false;
+    }
+    parsed.limit.is_none()
 }
 
 pub fn execute(args: &[String]) -> Outcome<i32> {
@@ -90,6 +128,33 @@ pub fn orchestrate(
     deps: &Deps,
 ) -> Outcome<i32> {
     let parsed = parse_args(args)?;
+    // R9-F：**缺省链 = 无 java Rust 装配**（R9-H-E1 已把四件套做到与 Kotlin 腿逐字节等）；
+    // `--kotlin` 显式回 JVM 桥，`--native` 保持 kernel 模型 + Rust 装配的对照档，
+    // `--limit` 受限调试档仍走 kernel（见 [use_rust_chain]）。
+    if use_rust_chain(&parsed) {
+        if parsed.limit.is_some() {
+            return Err(ErbccError::Usage(
+                "--rust 与 --limit 不兼容：Rust 全量链不做受限编译；受限调试请去掉 --rust（回 JVM kernel）"
+                    .into(),
+            ));
+        }
+        if parsed.kotlin || parsed.native {
+            return Err(ErbccError::Usage(
+                "--rust 与 --kotlin/--native 互斥：前者无 java，后两者要起 kernel".into(),
+            ));
+        }
+        return crate::rustcompile::run_rust_only(
+            repo_root,
+            &parsed.corpus_root,
+            &parsed.out_dir,
+            parsed.jobs,
+        );
+    }
+    if parsed.limit.is_some() && !parsed.kotlin && !parsed.native {
+        eprintln!(
+            "提示：--limit 受限调试档走 JVM kernel（Rust 全量链不支持受限编译；正式产物请全量）"
+        );
+    }
     // Main.kt:339 —— 降级模式警告在编译之前打，且打的是**请求值**（不是生效值）。
     if let Some(n) = parsed.limit {
         eprintln!("降级模式：只编译前 {n} 个文件（正式产物必须全量）");
@@ -137,9 +202,17 @@ pub fn orchestrate(
              不是本次 kernel 落的清单，拒绝拿别处的读数拼清单"
         ))
     })?;
+    let extras = manifest::extras_from_manifest(&kernel_manifest)?;
+    if parsed.native {
+        native_assembly(&artifact_dir, deps.atomic_write)?;
+    }
     let build_mode = manifest_field(&kernel_manifest, "build-mode")?
         .ok_or_else(|| ErbccError::Io(format!("{manifest_path:?} 缺 build-mode 行（清单格式不是 manifest-format 2）")))?;
     let file_limit = manifest_u64(&kernel_manifest, "file-limit").ok().flatten();
+    // 尾部四段（`degraded-slices`/`disabled-erb`/`native-plugins`/`const-overrides`，
+    // `ErbcArtifacts.kt:336-367`）：同样是**编译期**统计（容错档逐条失败、补丁整体禁载、
+    // 插件装配），Rust 侧无源可算，照 `binary-skipped` 的口径从 kernel 刚落的清单里原样抠出；
+    // 块头计数与条目数对不上、或出现表外键 ⇒ 当场报红（不静默丢段）。
     // ---- Rust 侧内容寻址（清单行由这些值组成）----
     let sources = (deps.source_entries)(Path::new(&parsed.corpus_root))?;
     // 生效档与 Rust 侧语料文件集必须同一结论（`CorpusCompile.kt:268` 的判据吃的就是这个文件数）：
@@ -195,6 +268,7 @@ pub fn orchestrate(
         &sources,
         &artifacts,
         Some(&stats),
+        &extras,
     )?;
     (deps.atomic_write)(&manifest_path, text.as_bytes())?;
 
@@ -234,6 +308,39 @@ pub fn orchestrate(
     Ok(EXIT_OK)
 }
 
+/// Lane A 的 native 装配落点：从 kernel 刚产出的同一批模型装配三件，任何逐字节差异都报红，
+/// **不静默用桥写副本顶替**（`--native` 不许退化成「看着自产、其实抄桥」）。
+fn native_assembly(artifact_dir: &Path, atomic_write: fn(&Path, &[u8]) -> Outcome<()>) -> Outcome<()> {
+    let program_path = artifact_dir.join("program.erbc");
+    let meta_path = artifact_dir.join("program.meta");
+    let idx_path = artifact_dir.join("program.stmt.idx");
+    let erbc = std::fs::read(&program_path).map_err(|e| {
+        ErbccError::Io(format!("native 装配读不到 {program_path:?}: {e}"))
+    })?;
+    let meta = std::fs::read(&meta_path).map_err(|e| {
+        ErbccError::Io(format!("native 装配读不到 {meta_path:?}: {e}"))
+    })?;
+    let native = crate::emit_driver::emit_native(&erbc, &meta).map_err(|e| {
+        ErbccError::Io(format!("native 装配失败（不回落 JVM 桥写副本）: {e}"))
+    })?;
+    if !native.report.same_as_source || !native.erbc_same_as_bridge || !native.meta_same_as_bridge {
+        return Err(ErbccError::Io(format!(
+            "native 装配与桥写产物不一致（容器同构 {}, erbc 逐字节 {}, meta 逐字节 {}），拒绝落盘",
+            native.report.same_as_source, native.erbc_same_as_bridge, native.meta_same_as_bridge
+        )));
+    }
+    atomic_write(&program_path, &native.erbc)?;
+    atomic_write(&meta_path, &native.meta)?;
+    atomic_write(&idx_path, &native.stmt_idx)?;
+    eprintln!(
+        "native 装配：unit {} 个（defIndex {}..{}），指令 {} 条；事件成员 {}；\
+         erbc/meta/stmt.idx 均由 Rust 同一批模型落盘",
+        native.report.unit_count, native.report.def_index_min, native.report.def_index_max,
+        native.report.code_count, native.report.event_members
+    );
+    Ok(())
+}
+
 /// 转发 kernel 的 stderr（编译进度、`#DIM` 告警、装载期告警、失败逐条 `文件:行号`）。
 ///
 /// 唯一去重的是「降级模式」那一行：本路已经按 `Main.kt:339` 自己打过一次，kernel 子进程
@@ -261,6 +368,10 @@ pub fn parse_args(args: &[String]) -> Outcome<CompileArgs> {
     let mut corpus_raw: Option<String> = None;
     let mut out_raw = "tools/erbcc/erbc-out".to_string();
     let mut limit: Option<i32> = None;
+    let mut native = false;
+    let mut rust_only = false;
+    let mut kotlin = false;
+    let mut jobs = crate::pipeline::default_jobs();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -290,6 +401,27 @@ pub fn parse_args(args: &[String]) -> Outcome<CompileArgs> {
                 );
                 i += 1;
             }
+            "--native" => {
+                native = true;
+            }
+            "--rust" => {
+                // R9-H-E1：无 java 源码侧编译（隐藏接线开关，Kotlin CLI 没有它）。
+                // R9-F 起它只是「缺省链」的显式写法，保留以兼容既有脚本/测试。
+                rust_only = true;
+            }
+            "--kotlin" => {
+                // R9-F：JVM 桥显式档（隐藏开关，Kotlin CLI 没有它）。
+                kotlin = true;
+            }
+            "--jobs" => {
+                let v = args.get(i + 1).cloned().ok_or_else(|| {
+                    ErbccError::Usage("--jobs 需要参数".into())
+                })?;
+                jobs = v.parse::<usize>().map_err(|_| {
+                    ErbccError::Usage("--jobs 需要正整数".into())
+                })? .max(1);
+                i += 1;
+            }
             other => {
                 return Err(ErbccError::Usage(format!("无法识别的 compile 参数: {other}")))
             }
@@ -311,6 +443,10 @@ pub fn parse_args(args: &[String]) -> Outcome<CompileArgs> {
         out_dir: absolutize(Path::new(&out_raw)),
         corpus_raw,
         limit,
+        native,
+        rust_only,
+        kotlin,
+        jobs,
     })
 }
 
@@ -390,6 +526,18 @@ pub fn stdout_line_starting_with<'a>(stdout: &'a str, prefix: &str) -> Option<&'
 /// 规模读数行的标签序 = `Main.kt:378-380` 的字段序，也是清单 `program …` 八行的序
 /// （`ErbcArtifacts.kt:280-287`）。按标签校验后再取值，禁止「按位置猜数字」。
 pub const STATS_LABELS: [&str; 8] = ["指令", "语句", "函数", "串池", "常量", "表达式", "全局槽", "入口"];
+
+// ---------------------------------------------------------------------------
+// program.stmt.idx 的生产侧：**薄转发**（实现已迁出，见 `sidecars.rs`）
+// ---------------------------------------------------------------------------
+//
+// 同一份格式的两个方向（写侧 [crate::sidecars::stmt_idx_bytes]、读侧
+// [crate::sidecars::rewrite_stmt_idx]）必须同住一个模块，否则「布局改了只改一半」
+// 这类漂移没人拦（铁律 11：语义收敛在拥有它的模块）。这里只做名字转发，不复制实现、
+// 不额外加闸——调用点仍是 `cmd_compile::stmt_idx_*`（`cmd/stmtidx.rs` 已直接引用
+// `sidecars`），既有 API 路径不被打断。
+
+pub use crate::sidecars::{stmt_idx_bytes, stmt_idx_from_container, stmt_idx_from_program};
 
 /// `指令 1351  语句 1077  函数 45  串池 1  常量 8  表达式 32  全局槽 0  入口 0`
 /// → 八个数（顺序 = 上面的标签序）。

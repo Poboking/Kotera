@@ -111,7 +111,12 @@ class ModChainSessionWireTest {
         modChain = plan,
     )
 
-    /** `ProcessRuntime.table` 是 private；只读实例身份，不改生产可见性。 */
+    /**
+     * `ProcessRuntime.table` 是 private 的**真实字段**：崩溃采集器在崩溃线程上靠反射
+     * `getDeclaredField("table")` 读运行期函数表（`ErrorReportVmStackTest` 钉住字段名/类型），
+     * 所以它必须有 backing field，不能退回计算属性。这里同样按字段读，语义不变
+     * （只读实例身份，不改生产可见性）。
+     */
     private fun runtimeTableOf(session: GameSession): FunctionTable {
         val field = ProcessRuntime::class.java.getDeclaredField("table")
         field.isAccessible = true

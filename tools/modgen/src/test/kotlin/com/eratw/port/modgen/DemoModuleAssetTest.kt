@@ -27,10 +27,10 @@ class DemoModuleAssetTest {
 
     private fun assetDir(): File {
         val candidates = listOf(
-            File("../app/src/main/assets/mods/rt2"),
-            File("../../app/src/main/assets/mods/rt2"),
+            File("../app/src/main/assets-samples/mods/rt2"),
+            File("../../app/src/main/assets-samples/mods/rt2"),
             // 公开分仓：app 资产在 pocket 仓（单体布局作回落）；单仓检出（CI）无资产 ⇒ 计 skipped。
-            File("../../../eratw-pocket/app/src/main/assets/mods/rt2"),
+            File("../../../eratw-pocket/app/src/main/assets-samples/mods/rt2"),
         )
         val dir = candidates.firstOrNull { it.isDirectory }
         Assumptions.assumeTrue(

@@ -22,7 +22,7 @@ ErbcWriter.kt 与 FlatStatements.kt）是**落盘期**才炸的失败 —— 解
 
     # 3) 全量（十几款，约 1 小时；建议后台跑）
     python devtools/erbcc_corpus_sweep.py --corpus-root C:/game \
-        --out C:/DSH/compat-series/verify --report-name corpus-sweep
+        --out /nonexistent/work-root/compat-series/verify --report-name corpus-sweep
 
     # 4) 换一份刚 build 出来的产物做前后对比（不重编 Kotera）
     python devtools/erbcc_corpus_sweep.py --corpus-root C:/game \
@@ -49,7 +49,7 @@ ErbcWriter.kt 与 FlatStatements.kt）是**落盘期**才炸的失败 —— 解
 3 = 带 --fail-on-encode-crash 时发现 encode 崩溃。
 
 环境：
-- JDK：--java → JAVA_HOME → PATH 上的 java → 本机开发约定 C:/DSH/jdk17。
+- JDK：--java → JAVA_HOME → PATH 上的 java → <ERATW_ROOT>/.tooling 下的 JDK。
   直接 java -cp <dist>/lib/* 启动 com.eratw.port.erbcc.MainKt，不经过 installDist 的
   erbcc.bat（避免 cmd 包装层对含中文/空格的语料路径做二次引号处理）。
 - 产物 dist：--dist（默认 tools/erbcc/build/install/erbcc，即 :tools:erbcc:installDist
@@ -129,10 +129,8 @@ def find_java(explicit: str | None) -> Path:
 
     for cand in (
         os.environ.get("JAVA_HOME"),
-        # 本机开发约定（AGENTS §5：两宿主机的 ASCII junction / 共享根工具链）
-        r"C:/DSH/jdk17",
-        r"C:/DSH/jdk-17",
-        r"C:/DSH/eratw-安卓移植计划/.tooling/jdk-17.0.20.1+1",
+        # 共享根工具链约定（AGENTS §5）
+        r"/nonexistent/work-root/eratw-android/.tooling/jdk-17.0.20.1+1",
     ):
         if not cand:
             continue
@@ -177,7 +175,7 @@ def resolve_classpath(dist: str | None, classpath: str | None) -> list[str]:
         die(
             f"找不到 erbcc 产物：{lib}\n"
             "  修法一：先编产物（需抢构建槽）\n"
-            "    python C:/DSH/compat-series/tools/build_slot.py acquire <lane>\n"
+            "    python /nonexistent/work-root/compat-series/tools/build_slot.py acquire <lane>\n"
             "    ./gradlew --configure-on-demand :tools:erbcc:installDist\n"
             "  修法二：用 --dist 指向别的 installDist 根，或 --classpath 直接给 jar"
         )

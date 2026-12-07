@@ -307,7 +307,7 @@ class ModCheckSettingsTest {
     @Test
     fun builtinCarriersHaveNoSettingsFindings() {
         val root = repoRoot()
-        val carriers = listOf("mod-family", "mod-memory", "mod-template", "mod-livingworld")
+        val carriers = listOf("samples/family", "samples/memory", "samples/template", "samples/livingworld")
         val offenders = carriers.flatMap { name ->
             settingsFindings(root.resolve(name)).map { finding -> "$name: ${finding.severity} ${finding.message}" }
         }
@@ -317,7 +317,7 @@ class ModCheckSettingsTest {
 
     @Test
     fun dslNamesStayInSyncWithModApiSource() {
-        val modApi = repoRoot().resolve("mod-api/src/main/kotlin/com/eratw/port/modapi")
+        val modApi = repoRoot().resolve("himera-api/src/main/kotlin/com/eratw/port/modapi")
         val dsl = modApi.resolve("DeclDslSettings.kt").readText()
         listOf("intSetting", "strSetting", "boolSetting", "enumSetting").forEach { name ->
             assertTrue(

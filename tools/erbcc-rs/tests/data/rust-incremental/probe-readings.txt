@@ -1,6 +1,6 @@
 # erbcc-rs / rust-incremental 车道的探针登记物（产物字节复现凭据）
 #
-# 产法（2026-11-01，Haruki 机，本 worktree）：
+# 产法（2026-11-01，开发机，本 worktree）：
 #   export JAVA_HOME='Q:\wrk\eratw-android-local-tree\.tooling\jdk-17.0.20.1+1'; export PATH="$JAVA_HOME/bin:$PATH"
 #   语料 = tests/data/rust-incremental/corpus/ERB（+ variants/<tag>/ 覆盖 / __delete__.lst 删除）
 #   每个 tag 各跑一次真编译：cargo test --test incremental_feasibility（Rust 编排腿 cmd_compile::execute）

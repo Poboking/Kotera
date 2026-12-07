@@ -221,7 +221,11 @@ class QueueInputSinkTest {
                     .let { it.intValue to it.isTimeout },
             )
         }
-        Thread.sleep(50)
+        // 等线程真进入等待态再提交：固定 sleep 在负载高时可能先于等待线程启动，
+        // 提交会被当成首条输入直接消费，isTimeout 断言就踩不到超时标记（偶发假红）。
+        val enterDeadline = System.nanoTime() + 2_000_000_000L
+        while (!sink.trailReadout().isAwaiting && System.nanoTime() < enterDeadline) Thread.yield()
+        assertTrue(sink.trailReadout().isAwaiting, "等待线程未进入等待态")
         assertEquals(null, ref.get(), "截止点已过但无默认值 ⇒ 不推进，等待继续（EmueraConsole.cs:1119-1128）")
         sink.submitInt(6)
         t.join(2_000)

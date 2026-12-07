@@ -229,7 +229,7 @@ class EngineReportNativeFunction(
 )
 
 /**
- * 报告扩展段（JSON schema 1 内的**只增不改**扩展，形状契约见 `docs/compat-report.md`）的装配逻辑。
+ * 报告扩展段（JSON schema 1 内的**只增不改**扩展，形状契约见 `--engine-report` 扩展段）的装配逻辑。
  *
  * 两个段都是既有数据面的**二次投影**，本对象不新增任何编译期收集点、不碰产物字节：
  * - [unsupported]：命令缺口 ← [EngineReport.unknownCommands]；函数缺口 ←
@@ -394,7 +394,7 @@ object EngineReportCompat {
 }
 
 /**
- * `--engine-report` 的 JSON 报告（形状契约见 ENGCOMPAT §8.0.3 与 `docs/compat-report.md`；
+ * `--engine-report` 的 JSON 报告（形状契约见 ENGCOMPAT §8.0.3；
  * 旧字段名与顺序不许改，扩展只许**只增不改**——老消费者忽略未知键即不受影响）：
  *
  * ```
@@ -444,7 +444,7 @@ class EngineReport(
         sb.append("  \"version\": ").append(quote(version)).append(",\n")
         sb.append("  \"corpus\": ").append(quote(corpusRoot.toString())).append(",\n")
         // 旧五项（files…unknownFunctions）保持原字段名与原顺序；扩展计数只追加在尾，
-        // 老消费者按键取值不受影响（只增不改，见 docs/compat-report.md）。
+        // 老消费者按键取值不受影响（只增不改）。
         sb.append("  \"counts\": {\"files\": $files, \"compiled\": $compiled, ")
             .append("\"parseFailures\": $parseFailures, ")
             .append("\"unknownCommands\": ${unknownCommands.size}, ")
@@ -479,7 +479,7 @@ class EngineReport(
         if (rows.isNotEmpty()) sb.append("\n  ")
     }
 
-    /** `unsupported` 段：name/file/line 与旧行同形，尾部追加 category + detail（形状见 docs/compat-report.md）。 */
+    /** `unsupported` 段：name/file/line 与旧行同形，尾部追加 category + detail（形状见扩展段契约）。 */
     private fun appendUnsupportedRows(sb: StringBuilder, rows: List<EngineReportUnsupported>) {
         rows.forEachIndexed { i, r ->
             if (i > 0) sb.append(",")

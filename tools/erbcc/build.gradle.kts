@@ -132,6 +132,27 @@ tasks.register<JavaExec>("compileCorpus") {
     // 不许复用另一档的绿缓存。
     val engineProfileProvider = project.providers.gradleProperty("eratwEngineProfile")
     inputs.property("engineProfile", engineProfileProvider.orElse(""))
+    // NativePlugin 启用集合透传：erbcc 侧缺省即清单全量（2026-12-04 解耦重构后与禁载无关），
+    // 这里只在 -PeratwNativePlugins 非空时显式透传（想传 none 也行）。缺省/空 = erbcc 缺省，
+    // args 与不带它时逐字一致。声明为输入：换档必须重跑，不许复用另一档产物。
+    val nativePluginsProvider = project.providers.gradleProperty("eratwNativePlugins")
+    inputs.property("nativePlugins", nativePluginsProvider.orElse(""))
+    // ERB 禁载**待适配档**追加清单透传（PLUGIN-ENABLE-1）：-PeratwErbDisable=<清单路径> 非空时在
+    // doFirst 给 erbcc 追加 --erb-disable <路径>（specs/erb-disable.list，将来可能适配回来的补丁）。
+    // **缺省/空 = 不追加**；插件侧的禁载由账本 enabled=false 派生、在 erbcc 内恒生效，
+    // 与本参数无关（所以缺省 ≠ 零禁载，而是「只有账本派生那一层」）。
+    // 声明为输入：翻这个值必须重跑，不许复用另一档的产物。
+    val erbDisableProvider = project.providers.gradleProperty("eratwErbDisable")
+    inputs.property("erbDisable", erbDisableProvider.orElse(""))
+    // ERB 禁载**永久档**清单（两档划分，2026-12-05）：specs/erb-disable-permanent.list 是
+    // 「以后都不打算适配」的补丁，构建/出包**默认强制**传给 erbcc，不靠人记得加 -P 开关。
+    // 与待适配档的唯一差别就在这里：待适配档缺省空（显式 --erb-disable 才生效），永久档缺省
+    // 恒带（改清单本身才能增删）。清单路径按仓根解析（JavaExec 的 cwd 是 tools/erbcc，裸相对
+    // 路径会找错，与 allowParseFailures 同坑）。声明为任务输入：清单内容一改必须重编 erbc，
+    // 否则 CMP-66 只比对 compiler-digest/corpus-patches，会复用没带上新禁令的陈旧产物。
+    val erbDisablePermanentFile = rootProject.projectDir.resolve("specs/erb-disable-permanent.list")
+    inputs.files(erbDisablePermanentFile).withPropertyName("erbDisablePermanent")
+        .optional(true)
     // 引擎缺口报告落点，与 `--engine-profile` **同生共死**（组长裁定 1 落地）：带 profile
     // 编译时 doFirst 同步追加 `--engine-report <本子工程 build 根>/engine-report.json`
     // （CONTRACT §8.0.3 的 JSON 形状，erbcc 侧实现归 B6-ERBCC lane）；缺省/空 ⇒ 不追加，
@@ -226,6 +247,21 @@ tasks.register<JavaExec>("compileCorpus") {
             taskArgs += listOf("--engine-profile", profile)
             taskArgs += listOf("--engine-report", engineReportPath)
         }
+        // NativePlugin 启用集合：非空才追加；缺省/空与不带时逐字一致。
+        nativePluginsProvider.orNull?.trim()?.takeIf { it.isNotEmpty() }?.let { plugins ->
+            taskArgs += listOf("--native-plugins", plugins)
+        }
+        // ERB 禁载**待适配档**：显式声明制 —— 属性非空才追加，缺省 = 不传该参数。
+        erbDisableProvider.orNull?.trim()?.takeIf { it.isNotEmpty() }?.let { list ->
+            taskArgs += listOf("--erb-disable", list)
+        }
+        // ERB 禁载**永久档**：构建期默认强制加载，不依赖任何 -P 开关。清单文件缺失时 erbcc 的
+        // parseErbDisableRules 会退出码 2（fail-closed）——永久档不是「可选增强」，缺清单要当场
+        // 判红，不能静默出一个没有永久禁令的包。文件在仓库里随源码走，正常检出必然存在。
+        require(erbDisablePermanentFile.isFile) {
+            "缺永久禁载清单 ${erbDisablePermanentFile.absolutePath}（specs/erb-disable-permanent.list）"
+        }
+        taskArgs += listOf("--erb-disable-permanent", erbDisablePermanentFile.absolutePath)
         setArgs(taskArgs)
     }
     doLast {

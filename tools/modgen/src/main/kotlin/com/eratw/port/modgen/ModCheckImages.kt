@@ -9,7 +9,7 @@ import java.nio.file.Path
  * 只做**文本抽取**，不做 Kotlin 语法分析（宁可漏报，不许假红）：认两种字面量写法 ——
  * `modUiImage("...")` 与 `ModUiElement.Image(resourceName = "...")`；实参不是字符串字面量
  * （变量、拼接、跨行实参）就跳过、不报。两种写法与参数名的真源在
- * `mod-api/src/main/kotlin/com/eratw/port/modapi/ModUiElement.kt`；若生产侧改名而这里没跟上，
+ * `himera-api/src/main/kotlin/com/eratw/port/modapi/ModUiElement.kt`；若生产侧改名而这里没跟上，
  * `ModCheckImagesTest.dslNamesStayInSyncWithModApiSource` 的文本哨兵会红。
  *
  * 严重度：

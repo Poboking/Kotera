@@ -74,11 +74,11 @@ class NewModScaffoldTest {
             assertTrue(Files.isRegularFile(module.resolve(relative)), "缺文件：$relative")
         }
         val buildScript = Files.readString(module.resolve("build.gradle.kts"))
-        assertTrue(buildScript.contains("api(project(\":mod-api\"))"))
+        assertTrue(buildScript.contains("api(project(\":himera-api\"))"))
         assertTrue(buildScript.contains("kotlin.srcDir(\"src/generated/kotlin\")"))
         assertTrue(
-            buildScript.contains("testImplementation(project(\":mod-testing\"))"),
-            "生成的测试要能用 :mod-testing 的录制替身，脚本必须声明依赖",
+            buildScript.contains("testImplementation(project(\":himera-testing\"))"),
+            "生成的测试要能用 :himera-testing 的录制替身，脚本必须声明依赖",
         )
         val modTest = Files.readString(module.resolve("src/test/kotlin/eratw/mymod/MyModTest.kt"))
         assertTrue(modTest.contains("TestWorld.of(MyDeclarations)"), "生成的测试必须建真台架世界")

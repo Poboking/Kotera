@@ -227,6 +227,6 @@ class ModCheckApiSurfaceTest {
     fun `real mod-family check chain has no Finding`() {
         val root = repoRoot()
         val schema = root.resolve("tools/modgen-accessors/src/test/resources/family.schema.tsv")
-        assertNoError(findingsOf(root.resolve("mod-family"), listOf(schema)))
+        assertNoError(findingsOf(root.resolve("samples/family"), listOf(schema)))
     }
 }

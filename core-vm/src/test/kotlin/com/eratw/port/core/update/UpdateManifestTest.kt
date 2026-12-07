@@ -850,4 +850,131 @@ class UpdateManifestTest {
     fun PART年龄上限就是七天() {
         assertEquals(7L * 24L * 60L * 60L * 1000L, UpdatePolicy.PART_MAX_AGE_MILLIS)
     }
+
+    // ------------------------------------------------------------------
+    // mod 修复补丁组（PATCH-AUTO：modpatch-<pkg>-*，动态键、逐包整组成败）
+    // ------------------------------------------------------------------
+
+    /** modpatch 组的合法四键（pkg 形状合法 + 三件套全齐）。 */
+    private fun modPatchLines(
+        pkg: String,
+        version: Long = 3L,
+        file: String = "patch-$pkg-v$version.zip",
+        size: Long = 2048L,
+        sha: String = "11".repeat(32),
+    ) = listOf(
+        "modpatch-$pkg-version $version",
+        "modpatch-$pkg-file $file",
+        "modpatch-$pkg-size $size",
+        "modpatch-$pkg-sha256 $sha",
+    )
+
+    @Test
+    fun `modpatch 单包齐全时读出条目且零告警`() {
+        val text = (assetsOnlyManifest.lines() + modPatchLines("kojo-marisarepair")).joinToString("\n")
+        val info = ready(text)
+        assertEquals(1, info.modPatches.size)
+        val patch = info.modPatches.single()
+        assertEquals("kojo-marisarepair", patch.packageId)
+        assertEquals(3L, patch.version)
+        assertEquals("patch-kojo-marisarepair-v3.zip", patch.artifact.fileName)
+        assertEquals(2048L, patch.artifact.sizeBytes)
+        assertEquals("11".repeat(32), patch.artifact.sha256Hex)
+        assertEquals(emptyList<String>(), info.warnings, "合法 modpatch 组不该刷告警：${info.warnings}")
+    }
+
+    @Test
+    fun `modpatch 多包逐包独立读出且顺序稳定`() {
+        val text = (
+            assetsOnlyManifest.lines() +
+                modPatchLines("alpha") +
+                modPatchLines("beta", version = 9L, file = "patch-beta.zip", size = 4096L, sha = "22".repeat(32))
+            ).joinToString("\n")
+        val info = ready(text)
+        assertEquals(listOf("alpha", "beta"), info.modPatches.map { it.packageId }, "按键出现序交付（LinkedHashMap）")
+        assertEquals(9L, info.modPatches[1].version)
+    }
+
+    @Test
+    fun `modpatch 只发补丁不带数据通道时不判半份清单`() {
+        // 主人只修 mod（assets/apk 版本都没动）是真实场景：这份清单不是 P1-3 要拦的「截断」。
+        val text = listOf(
+            "update-format 1",
+            "mirror https://mirror-a.example/eratw/",
+        ).plus(modPatchLines("solo")).joinToString("\n")
+        val info = ready(text)
+        assertEquals(1, info.modPatches.size, "modpatch-only 清单必须能被读懂，否则整条通道对那台设备哑掉")
+        assertNull(info.apk)
+        assertNull(info.assets)
+    }
+
+    @Test
+    fun `modpatch 缺任一键只告警并整组忽略`() {
+        for (suffix in listOf("-version", "-file", "-size", "-sha256")) {
+            val text = (
+                assetsOnlyManifest.lines() +
+                    modPatchLines("alpha") +
+                    modPatchLines("beta").filterNot { it.contains("modpatch-beta$suffix ") }
+                ).joinToString("\n")
+            val info = ready(text)
+            assertEquals(listOf("alpha"), info.modPatches.map { it.packageId }, "缺 $suffix 只该丢 beta，alpha 不受牵连")
+            assertTrue(
+                info.warnings.any { it.contains("modpatch-beta") && it.contains("整组忽略") },
+                "缺 $suffix 应告警并点名整组忽略：${info.warnings}",
+            )
+        }
+    }
+
+    @Test
+    fun `modpatch version 与 pkg 形状坏值只告警并整组忽略`() {
+        val badVersion = assetsOnlyManifest.lines() + listOf(
+            "modpatch-x-version 0",
+            "modpatch-x-file a.zip",
+            "modpatch-x-size 1",
+            "modpatch-x-sha256 ${"11".repeat(32)}",
+        )
+        val info = ready(badVersion.joinToString("\n"))
+        assertEquals(emptyList(), info.modPatches.map { it.packageId })
+        assertTrue(info.warnings.any { it.contains("modpatch-x-version") }, "${info.warnings}")
+
+        val badPkg = assetsOnlyManifest.lines() + listOf(
+            "modpatch-~bad-version 1",
+            "modpatch-~bad-file a.zip",
+            "modpatch-~bad-size 1",
+            "modpatch-~bad-sha256 ${"11".repeat(32)}",
+        )
+        val info2 = ready(badPkg.joinToString("\n"))
+        assertEquals(emptyList(), info2.modPatches.map { it.packageId })
+        assertTrue(info2.warnings.any { it.contains("包名形状不对") }, "${info2.warnings}")
+    }
+
+    @Test
+    fun `modpatch 未知后缀键告警不进读数`() {
+        val extra = listOf("modpatch-x-extra oops")
+        val text = (assetsOnlyManifest.lines() + extra + modPatchLines("alpha")).joinToString("\n")
+        val info = ready(text)
+        assertEquals(listOf("alpha"), info.modPatches.map { it.packageId })
+        assertTrue(info.warnings.any { it.contains("modpatch-x-extra") }, "${info.warnings}")
+    }
+
+    @Test
+    fun `modpatch 三件套形状坏复用 readArtifact 判据只告警不拒清单`() {
+        val text = (
+            assetsOnlyManifest.lines() +
+                modPatchLines("alpha") +
+                modPatchLines("beta", sha = "zz".repeat(32))
+            ).joinToString("\n")
+        val info = ready(text)
+        assertEquals(listOf("alpha"), info.modPatches.map { it.packageId }, "beta sha 坏只丢 beta")
+        assertTrue(info.warnings.any { it.contains("modpatch-beta") && it.contains("整组忽略") }, "${info.warnings}")
+    }
+
+    @Test
+    fun `modpatch 老清单零告警零读数（向后兼容）`() {
+        for (text in listOf(goodManifest, assetsOnlyManifest, deltaManifest)) {
+            val info = ready(text)
+            assertTrue(info.modPatches.isEmpty(), "没有 modpatch 行就是空读数")
+            assertTrue(info.warnings.none { it.contains("modpatch") }, "缺席不该留下任何 modpatch 相关的话：${info.warnings}")
+        }
+    }
 }

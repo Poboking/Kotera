@@ -7,7 +7,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
-/** RT2SCREENS/1 编解码与全量 fail-closed 负例。 */
+/** RT2SCREENS/1 编解码与全量 fail-closed 负例（v2 的 theme 属性另见 ScreenManifestCodecThemeTest）。 */
 class ScreenManifestCodecTest {
     private fun claim(
         role: FragmentRole = FragmentRole.STATUS,
@@ -83,10 +83,19 @@ class ScreenManifestCodecTest {
         assertEquals(source, ScreenManifestCodec.decode(text))
     }
 
+    /** R02：高位为 1 的指纹（encode 成 `8…`/`f…`）必须按无符号往返，不能被判成非法数字。 */
+    @Test
+    fun 负指纹往返不被当作非法数字() {
+        for (hash in longArrayOf(Long.MIN_VALUE, -1L, -0x1234_5678L)) {
+            val source = manifest(decl(function = "TRAIN_*", minRows = 3, shapeHash = hash))
+            assertEquals(source, ScreenManifestCodec.decode(ScreenManifestCodec.encode(source)))
+        }
+    }
+
     @Test
     fun 魔数未知带行号拒载() {
         val bad = validLines().toMutableList()
-        bad[0] = "RT2SCREENS/2"
+        bad[0] = "RT2SCREENS/9"
         val error = assertFailsWith<ScreenManifestFormatException> {
             ScreenManifestCodec.decode(lines(*bad.toTypedArray()))
         }

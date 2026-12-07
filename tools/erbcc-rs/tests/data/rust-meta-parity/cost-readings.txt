@@ -1,4 +1,4 @@
-# rust-meta-parity 代价读数（2026-11-01，Haruki 机实测；下面是两批读数的原始输出行，数字未手写）
+# rust-meta-parity 代价读数（2026-11-01，开发机实测；下面是两批读数的原始输出行，数字未手写）
 #
 # 为什么要这份读数：`program.meta` 的深判据是**委托 JVM 真跑** `BootMetadata.read`
 # （freshness::meta_leg_via_jvm），于是 Rust 的 `check` 每次多一条子进程 + 一次全文侧车解析。

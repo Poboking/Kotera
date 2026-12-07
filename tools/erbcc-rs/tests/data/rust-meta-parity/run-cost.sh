@@ -9,7 +9,7 @@ set -u
 export JAVA_HOME='Q:\wrk\eratw-android-local-tree\.tooling\jdk-17.0.20.1+1'
 export PATH="$JAVA_HOME/bin:$PATH"
 RS="Q:/wrk/eratw-android-workspace-001/eratw-android/tools/erbcc-rs"
-REPO_WIN='Q:\wrk\eratw-android-workspace-001\eratw-android'
+REPO_WIN='/nonexistent/work-root\eratw-android'
 LIB="$RS/../erbcc/build/install/erbcc/lib"
 CPWIN="$LIB/annotations-13.0.jar;$LIB/core-vm-0.1.0-SNAPSHOT.jar;$LIB/erbcc-0.1.0-SNAPSHOT.jar;$LIB/kotlin-stdlib-2.0.20.jar"
 JAVA_EXE="$JAVA_HOME/bin/java.exe"

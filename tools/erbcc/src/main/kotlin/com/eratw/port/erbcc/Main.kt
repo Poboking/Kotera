@@ -1,6 +1,10 @@
 package com.eratw.port.erbcc
 
+import com.eratw.port.core.compat.NativePluginData
 import com.eratw.port.core.lexer.CharStream
+import com.eratw.port.core.policy.ErbDisablePlan
+import com.eratw.port.core.policy.ErbPatchPolicy
+import com.eratw.port.core.policy.NativePluginAssembly
 import com.eratw.port.erbcc.audit.Finding
 import com.eratw.port.erbcc.audit.FindingKind
 import com.eratw.port.erbcc.audit.ReachabilityAudit
@@ -65,7 +69,7 @@ private val USAGE_TEXT: String = """erbcc - EraBasic 编译器 (eratw-android)
 用法:
   erbcc scan --corpus <ERB目录> [--use-index <lazyloadingfiles.dat>] [--rename <_Rename.csv>] [--out <报告目录>]
   erbcc symbols --corpus <ERB目录> [--json <输出文件>]
-  erbcc compile --corpus <ERB目录> --out <产物目录> [--limit <N>] [--mode strict|compat] [--allow-parse-failures <容错清单>] [--require-fold] [--foreign-corpus]
+  erbcc compile --corpus <ERB目录> --out <产物目录> [--limit <N>] [--mode strict|compat] [--allow-parse-failures <容错清单>] [--require-fold] [--foreign-corpus] [--native-plugins <id[,id...]>]
   erbcc check --corpus <ERB目录> [--out <产物目录>]
   erbcc audit --corpus <ERB目录> [--game-root <游戏根>] [--out <TSV文件>] [--limit <N>] [--strict] [--allow <白名单>]
   erbcc audit --corpus <ERB目录> [--game-root <游戏根>] --roundtrip [--artifact-dir <产物目录>] [--limit <N>]
@@ -110,14 +114,33 @@ compile 选项（全量语料 → .erbc 产物 + 确定性 manifest，规约见 
                 声明本语料根是第三方游戏（= gradle `-PeratwForeignCorpus=1` 同一身份）。
                 ERD 一项随之按官方口径放宽：没有用户 ERD 表不是错误（ErhLoader.cs:274-283），
                 只对 eraTW 语料保留「ERD 表必须非空」的打包判据。
+  --native-plugins <id[,id...]>
+                本次启用的 NativePlugin id 逗号表（账本 = specs/native-plugins.input.yaml 的 enabled）。
+                缺省 = 账本 `enabled: true` 集合（NativePluginData.ENABLED_IDS，与 app / 出包脚本
+                同一个单源）；显式 none/off/0/false = 不启用任何插件（仅回归对拍）；未知 id 退出码 2。
+                启用插件的 constOverrides 在两处常量折叠面生效（中和语料里烧死的 API key 等
+                敏感字面值，不改磁盘字节），宿主按同一集合注册适配器。
+  --erb-disable <清单>
+                **待适配档**追加规则（行式，`/` 结尾 = 目录前缀，# 注释）：现在不编译、
+                将来可能重新适配的**非插件**补丁（specs/erb-disable.list）。插件的禁载
+                不在这里写：账本里 `enabled: false` 的插件，其 erbPathPrefixes 由生成器派生进
+                NativePluginData.DERIVED_ERB_DISABLE_RULES，恒生效、不可被本参数覆盖或绕过；
+                清单规则若命中已启用插件拥有的路径，退出码 2（防「启用却被另一处禁掉」）。
+  --erb-disable-permanent <清单>
+                **永久档**规则（specs/erb-disable-permanent.list）：以后都不打算适配的脚本。
+                与 --erb-disable 语法、判定、留痕完全相同，区别只在来源语义；构建期
+                gradle compileCorpus 与出包链默认强制传入，无需也不能靠运行期开关绕过。
+                两档规则 ∪ 账本派生表合并成 ErbDisablePlan 后一次判定，不复制判定逻辑。
+                命中规则的 `.ERB` 脚本整体排除（.ERH 与标签保留，见 core ErbPatchPolicy KDoc），
+                manifest 落 disabled-erb 段留痕。
   --engine-report <json 路径>
                 输出目标档缺口报告（形状契约见 ENGCOMPAT §8.0.3；必须与 --engine-profile
                 同用，否则退出码 2）。即使 compile 按 strict 模式解析失败退出非零，
                 报告也完整写出已收集的全部 unknown 命中（先写报告、后取退出码）。
                 报告 v1.1 起追加 unsupported（构造/命令/函数缺口）与 nativeFunctions
-                （缺失/宿主/可用）两段，旧字段名与顺序不变（见 docs/compat-report.md）。
+                （缺失/宿主/可用）两段，旧字段名与顺序不变。
   --engine-report-md <md 路径>
-                把同一份报告渲染成 Markdown（人类可读；段与取值口径见 docs/compat-report.md）。
+                把同一份报告渲染成 Markdown（人类可读；段与取值口径见扩展段契约）。
                 必须与 --engine-profile 同用；可与 --engine-report 同给或单独给，
                 缺省不落盘（旧命令行行为零变化）。
   退出码        0 = 成功并落盘；1 = 编译/构建失败（stderr 逐条给 文件:行号，不落盘）；2 = 参数错误
@@ -251,6 +274,75 @@ internal fun cmdScan(args: List<String>) {
 private fun err(msg: String): Nothing {
     System.err.println("错误: $msg")
     exitProcess(2)
+}
+
+/**
+ * 行式 ERB 禁载清单解析（两档清单共用的唯一读点）。
+ *
+ * 语法见 `specs/erb-disable.list` 头注：每行一条相对 ERB 根的路径规则，
+ * `#` 与空行是注释；`/` 结尾 = 目录前缀，否则 = 精确文件路径。两档语法、校验、
+ * 判定完全相同，只有来源语义不同，故共用一个解析器；[label] 仅用于报错定位。
+ *
+ * 规则校验与账本侧同口径（[NativePluginData] 的 `erbPathPrefixes` 也走同样的三条）：
+ * 必须是相对 ERB 根、`/` 分隔、不含 `..`。旧的 `ErbPatchPolicy.Entry` 在构造期 require
+ * 这三条，拆掉 Entry 后如果不补回来，`/abs/path` 或 `../x` 会被 [ErbPatchPolicy.normalize]
+ * 悄悄折成相对路径——匹配不到只是不生效，最难查。
+ */
+private fun parseErbDisableRules(path: Path, label: String = "--erb-disable"): List<String> {
+    if (!Files.isRegularFile(path)) err("$label 清单不是文件：$path")
+    val rules = Files.readAllLines(path)
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && !it.startsWith("#") }
+    for (raw in rules) {
+        if (raw.startsWith("/") || raw.startsWith("./")) {
+            err("$label 规则必须是相对 ERB 根（去掉前导 '/' 或 './'）：$raw")
+        }
+        if (raw.contains('\\')) err("$label 规则用 '/' 分隔，不许反斜杠：$raw")
+        if (raw.split('/').any { it == ".." }) err("$label 规则不许含 '..'：$raw")
+    }
+    System.err.println("[$label] 清单 $path：${rules.size} 条规则")
+    return rules
+}
+
+/**
+ * 两档禁载清单都不得覆盖**已启用插件**拥有的路径（编译器侧的账本互斥闸）。
+ *
+ * 失效模式：账本 `enabled: true`，但某张手写清单把它的目录禁掉 ⇒ 脚本编成空体、
+ * 适配器照常注册、manifest 两段并存，玩家侧表现为「插件没生效」而编译/装载全绿。
+ * 这里在落盘前直接退出码 2，与 `devtools/test_native_plugins.py` 的账本互斥闸同源；
+ * 出包前的 `preflight_native_plugins` 还会在产物面再核一次。待适配档与永久档都过这道闸，
+ * [label] 仅用于报错定位是哪一档冲突。
+ */
+private fun rejectEnabledPluginConflicts(
+    rules: List<String>,
+    enabledPrefixes: List<String>,
+    file: Path,
+    label: String = "--erb-disable",
+) {
+    if (enabledPrefixes.isEmpty()) return
+    for (raw in rules) {
+        val rule = ErbPatchPolicy.normalize(raw)
+        val ruleIsDir = rule.endsWith("/")
+        val hit = enabledPrefixes.firstOrNull { owned ->
+            val p = ErbPatchPolicy.normalize(owned)
+            val ownedIsDir = p.endsWith("/")
+            when {
+                // 精确文件规则落在插件目录里 / 就是插件拥有的文件。
+                !ruleIsDir -> if (ownedIsDir) rule.startsWith(p, ignoreCase = true) else rule.equals(p, ignoreCase = true)
+                // 目录规则覆盖插件目录，或把插件目录的上级目录一把禁掉。
+                ownedIsDir -> rule.startsWith(p, ignoreCase = true) || p.startsWith(rule, ignoreCase = true)
+                // 目录规则覆盖插件拥有的精确文件。
+                else -> p.startsWith(rule, ignoreCase = true)
+            }
+        }
+        if (hit != null) {
+            err(
+                "$label 清单 $file 的规则「$raw」命中已启用插件拥有的路径「$hit」。" +
+                    "插件的启停只由账本 specs/native-plugins.input.yaml 的 enabled 决定，" +
+                    "该清单只写非插件补丁；要禁这个插件请把账本改成 enabled: false 后重新生成。",
+            )
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -435,9 +527,21 @@ internal fun cmdCompile(args: List<String>): Int {
     var engineReport: Path? = null
     /** Markdown 渲染落点（可选；与 [engineReport] 同一份内存报告的另一个人读出口）。 */
     var engineReportMd: Path? = null
+    /** 本次启用的 NativePlugin id 逗号表；缺省 = 账本 `enabled: true` 的集合
+     *  （[NativePluginData.ENABLED_IDS]，与 app / 出包脚本同一个单源）。
+     *  显式传 none/off/0/false = 不启用任何插件（仅回归对拍用）；未知 id 退出码 2。 */
+    var nativePluginsRaw: String? = NativePluginData.ENABLED_IDS.joinToString(",")
+    /** **待适配档**追加清单（specs/erb-disable.list）；插件的禁载由账本派生，不能在此覆盖。 */
+    var erbDisableFile: Path? = null
+    /** **永久档**清单（specs/erb-disable-permanent.list）；构建/出包默认强制传入。 */
+    var erbDisablePermanentFile: Path? = null
     var i = 0
     while (i < args.size) {
         when (args[i]) {
+            "--native-plugins" -> nativePluginsRaw = args.getOrNull(++i) ?: err("--native-plugins 需要参数")
+            "--erb-disable" -> erbDisableFile = Path(args.getOrNull(++i) ?: err("--erb-disable 需要参数"))
+            "--erb-disable-permanent" -> erbDisablePermanentFile =
+                Path(args.getOrNull(++i) ?: err("--erb-disable-permanent 需要参数"))
             "--corpus" -> corpus = Path(args.getOrNull(++i) ?: err("--corpus 需要参数"))
             "--out" -> out = Path(args.getOrNull(++i) ?: err("--out 需要参数"))
             "--limit" -> limit = (args.getOrNull(++i) ?: err("--limit 需要参数"))
@@ -475,12 +579,57 @@ internal fun cmdCompile(args: List<String>): Int {
     allowList?.let { if (!Files.isRegularFile(it)) err("容错清单不是文件: $it") }
     if (limit != null) System.err.println("降级模式：只编译前 $limit 个文件（正式产物必须全量）")
 
+    // NativePlugin 装配：清单 + 启用集合 → 禁载表 / 常量覆盖，与 app 宿主同一份纯函数。
+    // 未知 id 是拼写错误，必须挡在落盘之前，不许静默当「插件没写」。
+    val assembly = NativePluginAssembly.resolve(
+        NativePluginData.PLUGINS,
+        NativePluginAssembly.parseEnabledIds(nativePluginsRaw),
+    )
+    if (!assembly.ok) {
+        err("--native-plugins 含未知 id: ${assembly.unknownIds.joinToString("、")}（清单在 specs/native-plugins.input.yaml）")
+    }
+    System.err.println(
+        "[native-plugins] 启用 ${assembly.activePlugins.map { it.id }.ifEmpty { listOf("(无)") }.joinToString("、")}" +
+            "  常量覆盖 ${assembly.constOverrides.size} 项",
+    )
+    // ERB 整体禁载两档 = 账本派生表（enabled=false 插件，恒生效）+ 待适配追加清单
+    // （--erb-disable，将来可能适配回来）+ 永久清单（--erb-disable-permanent，构建/出包默认强制）。
+    // 三处来源合成一张 ErbDisablePlan，判定仍交内核 ErbPatchPolicy 一次完成（不复制判定逻辑）；
+    // 派生表恒生效：任何外部清单都无法把「账本说没启用」的插件目录重新编进去。
+    // 两档清单都过账本互斥闸：任何一档命中已启用插件路径都在落盘前退 2。
+    val enabledPrefixes = NativePluginData.PLUGINS
+        .filter { it.enabled }
+        .flatMap { it.erbPathPrefixes }
+    val pendingExtra = erbDisableFile?.let { file ->
+        parseErbDisableRules(file, "--erb-disable")
+            .also { rejectEnabledPluginConflicts(it, enabledPrefixes, file, "--erb-disable") }
+    } ?: emptyList()
+    val permanentRules = erbDisablePermanentFile?.let { file ->
+        parseErbDisableRules(file, "--erb-disable-permanent")
+            .also { rejectEnabledPluginConflicts(it, enabledPrefixes, file, "--erb-disable-permanent") }
+    } ?: emptyList()
+    val plan = ErbDisablePlan(
+        ledgerDerived = NativePluginData.DERIVED_ERB_DISABLE_RULES,
+        pendingExtra = pendingExtra,
+        permanent = permanentRules,
+    )
+    val erbDisableRules = plan.allRules
+    if (erbDisableRules.isNotEmpty()) {
+        System.err.println(
+            "[erb-disable] 规则 ${erbDisableRules.size} 条" +
+                "（待适配：派生 ${plan.ledgerDerived.size} + 追加 ${plan.pendingExtra.size}；" +
+                "永久 ${plan.permanent.size}）",
+        )
+    }
+
     val t0 = System.currentTimeMillis()
     val result = try {
         CorpusCompile.compile(
             root,
             limit,
             degradedStub = mode == "compat",
+            patchPolicy = erbDisableRules,
+            constOverrides = assembly.constOverrides,
             requireConstantFolding = requireFold,
             foreignCorpus = foreignCorpus,
             engineProfile = profile,
@@ -637,6 +786,8 @@ internal fun cmdCompile(args: List<String>): Int {
         disabledErb = result.disabledErbFiles,
         // P15S 余量三：base 签名段随标准产物落盘（M2-5 旁路块；装载侧 BootMetadata.read 已容差）。
         signatures = result.signatures,
+        nativePlugins = assembly.activePlugins.map { it.id },
+        constOverrides = assembly.constOverrides,
     )
     if (result.disabledErbFiles.isNotEmpty()) {
         System.err.println(

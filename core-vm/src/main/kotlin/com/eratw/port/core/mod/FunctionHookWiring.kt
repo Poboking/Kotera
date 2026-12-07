@@ -1,5 +1,8 @@
 package com.eratw.port.core.mod
 
+import com.eratw.port.core.debug.KojoDispatchEvent
+import com.eratw.port.core.debug.KojoDispatchObserver
+import com.eratw.port.core.debug.KojoDispatchOutcome
 import com.eratw.port.core.vars.VariableStore
 import com.eratw.port.modapi.KojoRouteDecision
 import com.eratw.port.modapi.ModCallArg
@@ -48,6 +51,63 @@ object FunctionHookWiring {
     /** `store.aux` 槽名（家族前缀 `mod.`，全小写）。 */
     const val AUX_SLOT = "mod.functionhooks"
 
+    /**
+     * 口上派发的只读观察口（DEBUG-API v1 的 P2 第 9 项；null = 零行为）。
+     *
+     * 宿主/调试器**只装不写**：实现拿到的是拷贝后的现场，改不动实参、也改不了返回值；
+     * 抛错一律吞掉（观测口不许掐玩家指令）。@Volatile 单写多读。
+     */
+    @Volatile
+    private var dispatchObserver: KojoDispatchObserver? = null
+
+    /** 装/卸观察口（null = 卸载）；重复安装 = 覆盖。 */
+    fun installDispatchObserver(observer: KojoDispatchObserver?) {
+        dispatchObserver = observer
+    }
+
+    /** 事件发射（拷贝实参 + 吞异常；observer 缺席时只多一次 @Volatile 读）。 */
+    private fun observeDispatch(
+        key: String,
+        intArgs: LongArray,
+        strArgs: Array<String>,
+        strRet: Boolean,
+        outcome: KojoDispatchOutcome,
+        ret: ModValue?,
+    ) {
+        val observer = dispatchObserver ?: return
+        runCatching {
+            observer.onDispatch(
+                KojoDispatchEvent(
+                    key = key,
+                    intArgs = intArgs.copyOf(),
+                    strArgs = strArgs.copyOf(),
+                    strRet = strRet,
+                    outcome = outcome,
+                    ret = ret,
+                ),
+            )
+        }
+    }
+
+    /**
+     * 「先算出交回调用位的值 → 发事件 → 原样交回」的统一收尾。
+     *
+     * 顺序刻意是**先出值后发事件**：观察口拿到的是真正生效的返回值（接管/替换值看得到），
+     * 而且四条去向的事件次序统一（原先是旁路/让位先发后算、接管/hook 先算后发）。
+     * [value] 是 by-value 实参，求值一次、只回传一次，不重复调用 [original]。
+     */
+    private fun observed(
+        key: String,
+        intArgs: LongArray,
+        strArgs: Array<String>,
+        strRet: Boolean,
+        outcome: KojoDispatchOutcome,
+        value: ModValue,
+    ): ModValue {
+        observeDispatch(key, intArgs, strArgs, strRet, outcome, value)
+        return value
+    }
+
     /** 空实参（事件没有实参）；大小为零的数组不可被追加，共享安全。 */
     private val NO_ARGS: Array<ModCallArg> = emptyArray()
 
@@ -76,6 +136,12 @@ object FunctionHookWiring {
         handle.pipeline = pipeline
         handle.route = kojoRoute
         handle.logSink = logSink
+        // 槽是**跨会话复用**的 holder：上一会话若在收口前被换掉（读档重装 / 会话重建），
+        // 它的 comTrigger 会留在 holder 里。新会话若挂触发器之前先跑到旧触发器，就会
+        // 拿上一会话的交互 wire 跑帧；而旧会话 shutdown 的 `uninstallComTrigger` 按实例
+        // 同一性摘除，摘不到新触发器，于是「后挂的被前一会话误摘」的窗口一直开着。
+        // 安装 = 会话换代，触发器必须归零，由新会话的 bindHostSeams 重新挂。
+        handle.comTrigger = null
     }
 
     /**
@@ -127,11 +193,12 @@ object FunctionHookWiring {
         strRet: Boolean,
         original: (LongArray, Array<String>) -> ModValue,
     ): ModValue {
-        val handle = store.aux.peek<Handle>(AUX_SLOT) ?: return original(intArgs, strArgs)
+        val handle = store.aux.peek<Handle>(AUX_SLOT)
+            ?: return observed(key, intArgs, strArgs, strRet, KojoDispatchOutcome.BYPASS, original(intArgs, strArgs))
         val route = handle.route
         val nothingWired = route == null && handle.pipeline == null && handle.comTrigger == null
         if (nothingWired) {
-            return original(intArgs, strArgs)
+            return observed(key, intArgs, strArgs, strRet, KojoDispatchOutcome.BYPASS, original(intArgs, strArgs))
         }
         // COM 派发触发（M4 COM 级 witness 缝，FAMILY-READY 批次 3）：键集命中 = 玩家刚发起一次
         // 互动（语料 USERCOM 入口），在路由/hook/原函数**之前**给触发器一次只读观察机会——
@@ -150,21 +217,25 @@ object FunctionHookWiring {
         // 在 hook 的「对讲述做什么」之前）；让位/异常 = 放行到下方既有 hook 链。
         if (route != null && route.hasClaims) {
             when (val decision = route.resolve(key, combine(intArgs, strArgs))) {
-                is KojoRouteDecision.TakeOver ->
-                    return resultOf(handle, key, decision.value, strRet)
+                is KojoRouteDecision.TakeOver -> {
+                    val value = resultOf(handle, key, decision.value, strRet)
+                    return observed(key, intArgs, strArgs, strRet, KojoDispatchOutcome.TAKE_OVER, value)
+                }
                 else -> Unit
             }
         }
         val pipeline = handle.pipeline
         if (pipeline == null || !pipeline.hasHooks(key)) {
-            return original(intArgs, strArgs)
+            return observed(key, intArgs, strArgs, strRet, KojoDispatchOutcome.ORIGINAL, original(intArgs, strArgs))
         }
         val args = combine(intArgs, strArgs)
         val outcome = pipeline.dispatch(key, args) {
             original(intsOf(args, intArgs.size), strsOf(args, intArgs.size))
         }
+        val value = resultOf(handle, key, outcome.returnValue, strRet)
+        observeDispatch(key, intArgs, strArgs, strRet, KojoDispatchOutcome.HOOK, value)
         reportFailures(handle, outcome.failures)
-        return resultOf(handle, key, outcome.returnValue, strRet)
+        return value
     }
 
     /**

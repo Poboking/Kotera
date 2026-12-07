@@ -80,4 +80,32 @@ class BusyIndicatorHostTest {
         NoopConsoleSink.setBusyIndicator(null)
         assertEquals(0L, NoopConsoleSink.lineCount, "缺省宿主仍不记账")
     }
+
+    @Test
+    fun `检查点读数不随读侧时钟走 运行中读数按读侧时钟走`() {
+        // 检查点形态（没有起点戳）：宿主每拍重发，读侧不得自己加时间。
+        val checkpoint = BusyIndicator(1_500L)
+        assertEquals(1_500L, checkpoint.elapsedAt(nowNanos = 0L))
+        assertEquals(1_500L, checkpoint.elapsedAt(nowNanos = 9_999_999_999L))
+
+        // 运行中形态（带起点戳）：VM 线程不再发检查点时，读侧按自己的时钟推进。
+        val started = BusyIndicator.startedNow(nowNanos = 10_000_000L)
+        assertEquals(0L, started.elapsedAt(nowNanos = 10_000_000L), "起点那一刻已跑 0 ms")
+        assertEquals(1_500L, started.elapsedAt(nowNanos = 1_510_000_000L), "1.5 s 后必须读出 1500 ms")
+        assertTrue(started.elapsedAt(nowNanos = 2_510_000_000L) > started.elapsedAt(nowNanos = 1_510_000_000L))
+        assertEquals(
+            0L,
+            started.elapsedAt(nowNanos = 1L),
+            "读侧时钟倒走（纳秒回绕/不同源）只许夹到 0，不许出负数去喂 floorMod",
+        )
+    }
+
+    @Test
+    fun `忙示指示器读回同样走桥接器`() {
+        val sink = LineBufferConsoleSink(clientWidth = 40)
+        val bridge: ConsoleSink = ConsoleBridge(sink, null, StringBuilder(), Long.MAX_VALUE)
+        assertNull(bridge.busyIndicator(), "缺省没有指示器")
+        bridge.setBusyIndicator(BusyIndicator(3_000L))
+        assertEquals(3_000L, bridge.busyIndicator()?.elapsedMs, "读回漏转发时执行期短段会把长页读数当空")
+    }
 }

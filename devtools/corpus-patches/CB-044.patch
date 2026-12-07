@@ -1,0 +1,12 @@
+--- a/ステータス表示関連/INFO.ERB
++++ b/ステータス表示関連/INFO.ERB
+@@ -2026,7 +2026,9 @@
+ 	ENDIF
+ 	RESETCOLOR
+ 	PRINT 带走中
++	;【CB-044】注记：TFLAG:運搬 指向的角色可能已不在 TARGET 列表（USERCOM.ERB:187 抱起后 TARGET 切换他人），FINDELEMENT 返回 -1 时 表示済み:-1 越界中止本回合（玩家上报 0.2.487：数组变量"表示済み"的第1参数(-1)超出数组范围 @ INFO_TARGET_BUTTON 行2029）；同函数 :2022 同表达式已有 != -1 防御，此处补同款守卫
++	SIF FINDELEMENT(TARGET, TFLAG:運搬, 1) != -1
+ 	表示済み:FINDELEMENT(TARGET, TFLAG:運搬, 1) = 1
+ ENDIF
+ SIF MATCH(表示済み, 1) && GET_TARGETNUM() != MATCH(表示済み, 1)
+ 	PRINT ／

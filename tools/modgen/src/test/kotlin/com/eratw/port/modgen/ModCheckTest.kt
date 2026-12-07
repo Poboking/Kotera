@@ -101,13 +101,13 @@ class ModCheckTest {
     fun `real mod-family module is consistent`() {
         val root = repoRoot()
         val schema = root.resolve("tools/modgen-accessors/src/test/resources/family.schema.tsv")
-        assertNoError(findingsOf(root.resolve("mod-family"), listOf(schema)))
+        assertNoError(findingsOf(root.resolve("samples/family"), listOf(schema)))
     }
 
     @Test
     fun `real mod-memory module is consistent`() {
         val root = repoRoot()
         val schema = root.resolve("tools/modgen-accessors/schemas/memory.schema.tsv")
-        assertNoError(findingsOf(root.resolve("mod-memory"), listOf(schema)))
+        assertNoError(findingsOf(root.resolve("samples/memory"), listOf(schema)))
     }
 }

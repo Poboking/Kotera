@@ -13,6 +13,9 @@ parity     同一份语料，Kotlin 腿与 Rust 腿各出一份 erbc.v1/，比�
            --corpus/--out/--limit 透传给两腿；红则非零退出并打印首个差异
            （文件名 + 字节偏移 + 两侧 sha/大小）。--expect 可再叠一层
            「与登记 sha 对照」（闸 4 的复现判据）。
+           --native 把 Rust 腿的 program.stmt.idx 换成**Rust 自产**（target/release/stmt-idx
+           从同一份容器派生），其余三件仍由 Kotlin 桥产出；自产与桥写副本在同容器上
+           逐字节对账，不等即红 —— 不许静默回落桥接（否则又是一个「看着绿其实没跑」）。
 regen      在**当前机器**重跑并写回 tests/data/rust-manifest/ 、tests/data/rust-kernel/
            与 tests/data/rust-roundtrip/ 的基准，打印新旧 sha 对照表（并判定 manifest 差异
            是否仅 corpus-root 路径行、roundtrip 明细差异落在哪几条判据行上）。
@@ -106,6 +109,7 @@ JVM_OPTS = ["-Dsun.stdout.encoding=UTF-8", "-Dsun.stderr.encoding=UTF-8"]
 COMPILE_HEAP_OPT = "-Xmx6g"          # 与 tools/erbcc/build.gradle.kts:40 同尺
 INSTALL_DIST_HINT = "./gradlew --configure-on-demand :tools:erbcc:installDist"
 CARGO_BUILD_HINT = "cd tools/erbcc-rs && cargo build --release --bin erbcc"
+STMT_IDX_BUILD_HINT = "cd tools/erbcc-rs && cargo build --release --bin stmt-idx"   # parity --native 用
 
 # 与 tests/compile_parity.rs:37-51 同一张表（改名规则 :72-75）
 GOLDEN_NAMES = [
@@ -220,6 +224,21 @@ def resolve_rust_exe(explicit: str | None) -> str:
     return exe
 
 
+def resolve_stmt_idx_exe() -> str:
+    """--native 的自产者：target/release/stmt-idx（src/cmd/stmtidx.rs）。
+
+    缺失按环境不满足退 2，绝不回落「用桥写副本」——那会让 --native 变成一句空话。
+    """
+    exe = os.path.join(
+        RS_DIR, "target", "release", "stmt-idx" + (".exe" if os.name == "nt" else "")
+    )
+    if not os.path.isfile(exe):
+        raise EnvError(
+            f"Rust 侧车生产者不存在：{exe}。先 `{STMT_IDX_BUILD_HINT}`（--native 不回落桥接）。"
+        )
+    return exe
+
+
 # ---------------------------------------------------------------- 子进程
 
 def run_capture(argv: list[str], cwd: str) -> subprocess.CompletedProcess:
@@ -269,6 +288,57 @@ def rust_compile_leg(exe: str, classpath: str, corpus: str, out: str,
         raise ParityFail(
             f"Rust 腿退出码 {r.returncode}（期望 0）。stderr 尾部 ↓\n{tail(decode(r.stderr))}"
         )
+
+
+def native_stmt_idx_leg(stmt_exe: str, out_dir: str, tag: str) -> None:
+    """--native 腿：program.stmt.idx 改由 Rust 自产，其余三件仍是 Kotlin 桥产物。
+
+    Rust 侧车生产者（src/cmd/stmtidx.rs → sidecars::stmt_idx_from_container）decode 桥产出的
+    program.erbc，用 ir::encode_stmt_records 重编码段 3 记录区并写侧车头，全程不过 JVM。
+    所以本腿能自证的边界只有这一件：program.erbc / program.meta / manifest.txt 由桥产出，
+    报告里必须如实写成「native=stmt.idx only」，不许含糊成「四件套全自产」。
+
+    两条闸，任一不过就抛 ParityFail（退 1），**绝不回落桥写副本**：
+    ① stmt-idx 自己退非零（它内部比对产物目录里已有的桥写副本，不等即 1）；
+    ② 脚本侧独立再比一次备份与新文件的原始字节 —— 不依赖工具的自我报告。
+    """
+    artifact_dir = os.path.join(out_dir, ERBC_DIR)
+    erbc = os.path.join(artifact_dir, "program.erbc")
+    idx = os.path.join(artifact_dir, "program.stmt.idx")
+    keep = os.path.join(out_dir, "program.stmt.idx.kernel-bridge")   # erbc.v1 之外，不污染四件套
+    log(f"[{tag}] native 口径：仅 program.stmt.idx 由 Rust 自产（stmt-idx 从同容器派生）；"
+        f"program.erbc / program.meta / manifest.txt 仍由 Kotlin 桥产出")
+    if not os.path.isfile(erbc):
+        raise ParityFail(f"--native 需要 Rust 腿的容器：{erbc} 不存在（不许回落桥接）")
+    if not os.path.isfile(idx):
+        raise ParityFail(f"--native 需要桥写副本作对照：{idx} 不存在（不许回落桥接）")
+    shutil.copyfile(idx, keep)
+    t0 = time.time()
+    r = run_capture([stmt_exe, artifact_dir, "--out", artifact_dir], cwd=APP_ROOT)
+    dt = time.time() - t0
+    out_text = decode(r.stdout) + decode(r.stderr)
+    log(f"[{tag}] stmt-idx rc={r.returncode} 用时 {dt:.1f}s（目录模式：默认对账 program.stmt.idx）")
+    for line in [l for l in out_text.splitlines() if l.strip()]:
+        log(f"  {line}")
+    if r.returncode != 0:
+        raise ParityFail(
+            f"Rust 自产 program.stmt.idx 失败或与桥写副本不等（rc={r.returncode}，期望 0）：\n"
+            + tail(out_text)
+        )
+    if not os.path.isfile(idx):
+        raise ParityFail(f"stmt-idx 退 0 却没写出 {idx}")
+    n_size, n_sha = sha256_file(idx)
+    b_size, b_sha = sha256_file(keep)
+    if n_sha != b_sha:
+        with open(keep, "rb") as fa, open(idx, "rb") as fb:
+            a, b = fa.read(), fb.read()
+        raise ParityFail(
+            "Rust 自产 program.stmt.idx 与桥写副本不等："
+            f"桥写 {b_size} B {b_sha[:16]}… / 自产 {n_size} B {n_sha[:16]}…，"
+            f"首个字节差在偏移 {first_byte_diff(a, b)}"
+        )
+    log(f"[{tag}] native 自产 vs 桥写（同容器、脚本侧独立比字节）：相同 {n_size} B {n_sha[:16]}…")
+    log(f"[{tag}] 桥写副本留档：{keep}")
 
 
 def fake_compile_leg(fake_exe: str, corpus: str, out: str) -> None:
@@ -421,9 +491,15 @@ def cmd_parity(ns: argparse.Namespace) -> int:
         ns.classpath or ns.classpath_file or None
     )
     rust_exe = resolve_rust_exe(ns.rust_exe)
+    if ns.native and ns.rust_exe and ns.rust_exe.lower().endswith(".bat"):
+        # 假腿产物没有可自产的容器；放行等于让 --native 空转，按用法错退 2。
+        raise EnvError("--native 不能与假腿（--rust-exe *.bat）同用")
+    stmt_exe = resolve_stmt_idx_exe() if ns.native else None
     log(f"语料 = {corpus}")
     log(f"classpath：{cp_origin}")
     log(f"Rust CLI = {rust_exe}")
+    if stmt_exe:
+        log(f"--native 自产者（仅 program.stmt.idx）= {stmt_exe}")
     log(f"产物基准目录 = {base_out}（limit={ns.limit or '全量'}）")
 
     try:
@@ -432,6 +508,8 @@ def cmd_parity(ns: argparse.Namespace) -> int:
             fake_compile_leg(ns.rust_exe, corpus, r_dir)
         else:
             rust_compile_leg(rust_exe, classpath, corpus, r_dir, ns.limit, "parity")
+        if stmt_exe:
+            native_stmt_idx_leg(stmt_exe, r_dir, "parity")
         compare_dirs(k_dir, r_dir, ns.expect, ns.first_diff)
     finally:
         if ns.keep:
@@ -439,7 +517,11 @@ def cmd_parity(ns: argparse.Namespace) -> int:
         else:
             shutil.rmtree(base_out, ignore_errors=True)
             log(f"临时产物已删除：{base_out}")
-    log("双跑对拍：绿（四件套 sha256 全等）")
+    if ns.native:
+        log("双跑对拍：绿（四件套 sha256 全等；native=stmt.idx only —— "
+            "program.erbc/program.meta/manifest.txt 仍由 Kotlin 桥产出）")
+    else:
+        log("双跑对拍：绿（四件套 sha256 全等）")
     return 0
 
 
@@ -1006,7 +1088,7 @@ def cmd_selftest(ns: argparse.Namespace) -> int:
     copy_tree(SMALL_CORPUS, tdir)
     with open(os.path.join(tdir, "01_main.ERB"), "wb") as f:
         f.write(SOURCE_CHANGED_BYTES)
-    gate4 = os.path.join(DATA_DIR, "rust-gradle", "run-a-gate4-expected-sha256.txt")
+    gate4 = os.path.join(DATA_DIR, "rust-gradle", "gate4-expected-sha256.txt")
     if os.path.isfile(gate4) and not ns.skip_e2e:
         t_out = os.path.join(work, "e2e")
         os.makedirs(t_out)
@@ -1045,6 +1127,9 @@ def build_parser() -> argparse.ArgumentParser:
     pp.add_argument("--classpath", help="classpath 直接串或 classpath 文件路径（档 1 两态）")
     pp.add_argument("--classpath-file", dest="classpath_file", help="同上，显式文件态")
     pp.add_argument("--rust-exe", help="覆盖 Rust CLI 路径（selftest 用它挂假腿）")
+    pp.add_argument("--native", action="store_true",
+                    help="Rust 腿的 program.stmt.idx 改由 Rust 自产（target/release/stmt-idx），"
+                         "其余三件仍走 Kotlin 桥；自产≠桥写即红，不回落")
     pp.add_argument("--keep", action="store_true", help="保留临时产物（默认跑完删除）")
     pp.add_argument("--first-diff", dest="first_diff", action="store_true",
                     help="红时叠一层 firstdiff 定位（段/函数/pc/行/两侧指令字；需先 cargo build --release --bin firstdiff）")

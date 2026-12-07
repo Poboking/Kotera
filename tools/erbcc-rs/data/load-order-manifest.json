@@ -1,0 +1,50 @@
+{
+  "schema": "r9-a-load-order-manifest-v1",
+  "generatedAt": "2026-12-05T06:06:32.302616300Z",
+  "corpusRoot": "/nonexistent/work-root/eratw-android\\tools\\erbcc\\build\\corpus-staging\\42ae9e79a9b1340e\\ERB",
+  "kotlinReference": {
+    "class": "com.eratw.port.core.frontend.LabelTable$Companion",
+    "methods": ["loadOrder(Path,SymbolConfig)", "erhOrder(Path,SymbolConfig)"],
+    "symbolConfigDefaults": {"ignoreCase": true, "sortFilenames": true, "debugMode": false, "collator": "JA_JP"},
+    "erbCount": 4300,
+    "erhCount": 217,
+    "erbPlusErhTotal": 4517,
+    "hashDirsContainingHash": 0,
+    "erbOrderSha256": "a816236b275fe3bd06b44b70b4cfbd4569bae86ccea828053a24ad7d3e7fda84",
+    "erhOrderSha256": "3319d9c44ce6c1a2a1a3acf6b89e0c1d77b0f824d21fda7f0bbb9d1649ad8550",
+    "erbFirst3": ["ANOTHER_TALK.ERB", "BATTLE.ERB", "CHARA_LIST.ERB"],
+    "erbLast3": ["魔改内容/TRANSLATION/OBJ及其他.ERB", "魔改内容/TRANSLATION/SYNONYMS_CN.ERB", "魔改内容/示例函数/PLAY_GOMOKU.ERB"],
+    "erhFirst3": ["DIM_als.ERH", "DIM.ERH", "EJAC_EVENT.ERH"],
+    "erhLast3": ["魔改内容/qol/qol_PHARMACY.ERH", "魔改内容/qol/QOL_USERCOM.ERH", "魔改内容/qol/qol_指令相关.ERH"]
+  },
+  "collator": {
+    "locale": "ja_JP",
+    "strength": "TERTIARY",
+    "collatorClass": "java.text.RuleBasedCollator",
+    "jdkVersion": "17.0.21.1",
+    "jdkRuntimeVersion": "17.0.21.1+2",
+    "jdkVendor": "Eclipse Adoptium",
+    "keyEncoding": "Collator.getCollationKey(name).toByteArray() unsigned-byte lex order",
+    "keyByteOrderEqualsCompare": true,
+    "perDirCheckedNames": 5449,
+    "perDirCheckedDirs": 530,
+    "distinctNamesChecked": 5145,
+    "globalDistinctEquiv": true
+  },
+  "inputHashes": {
+    "comparedNameSetSha256": "b5e3f4e0f6914a906d9bb8e561e0a749ed1bb9fe22977d20f9cdaaa763fc57cc",
+    "corpusAllFilesPathSetSha256": "f283fdc4cea790d88fd504e6c302032df101b68d5d99753d2430ed611a5d4025",
+    "corpusErbErhPathSetSha256": "b43f597514ef46bc1fc52cac468693ad6f637ee209962813e99f8af6439a18f5",
+    "inputFingerprintSha256": "8038beffd50d57f71a7db959da1ab64a9db7261269c59e80695381018732d7a7"
+  },
+  "artifactHashes": {
+    "load-order-erb.txt": "a816236b275fe3bd06b44b70b4cfbd4569bae86ccea828053a24ad7d3e7fda84",
+    "load-order-erh.txt": "3319d9c44ce6c1a2a1a3acf6b89e0c1d77b0f824d21fda7f0bbb9d1649ad8550",
+    "ja-jp-collation-keys.tsv": "789c950069954883bb098b5f88c9434a50da445c1f1a78f2e1ef8800eeaa0856"
+  },
+  "generator": {
+    "javaSource": "gen/LoadOrderDump.java",
+    "runner": "gen/dump-load-order.ps1",
+    "note": "runtime/build of erbcc-rs does NOT require JVM; data/ is frozen"
+  }
+}

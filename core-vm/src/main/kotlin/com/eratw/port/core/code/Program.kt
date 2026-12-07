@@ -566,6 +566,31 @@ data class RuntimeCodeRelease(
     }
 }
 
+/**
+ * 组合池的两段读数合并（[ConstantPool.codeCacheCensus] 用）：`-1` 是「无读数」哨兵，
+ * 不能参与加法（会把合计从「有读数」污染成负数）。一块有数一块无数时取有数的那边。
+ */
+private fun mergedCacheCount(a: Int, b: Int): Int =
+    if (a < 0 || b < 0) maxOf(a, b) else a + b
+
+/**
+ * 把 base 段与续段的读数并成一份；任一侧为 null（该段没有惰性池）时直接取另一侧。
+ * 两段都没有惰性池 ⇒ null（与非组合池同口径：eager 档无独立上界读数）。
+ */
+private fun mergeCodeCacheCensus(base: CodeCacheCensus?, own: CodeCacheCensus?): CodeCacheCensus? {
+    if (base == null || own == null) return base ?: own
+    return CodeCacheCensus(
+        nodeBlocks = mergedCacheCount(base.nodeBlocks, own.nodeBlocks),
+        nodeEvictions = mergedCacheCount(base.nodeEvictions, own.nodeEvictions),
+        internForms = mergedCacheCount(base.internForms, own.internForms),
+        internStrings = mergedCacheCount(base.internStrings, own.internStrings),
+        stmtBlocks = mergedCacheCount(base.stmtBlocks, own.stmtBlocks),
+        stmtEvictions = mergedCacheCount(base.stmtEvictions, own.stmtEvictions),
+        stmtPins = mergedCacheCount(base.stmtPins, own.stmtPins),
+        stmtPinOverflow = mergedCacheCount(base.stmtPinOverflow, own.stmtPinOverflow),
+    )
+}
+
 class ConstantPool(
     /**
      * 常量（Long）池基线：本池第 0 条在绝对下标空间里的位置（默认 0 = 无基线）。
@@ -735,7 +760,12 @@ class ConstantPool(
 
     /**
      * 装载收尾武装（`Program.armRuntimeCodeCacheBudgets` 委托到这里）：给两张惰性池的
-     * 运行期缓存接上界。非惰性池（两字段皆 null）是无操作。
+     * 运行期缓存接上界，再**递归到 base 段**。非惰性池（两字段皆 null）是无操作。
+     *
+     * 为什么必须递归：组合池的续段是补丁/模组的堆内即时条目（[appendLongDirect] 一族，
+     * 没有惰性池），真正吃堆的那一大坨在 base 段的惰性池里。不递归等于「补丁后的 Program」
+     * 在这一步空转 —— 补丁装载链若在 overlay 之后武装（或 overlay 套 overlay），
+     * base 的条目缓存就永远拿不到上界，2026-11-17「无界语句缓存」那笔根修在有模组的会话里失效。
      */
     internal fun armRuntimeCodeCacheBudgets(
         stmtEntries: Int,
@@ -745,6 +775,7 @@ class ConstantPool(
     ) {
         lazyStatements?.armRuntimeBudgets(stmtEntries, nodeEntries, internForms, internStrings)
         lazyExprs?.armRuntimeBudgets(nodeEntries)
+        basePool?.armRuntimeCodeCacheBudgets(stmtEntries, nodeEntries, internForms, internStrings)
     }
 
     /**
@@ -753,37 +784,47 @@ class ConstantPool(
      * 两池的节点表**不共享** [RecordSource]（段 2 表达式一张、段 3 语句一张），所以两边都要还：
      * 语句池那一发在物化锁里连条目缓存一起还，表达式池那一发只还段 2 的节点块。
      * 非惰性池上是无操作（两次缺省实现）⇒ 与改造前逐字同行为。
+     *
+     * 组合池必须**递归到 base 段**并把读数相加：宿主（`GameHost.releaseCodeCachesIfHeapHigh`）
+     * 只拿得到最外层 Program，而续段没有惰性池 ⇒ 不递归就恒返回 NONE，堆压时一块都还不出来，
+     * 且宿主照旧拨冷却钟（见该处 KDoc），等于在 512 MiB 挡位最需要的场合静默失效。
      */
     internal fun releaseRuntimeCodeCaches(): RuntimeCodeRelease {
         val stmt = lazyStatements?.releaseRuntimeCache() ?: RuntimeCodeRelease.NONE
         val expr = lazyExprs?.releaseRuntimeCache() ?: RuntimeCodeRelease.NONE
+        val base = basePool?.releaseRuntimeCodeCaches() ?: RuntimeCodeRelease.NONE
         return RuntimeCodeRelease(
-            statementBlocks = stmt.statementBlocks,
-            nodeBlocks = stmt.nodeBlocks + expr.nodeBlocks,
-            statementEntries = stmt.statementEntries,
+            statementBlocks = stmt.statementBlocks + base.statementBlocks,
+            nodeBlocks = stmt.nodeBlocks + expr.nodeBlocks + base.nodeBlocks,
+            statementEntries = stmt.statementEntries + base.statementEntries,
         )
     }
 
     /**
      * 运行期代码缓存读数（[Program.codeCacheCensus] 委托）：两池读数合并 ——
-     * 节点块/逐出取**合计**，语句条目缓存与规范表/串池只有语句池有（读不到给 -1）。
-     * 两池皆非惰性（eager 编译器/测试档）⇒ null。
+     * 节点块/逐出取**合计**，语句条目缓存与规范表/串池只有语句池有（读不到给 -1），
+     * 再并上 base 段（组合池自己恒为空 ⇒ 只有并了 base 才不是 null）。
+     * 两池皆非惰性（eager 编译器/测试档）且无 base ⇒ null。
      */
     internal val codeCacheCensus: CodeCacheCensus?
         get() {
-        val stmt = lazyStatements?.codeCacheCensus
-        val expr = lazyExprs?.codeCacheCensus
-        if (stmt == null && expr == null) return null
-        return CodeCacheCensus(
-            nodeBlocks = (stmt?.nodeBlocks ?: 0) + (expr?.nodeBlocks ?: 0),
-            nodeEvictions = (stmt?.nodeEvictions ?: 0) + (expr?.nodeEvictions ?: 0),
-            internForms = stmt?.internForms ?: -1,
-            internStrings = stmt?.internStrings ?: -1,
-            stmtBlocks = stmt?.stmtBlocks ?: -1,
-            stmtEvictions = stmt?.stmtEvictions ?: -1,
-            stmtPins = stmt?.stmtPins ?: -1,
-            stmtPinOverflow = stmt?.stmtPinOverflow ?: -1,
-        )
+            val stmt = lazyStatements?.codeCacheCensus
+            val expr = lazyExprs?.codeCacheCensus
+            val own = if (stmt == null && expr == null) {
+                null
+            } else {
+                CodeCacheCensus(
+                    nodeBlocks = (stmt?.nodeBlocks ?: 0) + (expr?.nodeBlocks ?: 0),
+                    nodeEvictions = (stmt?.nodeEvictions ?: 0) + (expr?.nodeEvictions ?: 0),
+                    internForms = stmt?.internForms ?: -1,
+                    internStrings = stmt?.internStrings ?: -1,
+                    stmtBlocks = stmt?.stmtBlocks ?: -1,
+                    stmtEvictions = stmt?.stmtEvictions ?: -1,
+                    stmtPins = stmt?.stmtPins ?: -1,
+                    stmtPinOverflow = stmt?.stmtPinOverflow ?: -1,
+                )
+            }
+            return mergeCodeCacheCensus(basePool?.codeCacheCensus, own)
         }
 
     /**

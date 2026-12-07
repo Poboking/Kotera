@@ -134,7 +134,7 @@ object ModCheck {
         |                 ModCheckJson.SCHEMA），与 --human（等价于缺省人类可读模式）互斥。
         |                 带 --json 时 stdout 只有这一份 JSON，用法/IO 错误仍只剩 stderr。
         |--changed-only   增量模式：先算「本包输入指纹」（工具版本 + 本模块全部输入文件 + schema TSV +
-        |                 仓库级共享输入 mod-api/mod-* 兄弟模块），指纹与上次一致、且上次结论 0 ERROR
+        |                 仓库级共享输入 himera-api/mod-* 兄弟模块），指纹与上次一致、且上次结论 0 ERROR
         |                 时跳过重算，只打印一行 `check-mod <pkg>: up to date (cached)`；
         |                 否则全量重算并把结论记到 <mod>/build/modcheck/cache.json（已在 gitignore 的
         |                 build/ 下，不进仓库、可随手删）。error 结论永不缓存 —— 每次必重算报出；

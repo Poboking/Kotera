@@ -56,10 +56,10 @@ class PackModLimitsSentinelTest {
 
     private companion object {
         /** 待比对真源：导入端的闸（只读）。 */
-        const val GUARD_SOURCE = "mod-host/src/main/kotlin/com/eratw/port/android/ModZipGuard.kt"
+        const val GUARD_SOURCE = "himera-runtime/src/main/kotlin/com/eratw/port/android/ModZipGuard.kt"
 
         /** D4 限额单一真相：guard 的 MAX_TOTAL_BYTES / BYTES_PER_MIB 是引用它的派生常量。 */
-        const val LIMITS_SOURCE = "mod-host/src/main/kotlin/com/eratw/port/android/ModImportLimits.kt"
+        const val LIMITS_SOURCE = "himera-runtime/src/main/kotlin/com/eratw/port/android/ModImportLimits.kt"
 
         /** 求值要同时读这两份源码（引用链不能断在对象前缀上）。 */
         val SOURCES = listOf(GUARD_SOURCE, LIMITS_SOURCE)

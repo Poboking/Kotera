@@ -24,7 +24,8 @@
 
 use crate::container;
 use crate::java_unicode_upper::uppercase_str;
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 /// 每条指令占 4 个 32 位字（`Instruction.kt:68`，ADR-004 定长）。
 pub const WORDS: usize = 4;
@@ -34,6 +35,13 @@ pub const NONE: i32 = -1;
 
 /// `NONE` 的**无符号**形态（段 3 的节点/串下标用它表示「无此操作数」）。
 pub const NONE_REF: u32 = u32::MAX;
+
+/// 只在目标容量确实更大时 `reserve`（`Vec::reserve_additional` 语义，不做无用扩容）。
+fn reserve_if_grown<T>(v: &mut Vec<T>, target: usize) {
+    if target > v.capacity() {
+        v.reserve(target - v.len());
+    }
+}
 
 /// 调用点实参标志位（`ErbcFormat.CallArgFlags`：`:332` `IS_STR`、`:335` `PRESENT`、`:345` `IS_FLOAT`）。
 pub const CALLARG_IS_STR: u8 = 0x01;
@@ -59,31 +67,42 @@ impl Inst {
 ///
 /// `labels` 是**平行表**口径的合并形态（名字 + 绝对 pc，保持登记序）；容器里写成
 /// `labelCount` + 逐条 `(nameIdx, pc)`。
+///
+/// PERF-05 借用化：名字类字段用 `Cow<'a, str>` —— `decode` 路径持 `Cow::Borrowed`
+/// 切片（指向容器字节里段 4 内嵌串池的数据区，零堆分配），`CodeBuilder` 构建路径持
+/// `Cow::Owned`。`Cow` 的借用态让 `emit_driver` 的 `sig_key` 能以零分配复制引用
+/// （生命周期绑外部输入字节，不是绑 batch 自身 ⇒ 无自引用）。
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FuncInfo {
-    pub name: String,
+pub struct FuncInfo<'a> {
+    pub name: Cow<'a, str>,
     pub entry_pc: i32,
     pub arity: i32,
     pub slot_count: i32,
-    pub labels: Vec<(String, i32)>,
-    pub param_names: Vec<String>,
+    pub labels: Vec<(Cow<'a, str>, i32)>,
+    pub param_names: Vec<Cow<'a, str>>,
 }
 
 /// 调用点的一个逐位实参（`ErbcWriter.writeCallArgs:520-529`）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct CallArg {
+pub struct CallArg<'a> {
     pub position: u32,
     pub bucket: u32,
     pub is_str: bool,
     pub present: bool,
     pub is_float: bool,
     /// 裸 `VarRef` 实参的变量名；其余位为 `None`（容器里写 `NONE_REF`）。
-    pub name: Option<String>,
+    /// PERF-05：`decode` 路径 `Cow::Borrowed` 借自段 7 内嵌串池数据区。
+    pub name: Option<Cow<'a, str>>,
 }
 
-impl CallArg {
+impl<'a> CallArg<'a> {
     /// 由容器里的标志字节还原（未知位直接报错，不静默吞位）。
-    pub fn from_flags(position: u32, bucket: u32, flags: u8, name: Option<String>) -> Result<Self, String> {
+    pub fn from_flags(
+        position: u32,
+        bucket: u32,
+        flags: u8,
+        name: Option<Cow<'a, str>>,
+    ) -> Result<Self, String> {
         if flags & !(CALLARG_IS_STR | CALLARG_PRESENT | CALLARG_IS_FLOAT) != 0 {
             return Err(format!("调用点实参标志位 0x{flags:02x} 含未定义位"));
         }
@@ -114,9 +133,31 @@ impl CallArg {
 
 /// 一个调用点（`pc` 为**段内**指令下标；本模块单段，等于绝对 pc）。
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CallSite {
+pub struct CallSite<'a> {
     pub pc: u32,
-    pub args: Vec<CallArg>,
+    pub args: Vec<CallArg<'a>>,
+}
+
+impl CallSite<'_> {
+    /// borrowed → owned 深拷贝（`CodeBuilder` 内部保持 `'static`，借用侧要进构建器时用；
+    /// 分配只发生在有名字的实参位上）。
+    pub fn to_owned_deep(&self) -> CallSite<'static> {
+        CallSite {
+            pc: self.pc,
+            args: self
+                .args
+                .iter()
+                .map(|a| CallArg {
+                    position: a.position,
+                    bucket: a.bucket,
+                    is_str: a.is_str,
+                    present: a.present,
+                    is_float: a.is_float,
+                    name: a.name.as_ref().map(|n| Cow::Owned(n.as_ref().to_string())),
+                })
+                .collect(),
+        }
+    }
 }
 
 /// 格式串里的一段（`FormPart.Text` / `FormPart.Embedded`，`ErbcFormat.kt` FormPartTag）。
@@ -257,6 +298,56 @@ impl ExprNode {
         }
         out
     }
+
+    /// 逐个引用的节点下标**原地重写**（PERF-12 W1-1b 表达式池分片：局部下标 → 全局下标）。
+    ///
+    /// 与 [`Self::child_indices`] 同一套字段覆盖；`NONE`（缺省实参位、缺省格式宽度）不参与重写。
+    pub fn remap_child_indices(&mut self, f: impl Fn(u32) -> u32) {
+        let mut fix = |v: &mut u32| {
+            if *v != NONE as u32 {
+                *v = f(*v);
+            }
+        };
+        match self {
+            ExprNode::VarRef { indices, .. } => indices.iter_mut().for_each(&mut fix),
+            ExprNode::KeywordIndexArg { expr, .. } => fix(expr),
+            ExprNode::FuncCall { args, .. } => args.iter_mut().for_each(&mut fix),
+            ExprNode::Unary { operand, .. } | ExprNode::UnaryAfter { operand, .. } => fix(operand),
+            ExprNode::Binary { left, right, .. } => {
+                fix(left);
+                fix(right);
+            }
+            ExprNode::Ternary {
+                cond,
+                if_true,
+                if_false,
+                ..
+            } => {
+                fix(cond);
+                fix(if_true);
+                fix(if_false);
+            }
+            ExprNode::FormString { parts, .. } => {
+                for p in parts {
+                    if let FormPart::Embedded { ast, conv } = p {
+                        fix(ast);
+                        match conv {
+                            FormConv::Curly { width, .. } | FormConv::Percent { width, .. } => {
+                                if let Some(w) = width {
+                                    fix(w);
+                                }
+                            }
+                            FormConv::YenAt { if_true, if_false } => {
+                                fix(if_true);
+                                fix(if_false);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// 段 2 表达式池：段内局部串池（原样保留其序）+ 节点表（后序：子节点下标恒 < 父节点下标）
@@ -347,6 +438,14 @@ impl ExprArena {
     /// 命中 memo 时**不碰串池**（Kotlin 的 `intern` 也是先查 memo 再 `writeNode`）——
     /// 结构相等的节点必然引用同一批字符串且顺序相同，重复 intern 只会是无害的空操作，
     /// 但跳过它才能与「池序 = 首次写入序」逐位一致。
+    /// 借用入参版（PERF-15）：命中即返回，miss 才克隆一次落池。
+    pub fn intern_ref(&mut self, node: &ExprNode) -> u32 {
+        if let Some(i) = self.memo.get(node) {
+            return *i;
+        }
+        self.intern(node.clone())
+    }
+
     pub fn intern(&mut self, node: ExprNode) -> u32 {
         if let Some(i) = self.memo.get(&node) {
             return *i;
@@ -376,6 +475,27 @@ impl ExprArena {
     /// 把节点区搬进 `StmtPool`。
     fn nodes_owned(&self) -> Vec<ExprNode> {
         self.nodes.clone()
+    }
+
+    /// 消费式取走两张表（W1-1c 归并：节点**移动**进全局 arena，不再逐个 clone）。
+    ///
+    /// `commit` 的借用版必须 clone 每个节点（`ExprNode` 自带 `String`），全量语料上一次
+    /// 归并要复制 290 万个节点；消费式直接 `move`，只在「结构相等而全局已有」的真命中
+    /// 路径上丢弃，miss 路径零拷贝。
+    pub fn into_parts(self) -> (Vec<String>, Vec<ExprNode>) {
+        (self.strings.items, self.nodes)
+    }
+
+    /// 预留容量（归并期一次性预置，免去两百万级条目的多轮 rehash）。
+    pub fn reserve(&mut self, strings: usize, nodes: usize) {
+        if strings > self.strings.items.capacity() {
+            self.strings.items.reserve(strings - self.strings.items.len());
+            self.strings.index.reserve(strings);
+        }
+        if nodes > self.nodes.capacity() {
+            self.nodes.reserve(nodes - self.nodes.len());
+            self.memo.reserve(nodes);
+        }
     }
 }
 
@@ -579,35 +699,64 @@ impl StmtPool {
 }
 
 /// `Program` 的 Rust 形态：`ErbcWriter.encode(program)` 的输入。
+///
+/// PERF-05 借用化：`'a` 绑定**解码输入的容器字节**。`decode` 路径下串池 / 函数表名 /
+/// 调用点名全部持 `Cow::Borrowed` 切片（指向 402 MB 已读块内的段 0/4/7 数据区，
+/// 零堆分配）；`CodeBuilder` 构建路径（前端 / 测试夹具）持 `Cow::Owned`，对任意
+/// `'a` 都成立（返回 `Program<'static>` 即可自然协变到 `Program<'a>`）。
+///
+/// 池视图接口形状（PERF-12 前置，PLAN §8.9）：段 0 主池 / 段 4 / 段 7 的串一律经
+/// `Cow<'a, str>` 访问，不与 `Vec<String>` 耦死 —— 未来把整块字节换成按分片读入
+/// （`&'a [u8]` 每片独立），只需让各分片的串切片继续指到对应分片字节，`Program<'a>`
+/// 与 `encode` 的接口形状不变。段 2/3 表达式/语句池保持 owned `String`（其节点值
+/// 经 `ExprArena`/`CodeBuilder` 去重复用，借用化会牵动前端构建器，不在本批）。
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Program {
+pub struct Program<'a> {
     pub version: u16,
-    pub strings: Vec<String>,
+    pub strings: Vec<Cow<'a, str>>,
     pub constants: Vec<i64>,
     /// 段 2 表达式池（`None` = 容器不带该段）。
     pub exprs: Option<ExprPool>,
     /// 段 3 语句池（`None` = 容器不带该段）。
     pub stmts: Option<StmtPool>,
-    pub functions: Vec<FuncInfo>,
+    pub functions: Vec<FuncInfo<'a>>,
     pub entry_function: u32,
     pub global_slots: u32,
     pub code: Vec<Inst>,
     /// `None` = 容器不带行表（`FLAG_HAS_LINES` 为 0）。
     pub lines: Option<Vec<i32>>,
-    pub call_args: Vec<CallSite>,
+    pub call_args: Vec<CallSite<'a>>,
 }
 
-impl Program {
+impl<'a> Program<'a> {
     pub fn instruction_count(&self) -> usize {
         self.code.len()
     }
 
     /// 从结构编码成容器字节（`ErbcWriter.Encoder.build` 的对应物）。
     ///
+    /// PERF-15：**不喂哈希**。402 MB 的 sha256 实测 2.3 s，而摘要只在「与源容器比对」
+    /// 这一个自检里用；`emit_native` 手上本来就有源容器字节，直接比字节比比摘要**更强**
+    /// 也更便宜（memcmp 402 MB ≈ 40 ms）。要摘要的调用方走 [`Self::encode_digested`]。
+    pub fn encode(&self) -> Result<Vec<u8>, String> {
+        self.encode_impl(false).map(|(bytes, _)| bytes)
+    }
+
+    /// [`Self::encode`] 的流式摘要版（PERF-03）：写出容器字节的同时把每一段正文喂进
+    /// sha256，返回（容器字节, 32 B 摘要）。写入序与 `encode` 完全一致——喂哈希不改变
+    /// 任何字节。
+    pub fn encode_digested(&self) -> Result<(Vec<u8>, [u8; 32]), String> {
+        self.encode_impl(true)
+    }
+
     /// 三条不变量（与 Kotlin 写侧一致）：函数表非空、入口在函数表内、`arity <= slotCount`；
     /// 另加本模块自己的：`entryPc`/标签 pc 落在本段 pc 区间、行表长度 == 指令条数、
     /// 调用点 pc 升序且各自实参非空。任一条破了都当场报错，绝不产出「自己读不回」的文件。
-    pub fn encode(&self) -> Result<Vec<u8>, String> {
+    ///
+    /// `want_digest = false` 时整条路径零哈希开销（只多每段一次布尔判断）。
+    fn encode_impl(&self, want_digest: bool) -> Result<(Vec<u8>, [u8; 32]), String> {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
         let section_count = match self.version {
             1 => 7usize,
             2 => 9usize,
@@ -646,10 +795,15 @@ impl Program {
         }
         self.validate_functions()?;
         self.validate_call_args()?;
+        // 分段计时（`ERBCC_TIMING=1`）：装配段 402 MB 里哪一段贵，不量就只能猜。
+        let mut tm = crate::timing::Timing::from_env("encode");
+        tm.lap("validate");
 
         let mut bodies: Vec<Option<Vec<u8>>> = vec![None; section_count];
         bodies[container::SECTION_STRINGS] = encode_string_pool(&self.strings);
+        tm.lap("sec-strings");
         bodies[container::SECTION_CONSTANTS] = encode_constants(&self.constants);
+        tm.lap("sec-constants");
         bodies[container::SECTION_EXPRESSIONS] = match &self.exprs {
             Some(pool) => {
                 pool.validate()?;
@@ -661,9 +815,11 @@ impl Program {
             }
             None => None,
         };
+        tm.lap("sec-exprs");
         bodies[container::SECTION_STATEMENTS] = match &self.stmts {
             Some(pool) => {
                 pool.validate()?;
+                tm.lap("stmt-validate");
                 if pool.stmts.is_empty() {
                     None
                 } else {
@@ -672,16 +828,21 @@ impl Program {
             }
             None => None,
         };
+        tm.lap("sec-stmts");
         bodies[container::SECTION_FUNCTIONS] = Some(encode_functions(self)?);
+        tm.lap("sec-functions");
         bodies[container::SECTION_CODE] = Some(encode_code(&self.code));
+        tm.lap("sec-code");
         bodies[container::SECTION_LINES] =
             self.lines.as_ref().map(|lines| encode_lines(lines));
+        tm.lap("sec-lines");
         if section_count > container::SECTION_CALL_ARGS {
             bodies[container::SECTION_CALL_ARGS] = encode_call_args(&self.call_args);
         }
         if section_count > container::SECTION_PARAM_NAMES {
             bodies[container::SECTION_PARAM_NAMES] = encode_param_names(&self.functions);
         }
+        tm.lap("sec-callargs+params");
 
         let mut flags: u16 = 0;
         if bodies[container::SECTION_LINES].is_some() {
@@ -708,34 +869,55 @@ impl Program {
                 cursor += b.len();
             }
         }
-        let mut out = Out::new();
-        out.extend(&container::MAGIC);
-        out.u16(self.version);
-        out.u16(flags);
-        out.u16(section_count as u16);
+        // 头部（MAGIC + 版本/标志/段数 + 段表）与各段正文按写出序喂哈希——这就是
+        // 容器的全部字节，无需再对成品做第二遍扫描。`want_digest=false` 时整段跳过哈希。
+        let mut header = Vec::with_capacity(container::first_section_offset(section_count));
+        header.extend_from_slice(&container::MAGIC);
+        header.extend_from_slice(&self.version.to_le_bytes());
+        header.extend_from_slice(&flags.to_le_bytes());
+        header.extend_from_slice(&(section_count as u16).to_le_bytes());
         for off in &offsets {
-            out.u32(*off);
+            header.extend_from_slice(&off.to_le_bytes());
         }
+        if want_digest {
+            hasher.update(&header);
+        }
+        // 一次要到总长：段正文合计 402 MB，逐段 extend 的增长期会多次 realloc + 整段拷贝。
+        let mut out = header;
+        out.reserve(cursor - out.len());
         for body in bodies.iter().flatten() {
-            out.extend(body);
+            if want_digest {
+                hasher.update(body);
+            }
+            out.extend_from_slice(body);
         }
+        tm.lap("hash+copy");
         if out.len() != cursor {
             return Err(format!(
                 "容器总长({})与段表推算的结束偏移({cursor})不符：段正文与段表不一致",
                 out.len()
             ));
         }
-        Ok(out.into_vec())
+        let digest: [u8; 32] = if want_digest {
+            hasher.finalize().into()
+        } else {
+            [0u8; 32]
+        };
+        tm.lap("finalize");
+        tm.report();
+        Ok((out, digest))
     }
 
     fn validate_functions(&self) -> Result<(), String> {
         let pc_until = self.code.len() as i32;
-        let mut seen: Vec<&str> = Vec::with_capacity(self.functions.len());
+        // PERF-05：借用化后名字切片散布在容器大块里，线性 `contains` 的 O(n²) 比较
+        // （12 万函数 × 平均 6 万次）会放大成纯 cache-miss 开销 —— 换 HashSet，
+        // 重复判定口径不变（同名多条函数表条目仍当场报错）。
+        let mut seen: HashSet<&str> = HashSet::with_capacity(self.functions.len());
         for f in &self.functions {
-            if seen.contains(&f.name.as_str()) {
+            if !seen.insert(f.name.as_ref()) {
                 return Err(format!("函数重复声明: {}", f.name));
             }
-            seen.push(&f.name);
             if f.entry_pc < 0 || f.entry_pc >= pc_until {
                 return Err(format!(
                     "函数 {} 的 entryPc={} 越界（本段 pc 区间 [0, {pc_until}）",
@@ -798,10 +980,18 @@ impl Program {
 }
 
 /// 从容器字节解成结构（`ErbcReader`/`ProgramLoader` 的编译期对应面）。
-pub fn decode(bytes: &[u8]) -> Result<Program, String> {
+/// PERF-05：返回 `Program<'a>` —— 段 0 串池 / 段 4 函数表名 / 段 7 调用点名全部持
+/// `Cow::Borrowed` 切片，指向输入字节内的数据区，解码期对这三类名字**零堆分配**
+/// （常量池本来就是 `i64` 值，无分配）。`'a` 绑定 `bytes` 的借用 ⇒ 借用化的名字天然
+/// 活不过输入块，`emit_native` 里 `sig_key` 据此借到 batch 结束而无自引用。
+///
+/// 池视图替换面（PERF-12 前置）：`read_string_table` 只要求 `Cur<'a>` 给出 `&'a [u8]`
+/// 数据区 —— 将来容器字节换成「按分片读入」，各段的 `&'a str` 切片改指对应分片即可，
+/// 本函数签名与 `Program<'a>`/`encode` 的接口形状不变。
+pub fn decode<'a>(bytes: &'a [u8]) -> Result<Program<'a>, String> {
     let header = container::parse(bytes).map_err(|e| container::message_of(&e))?;
     let section_count = header.section_count as usize;
-    let body = |section: usize| -> Result<Option<&[u8]>, String> {
+    let body = |section: usize| -> Result<Option<&'a [u8]>, String> {
         if !header.is_present(section) {
             return Ok(None);
         }
@@ -811,8 +1001,11 @@ pub fn decode(bytes: &[u8]) -> Result<Program, String> {
         Ok(Some(&bytes[from..to]))
     };
 
-    let strings = match body(container::SECTION_STRINGS)? {
-        Some(b) => read_string_pool(b)?,
+    let strings: Vec<Cow<'a, str>> = match body(container::SECTION_STRINGS)? {
+        Some(b) => read_string_pool(b)?
+            .into_iter()
+            .map(Cow::Borrowed)
+            .collect(),
         None => Vec::new(),
     };
     let constants = match body(container::SECTION_CONSTANTS)? {
@@ -891,7 +1084,7 @@ pub fn decode(bytes: &[u8]) -> Result<Program, String> {
 ///
 /// 池按**解码序**（= 原容器里的下标序 = 首次出现序）重放：去重只做命中，不改变下标。
 /// `global_slots` 不是构建器可累积的量（容器里是计数、不是槽号集合），故收尾后原值覆盖。
-pub fn replay(program: &Program) -> Result<Program, String> {
+pub fn replay(program: &Program<'_>) -> Result<Program<'static>, String> {
     let mut b = CodeBuilder::new();
     for s in &program.strings {
         b.string(s);
@@ -904,7 +1097,12 @@ pub fn replay(program: &Program) -> Result<Program, String> {
         b.emit(inst.op, inst.a, inst.b, inst.c, line);
     }
     for (i, f) in program.functions.iter().enumerate() {
-        b.declare_function(&f.name, f.entry_pc, f.arity, f.slot_count, f.param_names.clone())?;
+        let param_names: Vec<String> = f
+            .param_names
+            .iter()
+            .map(|n| n.as_ref().to_string())
+            .collect();
+        b.declare_function(&f.name, f.entry_pc, f.arity, f.slot_count, param_names)?;
         for (name, pc) in &f.labels {
             b.declare_label(i as u32, name, *pc)?;
         }
@@ -928,7 +1126,7 @@ pub fn replay(program: &Program) -> Result<Program, String> {
         }
     }
     for site in &program.call_args {
-        b.declare_call_args(site.pc, site.args.clone());
+        b.declare_call_args(site.pc, site.to_owned_deep().args);
     }
     let mut out = b.build(program.entry_function)?;
     out.global_slots = program.global_slots;
@@ -945,9 +1143,15 @@ pub struct CodeBuilder {
     string_index: HashMap<String, u32>,
     constants: Vec<i64>,
     constant_index: HashMap<i64, u32>,
-    functions: Vec<FuncInfo>,
+    /// 构建器内部保持 owned（`'static`）：`build` 产出的模型名字全持 `Cow::Owned`，
+    /// 对任意 `'a` 协变成立；借用侧（`decode` 产物）要进构建器时在入口处深拷贝。
+    /// 这样 `CodeBuilder` 不带生命周期参数，前端（family.rs）签名零波及。
+    functions: Vec<FuncInfo<'static>>,
     name_to_index: HashMap<String, usize>,
-    call_args: Vec<CallSite>,
+    call_args: Vec<CallSite<'static>>,
+    /// `pc → call_args` 下标（PERF-06）：同 pc 覆盖语义不变，免去 15 万调用点的线性
+    /// `find`（全量语料上是 O(n²)，实测占装配「build」相位的大头）。
+    call_site_index: HashMap<u32, usize>,
     global_slots: i32,
     /// 表达式节点 arena（结构相等即共享，`ExprArena`）。
     expr_arena: ExprArena,
@@ -965,6 +1169,77 @@ impl CodeBuilder {
         Self::default()
     }
 
+    /// 预分配构造器（PERF-06 两遍法）：装配方在开工前已能从源模型数出 code / 函数表 /
+    /// 调用点的精确条数，一次 `with_capacity` 到位，免去 5.4M 条指令增长期的多次 realloc。
+    /// 标签挂在各 `FuncInfo` 内部，容量不在此预置（每函数标签极少，分配可忽略）。
+    pub fn with_capacity(code_count: usize, function_count: usize, call_site_count: usize) -> Self {
+        CodeBuilder {
+            code: Vec::with_capacity(code_count),
+            lines: Vec::with_capacity(code_count),
+            functions: Vec::with_capacity(function_count),
+            call_args: Vec::with_capacity(call_site_count),
+            call_site_index: HashMap::with_capacity(call_site_count),
+            ..Default::default()
+        }
+    }
+
+    /// 归并期容量预置（W1-1c：每 unit 的局部池同时驻留，全局池一次长到终态）。
+    ///
+    /// 全量语料上段 0 串 1.8 万、段 3 串 213 万、段 3 节点 100 万、段 2 节点 190 万、
+    /// 语句 205 万条 —— 不预置就要为每个池经历约 20 轮扩容 + 全量 rehash
+    /// （`ir.rs:1619` 的 `PoolIndex::with_capacity` 记的是同一个坑）。
+    pub fn reserve_for_merge(
+        &mut self,
+        strings: usize,
+        constants: usize,
+        stmt_strings: usize,
+        stmt_nodes: usize,
+        stmts: usize,
+        expr_strings: usize,
+        expr_nodes: usize,
+        expr_roots: usize,
+    ) {
+        reserve_if_grown(&mut self.strings, strings);
+        self.string_index
+            .reserve(strings.saturating_sub(self.string_index.len()));
+        reserve_if_grown(&mut self.constants, constants);
+        self.constant_index
+            .reserve(constants.saturating_sub(self.constant_index.len()));
+        reserve_if_grown(&mut self.stmts, stmts);
+        reserve_if_grown(&mut self.expr_roots, expr_roots);
+        self.expr_root_index
+            .reserve(expr_roots.saturating_sub(self.expr_root_index.len()));
+        self.stmt_arena.reserve(stmt_strings, stmt_nodes);
+        self.expr_arena.reserve(expr_strings, expr_nodes);
+    }
+
+    /// 只预置段 2 表达式池（`absorb_expr_pools` 前的独立 builder 用）。
+    pub fn reserve_expr_pools(&mut self, strings: usize, nodes: usize, roots: usize) {
+        reserve_if_grown(&mut self.expr_roots, roots);
+        self.expr_root_index
+            .reserve(roots.saturating_sub(self.expr_root_index.len()));
+        self.expr_arena.reserve(strings, nodes);
+    }
+
+    /// 整体搬运另一份 builder 的**段 2 表达式池**（串 / 节点区 / 根表 / 根索引）。
+    ///
+    /// 成立前提：目标 builder 的段 2 池**必须为空**（`CodeBuilder::new()` 之后从未写过）。
+    /// 段 2 的三张表不与段 0/1/3 共享任何下标，故「在自己的 builder 里按装载序单独归并、
+    /// 最后整体搬回」与「在主 builder 里逐 unit 归并」逐字节等价 —— 这是把段 2 归并
+    /// 挪到独立线程的唯一根据（`rustcompile.rs` 阶段 C 的两路并行）。
+    pub fn absorb_expr_pools(&mut self, other: CodeBuilder) {
+        debug_assert_eq!(self.expr_arena.node_count(), 0, "目标段 2 节点区必须为空");
+        debug_assert_eq!(self.expr_roots.len(), 0, "目标段 2 根表必须为空");
+        self.expr_arena = other.expr_arena;
+        self.expr_roots = other.expr_roots;
+        self.expr_root_index = other.expr_root_index;
+    }
+
+    /// 指令流的可写切片（归并期延后平移用：先按装载序搬入，再统一切片重定位）。
+    pub fn code_range_mut(&mut self, from: usize, len: usize) -> &mut [Inst] {
+        &mut self.code[from..from + len]
+    }
+
     /// 下一条要发射的指令下标（`CodeBuilder.kt:2570` `here()`）。
     pub fn here(&self) -> i32 {
         self.code.len() as i32
@@ -976,6 +1251,16 @@ impl CodeBuilder {
         self.code.push(Inst::new(op, a, b, c));
         self.lines.push(line);
         pc
+    }
+
+    /// 一次搬进一段**已定型**的指令流 + 行表（W1-1c 发射并行的归并入口）。
+    ///
+    /// 等价于对 `code` 逐条 [`Self::emit`]，但省掉 540 万次逐条 push（`Vec::append` 走
+    /// 一次预留 + memcpy）。调用方保证两表等长且池槽**已是全局下标**。
+    pub fn append_code(&mut self, mut code: Vec<Inst>, mut lines: Vec<i32>) {
+        debug_assert_eq!(code.len(), lines.len(), "指令流与行表必须等长");
+        self.code.append(&mut code);
+        self.lines.append(&mut lines);
     }
 
     /// 回填操作数（`operand ∈ 1..=3`，`CodeBuilder.kt:2594`）。
@@ -1029,6 +1314,15 @@ impl CodeBuilder {
         self.expr_arena.intern(node)
     }
 
+    /// [`Self::intern_expr`] 的借用入参版（PERF-15）：命中 memo 时**不克隆节点**。
+    ///
+    /// 全量装配要从源池按序重登记 1,028,717 个节点，而它们在源池里已经去重过 ⇒
+    /// 逐个 `clone()` 进去必然是命中；旧写法为此深拷贝了 100 万个 `ExprNode`
+    /// （每个带 1–3 个 `String`），实测 1.0 s。只有真 miss（新节点）才克隆一次。
+    pub fn intern_expr_ref(&mut self, node: &ExprNode) -> u32 {
+        self.expr_arena.intern_ref(node)
+    }
+
     /// 把已有节点登记为表达式池的一条根，返回**根序号**（= `_EVAL_INT/_EVAL_STR` 的 a）。
     ///
     /// 去重口径照 `ConstantPool.addExpr:701-712`「结构相等即复用同一条目」：子下标记号已规范化，
@@ -1046,6 +1340,94 @@ impl CodeBuilder {
     /// 已登记表达式根条数（= 段 2 的 `rootCount` / 表达式池绝对条数）。
     pub fn expr_count(&self) -> usize {
         self.expr_roots.len()
+    }
+
+    /// 段 2 全局表达式节点条数（W1-1b 分片读数：引入/命中）。
+    pub fn expr_node_count(&self) -> usize {
+        self.expr_arena.node_count()
+    }
+
+    /// 段 2 池快照 `(串表, 节点表, 根表)`（W1-1b 单测：分片归并 vs 直写全局逐项对拍）。
+    pub fn expr_snapshot(&self) -> (Vec<String>, Vec<ExprNode>, Vec<u32>) {
+        (
+            self.expr_arena.strings().to_vec(),
+            self.expr_arena.nodes().to_vec(),
+            self.expr_roots.clone(),
+        )
+    }
+
+    /// 段 0 全局串池条数（R9-D D3 只读访问器；构建器只追加，快照供闸逐位硬比）。
+    pub fn string_count(&self) -> usize {
+        self.strings.len()
+    }
+
+    /// 段 1 全局常量池条数（R9-D D3）。
+    pub fn constant_count(&self) -> usize {
+        self.constants.len()
+    }
+
+    /// 取走段 2 表达式 arena 与根表（PERF-12 W1-1b 表达式池分片）。
+    ///
+    /// `allocate_unit_pools` 在 unit 收尾时把全局二者**换出**、换成空的一份，于是该 unit 的
+    /// `seed_expr_string` / `intern_expr` / `expr_root` 全部落在 unit 局部 arena 上（局部下标）；
+    /// 收尾再取回局部内容、把全局二者**换回**。归并期由
+    /// [`crate::shard_relocation::LocalExprPool::commit`] 按装载序重放进全局池。
+    pub fn swap_expr_arena(&mut self, incoming: ExprArena) -> ExprArena {
+        std::mem::replace(&mut self.expr_arena, incoming)
+    }
+
+    /// 取走表达式根表（`(roots, roots_index)`），与 [`Self::swap_expr_arena`] 配套。
+    pub fn swap_expr_roots(
+        &mut self,
+        incoming: (Vec<u32>, HashMap<u32, u32>),
+    ) -> (Vec<u32>, HashMap<u32, u32>) {
+        let old = (
+            std::mem::replace(&mut self.expr_roots, incoming.0),
+            std::mem::replace(&mut self.expr_root_index, incoming.1),
+        );
+        old
+    }
+
+    /// 取走**段 3** 的 arena（段内串池 + 节点区），换成空的一份（W1-1c 段 3 分片）。
+    ///
+    /// 段 3 的两张表都装在这**同一片** `ExprArena` 里（`stmt_arena.strings` / `.nodes`），
+    /// 与段 2 的 `expr_arena` 结构相同但不共享下标，故可照搬 [`Self::swap_expr_arena`]
+    /// 的做法：unit 发射前换出、收尾换回，`seed_stmt_string` / `intern_stmt_node` 全部
+    /// 落在 unit 局部 arena 上（局部下标）。归并期由
+    /// [`crate::shard_relocation::LocalStmtArena::commit`] 按装载序重放，再由
+    /// [`crate::shard_relocation::relink_stmt_slots`] 把语句记录里的局部下标翻成全局。
+    pub fn swap_stmt_arena(&mut self, incoming: ExprArena) -> ExprArena {
+        std::mem::replace(&mut self.stmt_arena, incoming)
+    }
+
+    /// 段 0 串池快照（按首次插入序，去重后）。
+    pub fn strings_snapshot(&self) -> Vec<String> {
+        self.strings.clone()
+    }
+
+    /// 段 1 常量池快照（按首次插入序，去重后）。
+    pub fn constants_snapshot(&self) -> Vec<i64> {
+        self.constants.clone()
+    }
+
+    /// 段 7 调用点实参表条数（R9-D D4）。
+    pub fn call_args_count(&self) -> usize {
+        self.call_args.len()
+    }
+
+    /// 段 7 调用点表只读切片（pc 升序由 `build` 收口；登记序在 build 前可能未排序）。
+    pub fn call_args_snapshot(&self) -> &[CallSite<'static>] {
+        &self.call_args
+    }
+
+    /// 取走段 7 调用点表（W1-1c 发射并行的归并入口：unit 私有 builder 里那份是本 unit 的）。
+    pub fn into_call_args(self) -> Vec<CallSite<'static>> {
+        self.call_args
+    }
+
+    /// 段 4 头全局槽数（R9-D D6 只读；基线为 0）。
+    pub fn global_slot_count(&self) -> i32 {
+        self.global_slots
     }
 
     /// 预置段 3 串池的一项（保持基线段 3 的池序；重复预置幂等）。
@@ -1115,12 +1497,12 @@ impl CodeBuilder {
         let i = self.functions.len();
         self.name_to_index.insert(name.to_string(), i);
         self.functions.push(FuncInfo {
-            name: name.to_string(),
+            name: Cow::Owned(name.to_string()),
             entry_pc,
             arity,
             slot_count,
             labels: Vec::new(),
-            param_names,
+            param_names: param_names.into_iter().map(Cow::Owned).collect(),
         });
         Ok(i as u32)
     }
@@ -1140,11 +1522,15 @@ impl CodeBuilder {
             .functions
             .get_mut(function as usize)
             .ok_or_else(|| format!("函数下标越界: {function}"))?;
-        if let Some(slot) = f.labels.iter_mut().find(|(n, _)| *n == key) {
+        if let Some(slot) = f.labels.iter_mut().find(|(n, _)| n.as_ref() == key) {
             slot.1 = pc;
-            return Ok(f.labels.iter().position(|(n, _)| *n == key).unwrap_or(0) as u32);
+            return Ok(f
+                .labels
+                .iter()
+                .position(|(n, _)| n.as_ref() == key)
+                .unwrap_or(0) as u32);
         }
-        f.labels.push((key, pc));
+        f.labels.push((Cow::Owned(key), pc));
         Ok((f.labels.len() - 1) as u32)
     }
 
@@ -1153,7 +1539,7 @@ impl CodeBuilder {
         let key = uppercase_str(name);
         self.functions
             .get(function as usize)
-            .and_then(|f| f.labels.iter().position(|(n, _)| *n == key))
+            .and_then(|f| f.labels.iter().position(|(n, _)| n.as_ref() == key))
             .map(|i| i as i32)
             .unwrap_or(-1)
     }
@@ -1183,19 +1569,26 @@ impl CodeBuilder {
     }
 
     /// 登记调用点实参元数据（空表不登记、同 pc 后者覆盖前者，`CodeBuilder.kt:2655`）。
-    pub fn declare_call_args(&mut self, pc: u32, args: Vec<CallArg>) {
+    ///
+    /// 参数按 owned 收下（构建器内部 `'static`）；借用侧用 [`CallSite::to_owned_deep`]
+    /// 深拷贝后传入。
+    pub fn declare_call_args(&mut self, pc: u32, args: Vec<CallArg<'static>>) {
         if args.is_empty() {
             return;
         }
-        if let Some(site) = self.call_args.iter_mut().find(|s| s.pc == pc) {
-            site.args = args;
+        if let Some(&i) = self.call_site_index.get(&pc) {
+            self.call_args[i].args = args;
             return;
         }
+        self.call_site_index.insert(pc, self.call_args.len());
         self.call_args.push(CallSite { pc, args });
     }
 
     /// 收尾成 `Program`（`CodeBuilder.build:2859`）。`entry_function` 为函数下标。
-    pub fn build(self, entry_function: u32) -> Result<Program, String> {
+    ///
+    /// 返回 `Program<'static>`（构建器内部全 owned）；`Cow` 的协变性让它可直接当作
+    /// `Program<'a>` 使用。
+    pub fn build(self, entry_function: u32) -> Result<Program<'static>, String> {
         if self.code.is_empty() {
             return Err("空程序".to_string());
         }
@@ -1223,7 +1616,7 @@ impl CodeBuilder {
         }
         Ok(Program {
             version: 2,
-            strings: self.strings,
+            strings: self.strings.into_iter().map(Cow::Owned).collect(),
             constants: self.constants,
             exprs: if self.expr_roots.is_empty() {
                 None
@@ -1257,7 +1650,7 @@ impl CodeBuilder {
 // 段编码（逐段照 `ErbcWriter`）
 // ---------------------------------------------------------------------------
 
-fn encode_string_pool(strings: &[String]) -> Option<Vec<u8>> {
+fn encode_string_pool(strings: &[Cow<'_, str>]) -> Option<Vec<u8>> {
     if strings.is_empty() {
         return None;
     }
@@ -1268,6 +1661,11 @@ fn encode_string_pool(strings: &[String]) -> Option<Vec<u8>> {
 
 /// 段内局部串池（`ErbcStringTable`：写入序去重、只做查表）。
 #[derive(Debug, Default, Clone)]
+/// 段内局部串池的写入序去重（`ErbcStringTable.intern:733`）—— **owned 版**。
+///
+/// 前端构建器（[`ExprArena`]）用它：节点在构建期就要求串池自成一体（`strings()` 交出
+/// `&[String]`）。**编码侧不要用这个**——2,130,435 项池要为每项做两次堆分配（键 + 项
+/// 各一份），实测 2.0 s；编码侧走 [`PoolIndex`]（借用，同一哈希量下 ~0.2 s）。
 struct LocalPool {
     items: Vec<String>,
     index: HashMap<String, u32>,
@@ -1285,6 +1683,44 @@ impl LocalPool {
     }
 }
 
+/// 段内局部串池的写入序去重 —— **借用版**（PERF-15，编码侧专用）。
+///
+/// 键与项都借自模型（`pool.strings` 与节点字段），零 `String` 拷贝。去重口径与
+/// [`LocalPool`] 一致（同一个 `str` 值命中同一项），池序仍由「按节点序首次出现」
+/// 唯一决定，故写出的字节与 owned 版逐字节相同。
+struct PoolIndex<'a> {
+    items: Vec<&'a str>,
+    index: HashMap<&'a str, u32>,
+}
+
+impl<'a> PoolIndex<'a> {
+    fn new() -> Self {
+        Self {
+            items: Vec::new(),
+            index: HashMap::new(),
+        }
+    }
+
+    /// 已知池项数时预置（PERF-15）：段 3 池 2,130,435 项，不预置要经历 ~21 轮
+    /// 扩容 + 全量 rehash（实测占去 preseed 的一半以上）。
+    fn with_capacity(n: usize) -> Self {
+        Self {
+            items: Vec::with_capacity(n),
+            index: HashMap::with_capacity(n),
+        }
+    }
+
+    fn intern(&mut self, s: &'a str) -> u32 {
+        if let Some(i) = self.index.get(s) {
+            return *i;
+        }
+        let i = self.items.len() as u32;
+        self.items.push(s);
+        self.index.insert(s, i);
+        i
+    }
+}
+
 /// 段 2 编码：`u32 nodeCount | u32 rootCount | 局部串池 | 节点记录 | rootIdx[rootCount]`
 /// （`ErbcWriter.writeExpressions:338-358`）。
 ///
@@ -1292,7 +1728,7 @@ impl LocalPool {
 /// 唯一决定 —— 与原实现的 `RecordSink.intern` 同序（命中 memo 的子树原样不重写），
 /// 所以「字节 → 模型 → 字节」逐字节相同。
 fn encode_expr_pool(pool: &ExprPool) -> Result<Vec<u8>, String> {
-    let mut strings = LocalPool::default();
+    let mut strings = PoolIndex::new();
     // 先按原池序预置（见 `ExprPool` 的 KDoc：池序不必是首现序），再逐节点写记录。
     for s in &pool.strings {
         strings.intern(s);
@@ -1322,7 +1758,11 @@ fn encode_expr_pool(pool: &ExprPool) -> Result<Vec<u8>, String> {
 }
 
 /// 单个表达式节点记录（逐标签照 `ErbcWriter.writeNode:745-874`，行/列恒在尾部）。
-fn write_expr_node(out: &mut Out, node: &ExprNode, strings: &mut LocalPool) -> Result<(), String> {
+fn write_expr_node<'a>(
+    out: &mut Out,
+    node: &'a ExprNode,
+    strings: &mut PoolIndex<'a>,
+) -> Result<(), String> {
     let pos = |out: &mut Out, line: i32, col: i32| {
         out.i32(line);
         out.i32(col);
@@ -1494,7 +1934,11 @@ fn read_expr_pool(body: &[u8]) -> Result<ExprPool, String> {
     let mut c = Cur::new(body);
     let node_count = c.u32()? as usize;
     let root_count = c.u32()? as usize;
-    let strings = read_string_table(&mut c)?;
+    // 段 2 的节点保持 owned（`ExprNode` 不借用），局部池串在此落成 `String`。
+    let strings: Vec<String> = read_string_table(&mut c)?
+        .into_iter()
+        .map(str::to_string)
+        .collect();
     let roots_len = root_count
         .checked_mul(4)
         .ok_or_else(|| format!("段 2 根表条数 {root_count} × 4 溢出"))?;
@@ -1693,17 +2137,21 @@ fn read_expr_node(c: &mut Cur, strings: &[String]) -> Result<ExprNode, String> {
 /// 串池与节点区的关系与段 2 完全同构（池序原样预置、节点里存字符串值、末尾做漂移校验）；
 /// 差别只在这里额外多一层「语句记录区」，且记录**不去重**。
 fn encode_stmt_pool(pool: &StmtPool) -> Result<Vec<u8>, String> {
-    let mut strings = LocalPool::default();
+    let mut tm = crate::timing::Timing::from_env("stmt-enc");
+    let mut strings = PoolIndex::with_capacity(pool.strings.len());
     for s in &pool.strings {
         strings.intern(s);
     }
+    tm.lap("preseed");
     let mut nodes = Out::new();
     for (i, node) in pool.nodes.iter().enumerate() {
         write_expr_node(&mut nodes, node, &mut strings)
             .map_err(|e| format!("段 3 第 {i}/{} 个节点：{e}", pool.nodes.len()))?;
     }
+    tm.lap("nodes");
     let mut table = Out::new();
     write_string_table(&mut table, &strings.items);
+    tm.lap("table");
     if strings.items.len() != pool.strings.len() {
         return Err(format!(
             "段 3 串池漂移：原池 {} 项，按节点重导出后 {} 项（节点引用了池外字符串）",
@@ -1711,17 +2159,39 @@ fn encode_stmt_pool(pool: &StmtPool) -> Result<Vec<u8>, String> {
             strings.items.len()
         ));
     }
-    let mut entries = Out::new();
-    for (i, st) in pool.stmts.iter().enumerate() {
-        write_stmt(&mut entries, st).map_err(|e| format!("段 3 第 {i}/{} 条语句：{e}", pool.stmts.len()))?;
-    }
-    let mut out = Out::new();
+    let (entries, _) = encode_stmt_records(pool)?;
+    tm.lap("records");
+    let mut out = Out::with_capacity(8 + table.len() + nodes.len() + entries.len());
     out.u32(pool.nodes.len() as u32);
     out.u32(pool.stmts.len() as u32);
     out.extend(table.as_slice());
     out.extend(nodes.as_slice());
     out.extend(entries.as_slice());
+    tm.lap("assemble");
+    tm.report();
     Ok(out.into_vec())
+}
+
+/// 段 3 **记录区**的字节 + 每条记录相对记录区起点的偏移（`program.stmt.idx` 的数据源）。
+///
+/// 偏移的取法 = Kotlin 写侧 `ErbcWriter.writeStatements` 里「写每条记录前 `entries.size`」，
+/// 这正是 `StmtOffsetSidecar.kt:24-27` 所说的「构建期就已知的常量」。因此本函数与
+/// [encode_stmt_pool] 必须出自**同一段** [write_stmt] 循环：偏移是记录区字节的投影，
+/// 两份各自编码会让侧车与产物在「某条记录长度算错」时悄悄错位。
+///
+/// 返回 `(记录区字节, 偏移表)`；偏移表长度 == `pool.stmts.len()`，首条恒 0，
+/// 记录区长度即 `StmtOffsetSidecar.kt:42` 的 `recordBytes`。
+pub fn encode_stmt_records(pool: &StmtPool) -> Result<(Vec<u8>, Vec<u32>), String> {
+    let mut entries = Out::new();
+    let mut offsets = Vec::with_capacity(pool.stmts.len());
+    for (i, st) in pool.stmts.iter().enumerate() {
+        let at = u32::try_from(entries.len())
+            .map_err(|_| format!("段 3 记录区超过 4 GiB（第 {i} 条前已写 {} 字节）", entries.len()))?;
+        offsets.push(at);
+        write_stmt(&mut entries, st)
+            .map_err(|e| format!("段 3 第 {i}/{} 条语句：{e}", pool.stmts.len()))?;
+    }
+    Ok((entries.into_vec(), offsets))
 }
 
 /// 段 3 正文「模型 → 字节 → 模型」自证（前端池写入的过程判据）。
@@ -2012,7 +2482,11 @@ fn read_stmt_pool(body: &[u8]) -> Result<StmtPool, String> {
     let mut c = Cur::new(body);
     let node_count = c.u32()? as usize;
     let stmt_count = c.u32()? as usize;
-    let strings = read_string_table(&mut c)?;
+    // 段 3 的节点保持 owned，局部池串在此落成 `String`（与段 2 同口径）。
+    let strings: Vec<String> = read_string_table(&mut c)?
+        .into_iter()
+        .map(str::to_string)
+        .collect();
     let mut nodes = Vec::with_capacity(node_count.min(1 << 20));
     for i in 0..node_count {
         nodes.push(
@@ -2332,7 +2806,7 @@ fn encode_constants(constants: &[i64]) -> Option<Vec<u8>> {
     Some(out.into_vec())
 }
 
-fn encode_functions(program: &Program) -> Result<Vec<u8>, String> {
+fn encode_functions(program: &Program<'_>) -> Result<Vec<u8>, String> {
     let mut table: Vec<String> = Vec::new();
     let mut index: HashMap<String, u32> = HashMap::new();
     let mut recs = Out::new();
@@ -2394,7 +2868,7 @@ fn encode_lines(lines: &[i32]) -> Vec<u8> {
     out.into_vec()
 }
 
-fn encode_call_args(sites: &[CallSite]) -> Option<Vec<u8>> {
+fn encode_call_args(sites: &[CallSite<'_>]) -> Option<Vec<u8>> {
     if sites.is_empty() {
         return None;
     }
@@ -2416,12 +2890,13 @@ fn encode_call_args(sites: &[CallSite]) -> Option<Vec<u8>> {
             match &a.name {
                 None => recs.u32(NONE as u32),
                 Some(n) => {
-                    let i = match index.get(n) {
+                    let key = n.as_ref();
+                    let i = match index.get(key) {
                         Some(i) => *i,
                         None => {
                             let i = table.len() as u32;
-                            table.push(n.clone());
-                            index.insert(n.clone(), i);
+                            table.push(key.to_string());
+                            index.insert(key.to_string(), i);
                             i
                         }
                     };
@@ -2441,7 +2916,7 @@ fn encode_call_args(sites: &[CallSite]) -> Option<Vec<u8>> {
     Some(out.into_vec())
 }
 
-fn encode_param_names(functions: &[FuncInfo]) -> Option<Vec<u8>> {
+fn encode_param_names(functions: &[FuncInfo<'_>]) -> Option<Vec<u8>> {
     if functions.iter().all(|f| f.param_names.is_empty()) {
         return None;
     }
@@ -2451,12 +2926,13 @@ fn encode_param_names(functions: &[FuncInfo]) -> Option<Vec<u8>> {
     for f in functions {
         recs.u32(f.param_names.len() as u32);
         for n in &f.param_names {
-            let i = match index.get(n) {
+            let key = n.as_ref();
+            let i = match index.get(key) {
                 Some(i) => *i,
                 None => {
                     let i = table.len() as u32;
-                    table.push(n.clone());
-                    index.insert(n.clone(), i);
+                    table.push(key.to_string());
+                    index.insert(key.to_string(), i);
                     i
                 }
             };
@@ -2473,23 +2949,24 @@ fn encode_param_names(functions: &[FuncInfo]) -> Option<Vec<u8>> {
 }
 
 /// `STRING_TABLE ::= u32 count | u32 dataLen | u32 offset[count+1] | data[dataLen]`
-/// （`ErbcFormat.kt:718-756`，UTF-8）
-fn write_string_table(out: &mut Out, items: &[String]) {
-    let encoded: Vec<Vec<u8>> = items
-        .iter()
-        .map(|s| s.as_bytes().to_vec())
-        .collect();
-    out.u32(encoded.len() as u32);
-    let total: usize = encoded.iter().map(|b| b.len()).sum();
+/// （`ErbcFormat.kt:718-756`，UTF-8）。泛型项：owned `String`（构建侧池）与
+/// `Cow<'_, str>`（解码侧借用池）都按 `AsRef<str>` 写出，字节一致。
+fn write_string_table<S: AsRef<str>>(out: &mut Out, items: &[S]) {
+    // PERF-15：两遍扫（先算总长再写），不建中间 `Vec<Vec<u8>>` —— 段 3 池 2,130,435 项
+    // 时旧版要 213 万次小 Vec 分配 + 一次全量二次拷贝（实测 0.9 s），两遍扫只多一次
+    // `len()` 求和，字节序完全不变。
+    out.u32(items.len() as u32);
+    let total: usize = items.iter().map(|s| s.as_ref().len()).sum();
     out.u32(total as u32);
     let mut off = 0usize;
-    for b in &encoded {
+    for s in items {
         out.u32(off as u32);
-        off += b.len();
+        off += s.as_ref().len();
     }
     out.u32(off as u32);
-    for b in &encoded {
-        out.extend(b);
+    out.reserve(total);
+    for s in items {
+        out.extend(s.as_ref().as_bytes());
     }
 }
 
@@ -2497,7 +2974,7 @@ fn write_string_table(out: &mut Out, items: &[String]) {
 // 段解码
 // ---------------------------------------------------------------------------
 
-fn read_string_pool(body: &[u8]) -> Result<Vec<String>, String> {
+fn read_string_pool<'a>(body: &'a [u8]) -> Result<Vec<&'a str>, String> {
     let mut c = Cur::new(body);
     let items = read_string_table(&mut c)?;
     if !c.rest().is_empty() {
@@ -2506,7 +2983,10 @@ fn read_string_pool(body: &[u8]) -> Result<Vec<String>, String> {
     Ok(items)
 }
 
-fn read_string_table(c: &mut Cur) -> Result<Vec<String>, String> {
+/// PERF-05：返回 `&'a str` 视图 —— 偏移校验后直接切 `data` 区，**不做 `to_string`**。
+/// 借用态被上层包成 `Cow::Borrowed`（段 0 主池）或直接落进 `FuncInfo`/`CallArg`（段 4/7/8）；
+/// 段 2/3 的局部池因 `ExprNode` 保持 owned 而在各自读侧 `to_string`。
+fn read_string_table<'a>(c: &mut Cur<'a>) -> Result<Vec<&'a str>, String> {
     let count = c.u32()? as usize;
     let data_len = c.u32()? as usize;
     let mut offsets = Vec::with_capacity(count + 1);
@@ -2534,7 +3014,7 @@ fn read_string_table(c: &mut Cur) -> Result<Vec<String>, String> {
     for i in 0..count {
         let s = std::str::from_utf8(&data[offsets[i]..offsets[i + 1]])
             .map_err(|_| format!("字符串表第 {i} 项不是合法 UTF-8"))?;
-        out.push(s.to_string());
+        out.push(s);
     }
     Ok(out)
 }
@@ -2556,7 +3036,7 @@ fn read_constants(body: &[u8]) -> Result<Vec<i64>, String> {
     Ok(out)
 }
 
-fn read_functions(body: &[u8]) -> Result<(Vec<FuncInfo>, u32, u32), String> {
+fn read_functions<'a>(body: &'a [u8]) -> Result<(Vec<FuncInfo<'a>>, u32, u32), String> {
     let mut c = Cur::new(body);
     let count = c.u32()? as usize;
     let entry = c.u32()?;
@@ -2580,14 +3060,13 @@ fn read_functions(body: &[u8]) -> Result<(Vec<FuncInfo>, u32, u32), String> {
             let name = pool
                 .get(n)
                 .ok_or_else(|| format!("段 4 第 {i} 个函数的标签名下标 {n} 越界"))?;
-            labels.push((name.clone(), pc));
+            labels.push((Cow::Borrowed(*name), pc));
         }
         let name = pool
             .get(name_idx)
-            .ok_or_else(|| format!("段 4 第 {i} 个函数名下标 {name_idx} 越界"))?
-            .clone();
+            .ok_or_else(|| format!("段 4 第 {i} 个函数名下标 {name_idx} 越界"))?;
         out.push(FuncInfo {
-            name,
+            name: Cow::Borrowed(name),
             entry_pc,
             arity,
             slot_count,
@@ -2639,7 +3118,7 @@ fn read_lines(body: &[u8]) -> Result<Vec<i32>, String> {
     Ok(out)
 }
 
-fn read_call_args(body: &[u8]) -> Result<Vec<CallSite>, String> {
+fn read_call_args<'a>(body: &'a [u8]) -> Result<Vec<CallSite<'a>>, String> {
     let mut c = Cur::new(body);
     let sites = c.u32()? as usize;
     let total_args = c.u32()? as usize;
@@ -2658,11 +3137,13 @@ fn read_call_args(body: &[u8]) -> Result<Vec<CallSite>, String> {
             let name = if name_idx == NONE {
                 None
             } else {
-                Some(
+                Some(Cow::Borrowed(
                     pool.get(name_idx as usize)
-                        .ok_or_else(|| format!("段 7 第 {i} 个站点的实参名下标 {name_idx} 越界"))?
-                        .clone(),
-                )
+                        .copied()
+                        .ok_or_else(|| {
+                            format!("段 7 第 {i} 个站点的实参名下标 {name_idx} 越界")
+                        })?,
+                ))
             };
             args.push(CallArg::from_flags(position, bucket, flags, name)?);
         }
@@ -2684,7 +3165,7 @@ fn read_call_args(body: &[u8]) -> Result<Vec<CallSite>, String> {
     Ok(out)
 }
 
-fn read_param_names(body: &[u8]) -> Result<Vec<Vec<String>>, String> {
+fn read_param_names<'a>(body: &'a [u8]) -> Result<Vec<Vec<Cow<'a, str>>>, String> {
     let mut c = Cur::new(body);
     let func_count = c.u32()? as usize;
     let pool = read_string_table(&mut c)?;
@@ -2694,11 +3175,11 @@ fn read_param_names(body: &[u8]) -> Result<Vec<Vec<String>>, String> {
         let mut names = Vec::with_capacity(n);
         for _ in 0..n {
             let idx = c.u32()? as usize;
-            names.push(
+            names.push(Cow::Borrowed(
                 pool.get(idx)
-                    .ok_or_else(|| format!("段 8 第 {i} 个函数的形参名下标 {idx} 越界"))?
-                    .clone(),
-            );
+                    .copied()
+                    .ok_or_else(|| format!("段 8 第 {i} 个函数的形参名下标 {idx} 越界"))?,
+            ));
         }
         out.push(names);
     }
@@ -2792,6 +3273,17 @@ impl Out {
         Self { v: Vec::new() }
     }
 
+    /// 预置容量：段长可估时先要到，省掉增长期的 realloc + 拷贝（PERF-15）。
+    fn with_capacity(n: usize) -> Self {
+        Self {
+            v: Vec::with_capacity(n),
+        }
+    }
+
+    fn reserve(&mut self, n: usize) {
+        self.v.reserve(n);
+    }
+
     fn len(&self) -> usize {
         self.v.len()
     }
@@ -2839,7 +3331,7 @@ mod tests {
 
     /// 一个最小 v2 程序：一条 _RET、一条 _CALL（函数表两项）、一个调用点实参表、
     /// 一个带 `$标签` 的函数、一条行号表 —— 覆盖七个类型化段的全部字段。
-    fn sample_program() -> Program {
+    fn sample_program() -> Program<'static> {
         let mut b = CodeBuilder::new();
         let ret = b.emit(0, NONE, 0, 0, -1);
         assert_eq!(ret, 0);
@@ -2875,7 +3367,7 @@ mod tests {
                     is_str: false,
                     present: true,
                     is_float: false,
-                    name: Some("X".to_string()),
+                    name: Some(Cow::Owned("X".to_string())),
                 },
                 CallArg {
                     position: 0,
@@ -2898,7 +3390,7 @@ mod tests {
         assert_eq!(p.code[1].a, 1, "patch 要落到 _CALL 的 a 槽");
         assert_eq!(p.lines.as_ref().unwrap(), &vec![-1, 12]);
         assert_eq!(p.functions[0].slot_count, 4, "set_function_slots 只抬不降");
-        assert_eq!(p.functions[0].labels, vec![("$LOOP".to_string(), 1)]);
+        assert_eq!(p.functions[0].labels, vec![("$LOOP".into(), 1)]);
         assert_eq!(p.version, 2);
     }
 

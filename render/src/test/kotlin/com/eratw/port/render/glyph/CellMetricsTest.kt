@@ -31,6 +31,20 @@ class CellMetricsTest {
         assertEquals(30, tallFont.lineHeight)
     }
 
+    /** R07：坏配置的天文字号/行高必须被显式上界收住，不许把整屏算成 1 行。 */
+    @Test
+    fun `字号与行高有显式上界`() {
+        val huge = CellMetrics(Int.MAX_VALUE, Int.MAX_VALUE)
+        assertEquals(CellMetrics.MAX_FONT_PIXEL_SIZE, huge.fontPixelSize)
+        assertEquals(
+            CellMetrics.MAX_FONT_PIXEL_SIZE * CellMetrics.MAX_LINE_HEIGHT_RATIO,
+            huge.lineHeight,
+        )
+        val normal = CellMetrics(18, 19)
+        assertEquals(18, normal.fontPixelSize)
+        assertEquals(19, normal.lineHeight)
+    }
+
     @Test
     fun `像素到半角格按原公式内层截断`() {
         // (9-1)/9.36 + 0.95 = 1.8047 -> 1

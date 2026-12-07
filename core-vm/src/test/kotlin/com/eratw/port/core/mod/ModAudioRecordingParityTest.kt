@@ -16,7 +16,7 @@ import kotlin.test.assertTrue
  * 台架音频替身 × 生产音频面的**语义对拍**（Lane AX）。
  *
  * 左边 = `:core-vm` 的 [PackageAudioApi]（`ModAudioWiring.kt`，真宿主面，交 [ModAudioSink]）；
- * 右边 = `:mod-testing` 的 [RecordingAudio]（作者单测用的录制替身）。两边吃**同一份**盘上资源、
+ * 右边 = `:himera-testing` 的 [RecordingAudio]（作者单测用的录制替身）。两边吃**同一份**盘上资源、
  * 同一个 `packageId`、同一个 [ModResourceStore]；用例断言「受理/拒绝、生效音量、WARN 文案」逐项
  * 一致 —— 台架替身一旦漂移，这里先红。
  *

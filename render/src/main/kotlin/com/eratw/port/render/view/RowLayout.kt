@@ -121,6 +121,11 @@ object RowLayout {
         // 行表长度**恒为窗口行数**：零命令行也建行（见类文档；原版 EmueraConsole.cs:1855
         // 的 `num += Config.LineHeight` 与该行有无内容无关）。minRow 这个概念在这里消失。
         if (windowRows <= 0) return Plan(FloatArray(0), FloatArray(0), BooleanArray(0))
+        // 行高是整张行表的唯一纵向刻度：非有限/非正会让 tops 全变 NaN，绘制侧只在首行
+        // 触发一次亮红后永远空白（R08）。**前置条件显式化**，别让坏值静默穿过布局期。
+        require(lineHeightPx.isFinite() && lineHeightPx > 0f) {
+            "lineHeightPx 必须为有限正数，实到 $lineHeightPx"
+        }
         val n = windowRows
         val isText = BooleanArray(n)
         val imageHeight = FloatArray(n) { -1f }

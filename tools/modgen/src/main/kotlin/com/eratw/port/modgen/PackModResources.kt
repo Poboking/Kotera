@@ -60,7 +60,7 @@ internal object PackModResources {
      * **本模块内的单一真源**：`check-mod` 的旁挂资源面（[ModCheckMediaResources]）直接读本集合做
      * 作者面预览，不在那边复制白名单字面量。
      *
-     * 与运行期真源 `:mod-host` 的 `ModImportMediaAssets.RESOURCE_EXTENSIONS` **必须逐值相等**：
+     * 与运行期真源 `:himera-runtime` 的 `ModImportMediaAssets.RESOURCE_EXTENSIONS` **必须逐值相等**：
      * 本模块按方向纪律不依赖运行期实现（见 [ModResourceLimits] 的同类说明），故这里是构建期副本；
      * 漂移由 app 侧 `ModImportCriteriaUnityTest` 的文本哨兵兜底（任何一边改了另一没跟上就红）。
      */

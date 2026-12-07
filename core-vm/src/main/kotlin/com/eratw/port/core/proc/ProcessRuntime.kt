@@ -14,11 +14,34 @@ import com.eratw.port.core.code.SlotAddr
 import com.eratw.port.core.code.SymbolCatalog
 import com.eratw.port.core.code.VmConfig
 import com.eratw.port.core.code.VmHost
+import com.eratw.port.core.mod.ModChainRuntimePlan
 import com.eratw.port.modapi.ModValue
 import com.eratw.port.core.code.VirtualMachine
 import com.eratw.port.core.compile.CallDefaults
 import com.eratw.port.core.compile.EXPR_STR_TEMP_PREFIX
 import com.eratw.port.core.compile.EXPR_TEMP_PREFIX
+import com.eratw.port.core.debug.BeforeStatementProbe
+import com.eratw.port.core.debug.DEBUG_API_VERSION
+import com.eratw.port.core.debug.DebugCapabilities
+import com.eratw.port.core.debug.DebugErrorCode
+import com.eratw.port.core.debug.DebugPauseController
+import com.eratw.port.core.debug.ErrorCode
+import com.eratw.port.core.debug.ErrorSnapshot
+import com.eratw.port.core.debug.ErrorTrace
+import com.eratw.port.core.debug.FrameView
+import com.eratw.port.core.debug.FunctionTrace
+import com.eratw.port.core.debug.LocalElemPage
+import com.eratw.port.core.debug.LocalPage
+import com.eratw.port.core.debug.PauseReason
+import com.eratw.port.core.debug.PauseState
+import com.eratw.port.core.debug.SourceSite
+import com.eratw.port.core.debug.StatementBoundary
+import com.eratw.port.core.debug.StatementTrace
+import com.eratw.port.core.debug.TraceEvent
+import com.eratw.port.core.debug.TraceSink
+import com.eratw.port.core.debug.TurnTrace
+import com.eratw.port.core.debug.VarWriteTrace
+import com.eratw.port.core.vars.VarWriteProbe
 import com.eratw.port.core.err.CodeEE
 import com.eratw.port.core.err.notDefinedLabelName
 import com.eratw.port.core.expr.ArgsEndWith
@@ -106,6 +129,12 @@ import com.eratw.port.core.sem.FlatStmtSource
 import java.util.IdentityHashMap
 
 /**
+ * [ProcessRuntime.frames] 单次返回的帧数上限：超出只保留**最内**的那几帧（排障最有价值的是
+ * 靠顶的调用链），但 [FrameView.index] 仍是真实下标 —— 宿主能看出「上面还有 N 层没给我」。
+ */
+private const val MAX_LIVE_FRAMES = 256
+
+/**
  * 函数调用运行时 —— 原版 `GameProc.Function`（CalledFunction + ProcessState + CALL 家族语句）
  * 的移植核心。
  *
@@ -184,7 +213,7 @@ import java.util.IdentityHashMap
  * `_CALL_BY_NAME`，经 [resolveFunctionIndex] 在 VM 帧模型内完成（不重入 run()）。
  */
 class ProcessRuntime(
-    val program: Program,
+    program: Program,
     val store: VariableStore,
     functionTable: FunctionTable,
     config: VmConfig = VmConfig(),
@@ -243,7 +272,7 @@ class ProcessRuntime(
      * catalog.bindings 的逻辑胜者，再映射到
      * catalog.dispatch 的最终执行入口；无 catalog 时才消费本参数直通表。
      */
-    val functionDispatch: IntArray? = null,
+    functionDispatch: IntArray? = null,
     /**
      * 语句层输入 sink 注入点（sem 契约：直接成为 [ExecContext.input]）。缺省
      * [NoopInputSink] = 等待立即返回请求默认值（`InputSink.kt:55-58`），既有装置
@@ -253,7 +282,7 @@ class ProcessRuntime(
      * `ExecContext.input` 是单例注入点，构造后换 sink 需要重跑 `execContext` 的装配，
      * 故只在这里给。
      */
-    inputSink: InputSink = NoopInputSink,
+    private val inputSink: InputSink = NoopInputSink,
     /**
      * 语句层图形 sink 注入点（sem 契约：直接成为 [ExecContext.graphics]）。缺省
      * [NoopGraphicsSink] = `PRINT_IMG` / `PRINT_RECT` / `PRINT_SPACE` / `SETBGIMAGE` /
@@ -338,7 +367,7 @@ class ProcessRuntime(
      * **在场即接管，不静默回落**：表在场但事件名为空时按「事件不存在」处理（含非事件名
      * 负控），绝不退回旧表造出第二套派发源。
      */
-    val eventRegistry: EventRegistry? = null,
+    eventRegistry: EventRegistry? = null,
     /**
      * 装载期形参默认值表（函数键大写 → 逐位默认值，[CallDefaults]）：**被调侧**的
      * `Def[i]`，由 [GameSession] 从侧车 `BootMetadata.paramDefaults` 单路注入。
@@ -358,10 +387,65 @@ class ProcessRuntime(
      */
     private val callDefaults: CallDefaults = emptyMap(),
     /** 链接期符号真源；null 仅用于未接线的既有装置，名字通道保持 FunctionTable 回退。 */
-    val symbolCatalog: SymbolCatalog? = null,
+    symbolCatalog: SymbolCatalog? = null,
 ) : VmHost {
 
-    private val table: FunctionTable = functionTable
+    /** 引擎级屏蔽表名单（热换装重建屏蔽位图时复用，不再从构造参数读）。 */
+    private val disabledFunctionsSet: Set<String> = disabledFunctions
+
+    /**
+     * 一次热换装后**原子发布**的引擎视图快照。
+     *
+     * 五视图（program / FunctionTable / dispatch / catalog / eventRegistry）与从 program
+     * 派生的屏蔽位图放在同一个不可变对象里：换装只有一次引用赋值，不会出现「换了
+     * program 忘了重建 [StubTable]」或「五个视图只换了四个」的半发布。[generation]
+     * 每次成功发布单调 +1，作为派生缓存按代失效的发布身份。
+     */
+    private class EngineView(
+        val generation: Int,
+        val views: LinkedViews,
+        val stubTable: StubTable,
+    ) {
+        val program: Program get() = views.program
+        val functionTable: FunctionTable get() = views.functionTable
+        val dispatch: IntArray? get() = views.dispatch
+        val catalog: SymbolCatalog? get() = views.catalog
+        val eventRegistry: EventRegistry? get() = views.eventRegistry
+    }
+
+    private var view: EngineView = EngineView(
+        generation = 0,
+        views = LinkedViews(program, functionTable, functionDispatch, symbolCatalog, eventRegistry),
+        stubTable = StubTable.of(program, disabledFunctionsSet),
+    )
+
+    /**
+     * 当前程序。口上包热换装（[installHotViews]）后换成 base+链接模块的产物；
+     * 只在会话页边界替换，base 段指令与函数下标逐位不变。
+     */
+    val program: Program get() = view.program
+
+    /** 当前物理下标 → 执行入口分派表；与 [program] 同源替换。 */
+    val functionDispatch: IntArray? get() = view.dispatch
+
+    /** 当前事件四桶表；热追加后换成扩展后的同源视图。 */
+    val eventRegistry: EventRegistry? get() = view.eventRegistry
+
+    /** 当前链接期符号真源；热追加后换成扩展后的同源视图。 */
+    val symbolCatalog: SymbolCatalog? get() = view.catalog
+
+    /**
+     * 当前函数表（与 [view] 同源）。
+     *
+     * 必须是**真实字段**而非计算属性：崩溃采集走反射 `ProcessRuntime.table` 字段读表，
+     * 计算属性没有 backing field，会让报告静默降级成「读不到调用栈」
+     * （ErrorReportVmStackTest 钉住字段名/类型）。[installHotViews] 换视图时同步换字段。
+     */
+    @Volatile
+    private var table: FunctionTable = view.functionTable
+
+    /** 当前视图代次（每次成功热换装 +1；同代派生缓存才可复用）。 */
+    internal val engineGeneration: Int get() = view.generation
 
     private fun nonEventMeta(name: String): FuncMeta? {
         val catalog = symbolCatalog ?: return table.nonEvent(name)
@@ -383,10 +467,256 @@ class ProcessRuntime(
      * 位图是一次 `BooleanArray` 读 + 一次比较，且只在构造期算一次
      * （110,072 个函数 × 1~2 个名字的 `equals(ignoreCase)`，毫秒级）。
      */
-    private val stubTable: StubTable = StubTable.of(program, disabledFunctions)
+    private val stubTable: StubTable get() = view.stubTable
 
     /** 实际被屏蔽的函数名（大小写按 `Program.functions` 里的原名；空 = 一个都没命中）。 */
     val stubbedFunctionNames: List<String> get() = stubTable.names
+
+    /** 当前函数元数据快照（口上包热追加链接器的 baseMetas 供给面）。 */
+    internal fun currentFunctionMetas(): List<FuncMeta> = table.all()
+
+    /**
+     * 一次热换装要换上的五视图（链接产物，或摘到空时的 base 回退产物）。
+     *
+     * 不直接复用 [ModChainRuntimePlan]：摘到空没有链接计划（plan 为 null），但仍要换回
+     * base 视图——这个轻量载体让两种来源走同一条换装路径，避免两套近乎重复的换装实现。
+     */
+    class LinkedViews(
+        val program: Program,
+        val functionTable: FunctionTable,
+        val dispatch: IntArray?,
+        val catalog: SymbolCatalog?,
+        val eventRegistry: EventRegistry?,
+    ) {
+        companion object {
+            /** 从链接计划取五视图。 */
+            fun of(plan: ModChainRuntimePlan): LinkedViews = LinkedViews(
+                program = plan.program,
+                functionTable = plan.functionTable,
+                dispatch = plan.functionDispatch,
+                catalog = plan.catalog,
+                eventRegistry = plan.eventRegistry,
+            )
+        }
+    }
+
+    /**
+     * 口上包热换装（追加 / 链重建）的视图原子替换。
+     *
+     * 五视图与派生屏蔽位图打包成一个不可变快照（EngineView），校验全部通过后只做一次
+     * 引用发布；快照代次随成功换装单调 +1。任一步先决条件不满足都抛
+     * [IllegalArgumentException]，旧快照与 VM 都保持原样（fail-closed）。
+     *
+     * 模式见 [HotViewChange]：
+     * - [HotViewChange.Append]：只许扩尾段；替换前为新函数注册局部长度（含事件组聚合）；
+     * - [HotViewChange.Rebuild]：允许回缩；替换前强制执行帧守卫——任何活跃帧下标 ≥
+     *   [HotViewChange.Rebuild.preservedFunctions]（仍然有效的函数数）即拒绝，一个视图
+     *   都不换。
+     *
+     * 两种模式共同约束：只在 VM 线程的会话页边界、无嵌套执行时调用（[activeVm] 必须是
+     * 主 VM）；[LinkedViews.program] 是「同一 base + 链接模块」的产物，base 段指令与
+     * 下标逐位不变；全局槽数不变（新增系统变量的包走冷启动，链接前置闸已拒）。
+     *
+     * 尾段旧函数的局部长度不回滚（`VariableStore.defineLocalLengths` 只抬不降）：条目按
+     * 函数名挂在 store 上，不再被调用即无副作用；同包重装取 max 仍安全。
+     */
+    fun installHotViews(views: LinkedViews, change: HotViewChange) {
+        require(activeVm === vm) {
+            "口上包热换装只能在主 VM 页边界、无嵌套执行时进行"
+        }
+        require(views.program.globalSlots == program.globalSlots) {
+            "热换装程序全局槽（${views.program.globalSlots}）与当前会话（${program.globalSlots}）不同长"
+        }
+        val oldCount = program.functions.size
+        val newCount = views.program.functions.size
+        when (change) {
+            HotViewChange.Append -> require(newCount >= oldCount) {
+                "热追加程序函数表（$newCount）短于当前会话（$oldCount）"
+            }
+            is HotViewChange.Rebuild -> {
+                require(newCount >= change.preservedFunctions) {
+                    "热重建程序函数表（$newCount）短于仍有效的 base 段（${change.preservedFunctions}）"
+                }
+                require(!hasActiveFramesAtOrAbove(change.preservedFunctions)) {
+                    "热重建的尾段仍有活跃帧：等下一个页边界再摘"
+                }
+            }
+        }
+        val newMetas = views.functionTable.all()
+        require(newMetas.size == newCount) {
+            "热换装元数据（${newMetas.size}）与新程序函数表（$newCount）不同长"
+        }
+        for ((offset, m) in newMetas.withIndex()) {
+            require(m.index == offset) {
+                "热换装元数据下标不稠密：位置 $offset 上是 ${m.index}"
+            }
+        }
+        if (views.dispatch != null) {
+            require(views.dispatch.size == newCount) {
+                "热换装 dispatch（${views.dispatch.size}）必须等于新函数表长度（$newCount）"
+            }
+        }
+        if (change is HotViewChange.Append) {
+            registerHotLocalLengths(views.program, views.functionTable, oldCount)
+        }
+        // 先建好完整快照再动 VM：StubTable 派生失败时旧视图与 VM 都保持原样。
+        val newView = EngineView(
+            generation = view.generation + 1,
+            views = views,
+            stubTable = StubTable.of(views.program, disabledFunctionsSet),
+        )
+        vm.installLinkedProgram(
+            newProgram = newView.program,
+            newDispatch = newView.dispatch,
+            allowShrink = change is HotViewChange.Rebuild,
+        )
+        view = newView
+        table = newView.functionTable
+    }
+
+    /**
+     * 热换装模式：
+     * - [Append] = 热启用（只扩尾段）；
+     * - [Rebuild] = 热摘除/链重建（允许回缩，按 [Rebuild.preservedFunctions] 做帧守卫）。
+     */
+    sealed interface HotViewChange {
+        data object Append : HotViewChange
+        data class Rebuild(val preservedFunctions: Int) : HotViewChange
+    }
+
+    /**
+     * 活跃帧安全判据（热摘除用）：有任一帧的函数下标 ≥ [functionIndex] 即 true；
+     * 嵌套 VM 占着执行权（[activeVm] 不是主 VM）同样按 true（不安全）处理。
+     */
+    fun hasActiveFramesAtOrAbove(functionIndex: Int): Boolean {
+        if (activeVm !== vm) return true
+        return vm.hasActiveFrameAtOrAbove(functionIndex)
+    }
+
+    /**
+     * 只为热追加的尾段函数注册局部长度（与构造期 init 同口径），并对被触及的事件名
+     * 重算组内 max + 档位下限后回写全体成员。旧函数已注册的值不重复计算；事件组回写
+     * 复用 [VariableStore.defineLocalLengths] 的 arg/args 取 max 语义。
+     */
+    private fun registerHotLocalLengths(
+        newProgram: Program,
+        newTable: FunctionTable,
+        oldCount: Int,
+    ) {
+        val all = newTable.all()
+        if (oldCount >= all.size) return
+        val newMetas = all.subList(oldCount, all.size)
+        val lengths = computeHotLocalLengths(newProgram, newMetas)
+        val touched = applyHotEventGroupLengths(newTable, newMetas, lengths, oldCount)
+        applyHotFunctionLengths(newMetas, lengths, touched)
+    }
+
+    /** 尾段函数的局部长度计算；全零（无局部/无声明形参）返回 null 表示不必注册。 */
+    private fun computeHotLocalLengths(
+        newProgram: Program,
+        newMetas: List<FuncMeta>,
+    ): Array<VariableStore.LocalLengths?> {
+        val peekNames = newProgram.hasAnyParamNames()
+        val lengths = arrayOfNulls<VariableStore.LocalLengths>(newMetas.size)
+        for ((offset, m) in newMetas.withIndex()) {
+            lengths[offset] = hotLengthOf(newProgram, m, peekNames)
+        }
+        return lengths
+    }
+
+    private fun hotLengthOf(
+        newProgram: Program,
+        meta: FuncMeta,
+        peekNames: Boolean,
+    ): VariableStore.LocalLengths? {
+        val refs = if (peekNames) newProgram.paramNamesPeek(meta.index) else emptyList()
+        val arg = VariableStore.LocalLengths.declaredLength(refs, ARG_VAR, meta.argIntCount)
+        val args = VariableStore.LocalLengths.declaredLength(refs, ARGS_VAR, meta.argStrCount)
+        val floatArg = if (peekNames) {
+            VariableStore.LocalLengths.declaredLength(refs, ARGF_VAR, 0)
+        } else {
+            0
+        }
+        val integerFacesZero = meta.localSize == 0 && meta.localsSize == 0 &&
+            meta.floatLocalSize == 0
+        val argFacesZero = arg == 0 && args == 0 && floatArg == 0
+        if (integerFacesZero && argFacesZero) return null
+        return VariableStore.LocalLengths(
+            local = meta.localSize,
+            locals = meta.localsSize,
+            arg = arg,
+            args = args,
+            floatLocal = meta.floatLocalSize,
+            floatArg = floatArg,
+        )
+    }
+
+    /**
+     * 被新包触及的事件名：重算组内 max + 档位下限后回写全体成员（旧成员只抬不降；
+     * `defineLocalLengths` 对 arg/args 取 max）。
+     */
+    private fun applyHotEventGroupLengths(
+        newTable: FunctionTable,
+        newMetas: List<FuncMeta>,
+        lengths: Array<VariableStore.LocalLengths?>,
+        oldCount: Int,
+    ): Set<String> {
+        val touched = newMetas.asSequence()
+            .filter { it.isEvent }
+            .map { it.key }
+            .toCollection(LinkedHashSet())
+        for (key in touched) {
+            val members = newTable.eventCallOrder(key) ?: continue
+            val sizes = hotEventGroupSizes(members)
+            for (m in members) {
+                val offset = m.index - oldCount
+                val own = lengths.getOrNull(offset)
+                store.defineLocalLengths(
+                    m.key,
+                    VariableStore.LocalLengths(
+                        local = sizes.local,
+                        locals = sizes.locals,
+                        arg = own?.arg ?: 0,
+                        args = own?.args ?: 0,
+                        floatLocal = sizes.floatLocal,
+                        floatArg = own?.floatArg ?: 0,
+                    ),
+                )
+            }
+        }
+        return touched
+    }
+
+    private fun hotEventGroupSizes(members: List<FuncMeta>): HotGroupSizes {
+        var local = 0
+        var locals = 0
+        var floatLocal = 0
+        for (m in members) {
+            if (m.localSize > local) local = m.localSize
+            if (m.localsSize > locals) locals = m.localsSize
+            if (m.floatLocalSize > floatLocal) floatLocal = m.floatLocalSize
+        }
+        return HotGroupSizes(
+            local = maxOf(local, store.localDefaultSize("LOCAL")),
+            locals = maxOf(locals, store.localDefaultSize("LOCALS")),
+            floatLocal = maxOf(floatLocal, store.localDefaultSize("LOCALF")),
+        )
+    }
+
+    /** 非事件新函数直接注册；事件成员已在组回写里处理。 */
+    private fun applyHotFunctionLengths(
+        newMetas: List<FuncMeta>,
+        lengths: Array<VariableStore.LocalLengths?>,
+        touched: Set<String>,
+    ) {
+        for ((offset, m) in newMetas.withIndex()) {
+            if (m.isEvent && m.key in touched) continue
+            lengths[offset]?.let { store.defineLocalLengths(m.key, it) }
+        }
+    }
+
+    /** 事件组归一后的局部长度三元组。 */
+    private data class HotGroupSizes(val local: Int, val locals: Int, val floatLocal: Int)
 
     /**
      * 文字流累计镜像（测试便捷）。**契约 C6：单一出口是 [consoleBridge]**——
@@ -1235,6 +1565,33 @@ class ProcessRuntime(
     private val statementExecutor = StatementExecutor()
 
     /**
+     * 异步 CALLSHARP 等待循环的 VM 心跳回调（ASYNC-A 第二期装配缝）：VM 线程在
+     * [com.eratw.port.core.host.async.AsyncWait] 每轮 pump/轮询后调用，参数 = 当前墙钟毫秒，
+     * 供 StallSentinel / 看门狗接；null = 不接（默认，既有装置零行为变化）。
+     *
+     * 宿主（GameSession/app 装配路）在会话构造后经 `gameSession.runtime.asyncWaitHeartbeat = ...`
+     * 写入；本属性只转发给内部 [statementExecutor]，不改变解释器语义，也不把 dispatcher 传进语句层。
+     * @Volatile 保证装配线程写、VM 线程读的可见性。
+     */
+    var asyncWaitHeartbeat: ((Long) -> Unit)?
+        get() = statementExecutor.asyncWaitHeartbeat
+        set(value) {
+            statementExecutor.asyncWaitHeartbeat = value
+        }
+
+    /**
+     * 切场景请求的一次性待消费标志（ASYNC-A2）。
+     *
+     * 宿主/脚本在「同一局内换地图/换场景真正切换完成后」调 [requestSceneChange] 置位；
+     * 语句执行共用体 [executeCore] 在每条语句体执行前经 [consumeSceneChangeBoundary] 取走并
+     * 回调 [BeginHost.onSceneChanged]。布尔标志保证同一次切换只触发一次（重复置位不累积），
+     * 多次真实切换各自在随后的语句边界触发。@Volatile 保证装配/VM 线程可见性；生产路径只在
+     * VM 线程置位与消费。
+     */
+    @Volatile
+    private var sceneChangePending: Boolean = false
+
+    /**
      * 运行期 FORM 解析的标识符解析器（PRINTFORMS 二次展开用）：用户 `#FUNCTION` 先于内建
      * （spec: IdentifierDictionary.cs:548-586），变量按帧内作用域解析。
      * TODO(verify): 运行期才出现的零参用户函数引用仍不可达（VM 单线程不可重入），归 M3 表达式重入。
@@ -1470,10 +1827,29 @@ class ProcessRuntime(
      * 已带位置的错误原样上抛。VM 不 catch（控制转移/错误一律穿到调用方）。
      */
     override fun executeStatement(stmt: Statement, env: StmtEnv): StmtOutcome {
+        // 调试闸（DEBUG-API v1 第 1 项）：**语句执行之前**。tap == null 且没有一次性
+        // 暂停请求时（生产缺省）只多两次 @Volatile 读 + 空判；不取时钟、不建边界对象、
+        // 不进 try/catch。
+        val tap = debugTap
+        if (tap != null) {
+            if (tap.before != null || pauseCtl.hasPending()) gateBeforeStatement(tap, env)
+        } else if (pauseCtl.hasPending()) {
+            gateBeforeStatement(null, env)
+        }
         // 零开销守卫（CONTRACT-DBG1 §3 的判据本身）：probe == null（生产缺省）时整块跳过
         // ——不取 nanoTime、不进 try/catch、零分配、零虚调用；唯一新增成本是一次私有方法
         // 调用（invokespecial 非虚分派，JIT 单态内联）。probe 非 null 才计时、才回调。
-        val probe = statementProbe ?: return executeStatementRaw(stmt, env)
+        val probe = statementProbe
+        if (probe == null) {
+            if (tap == null) return executeStatementRaw(stmt, env)
+            // 只装了 trace：不取时钟（事件里没有耗时字段），成功/失败都发一条。
+            // 用 runCatching 而不是 catch：这里不需要挑类型，异常照原样重抛（getOrThrow）。
+            val result = runCatching { executeStatementRaw(stmt, env) }
+            result.exceptionOrNull()?.let { traceStatement(tap, env, null, it) }
+            val outcome = result.getOrThrow()
+            traceStatement(tap, env, outcome, null)
+            return outcome
+        }
         val startNs = System.nanoTime()
         // 对象树通道（Android 生产默认：`Program.flatStmtSource == null` 时走到）没有池下标可给：
         // op 用 `FunctionCode.ordinal` 与扁平池同口径，index 用哨兵。
@@ -1486,6 +1862,7 @@ class ProcessRuntime(
                     stmt.code.ordinal, StatementProbe.NO_STMT_INDEX, env, outcome, null, System.nanoTime() - startNs,
                 )
             }
+            tap?.let { traceStatement(it, env, outcome, null) }
             return outcome
         } catch (e: Throwable) {
             // 异常重抛前补一次回调（error 非空、outcome 为 null；e 已在裸路径盖好位置章，
@@ -1497,6 +1874,7 @@ class ProcessRuntime(
                 )
             }
                 .onFailure { probeError -> e.addSuppressed(probeError) }
+            tap?.let { traceStatement(it, env, null, e) }
             throw e
         }
     }
@@ -1511,7 +1889,21 @@ class ProcessRuntime(
      * 要语句树的探针（vmdbg trace）自己按 index 取。
      */
     override fun executeStatement(source: FlatStmtSource, index: Int, env: StmtEnv): StmtOutcome {
-        val probe = statementProbe ?: return executeStatementFlatRaw(source, index, env)
+        val tap = debugTap
+        if (tap != null) {
+            if (tap.before != null || pauseCtl.hasPending()) gateBeforeStatement(tap, env)
+        } else if (pauseCtl.hasPending()) {
+            gateBeforeStatement(null, env)
+        }
+        val probe = statementProbe
+        if (probe == null) {
+            if (tap == null) return executeStatementFlatRaw(source, index, env)
+            val result = runCatching { executeStatementFlatRaw(source, index, env) }
+            result.exceptionOrNull()?.let { traceStatement(tap, env, null, it) }
+            val outcome = result.getOrThrow()
+            traceStatement(tap, env, outcome, null)
+            return outcome
+        }
         val startNs = System.nanoTime()
         try {
             val outcome = executeStatementFlatRaw(source, index, env)
@@ -1519,12 +1911,14 @@ class ProcessRuntime(
             runCatching {
                 probe.onStatement(source.opAt(index), index, env, outcome, null, System.nanoTime() - startNs)
             }
+            tap?.let { traceStatement(it, env, outcome, null) }
             return outcome
         } catch (e: Throwable) {
             runCatching {
                 probe.onStatement(source.opAt(index), index, env, null, e, System.nanoTime() - startNs)
             }
                 .onFailure { probeError -> e.addSuppressed(probeError) }
+            tap?.let { traceStatement(it, env, null, e) }
             throw e
         }
     }
@@ -1656,6 +2050,10 @@ class ProcessRuntime(
      * 热路径开销。
      */
     private inline fun executeCore(exec: () -> ExecResult, code: FunctionCode, env: StmtEnv): StmtOutcome {
+        // ASYNC-A2 切场景代际边界：requestSceneChange() 在「场景切换完成后」置位，这里在每条
+        // 语句体 exec() 之前一次性消费 —— 上一条语句已完整返回、下一条语句尚未执行，正是
+        // 「场景真正切换完成之后、下一次语句执行之前」的语句边界；回调是纯旁路，不改变本语句语义。
+        consumeSceneChangeBoundary()
         // `__CAN_SAVE__` 门的真值供给（FunctionIdentifier.cs:2969-2977 在 DoInstruction 时点
         // 读 `state.SystemState`）：逐语句现读系统状态的标志位，供 sem 的
         // SAVEGAME / LOADGAME 门（ExecContext.canSave 的 KDoc）。
@@ -1753,6 +2151,49 @@ class ProcessRuntime(
      * [com.eratw.port.core.fn.NativeUiMethod]），语义见 [StatementExecutor.noteYieldBoundary]。
      */
     fun noteYieldBoundary() = statementExecutor.noteYieldBoundary()
+
+    /**
+     * 宿主/脚本在**同一局内换地图/换场景真正切换完成之后**调用（ASYNC-A2）。
+     *
+     * 本方法只置一个一次性标志，**不立即回调、不阻塞、不加锁**：真正的
+     * [BeginHost.onSceneChanged] 通知在随后第一条语句的执行边界（[executeCore] 顶部、
+     * 语句体 `exec()` 执行前）发出，保证「场景已切换完成、下一条语句尚未执行」的时序，
+     * 且不会在一条语句执行中途插入代际递增。若置位后 VM 停在输入等待、暂无下一条语句，
+     * 通知顺延到恢复执行的第一条语句 —— 仍满足「下一次语句执行之前」。
+     *
+     * **唯一扣扳机入口（ASYNC-A2 追问闭环）**：core-vm **不做自动场景检测**。语料取证
+     * （eratw-画蛇添足版 eratw4.980，3818 个 ERB）表明：① `CLEARBGIMAGE`/`CLEARBG`/`SETBGIMAGE`/
+     * `REMOVEBGIMAGE`/`BGIMAGE` 指令族**零命中**；② `現在位置` 是逐角色 CFLAG（玩家
+     * `CFLAG:MASTER:現在位置` 真赋值约 160 处，混入工作开始结束/睡眠起床/约会/宴会/DLC 地图
+     * 重映射/踢出等非切场景传送），`MAIN_MAP` 仅地区号且含调试测试与存档恢复写入，均非可靠单一
+     * 信号；③ `@CHARA_MOVEMENT` 是时间推进时遍历全部角色的模拟 tick（MOVEMENT.ERB:7，FOR 循环
+     * 调十余个 NPC 例程），`@MOVEMENT共通処理`/`@強制移動`/`@同行処理` 等多为 NPC 洗澡/清理/跟随，
+     * 不存在「所有玩家地图移动必经且语义=玩家切场景完成」的公共标签。故本方法只能由**宿主/Mod 在
+     * 确认同一局内换地图/换场景真正完成后显式调用**；app 侧公开出口为 `GameHost.notifySceneChanged()`
+     * （经 `ConsoleBeginHost.onSceneChangedHook` 回到本 VM 语句边界）。宿主/Mod 若自有更精确的切换
+     * 信号，也应只调本入口，不要在一条语句执行中途直接改代际。
+     *
+     * 语义边界：**不含**读档（读档走 BeginFlow 的 [BeginHost.onSaveLoaded]）与新游戏开局
+     * （[BeginHost.onNewGameStarted]），三条通道互不串。重复调用在同一次切换内只生效一次
+     * （布尔标志一次性消费）；多次真实切换各自在下次语句边界触发一次。
+     *
+     * 线程口径：预期 VM 线程调用（与语句执行同线程）；字段 @Volatile 保证可见性，
+     * 但不保证多线程并发调用的严格顺序 —— 生产路径只在 VM 线程触发。
+     */
+    fun requestSceneChange() {
+        sceneChangePending = true
+    }
+
+    /**
+     * 语句边界消费切场景请求（ASYNC-A2）：标志一次性取走，避免同一次切换在每条语句上重复触发。
+     * 回调经 [beginHost] 旁路发出，异常吞在本层（与 BeginFlow 的 onSaveLoaded/onNewGameStarted
+     * 通知同口径），绝不影响语句执行语义。
+     */
+    private fun consumeSceneChangeBoundary() {
+        if (!sceneChangePending) return
+        sceneChangePending = false
+        runCatching { beginHost.onSceneChanged() }
+    }
 
     /** 见 [VmHost.askInfiniteLoop]；宿主回调缺席或抛异常时一律按「没有可用 UI」走。 */
     override fun askInfiniteLoop(alert: InfiniteLoopAlert): InfiniteLoopAnswer =
@@ -1881,10 +2322,29 @@ class ProcessRuntime(
         } finally {
             pauseLock.unlock()
         }
+        // 解冻同时放行边界暂停（含断点/单步停住的那一档）：`GameSession.close` 只走这条
+        // 路，若 VM 正停在调试器断点上而这里不放行，close 的 join 会一直等下去。
+        if (!paused) pauseCtl.resume()
     }
 
     /** 见 [com.eratw.port.core.code.VmHost.backgroundPaused]。 */
     override fun backgroundPaused(): Boolean = backgroundPausedFlag
+
+    /**
+     * 见 [com.eratw.port.core.code.VmHost.parkAtStatementBoundary]：后台冻结在这里**真的**
+     * 停住之后才发布 [PauseState]（reason = [PauseReason.HOST_REQUEST]），宿主
+     * `awaitPaused` 才可能返回 —— 这就是「暂停请求」与「暂停确认」的分界点。
+     *
+     * 恢复走 [resume]（同时清冻结位）或 `setBackgroundPaused(false)`；两者都会 signal。
+     * 等待期间被 interrupt（`GameHost.close`）时**保留中断位**返回，VM 的暂停分支下一行
+     * 就会看到它并走 `shutdownInterruptedAt` —— close 不必等满一次超时。
+     */
+    override fun parkAtStatementBoundary(pc: Int) {
+        val site = siteOf(pc, activeVm.currentFunctionIndex, activeVm.currentFunctionKey)
+        // 冻结位在这两条指令之间可能已被 `setBackgroundPaused(false)` 清掉：夹一个前置条件，
+        // 让「宿主已解冻」与「落停」互斥（否则会停在一次永不重来的 resume 上）。
+        pauseCtl.park(PauseReason.HOST_REQUEST, pc, site) { backgroundPausedFlag }
+    }
 
     /**
      * 见 [com.eratw.port.core.code.VmHost.awaitResume]：暂停期间以 250 ms 超时轮询，
@@ -1908,6 +2368,460 @@ class ProcessRuntime(
                 pauseLock.unlock()
             }
         }
+    }
+
+    // ------------------------------------------------------------------
+    // 调试原语（DEBUG-API v1：语句前闸 / 暂停握手 / 实时帧栈 / 局部变量 / trace / 能力位）
+    // ------------------------------------------------------------------
+
+    /** 暂停握手的状态机（只做并发语义，不碰 VM 内部；见其 KDoc）。 */
+    private val pauseCtl = DebugPauseController()
+
+    /**
+     * 调试钩子的**合并槽**（null = 生产缺省 = 一条语句只多一次 @Volatile 引用读）。
+     *
+     * 为什么合并成一个字段而不是两个：`executeStatement` 是 VM 最热的钩子（每条真实语句
+     * 一次），两个独立 @Volatile 字段就是两次跨核可见性读；合成一个不可变壳之后，
+     * 热路径只有一次读 + 一次空判。装拆钩子（宿主线程）重建整个壳，@Volatile 单写多读
+     * （ADR-003 单线程 VM）：并发装拆只会让某一条语句看见旧壳或新壳，不会看见半个壳。
+     */
+    @Volatile
+    private var debugTap: DebugTap? = null
+
+    /** [debugTap] 的不可变内容（拆装时整体替换，不做原地改写）。 */
+    private class DebugTap(val before: BeforeStatementProbe?, val sink: TraceSink?)
+
+    /** trace 发号器（VM 线程单写；1 起）。 */
+    private var traceSeq: Long = 0L
+
+    /** 上一次打过 trace 的回合号（-1 = 还没发过；用来在回合切换时补一条 [TurnTrace]）。 */
+    private var tracedTurn: Long = -1L
+
+    /**
+     * 语句执行**前**的边界探针（DEBUG-API v1 第 1 项）：非 null 时每条真实语句执行前
+     * 同步回调一次，返回 true 就在**这条语句执行之前**停住。
+     *
+     * **null = 生产缺省 = 零行为**：`executeStatement` 只多一次 [debugTap] 的 @Volatile 读，
+     * 不取时钟、不建 [StatementBoundary]、不进 try/catch。
+     */
+    var beforeStatementProbe: BeforeStatementProbe?
+        get() = debugTap?.before
+        set(value) {
+            debugTap = combineTap(value, debugTap?.sink)
+        }
+
+    /**
+     * 结构化 trace 出口（DEBUG-API v1 第 6 项）。**VM 线程同步调用**，引擎不缓冲、
+     * 不丢事件、不做背压：sink 慢就等于 VM 慢（宿主责任）。
+     *
+     * null = 零行为（与 [beforeStatementProbe] 同一条守卫）。
+     */
+    var traceSink: TraceSink?
+        get() = debugTap?.sink
+        set(value) {
+            debugTap = combineTap(debugTap?.before, value)
+        }
+
+    private fun combineTap(before: BeforeStatementProbe?, sink: TraceSink?): DebugTap? =
+        if (before == null && sink == null) null else DebugTap(before, sink)
+
+    /**
+     * 当前暂停状态（DEBUG-API v1 第 2 项）。[PauseState.paused] 为 true **只在 VM 真的
+     * 停在语句边界之后**成立，不是「请求已受理」。
+     */
+    fun pauseState(): PauseState = pauseCtl.pauseState()
+
+    /**
+     * 阻塞到真正 parked 或超时（[timeoutMs] = 0 时只做一次快照读）。超时返回 null。
+     *
+     * 走条件变量唤醒（park 那一刻 `signalAll`），不是 250 ms 轮询。
+     */
+    fun awaitPaused(timeoutMs: Long): PauseState? = pauseCtl.awaitPaused(timeoutMs)
+
+    /**
+     * 恢复执行（DEBUG-API v1 第 2 项）：清后台冻结位 + 放行边界暂停，幂等。
+     *
+     * 恢复后 [pauseState] 的 `paused` = false，`generation` **不再变**；下一次真正 parked
+     * 才 +1（宿主据此丢弃排队里的过期事件）。
+     */
+    fun resume() {
+        setBackgroundPaused(false)
+        pauseCtl.resume()
+    }
+
+    /**
+     * 请求「下一个语句边界停住」（调试器的暂停键 / 单步落点）。
+     *
+     * 与 [setBackgroundPaused] 的区别：那条是持久的冻结位（切后台），本条是**一次性**请求，
+     * 被边界消费一次即失效；[resume] 同样能放行。
+     */
+    fun requestPause(reason: PauseReason = PauseReason.BREAKPOINT) {
+        pauseCtl.request(reason)
+    }
+
+    /** 撤销尚未消费的 [requestPause]（已停住的暂停不受影响，要用 [resume] 放行）。 */
+    fun clearPauseRequest() {
+        pauseCtl.request(null)
+    }
+
+    /**
+     * 当前引擎支持的能力位（DEBUG-API v1 第 7 项）。
+     *
+     * 只用来禁用宿主 UI 入口，**不改变引擎语义**：调用不支持的能力一律给明确错误码
+     * （见 [DebugErrorCode]），不静默 no-op。
+     */
+    fun debugCapabilities(): DebugCapabilities = DebugCapabilities(
+        apiVersion = DEBUG_API_VERSION,
+        beforeStatement = true,
+        pauseAck = true,
+        liveFrames = true,
+        locals = true,
+        trace = true,
+        sourceMap = true,
+    )
+
+    /**
+     * 实时帧栈只读快照（DEBUG-API v1 第 3 项）：**最外层在前**（`index == 0`）。
+     *
+     * 只在 paused 时有效；非暂停返回空表（不抛）。帧数上限 [MAX_LIVE_FRAMES]：超出时保留
+     * **最内**的那几帧（排除故障时最有用的是靠顶的那段），[FrameView.index] 仍是真实的下标。
+     *
+     * 只读：逐帧读函数键（O(depth)）与两个 pc，不遍历任何变量表、不改 VM 状态。
+     * 字段读不出一律降级成 null / -1（不抛）。
+     */
+    fun frames(): List<FrameView> {
+        // 停住的 pc 以 [PauseState] 为准：断点/单步是「在目标语句**执行前**停住」，
+        // 这时 `activeVm.lastPc` 还指着上一条语句，拿它当顶帧 pc 会让宿主高亮偏一条。
+        val state = pauseCtl.pauseState()
+        val depth = if (state.paused) store.callDepth() else 0
+        if (depth <= 0) return emptyList()
+        val keys = runCatching { store.frameKeys() }.getOrDefault(emptyList())
+        val from = maxOf(0, depth - MAX_LIVE_FRAMES)
+        val top = depth - 1
+        val topPc = if (state.pc >= 0) state.pc else activeVm.lastPc
+        val out = ArrayList<FrameView>(depth - from)
+        for (i in from..top) {
+            val key = keys.getOrNull(i)
+            val pc = if (i == top) topPc else callSitePcAt(i + 1)
+            val callPc = callSitePcAt(i)
+            out += FrameView(
+                index = i,
+                function = functionNameOfKey(key),
+                pc = pc,
+                line = lineOfPc(pc),
+                callSitePc = callPc,
+                callSiteLine = lineOfPc(callPc),
+            )
+        }
+        return out
+    }
+
+    /**
+     * 某帧局部变量的**名册页**（DEBUG-API v1 第 5 项）。
+     *
+     * 只在 paused 时有效；非暂停返回 `error = E_NOT_PAUSED` 的空页（**不要**读成「这一帧
+     * 没有变量」）。分页与硬上限由 [VariableStore.localPage] 负责，本方法只做暂停闸。
+     */
+    fun locals(frameIndex: Int, offset: Int, limit: Int): LocalPage {
+        if (!pauseCtl.isPaused) {
+            return LocalPage(frameIndex, offset, limit, 0, emptyList(), DebugErrorCode.NOT_PAUSED)
+        }
+        return runCatching { store.localPage(frameIndex, offset, limit) }.getOrElse {
+            LocalPage(frameIndex, offset, limit, 0, emptyList(), DebugErrorCode.UNSUPPORTED)
+        }
+    }
+
+    /** 某帧某个局部变量的元素页（[locals] 的取值面；非暂停给 `E_NOT_PAUSED`）。 */
+    fun localElements(frameIndex: Int, name: String, offset: Int, limit: Int): LocalElemPage {
+        if (!pauseCtl.isPaused) {
+            return LocalElemPage(offset, 0, null, null, null, DebugErrorCode.NOT_PAUSED)
+        }
+        return runCatching { store.localElements(frameIndex, name, offset, limit) }.getOrElse {
+            LocalElemPage(offset, 0, null, null, null, DebugErrorCode.UNSUPPORTED)
+        }
+    }
+
+    /**
+     * 统一的不可变错误快照（DEBUG-API v1 的 P2 第 8 项）：CodeEE 与运行时异常**同一形状**。
+     *
+     * 位置链复用 [erbFrameStack]（异常离栈镜像）—— **不含任何变量取值**，只留函数名/行/pc；
+     * message 只取首行（多行堆栈说明不进快照，宿主自己按需展开）。
+     */
+    fun errorSnapshot(error: Throwable): ErrorSnapshot {
+        // erbFrameStack 是「最内帧在前」；FrameView 的口径是「最外层在前」⇒ 这里翻一次，
+        // 宿主两套读数（实时帧栈 / 错误快照）的行序永远一致。
+        val chain = runCatching { erbFrameStack() }.getOrDefault(emptyList())
+        val top = chain.firstOrNull()
+        val site = top?.let {
+            SourceSite(
+                file = null,
+                line = it.line,
+                function = it.function,
+                pc = it.pc,
+            )
+        }
+        return ErrorSnapshot(
+            code = errorCodeOf(error),
+            message = firstLine(error.message ?: error.javaClass.simpleName),
+            site = site,
+            frames = chain.asReversed().mapIndexed { i, f ->
+                FrameView(
+                    index = i,
+                    function = f.function,
+                    pc = f.pc,
+                    line = f.line,
+                    callSitePc = f.callSitePc,
+                    callSiteLine = f.callSiteLine,
+                )
+            },
+            turnId = inputSink.turnId(),
+        )
+    }
+
+    private fun firstLine(text: String): String {
+        val cut = text.indexOf('\n')
+        return if (cut < 0) text else text.substring(0, cut)
+    }
+
+    /**
+     * 语句边界闸：先消费一次性暂停请求，再跑 [BeforeStatementProbe]；命中就 park。
+     *
+     * 顺序刻意是「请求优先、探针后置」：`requestPause` 是宿主显式意图（暂停键 / 单步），
+     * 不该因为探针恰好返回 false 而被吞掉。
+     */
+    private fun gateBeforeStatement(tap: DebugTap?, env: StmtEnv) {
+        var reason = pauseCtl.takePending()
+        val before = tap?.before
+        if (before != null) {
+            val idx = activeVm.currentFunctionIndex
+            val boundary = StatementBoundary(
+                pc = env.pc,
+                functionIndex = idx,
+                function = env.functionName,
+                depth = maxOf(scopeDepth - 1, 0),
+                line = env.line,
+            )
+            // 探针抛错按「不暂停」吞掉（观测口故障不得反噬执行流，同 StatementProbe 吞口）。
+            val want = runCatching { before.beforeStatement(boundary) }.getOrDefault(false)
+            if (want && reason == null) reason = PauseReason.BREAKPOINT
+        }
+        val why = reason ?: return
+        val site = siteOf(env.pc, activeVm.currentFunctionIndex, env.functionKey)
+        if (pauseCtl.park(why, env.pc, site)) return
+        // park 期间被中断（宿主 close / 会话拆解）：走与 VM 暂停分支同一条出口，
+        // 让 close 的 join 不必等这一局跑完（消息逐字同 Vm.shutdownInterruptedAt）。
+        throw CodeEE(
+            "执行被中断（宿主正在关闭）",
+            env.functionName,
+            env.line,
+            env.pc,
+            scriptFile = site.file,
+        )
+    }
+
+    /** 语句 trace（执行后回调，成功/失败都发；[error] 非 null 时另发一条 [ErrorTrace]）。 */
+    private fun traceStatement(tap: DebugTap, env: StmtEnv, outcome: StmtOutcome?, error: Throwable?) {
+        val sink = tap.sink ?: return
+        val turn = inputSink.turnId()
+        traceTurnBoundary(sink, turn)
+        val idx = activeVm.currentFunctionIndex
+        val site = siteOf(env.pc, idx, env.functionKey)
+        val depth = maxOf(scopeDepth - 1, 0)
+        if (error != null) {
+            emitTrace(
+                sink,
+                ErrorTrace(
+                    seq = nextTraceSeq(),
+                    turnId = turn,
+                    site = site,
+                    pc = env.pc,
+                    function = env.functionName,
+                    depth = depth,
+                    code = errorCodeOf(error),
+                    message = firstLine(error.message ?: error.javaClass.simpleName),
+                ),
+            )
+        }
+        emitTrace(
+            sink,
+            StatementTrace(
+                seq = nextTraceSeq(),
+                turnId = turn,
+                site = site,
+                pc = env.pc,
+                function = env.functionName,
+                depth = depth,
+                line = env.line,
+                outcome = outcomeName(outcome, error),
+            ),
+        )
+    }
+
+    /** 帧进出 trace（与 [functionProbe] 同一点，各自独立守卫）。 */
+    private fun traceFunction(funcIndex: Int, meta: FuncMeta?, enter: Boolean) {
+        val sink = debugTap?.sink ?: return
+        val turn = inputSink.turnId()
+        traceTurnBoundary(sink, turn)
+        val key = meta?.key ?: activeVm.currentFunctionKey
+        val pc = if (enter) activeVm.lastCallPc else activeVm.lastPc
+        emitTrace(
+            sink,
+            FunctionTrace(
+                seq = nextTraceSeq(),
+                turnId = turn,
+                site = siteOf(pc, funcIndex, key),
+                pc = pc,
+                function = meta?.name ?: key,
+                depth = maxOf(scopeDepth - 1, 0),
+                functionIndex = funcIndex,
+                enter = enter,
+            ),
+        )
+    }
+
+    /** 回合切换的补发：引擎不另设回合点，靠「下一条语句看到的 turnId 变了」判定。 */
+    private fun traceTurnBoundary(sink: TraceSink, turn: Long) {
+        val prev = tracedTurn
+        if (turn == prev) return
+        tracedTurn = turn
+        emitTrace(sink, TurnTrace(seq = nextTraceSeq(), turnId = turn, previousTurnId = prev, wallMs = 0L))
+    }
+
+    private fun emitTrace(sink: TraceSink, event: TraceEvent) {
+        runCatching { sink.onTrace(event) }
+    }
+
+    /**
+     * 把变量写事件接进 trace 总线（DEBUG-API v1 第 6 项 · `VarWrite`）。
+     *
+     * 为什么不是引擎在写入口直接调 sink：`VariableStore.writeProbe` 是**既有**的写观测
+     * 单槽（宿主 `log` 已经在用），引擎再抢一个槽就会把宿主的既有能力顶掉。这里改成
+     * **串联**：本方法把总线包装成一个 [VarWriteProbe] 挂在原探针外层，卸载时原样换回。
+     *
+     * 代价只在挂了 trace 时：每次写多读一次旧值（[readOldValue]，失败 = null）+ 一次
+     * `toString`。没挂 trace 时写入口一条语句都没变。
+     *
+     * 幂等：重复调用不会叠加包装。
+     */
+    fun attachVarWriteTrace() {
+        if (varWriteTap != null) return
+        val prev = store.writeProbe
+        val tap = VarWriteTap(prev)
+        varWriteTap = tap
+        store.writeProbe = tap
+    }
+
+    /** 卸掉 [attachVarWriteTrace] 的包装，恢复宿主原来的探针（没挂过 / 已被别人换掉 = 空操作）。 */
+    fun detachVarWriteTrace() {
+        val tap = varWriteTap ?: return
+        varWriteTap = null
+        // 同一性判定：挂上之后宿主若自己换了 writeProbe，这里不许把别人的槽顶回旧值。
+        if (store.writeProbe === tap) store.writeProbe = tap.prev
+    }
+
+    /** [attachVarWriteTrace] 装的包装探针（prev = 宿主原有探针，卸载时恢复）。 */
+    private var varWriteTap: VarWriteTap? = null
+
+    private inner class VarWriteTap(val prev: VarWriteProbe?) : VarWriteProbe {
+
+        override fun watches(name: String): Boolean = true
+
+        override fun onWriteInt(name: String, indices: LongArray, value: Long) {
+            chainPrev(name) { it.onWriteInt(name, indices, value) }
+            val old = runCatching { store.readInt(name, indices) }.getOrNull()?.toString()
+            emitVarWrite(name, indices, old, value.toString())
+        }
+
+        override fun onWriteStr(name: String, indices: LongArray, value: String) {
+            chainPrev(name) { it.onWriteStr(name, indices, value) }
+            val old = runCatching { store.readStr(name, indices) }.getOrNull()
+            emitVarWrite(name, indices, old, value)
+        }
+
+        override fun onWriteFloat(name: String, indices: LongArray, value: Double) {
+            chainPrev(name) { it.onWriteFloat(name, indices, value) }
+            val old = runCatching { store.readFloat(name, indices) }.getOrNull()?.toString()
+            emitVarWrite(name, indices, old, value.toString())
+        }
+
+        /** 原探针只在 `watches(name)` 为真时回调（它自己的契约），异常照旧吞掉。 */
+        private inline fun chainPrev(name: String, call: (VarWriteProbe) -> Unit) {
+            val p = prev ?: return
+            runCatching { if (p.watches(name)) call(p) }
+        }
+
+        private fun emitVarWrite(name: String, indices: LongArray, old: String?, new: String) {
+            val sink = debugTap?.sink ?: return
+            val turn = inputSink.turnId()
+            traceTurnBoundary(sink, turn)
+            val pc = activeVm.lastPc
+            val key = activeVm.currentFunctionKey
+            emitTrace(
+                sink,
+                VarWriteTrace(
+                    seq = nextTraceSeq(),
+                    turnId = turn,
+                    site = siteOf(pc, activeVm.currentFunctionIndex, key),
+                    pc = pc,
+                    function = functionNameOfKey(key),
+                    depth = maxOf(scopeDepth - 1, 0),
+                    name = name,
+                    indices = indices.copyOf(),
+                    old = boundValue(old),
+                    new = boundValue(new),
+                ),
+            )
+        }
+    }
+
+    /** 单值字符串截断（[VarWriteTrace.MAX_VALUE_CHARS]）；null 原样。 */
+    private fun boundValue(text: String?): String? {
+        if (text == null || text.length <= VarWriteTrace.MAX_VALUE_CHARS) return text
+        return text.take(VarWriteTrace.MAX_VALUE_CHARS) + "…"
+    }
+
+    private fun nextTraceSeq(): Long {
+        traceSeq += 1L
+        return traceSeq
+    }
+
+    private fun outcomeName(outcome: StmtOutcome?, error: Throwable?): String {
+        if (error != null) return "ERROR"
+        return when (outcome) {
+            StmtOutcome.Normal -> "Normal"
+            is StmtOutcome.Transfer -> "Transfer"
+            is StmtOutcome.Stop -> "Stop"
+            is StmtOutcome.Unwind -> "Unwind"
+            null -> "ERROR"
+        }
+    }
+
+    /**
+     * 异常 → 稳定错误码（[ErrorSnapshot.code] 与 [ErrorTrace.code] 的唯一映射点）。
+     *
+     * 只按异常家族分叉，**不按 message 做语义推断**（唯一例外是步数上限：那条也抛 CodeEE，
+     * 但宿主需要把「疑似死循环」与「脚本自己 `THROW`」分开显示，判据是原版那条文案前缀）。
+     */
+    private fun errorCodeOf(error: Throwable): String = when {
+        error is CodeEE ->
+            if (error.message?.contains("执行步数超过上限") == true) ErrorCode.STEP_LIMIT else ErrorCode.CODE_EE
+        error is StackOverflowError || error is OutOfMemoryError -> ErrorCode.RUNTIME
+        error is RuntimeException -> ErrorCode.RUNTIME
+        else -> ErrorCode.UNKNOWN
+    }
+
+    /** pc + 帧下标 + 帧键 → [SourceSite]（读不出降级成 null / -1，不抛）。 */
+    private fun siteOf(pc: Int, functionIndex: Int, functionKey: String?): SourceSite {
+        val file = runCatching {
+            if (functionKey == null) null else scriptFileOfIndex(functionIndex, functionKey)
+        }.getOrNull()
+        return SourceSite(file = file, line = lineOfPc(pc), function = functionNameOfKey(functionKey), pc = pc)
+    }
+
+    /** 帧键 → 源码书写名（非事件表优先；读不出回落大写键本身，不抛）。 */
+    private fun functionNameOfKey(key: String?): String? {
+        if (key == null || key.isEmpty()) return null
+        return runCatching { table.nonEvent(key)?.name }.getOrNull() ?: key
     }
 
     /**
@@ -2213,6 +3127,7 @@ class ProcessRuntime(
         recordFrameCallSite(activeVm.lastCallPc)
         // DBG4 P3 观测口：无元数据帧（meta == null）照样发事件（FunctionProbe KDoc）
         functionProbe?.let { fp -> runCatching { fp.onFunctionEnter(meta) } }
+        traceFunction(funcIndex, meta, enter = true)
         if (meta == null) return // 无元数据函数：不进变量层
         // spec: ProcessState.cs:438-446 —— ScopeIn（私有动态变量开新作用域）。
         // resetLocals 保持 false：原版 1.824 无"调用即清零 LOCAL"路径
@@ -2273,6 +3188,7 @@ class ProcessRuntime(
         val meta = table.byFunctionIndex(funcIndex)
         // DBG4 P3 观测口：帧已弹出（VmHost 契约：exit 抛错也不会对同一帧重复调用）
         functionProbe?.let { fp -> runCatching { fp.onFunctionExit(meta, FunctionExitKind.EXIT) } }
+        traceFunction(funcIndex, meta, enter = false)
         if (meta == null) return
         // spec: Process.cs:531-536 —— ScopeOut（finally 配对，由 VM 的 finally 兜底异常退出）
         val probeForExit = if (probeInNestedRun) nestedChannelProbe else null
@@ -4889,16 +5805,28 @@ class ProcessRuntime(
             e
         }
         var ec: CodeEE = first
-        while (true) {
-            // 段 1-3（Process.cs:386-439）：BEFORE_* 位驱动的终局分派；命中即收口抛出。
-            val terminal = terminalOfBeforeSegments(ec)
-            if (terminal != null) throw terminal
-            // 段 4 Normal path（Process.cs:441-459）：null = 无钩子 → 原异常原样穿出
-            //（:457-459，YES 档零派发的逐字保证）。
-            val next = dispatchBeforeErrorSegment(ec) ?: throw ec
-            // Process.cs:455 continue 行泵：帧结束重投或体内新错回环到段 1（原版再进
-            // catch 的等价形状）。
-            ec = next
+        try {
+            while (true) {
+                // 段 1-3（Process.cs:386-439）：BEFORE_* 位驱动的终局分派；命中即收口抛出。
+                val terminal = terminalOfBeforeSegments(ec)
+                if (terminal != null) throw terminal
+                // 段 4 Normal path（Process.cs:441-459）：null = 无钩子 → 原异常原样穿出
+                //（:457-459，YES 档零派发的逐字保证）。
+                val next = dispatchBeforeErrorSegment(ec) ?: throw ec
+                // Process.cs:455 continue 行泵：帧结束重投或体内新错回环到段 1（原版再进
+                // catch 的等价形状）。
+                ec = next
+            }
+        } finally {
+            // 位面兜底复位（端口附加）：原版 DoScript 抛出后 `state` 随下一次 BeginTitle 重建，
+            // 三位随旧实例一起丢；端口 [ProcessRuntime] 实例跨局复用，必须显式清。
+            // 不兜会漏的正是「段 4 里解析就抛」这条出口：`dispatchBeforeErrorSegment` 已置
+            // inBeforeError=true，`resolveBeforeEventOrder` 命中非事件同名时
+            // CalleventToNonEventFunc 直接穿出（`CalledFunction.cs:143-149` 在 return null 之前
+            // throw），位就永久留 true ⇒ 之后整局的 THROW 都被 [throwCommandHook] 当
+            // 「BEFORE_* 帧内 THROW」打印后吞掉。终局分支内部已各自调过，这里幂等；
+            // 本泵只会抛不会正常返回，故此 finally 等价「异常出口兜底」而不改成功路径。
+            finishScriptErrorFace()
         }
     }
 

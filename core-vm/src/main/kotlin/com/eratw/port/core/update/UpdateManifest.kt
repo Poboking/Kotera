@@ -119,6 +119,19 @@ class AssetsChannel(
 )
 
 /**
+ * 官方 mod 修复补丁通道（`modpatch-<pkg>-*`）：一个条目 = 一个成品包合同 zip
+ * （`ModFinC3PackagedImport` 的根级 `<pkg>.manifest` + `<pkg>.erbm` 形态）。
+ *
+ * [packageId] 与 zip 内 manifest 主名必须一致（app 侧应用器对账，不一致按坏组忽略）；
+ * [version] 是发布侧的单调修复序号，设备侧拿它跟「本机已应用账」比，只应用更新的。
+ */
+class ModPatchChannel(
+    val packageId: String,
+    val version: Long,
+    val artifact: Artifact,
+)
+
+/**
  * 一份合法清单的读数。
  *
  * @param mirrors 清单**声明**的镜像基址（已归一，末尾带斜杠）；与客户端内置表合并后才是候选序
@@ -193,6 +206,15 @@ class UpdateInfo(
      * 资格判定不在本类，见 [UpdatePolicy.blockDeltaUsable]。
      */
     val assetsBlockDelta: Artifact? = null,
+    /**
+     * 官方 mod 修复补丁组（`modpatch-<pkg>-*` 那组键，PATCH-AUTO）；整组缺席 = 空表。
+     *
+     * 与 assets 组的关键差别：**动态键**（pkg 是键名的一段），且任何一组不对都只记 warning、
+     * 该包整组忽略，绝不拒清单（消费侧比发布侧宽，与 assets-full/delta 同一条回落纪律）。
+     * 应用语义在 app 侧（`PatchModsApplier`）：落盘 `mods/rt2` + 页边界热换装，
+     * 已装版本单调账在 `UiPrefs`，本类只负责把清单读成结构化读数。
+     */
+    val modPatches: List<ModPatchChannel> = emptyList(),
 )
 
 /**
@@ -257,6 +279,17 @@ object UpdateManifest {
     private const val KEY_SIG_ALG = "sig-alg"
     private const val KEY_SIG_KEY_ID = "sig-key-id"
     private const val KEY_MIN_SUPPORTED_VERSION = "min-supported-version"
+
+    /** mod 修复补丁组的键前缀与已知后缀（PATCH-AUTO）：`modpatch-<pkg><suffix>`。 */
+    private const val KEY_MODPATCH_PREFIX = "modpatch-"
+    private val MODPATCH_KEY_SUFFIXES = setOf("-version", "-file", "-size", "-sha256")
+
+    /**
+     * modpatch 组 pkg 的形状（与 app 侧同族口径）：首字符字母数字，其余加 `._-`。
+     * core 不 import app 的 `ModEnablement`，这里独立持有同形正则 —— 两边形状漂移由
+     * 应用器对账那一拍兜住（清单 pkg ≠ zip 主名 = 坏组忽略）。
+     */
+    private val PACKAGE_ID_CHARS = Regex("[A-Za-z0-9][A-Za-z0-9._-]*")
 
     /** UTF-8 BOM（U+FEFF）：Windows 记事本保存的清单会带它，解析前从首行剥掉（P2-1）。 */
     private const val BOM_MARK: String = "\uFEFF"
@@ -333,7 +366,11 @@ object UpdateManifest {
         }
 
         for (key in values.keys) {
-            if (!KNOWN_KEYS.contains(key)) warnings += "忽略不认识的键：$key"
+            // modpatch-<pkg>-* 是动态键（pkg 是键名一段），形状合法性在 readModPatches 里逐包判，
+            // 这里只按前缀豁免「未知键」谎报 —— 与块级组「登记进 KNOWN_KEYS」同一条口径。
+            if (!KNOWN_KEYS.contains(key) && !key.startsWith(KEY_MODPATCH_PREFIX)) {
+                warnings += "忽略不认识的键：$key"
+            }
         }
 
         val apk = readApk(values, problems)
@@ -341,7 +378,11 @@ object UpdateManifest {
         if (problems.isNotEmpty()) return ManifestRead.Rejected(problems)
         // P1-3 半份清单：两条通道都没有 ⇒ 这份清单没有任何可下载内容（源上文件被截断、或拿错文件），
         // 不能当成「没有新版」静默放行 —— 那等于让一条只剩镜像/note 的半份清单把玩家永远关在旧版。
-        if (apk == null && assets == null) {
+        // PATCH-AUTO：modpatch 组必须在「半份清单」判空**之前**读出 —— 主人只发 mod 修复
+        // （assets/apk 版本都没动）是真实场景，modpatch-only 清单不是半份清单，拒掉它等于
+        // 把整条更新通道对那些设备哑掉（P1-3 要防的正是这个，方向别修反）。
+        val modPatches = readModPatches(values, warnings)
+        if (apk == null && assets == null && modPatches.isEmpty()) {
             return ManifestRead.Rejected(listOf("清单没有任何更新通道，疑似截断"))
         }
 
@@ -359,6 +400,7 @@ object UpdateManifest {
         blockDeltaRead.problem?.let { warnings += "$it：块级差量不启用，回落文件级差量或全量" }
         val assetsBaseVersion = readBaseVersion(values, warnings)
         val minSupportedVersion = readMinSupportedVersion(values, warnings)
+
 
         val cleanMirrors = ArrayList<String>()
         mirrors.forEachIndexed { index, raw ->
@@ -402,8 +444,96 @@ object UpdateManifest {
                 sigAlg = values[KEY_SIG_ALG] ?: "",
                 sigKeyId = values[KEY_SIG_KEY_ID] ?: "",
                 minSupportedVersion = minSupportedVersion,
+                modPatches = modPatches,
             ),
         )
+    }
+
+    /**
+     * 官方 mod 修复补丁组（`modpatch-<pkg>-version/file/size/sha256`，PATCH-AUTO）。
+     *
+     * 每个包四键一组；**任何不对都只记 warning、该包整组忽略**，绝不拒清单 —— 补丁组坏了
+     * 损失的是「这个 mod 的修复没送到」，拒清单损失的是「整条更新通道对那台设备哑掉」，
+     * 与 assets-full/delta 同一条回落纪律。多包修复 = 清单里多组键，逐包独立成败。
+     *
+     * pkg 形状 = [PACKAGE_ID_CHARS]（与 app 侧 `ModEnablement.isValidPackageId` /
+     * `ModDiskFingerprint.PACKAGE_ID` 同族口径：首字符字母数字，其余加 `._-`）。
+     * 形状不对的键（如 `modpatch-~bad-file`）在扫描期就丢弃并告警，避免坏键名往下游漏。
+     *
+     * 应用侧的单调判定（只应用比本机账新的 version）不在本类：解析器只出结构化读数，
+     * 判定与持久化都在 app 的应用器里（与本类「只读清单」的所有权边界一致）。
+     */
+    private fun readModPatches(values: Map<String, String>, warnings: MutableList<String>): List<ModPatchChannel> {
+        // 先把 modpatch-* 键按 pkg 归集：pkg = 剥掉前缀与已知后缀的中间段；坏键只告警不归组。
+        val packages = LinkedHashSet<String>()
+        for ((key, _) in values) {
+            if (!key.startsWith(KEY_MODPATCH_PREFIX)) continue
+            val problem = classifyModPatchKey(key)
+            if (problem != null) {
+                warnings += problem
+            } else {
+                packages += modPatchKeyPackage(key)
+            }
+        }
+        if (packages.isEmpty()) return emptyList()
+        val channels = ArrayList<ModPatchChannel>()
+        for (pkg in packages) {
+            val (channel, problem) = modPatchChannelOf(pkg, values)
+            if (problem != null) {
+                warnings += problem
+            } else if (channel != null) {
+                channels += channel
+            }
+        }
+        return channels
+    }
+
+    /**
+     * modpatch 键归类（消 LoopWithTooManyJumpStatements 的 detekt 判红，2026-12-07）：
+     * 返回 `null` = 形状合法的 modpatch 键（pkg 由 [modPatchKeyPackage] 剥出），
+     * 非空串 = 该键不进归组的告警原话。
+     */
+    private fun classifyModPatchKey(key: String): String? {
+        val rest = key.removePrefix(KEY_MODPATCH_PREFIX)
+        val suffix = MODPATCH_KEY_SUFFIXES.firstOrNull { rest.endsWith(it) }
+            ?: return "忽略不认识的键：$key（modpatch 组只认 ${MODPATCH_KEY_SUFFIXES.joinToString("/")} 后缀）"
+        val pkg = rest.removeSuffix(suffix)
+        return if (PACKAGE_ID_CHARS.matches(pkg)) null else "$key 的包名形状不对：$pkg：该包整组忽略"
+    }
+
+    /** modpatch 键 → pkg（形状已由 [classifyModPatchKey] 验过，这里纯剥段）。 */
+    private fun modPatchKeyPackage(key: String): String {
+        val rest = key.removePrefix(KEY_MODPATCH_PREFIX)
+        val suffix = MODPATCH_KEY_SUFFIXES.firstOrNull { rest.endsWith(it) } ?: return rest
+        return rest.removeSuffix(suffix)
+    }
+
+    /**
+     * 逐包成败（消 detekt 跳转计数红）：返回 `(channel, problem)`，problem 非空 = 该包整组忽略的告警原话；
+     * 都合法 = `(channel, null)`。组内缺键 / version 坏 / 三件套形状坏都只折这一包（契约 PATCH-AUTO §2-1）。
+     */
+    private fun modPatchChannelOf(pkg: String, values: Map<String, String>): Pair<ModPatchChannel?, String?> {
+        val group = "$KEY_MODPATCH_PREFIX$pkg"
+        val missing = MODPATCH_KEY_SUFFIXES.filter { !values.containsKey(group + it) }
+        val versionRaw = values[group + "-version"]
+        val version = versionRaw?.toLongOrNull()
+        val subProblems = ArrayList<String>()
+        val artifact = if (missing.isEmpty() && version != null && version >= 1L) {
+            readArtifact(values, "$group-file", "$group-size", "$group-sha256", subProblems)
+        } else {
+            null
+        }
+        val problem = when {
+            missing.isNotEmpty() -> "可选组 $group 声明不完整，缺：${missing.joinToString(" ")}：该包整组忽略"
+            version == null || version < 1L -> "$group-version 不是 ≥1 的整数：$versionRaw：该包整组忽略"
+            artifact == null -> subProblems.joinToString("；") + "：可选组 $group 整组忽略"
+            else -> null
+        }
+        return if (problem == null) {
+            ModPatchChannel(pkg, checkNotNull(version), checkNotNull(artifact)) to null
+        } else {
+            null to problem
+        }
     }
 
     /** `apk-*` 组：全缺席 → null（本次没有整包可装）；齐了 → 逐字段验形状。 */

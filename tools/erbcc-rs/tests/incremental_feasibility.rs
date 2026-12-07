@@ -520,6 +520,7 @@ fn 台账变更集把修改新增删除各自归位() {
         &sources,
         &[],
         None,
+        &Default::default(),
     )
     .expect("清单文本");
     let ledger = work.join("manifest.txt");

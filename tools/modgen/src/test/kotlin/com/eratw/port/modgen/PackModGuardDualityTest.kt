@@ -216,10 +216,10 @@ class PackModGuardDualityTest {
 
     private companion object {
         /** app 侧 guard 源码（数值判据同源的单据）。 */
-        const val GUARD_SOURCE = "mod-host/src/main/kotlin/com/eratw/port/android/ModZipGuard.kt"
+        const val GUARD_SOURCE = "himera-runtime/src/main/kotlin/com/eratw/port/android/ModZipGuard.kt"
 
         /** D4 限额单一真相：guard 的 MAX_TOTAL_BYTES / BYTES_PER_MIB 引用它（求值要跟过去）。 */
-        const val LIMITS_SOURCE = "mod-host/src/main/kotlin/com/eratw/port/android/ModImportLimits.kt"
+        const val LIMITS_SOURCE = "himera-runtime/src/main/kotlin/com/eratw/port/android/ModImportLimits.kt"
 
         /**
          * app 侧测试内嵌的同一份字节的 sha256（两段接力焊点，改骨架模板/打包合同必须两侧同步改）。
@@ -229,7 +229,7 @@ class PackModGuardDualityTest {
          * 重钉后 pack-mod 产出的实测 sha256（与 app 侧 `ModImportAuthorPackEndToEndTest`
          * 内嵌夹具逐字节一致）。
          */
-        const val PACKED_FIXTURE_SHA256 = "630e40fa3395ba99c8a85f5bde480ae5d276c0b4dfdde9841dd5b58d11d67e60"
+        const val PACKED_FIXTURE_SHA256 = "8911c2e160a9329dbeac8efe010978c763930c4e2d2cd05c7357218d6e882b0e"
 
         /** 任务书口径的条目数边界。 */
         const val ENTRY_BOUNDARY = 500

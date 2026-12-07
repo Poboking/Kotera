@@ -91,6 +91,98 @@ fn decode_nl(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).replace("\r\n", "\n")
 }
 
+/// 一行是否是 JVM **启动期**自打的横幅（与被测程序无关）。
+///
+/// 只认两种 JDK 自身的固定格式：
+/// - `OpenJDK <bits>-Bit <vm> VM warning: <msg>`（如多处理器组、大页、废弃选项等告警）
+/// - `Picked up <VAR>_OPTIONS: <value>`（`JAVA_TOOL_OPTIONS` / `_JAVA_OPTIONS` / `JDK_JAVA_OPTIONS`）
+///
+/// erbcc 自己的报红一律以 `错误: ` / `[erbcc` 开头，两者不会混淆。
+fn is_jvm_banner(line: &str) -> bool {
+    if let Some(rest) = line.strip_prefix("OpenJDK ") {
+        if rest.contains(" VM warning: ") {
+            return true;
+        }
+    }
+    for var in ["JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"] {
+        if line.starts_with(&format!("Picked up {var}: ")) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 剥掉 stderr **开头连续段**里的 JVM 启动横幅，其余字节原样保留。
+///
+/// 为什么必须剥：本机 JVM 在每次 `java` 启动时恒打
+/// `OpenJDK 64-Bit Server VM warning: The Windows job object has enabled multiple processor
+/// groups (2) but the UseAllWindowsProcessorGroups flag is off. Some processors might not be used.`
+/// 它由机器配置（2 个处理器组 + 未开 `UseAllWindowsProcessorGroups`）决定，Rust 腿没有对偶物，
+/// ⇒ 两腿 stderr 永远差这一行；更糟的是它会占掉「stderr 首行」这个被多处断言的位置
+/// （如 `c4/降级模式` 要求降级警告必须是首行），把顺序判据一起打红。
+///
+/// 三条边界（`strip_jvm_banner_only_peels_jdk_startup_lines` 逐条钉死）：
+/// 1. 只在**开头**剥；正文中间出现的同类行原样保留（JVM 横幅只可能出现在启动期）；
+/// 2. 必须精确匹配横幅格式；形似而格式不符的行（缺 ` VM warning: ` / 缺冒号）原样保留；
+/// 3. 剥完仍逐字节可比 —— 真实差异一个字符都不会被吞。
+fn strip_jvm_banner(stderr: &str) -> String {
+    let mut lines = stderr.split_inclusive('\n').peekable();
+    while let Some(line) = lines.peek() {
+        if is_jvm_banner(line.trim_end_matches(['\n', '\r'])) {
+            lines.next();
+        } else {
+            break;
+        }
+    }
+    let mut out = String::with_capacity(stderr.len());
+    for line in lines {
+        out.push_str(line);
+    }
+    out
+}
+
+/// `strip_jvm_banner` 的边界钉死：既要真剥掉本机横幅，也要证明它**不吞真实差异**。
+///
+/// 本机实测横幅原文（JDK 25 Temurin，2 个处理器组）：
+/// `OpenJDK 64-Bit Server VM warning: The Windows job object has enabled multiple processor
+/// groups (2) but the UseAllWindowsProcessorGroups flag is off. Some processors might not be used.`
+#[test]
+fn strip_jvm_banner_only_peels_jdk_startup_lines() {
+    const BANNER: &str = "OpenJDK 64-Bit Server VM warning: The Windows job object has enabled \
+                          multiple processor groups (2) but the UseAllWindowsProcessorGroups \
+                          flag is off. Some processors might not be used.\n";
+
+    // 1) 横幅 + 真输出 ⇒ 只剩真输出（这是本机 13 条红的直接成因）
+    assert_eq!(strip_jvm_banner(&format!("{BANNER}错误: corpus 不是目录: x\n")), "错误: corpus 不是目录: x\n");
+
+    // 2) 纯横幅 ⇒ 空串（不是留一个空行）
+    assert_eq!(strip_jvm_banner(BANNER), "");
+
+    // 3) 多条横幅连续 ⇒ 全剥（JVM 可能同时打「多处理器组」与「Picked up ...」）
+    assert_eq!(
+        strip_jvm_banner(&format!("{BANNER}Picked up JAVA_TOOL_OPTIONS: -Xmx1g\n真输出\n")),
+        "真输出\n"
+    );
+
+    // 4) 形似而格式不符 ⇒ 原样保留（防误伤：不能让过滤器变成「凡是 OpenJDK 开头就丢」）
+    let lookalike = "OpenJDK 是 Java 的实现\n\
+                     OpenJDK 64-Bit Server VM 正常输出\n\
+                     Picked up JAVA_TOOL_OPTIONS 缺冒号\n\
+                     OpenJDK 64-Bit Server VM warning 缺冒号\n";
+    assert_eq!(strip_jvm_banner(lookalike), lookalike, "形似行不得被剥");
+
+    // 5) 横幅出现在正文中间 ⇒ 不剥（只处理启动期连续段）
+    let mid = format!("错误: 先报红\n{BANNER}");
+    assert_eq!(strip_jvm_banner(&mid), mid, "正文中的同类行不得被剥");
+
+    // 6) **闸力证明**：剥完之后，一个字符的真实差异仍然可判 ——
+    //    若哪天有人把 strip 写成「只留第一行」或「归一化掉错误文案」，这一句会先红。
+    let a = strip_jvm_banner(&format!("{BANNER}错误: 甲\n"));
+    let b = strip_jvm_banner(&format!("{BANNER}错误: 乙\n"));
+    assert_ne!(a, b, "剥横幅不得吞掉真实差异");
+    assert_eq!(a, "错误: 甲\n");
+}
+
 /// 把 stderr 里 `[erbcc-parallel] 切片段耗时 Nms` 那一格的毫秒数掩成 `N`，其余字节原样保留。
 ///
 /// 这一行出自 kernel 编译期的留痕（`CorpusCompile.kt:825`），两腿各自拉起一条 JVM、各自实测
@@ -131,8 +223,16 @@ fn run_case(args: &[&str]) -> (Run, Run) {
         .output()
         .expect("起 Rust erbcc 可执行失败（腿 B）");
     (
-        Run { rc: ka.status.code().unwrap_or(-1), stdout: decode_nl(&ka.stdout), stderr: decode_nl(&ka.stderr) },
-        Run { rc: ra.status.code().unwrap_or(-1), stdout: decode_nl(&ra.stdout), stderr: decode_nl(&ra.stderr) },
+        Run {
+            rc: ka.status.code().unwrap_or(-1),
+            stdout: decode_nl(&ka.stdout),
+            stderr: strip_jvm_banner(&decode_nl(&ka.stderr)),
+        },
+        Run {
+            rc: ra.status.code().unwrap_or(-1),
+            stdout: decode_nl(&ra.stdout),
+            stderr: strip_jvm_banner(&decode_nl(&ra.stderr)),
+        },
     )
 }
 
@@ -433,7 +533,7 @@ fn c4_audit_allow_缺档相对路径_路径形态两腿全文parity() {
     //
     // 实测读数（两腿真跑，原文落在 tools/erbcc-rs/build/cli-polish/a3k.err 与 a3r.err）：
     //   Kotlin: 白名单文件不存在（按空白名单处理）: tools\erbcc-rs\tests\data\rust-cli-surface\nope-missing.tsv
-    //   Rust  : 白名单文件不存在（按空白名单处理）: /nonexistent/work-root\eratw-android-fixbug-run-a\eratw-android\tools\erbcc-rs\tests\data\rust-cli-surface\nope-missing.tsv
+    //   Rust  : 白名单文件不存在（按空白名单处理）: /nonexistent/work-root\eratw-android\tools\erbcc-rs\tests\data\rust-cli-surface\nope-missing.tsv
     // 成因：Rust 编排层把路径**绝对化**后才透给 kernel（`cmd_audit::orchestrate` 的 `allow_abs`），
     // kernel（同一个 Kotlin 入口）就按绝对形态打；Kotlin 直跑时 `Main.kt:680` 打在 `Path(原文)` 上
     // （只折分隔符、不绝对化）。

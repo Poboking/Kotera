@@ -1,12 +1,12 @@
 # erbcc-rs / rust-kernel 路的登记基准：纯 Kotlin 工具链真跑产出的三件套读数
-# 产法（2026-11-01，Haruki 机，main 波次分支 wave/rust-erbcc 的本 worktree）：
+# 产法（2026-11-01，开发机，main 波次分支 wave/rust-erbcc 的本 worktree）：
 #   export JAVA_HOME='Q:\wrk\eratw-android-local-tree\.tooling\jdk-17.0.20.1+1'; export PATH="$JAVA_HOME/bin:$PATH"
 #   语料 = fixtures/golden 的 13 个 GOLDEN_*.ERB 复制成 PARITY_*.ERB，放 <repo>/tools/erbcc-rs/build/parity-game/ERB（旁边补空 CSV/）
 #   ./gradlew --configure-on-demand :tools:erbcc:compileCorpus -Pcorpus=<repo>/tools/erbcc-rs/build/parity-game/ERB -Pout=<repo>/tools/erbcc-rs/build/baseline/gradle-parity
 # 只登记三件套：manifest.txt 的 corpus-root 行是本机绝对路径（机器相关），逐字节判据由
 #   tests/compile_parity.rs 用「腿 A/腿 B 同一份语料」现场对拍，不走登记值。
 # 刷新条件：core-vm 编译器源码变了导致产物字节变化时，重跑上面那条命令并重新登记。
-# 最近一次重生成：2026-11-11 02:21:57 · python devtools/erbcc_rs_parity.py regen --lane rust-kernel
-erbc.v1/program.erbc 156694 c5385509888b56e9b9d090f220637c979d5357c35965f6b3be7f73afa7c706ef
-erbc.v1/program.meta 11215 e713a534df4ed2bd561376eb75cdb898c5f3523bf0ebff12c205e5c7a91914d8
+# 最近一次重生成：2026-12-07 03:09:14 · python devtools/erbcc_rs_parity.py regen --lane rust-kernel（--use-cli-kotlin，未走 Gradle 腿）
+erbc.v1/program.erbc 156694 8f7beb70ad47fae1954b5dbdbe26143925dbe09df5f38abc50e9de784028c091
+erbc.v1/program.meta 12928 c02bb9137bd44ef086895a98a7abf88b8b830594295d4ecab283ff1417df4fef
 erbc.v1/program.stmt.idx 4332 aa5c76dea11d1530c9eb0aac8860901f1c5bed3502c2c68799b6e61f914a624d

@@ -184,11 +184,11 @@ private val AUTHOR_FACE_ORDER: List<String> = listOf(
     "kojoRoute", "lexicon", "milestones", "phases", "jobs", "interactions", "actions", "query",
     "functions", "storage",
     "gameState", "rng", "timing", "settings", "services", "resources", "strings", "audio",
-    "render", "ui",
+    "render", "sceneSignal", "ui",
 )
 
 /**
- * matrix 测试的观测器 → 作者面映射：测试经 `:mod-testing` 录制替身取证，
+ * matrix 测试的观测器 → 作者面映射：测试经 `:himera-testing` 录制替身取证，
  * 访问器名与作者面名不同（如 `eventsRecorder` 观测 `events`）。
  */
 private val MATRIX_ACCESSOR_FACE: Map<String, String> = mapOf(
@@ -247,11 +247,11 @@ private val KNOWN_SCAFFOLD_ONLY: Set<String> = setOf("logger", "services", "stor
 // 输入路径与解析
 // ---------------------------------------------------------------------------------------------
 
-private const val MOD_CONTEXT_SOURCE: String = "mod-api/src/main/kotlin/com/eratw/port/modapi/ModContext.kt"
+private const val MOD_CONTEXT_SOURCE: String = "himera-api/src/main/kotlin/com/eratw/port/modapi/ModContext.kt"
 private const val TEMPLATE_MATRIX_SOURCE: String =
-    "mod-template/src/test/kotlin/com/eratw/port/modtemplate/TemplateCapabilityMatrixTest.kt"
+    "samples/template/src/test/kotlin/com/eratw/port/modtemplate/TemplateCapabilityMatrixTest.kt"
 private const val TEMPLATE_DECLARATIONS_SOURCE: String =
-    "mod-template/src/main/kotlin/com/eratw/port/modtemplate/TemplateDeclarations.kt"
+    "samples/template/src/main/kotlin/com/eratw/port/modtemplate/TemplateDeclarations.kt"
 
 private val COMMENT: Regex = Regex("""/\*[\s\S]*?\*/|//[^\n]*""")
 private val STRING_LITERAL: Regex = Regex(""""(?:\\.|[^"\\])*"""")

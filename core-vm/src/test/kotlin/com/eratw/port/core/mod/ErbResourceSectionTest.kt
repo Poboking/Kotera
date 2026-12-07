@@ -638,7 +638,7 @@ class ErbResourceRuntimeTest {
         val primary = evidenceDir.resolve("embed-resident.txt")
         Files.createDirectories(primary.parent)
         Files.write(primary, text.toByteArray(Charsets.UTF_8))
-        val mirrorDir = evidenceDir.resolve("../../../mod-api/build/evidence").normalize()
+        val mirrorDir = evidenceDir.resolve("../../../himera-api/build/evidence").normalize()
         val mirror = mirrorDir.resolve("embed-resident.txt")
         Files.createDirectories(mirror.parent)
         Files.write(mirror, text.toByteArray(Charsets.UTF_8))

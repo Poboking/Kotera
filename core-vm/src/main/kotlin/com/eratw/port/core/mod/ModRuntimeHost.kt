@@ -9,11 +9,13 @@ import com.eratw.port.core.entity.ICharaSlotProjector
 import com.eratw.port.core.entity.IEntityKernel
 import com.eratw.port.core.fn.NativeMethodRegistry
 import com.eratw.port.core.patch.DeclarationSnapshot
+import com.eratw.port.core.vars.DimSpec
 import com.eratw.port.modapi.EraMod
 import com.eratw.port.modapi.ModApiCapability
 import com.eratw.port.modapi.ModContext
 import com.eratw.port.modapi.Registration
 import com.eratw.port.modapi.RuntimeScheduler
+import com.eratw.port.modapi.SceneSignal
 import com.eratw.port.modapi.SettingDecl
 
 /**
@@ -363,6 +365,29 @@ class ModRuntimeHost(
     var gameStateWriteApplier: ModDx4WriteApplier? = null
 
     /**
+     * 无前缀变量段的目标注册面（MOD-OWN-1 B）：manifest 的 `globalDims` 在 install 段、
+     * onLoad 之前逐条交给它（生产 = `{ spec -> store.declareUserVar(spec) }`），使 ERB 侧
+     * 能按裸名（无前缀）读写作者声明的全局变量。
+     *
+     * 装配侧在 `install` 之前赋值。为 null（缺省）时 [erbGlobalDimBinder] 恒 null ——
+     * globalDims 只停在 DeclarationRegistry（`FileSystemOps.kt:920-926` 记载的旧断链状态），
+     * 与加本缝之前逐位等价：不建表、不查表、零开销。
+     */
+    var erbGlobalDimDeclarer: ((DimSpec) -> Unit)? = null
+
+    /**
+     * 声明表 binder（MOD-OWN-1 B）：懒建 —— 未接线（注册面 null）或快照里没有任何
+     * globalDims 时恒 null。只在 install 段读一次；执行期没有任何分支查它。
+     */
+    internal val erbGlobalDimBinder: ErbGlobalDimBinder? by lazy {
+        if (erbGlobalDimDeclarer == null || snapshot.globalDims.isEmpty()) {
+            null
+        } else {
+            ErbGlobalDimBinder(snapshot, logSink)
+        }
+    }
+
+    /**
      * **全链共享**的跨 mod Kotlin 服务注册表（RT2 P1 工程契约；mod 之间按接口类型发布/查找）。
      *
      * 一个会话一份：查找方与发布方必须落在同一份表上才可能跨 mod 命中，所以每个
@@ -424,6 +449,14 @@ class ModRuntimeHost(
      * （缺省）时 `context.render` 保持显式 fail-closed 桩。**不进构造签名**：改装配不改构造。
      */
     var renderSink: ModRenderSink? = null
+
+    /**
+     * 切场景显式信号端口（ASYNC-B2，v31）：app 装配侧在 [install] 之前注入
+     * `ProcessRuntimeSceneSignal`（转发 `ProcessRuntime.requestSceneChange`）；为 null（缺省）时
+     * 每个 context 的 `sceneSignal` 保持显式 fail-closed 桩，不返回静默 no-op。
+     * **不进构造签名**：与 [audioSink]/[renderSink] 同口径，改装配不改构造。
+     */
+    var sceneSignal: SceneSignal? = null
 
     /**
      * 会话级运行诊断环（统一诊断面）：非 null 时 hook / 交互管线的每次判定与可挂起剧情的
@@ -493,6 +526,7 @@ class ModRuntimeHost(
                     // 时序契约：本会话的 knownFunctionKeys 必须已由装配侧灌好（否则含 selector 的声明
                     // 在构造期按 S9 fail-closed 抛，被下面 catch 记成该包装配失败）。
                     hookUniverse = knownFunctionKeys,
+                    sceneSignal = sceneSignal,
                 )
                 context.durableInteractionHost = durableInteractionHost
                 entry = Entry(mod, context, registrations)

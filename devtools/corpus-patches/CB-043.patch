@@ -1,0 +1,11 @@
+--- a/コマンド関連/USERCOM.ERB
++++ b/コマンド関連/USERCOM.ERB
+@@ -34,7 +34,7 @@
+ ;催眠発動
+ IF RESULT == 666 && ( (BASE:MASTER:TSP >= 500 && !QOL_TIMESTOP_IS_ACTIVE()) || FLAG:催眠強度)
+ 	CALL 催眠発動
+-ELSEIF RESULT == 8955 && AI对话补丁
++ELSEIF RESULT == 8955 && (AI对话补丁 || 模型API == "native:ai-chat")
+ 	SELECTCASE AI对话开关
+ 		CASE 0,1
+ 			AI对话开关 ++

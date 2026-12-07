@@ -314,6 +314,9 @@ class GraphicsHeapBudgetTest {
                     maxMemoryBytes = max,
                     payloadStore = store,
                 )
+                // 出堆是后台车道（0.2.488「锁内写盘」根修）：每发之后等落地，
+                // 否则「这一发没再降」会被误判成「退到底了」。
+                assertTrue(store.awaitIdle(5_000L), "出堆任务必须在超时内跑完")
                 if (pool.residentBytes() == before) break
             }
             assertEquals(0L, pool.residentBytes(), "非像素越线时像素驻留必须退到零（尽量退）")
@@ -349,6 +352,8 @@ class GraphicsHeapBudgetTest {
                     maxMemoryBytes = 1_000_000L,
                     payloadStore = store,
                 )
+                // 同上：等这一发的出堆落地（后台车道），账本才会归零。
+                assertTrue(store.awaitIdle(5_000L), "出堆任务必须在超时内跑完")
                 if (pool.residentBytes() == before) break
             }
 

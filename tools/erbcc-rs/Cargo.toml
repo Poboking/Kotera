@@ -7,6 +7,9 @@ description = "EraBasic 编译器 erbcc 的 Rust 侧（构建期工具：语料�
 [dependencies]
 encoding_rs = "0.8"
 sha2 = "0.11"
+# PERF-12/13 第 3 轮（2026-12-07）：发射段每个 unit 要新分配整套临时槽/池/指令向量
+# （122,289 次），系统堆在这个规模上退化成热点。默认档换 mimalloc，见 main.rs。
+mimalloc = { version = "0.1", default-features = false }
 
 [lib]
 name = "erbcc_rs"
@@ -59,3 +62,9 @@ path = "src/cmd/irreplay.rs"
 [[bin]]
 name = "family-cmp"
 path = "src/cmd/familycmp.rs"
+
+# program.stmt.idx 的生产侧（R-8）：段 3 模型 → 偏移表 + 记录区 CRC，可与基线侧车逐字节对账。
+[[bin]]
+name = "stmt-idx"
+path = "src/cmd/stmtidx.rs"
+

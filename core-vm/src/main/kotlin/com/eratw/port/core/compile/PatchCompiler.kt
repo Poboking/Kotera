@@ -433,14 +433,25 @@ class PatchCompiler(
             message.contains("词法错误") ||
             message.contains("无法识别函数名")
 
-    /** 报错消息 → 肇事源（消息里最早出现的 relPath）；归因不到返回 null（调用方原样抛）。 */
+    /**
+     * 报错消息 → 肇事源（消息里出现的**最长** relPath；同长取更靠前者）；归因不到返回 null。
+     *
+     * 为什么按长度优先而不是按首次出现位置：relPath 之间可能存在包含关系
+     * （`foo.ERB` ⊂ `dir/foo.ERB`），只比位置会让短名在长名内部先命中，把错误归到
+     * 另一个源上——归因错了，玩家按提示去改的那个文件根本不是肇事者。
+     */
     private fun attributedSource(message: String?, sources: List<SourceFile>): SourceFile? {
         if (message.isNullOrEmpty()) return null
         var best: SourceFile? = null
         var bestAt = Int.MAX_VALUE
         for (s in sources) {
             val at = message.indexOf(s.relPath)
-            if (at >= 0 && at < bestAt) {
+            if (at < 0) continue
+            val current = best
+            val better = current == null ||
+                s.relPath.length > current.relPath.length ||
+                (s.relPath.length == current.relPath.length && at < bestAt)
+            if (better) {
                 bestAt = at
                 best = s
             }

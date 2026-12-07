@@ -10,12 +10,15 @@ import com.eratw.port.render.frame.LayerKind
  * screenId 是包内唯一标识，仅用于声明、诊断与令牌覆写键，不参与命中裁决。
  * takeover 是根级整屏接管意图落到本元素的副本（装载器解码后逐屏盖章），缺省 null = 不声明；
  * 取值只认 [PackageScreenManifest.TAKEOVER_FULLSCREEN]，归一在 [PackageScreenManifest.parseTakeover]。
+ * theme 同构：根级主题意图落到本元素的副本，缺省 null = 不声明（宿主按经典档渲染）。
+ * 主题词表不在这里（属宿主壳层的身份枚举），本层只保证 wire 值合法且已归一。
  */
 data class RenderDecl(
     val screenId: String,
     val match: ScreenMatch,
     val claims: List<FragmentClaimDecl>,
     val takeover: String? = null,
+    val theme: String? = null,
 )
 
 /**
@@ -102,16 +105,22 @@ data class RenderStatus(
  * @param screens 该包的屏声明（screenId 包内唯一）
  * @param takeover 根级整屏接管意图：缺省 null = 不声明，只认 [TAKEOVER_FULLSCREEN]（wire 值，
  *   已归一）。语义 = 本包内容铺满整视口且不透明；断言与读取方见声明面的 takeover 覆写。
+ * @param theme 根级主题意图：缺省 null = 不声明（宿主壳层用经典档）；归一在 [parseTheme]。
+ *   值域不在这里收口——合法 token 会原样带到宿主，由壳层查自己的身份枚举，查不到即按不声明处理。
  */
 data class PackageScreenManifest(
     val packageId: String,
     val screens: List<RenderDecl>,
     val takeover: String? = null,
+    val theme: String? = null,
 ) {
 
     companion object {
         /** 根级 takeover 的唯一合法值（wire 拼写，小写）。 */
         const val TAKEOVER_FULLSCREEN: String = "fullscreen"
+
+        /** 根级 theme 的 wire 词法：小写字母/数字与 `.` `_` `-`，长度 1..32。 */
+        private val THEME_TOKEN = Regex("[a-z0-9._-]{1,32}")
 
         /**
          * 把根级属性值归一成模型值：裁首尾空白、剥一层成对双引号、大小写不敏感。
@@ -125,6 +134,21 @@ data class PackageScreenManifest(
         fun parseTakeover(raw: String?): String? {
             val text = raw?.trim()?.removeSurrounding("\"")?.trim().orEmpty()
             return if (text.equals(TAKEOVER_FULLSCREEN, ignoreCase = true)) TAKEOVER_FULLSCREEN else null
+        }
+
+        /**
+         * 把根级 theme 属性值归一成 wire token：裁空白、剥一层成对双引号、转小写。
+         *
+         * 与 [parseTakeover] 的差别：值域不在这里判（词表属宿主壳层），这里只管**词法**。
+         * 词法不合（空、含空白、超长、非法字符）返回 null；词法合法但语义未知的 token **原样返回**，
+         * 由宿主查身份枚举时落经典档——这样作者写错名字能被日志点名，而不是被静默吞成「没声明」。
+         *
+         * @param raw 属性原值（可带引号，可缺省）
+         * @return 归一后的 token 或 null
+         */
+        fun parseTheme(raw: String?): String? {
+            val text = raw?.trim()?.removeSurrounding("\"")?.trim()?.lowercase().orEmpty()
+            return text.takeIf { THEME_TOKEN.matches(it) }
         }
     }
 }

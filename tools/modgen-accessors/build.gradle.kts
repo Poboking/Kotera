@@ -8,7 +8,7 @@ kotlin {
 }
 
 dependencies {
-    implementation(project(":mod-api"))
+    implementation(project(":himera-api"))
     testImplementation(kotlin("test"))
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)
@@ -20,7 +20,7 @@ application {
 
 val familySchema = layout.projectDirectory.file("src/test/resources/family.schema.tsv")
 val familyOutput = rootProject.layout.projectDirectory.file(
-    "mod-family/src/generated/kotlin/com/eratw/port/modfamily/generated/Family.kt",
+    "samples/family/src/generated/kotlin/com/eratw/port/modfamily/generated/Family.kt",
 )
 
 val generateFamilyAccessors by tasks.registering(JavaExec::class) {
@@ -47,7 +47,7 @@ tasks.register<JavaExec>("checkFamilyAccessors") {
 // `src/test/resources/` 是历史包袱，两者位置不同不影响生成口径。
 val memorySchema = layout.projectDirectory.file("schemas/memory.schema.tsv")
 val memoryOutput = rootProject.layout.projectDirectory.file(
-    "mod-memory/src/generated/kotlin/com/eratw/port/modmemory/generated/Memory.kt",
+    "samples/memory/src/generated/kotlin/com/eratw/port/modmemory/generated/Memory.kt",
 )
 
 tasks.register<JavaExec>("generateMemoryAccessors") {
@@ -79,10 +79,10 @@ val generateTestAccessors by tasks.registering(JavaExec::class) {
     args(schema.asFile.absolutePath, freshSources.get().file("Fresh.kt").asFile.absolutePath)
 }
 
-// 盘上那份生成物现在由 :mod-family 的 main source set 自己编译（见 mod-family/build.gradle.kts），
+// 盘上那份生成物现在由 :samples:family 的 main source set 自己编译（见 samples/family/build.gradle.kts），
 // 本模块的测试只要**看得见**那个类，不再把它抄进自己的 source set。
 dependencies {
-    testImplementation(project(":mod-family"))
+    testImplementation(project(":samples:family"))
 }
 
 // CLI 现场生成的那份仍然挂进测试编译：它验的是「刚生成的代码能不能编译且行为正确」，
@@ -111,22 +111,22 @@ private val livingWorldAccessors = listOf(
     CheckedAccessor(
         "LwCharacter",
         "schemas/character.schema.tsv",
-        "mod-livingworld/src/generated/kotlin/com/eratw/port/modlivingworld/generated/Npc.kt",
+        "samples/livingworld/src/generated/kotlin/com/eratw/port/modlivingworld/generated/Npc.kt",
     ),
     CheckedAccessor(
         "LwRelationship",
         "schemas/relationship.schema.tsv",
-        "mod-livingworld/src/generated/kotlin/com/eratw/port/modlivingworld/generated/Bond.kt",
+        "samples/livingworld/src/generated/kotlin/com/eratw/port/modlivingworld/generated/Bond.kt",
     ),
     CheckedAccessor(
         "LwMemory",
         "schemas/lwmemory.schema.tsv",
-        "mod-livingworld/src/generated/kotlin/com/eratw/port/modlivingworld/generated/LwFact.kt",
+        "samples/livingworld/src/generated/kotlin/com/eratw/port/modlivingworld/generated/LwFact.kt",
     ),
     CheckedAccessor(
         "LwEvent",
         "schemas/event.schema.tsv",
-        "mod-livingworld/src/generated/kotlin/com/eratw/port/modlivingworld/generated/LwEvent.kt",
+        "samples/livingworld/src/generated/kotlin/com/eratw/port/modlivingworld/generated/LwEvent.kt",
     ),
 )
 

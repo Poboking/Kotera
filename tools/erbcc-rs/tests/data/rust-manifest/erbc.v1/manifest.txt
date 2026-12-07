@@ -4,8 +4,8 @@ format-version 2
 container-magic ERBC
 container-version 2
 erbcc 0.1.0-SNAPSHOT
-compiler-digest 7ddbe30babaa3841a41ee0ef347b490d2e4c9f521b810d666fc9535c03332c55
-compiler-sources 325
+compiler-digest 33c3fb727d9c5d3fce01c9a5e8e65a73d9fcc68ee3eb60d1000b39a2c95a3080
+compiler-sources 447
 build-mode full
 corpus-root Q:\wrk\eratw-worktree-002\eratw-android\tools\erbcc-rs\tests\data\rust-manifest\corpus
 source-files 3
@@ -15,7 +15,7 @@ source 01_main.ERB 64 82009f58dc417df8bd7b1472aa25b35a04f4efd8ee91f7e79a4da0b9ee
 source 02_util.ERB 22 dd37ba567eb52cb6791cf83a2e93f72ffa694f4d1925f5de9b9e91aa1fe2880b
 artifacts 3
 artifact erbc.v1/program.erbc 950 152f8d4430ce5a5b0e2ead87696608a603ff1cc0f4396fb7c54949439a4db9e3
-artifact erbc.v1/program.meta 682 8ac20862ae8f6f87c98a35fed6394a3343b5cadb6b38944f8ad7317b9c0aff8c
+artifact erbc.v1/program.meta 882 a756578fc5fcabcae3b29e115f0b165c4610c2303a599f148dfc9ca99f0b0c53
 artifact erbc.v1/program.stmt.idx 48 7f1575abc2b0242ba476b19db48681ef4c443eb8aea080a3c78c374e94d95827
 program instructions 8
 program statements 6
@@ -25,3 +25,9 @@ program constants 0
 program expressions 0
 program global-slots 0
 program entry-function 0
+native-plugins 1
+native-plugin ai-chat
+const-overrides 3
+const-override 模型API native:ai-chat
+const-override 模型Key native:settings
+const-override 模型名称 native:settings

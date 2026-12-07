@@ -155,11 +155,12 @@ class EngineProfileDataTest {
     }
 
     @Test
-    fun `ENGCPL corpora 段含三档且缺省档不落在退役语料上`() {
+    fun `ENGCPL corpora 段含四档且缺省档不落在退役语料上`() {
         val corpora = parseCorpora(specText)
-        // 2026-11-14 语料换代 261017→261111：V4_981 指向 261111，261017 转退役留档
-        //（golden 基准采集根、回归对拍根仍指 261017），id 只区分内容日期、引擎语义同属 4.981。
-        assertEquals(setOf("V4_981", "V4_981_261017", "V4_980"), corpora.keys)
+        // 2026-11-14 语料换代 261017→261111、2026-12-01 再换代 261111→261116：V4_981 指向现行根，
+        // 261111 与 261017 均转退役留档（golden 基准采集根、回归对拍根仍指 261017），
+        // id 只区分内容日期、引擎语义同属 4.981。
+        assertEquals(setOf("V4_981", "V4_981_261111", "V4_981_261017", "V4_980"), corpora.keys)
         assertTrue(
             EngineProfileData.TARGETS.all { it.corpusVersionId in corpora },
             "每条 target 的 corpusVersionId 必须能在 corpora 段解析：$corpora",
@@ -168,6 +169,7 @@ class EngineProfileDataTest {
             .single { it.profileId == EngineProfileData.DEFAULT_TARGET_PROFILE_ID }.corpusVersionId
         assertFalse(corpora.getValue(defaultCorpus).retired, "缺省档不得落在退役语料上")
         assertTrue(corpora.getValue("V4_980").retired, "V4_980 已退役")
+        assertTrue(corpora.getValue("V4_981_261111").retired, "V4_981_261111 已退役（语料换代留档）")
         assertTrue(corpora.getValue("V4_981_261017").retired, "V4_981_261017 已退役（语料换代留档）")
         assertEquals(null, corpora.getValue("V4_980").markerFile, "退役档没有认根标记")
         assertEquals(
@@ -357,7 +359,7 @@ class EngineProfileDataTest {
     }
 
     // ------------------------------------------------------------------
-    // schema v2 能力面（lane-04；契约 = C:/DSH/compat-series/research/SCHEMA-CONTRACT.md）
+    // schema v2 能力面（lane-04；契约 = /nonexistent/work-root/compat-series/research/SCHEMA-CONTRACT.md）
     // 能力事实按**引擎**手写（engines.<id>.capabilities），档位化访问唯一入口 =
     // EngineProfileData.capabilitiesOfProfile(profileId) / capabilitiesOf(family)；
     // 未知 id/family 返回空能力（不抛、不改旧行为）。
@@ -465,7 +467,8 @@ class EngineProfileDataTest {
         val parsed = parseSpec(specText)
         assertEquals(engineIds.toSet(), parsed.profiles.keys)
         assertEquals(3, parseTargets(specText).size, "targets 仍恰三条（能力面不得改动档位）")
-        assertEquals(3, parseCorpora(specText).size, "corpora 仍三档")
+        // 2026-12-07 上游语料换代：现役 V4_981（261116）之外，261111 以退役档入表 ⇒ 四档。
+        assertEquals(4, parseCorpora(specText).size, "corpora 四档（261116 现役 + 261111/261017/4.980 退役留档）")
         assertEquals(listOf("NAME", "CALLNAME", "RELATION"), parseKeywords(specText).first)
         // 能力面不改变 I6 注册面闸：PORT_EXTENSIONS 仍与活注册表逐名对拍。
         assertExtensions(Builtins.registry.names(), EngineProfileData.PORT_EXTENSIONS, parsed)

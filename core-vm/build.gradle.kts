@@ -17,11 +17,11 @@ kotlin {
 }
 
 dependencies {
-    // RT2 Kotlin Mod SDK（路 A，era-arch-v61u.md §18）：facade 契约在 :mod-api（零 core 依赖），
+    // RT2 Kotlin Mod SDK（路 A，era-arch-v61u.md §18）：facade 契约在 :himera-api（零 core 依赖），
     // 适配器（wrap IEntityKernel/NativeMethodRegistry/DeclarationRegistry）落在本模块
-    // com.eratw.port.core.mod。方向单向 :core-vm -> :mod-api；用 api 因为适配器公开签名暴露
-    // :mod-api 类型（mod 作者只依赖 :mod-api，引擎侧消费适配器时需要它进编译面）。
-    api(project(":mod-api"))
+    // com.eratw.port.core.mod。方向单向 :core-vm -> :himera-api；用 api 因为适配器公开签名暴露
+    // :himera-api 类型（mod 作者只依赖 :himera-api，引擎侧消费适配器时需要它进编译面）。
+    api(project(":himera-api"))
     // 渲染开放面（v25）：:render-api 是纯 JVM 的片段值类型与屏声明线格式（RT2SCREENS/1）。
     // 用 api 因为 ModHostWiring / ModRenderSink 的公开签名暴露 RenderDecl / RenderStatus，
     // 装配侧（壳层 / 渲染层）与测试都要在编译面看见它们；方向单向 :core-vm -> :render-api。
@@ -47,7 +47,7 @@ dependencies {
     // core-vm(main)」的跨源集往返；main 源集之间仍单向（core-vm(main) 不依赖 mod-testing），
     // Gradle 任务图无环：core-vm:compileKotlin → mod-testing:compileKotlin → core-vm:compileTestKotlin。
     // 测试源集独立，不进主产物。
-    testImplementation(project(":mod-testing"))
+    testImplementation(project(":himera-testing"))
     // testFixtures 源集的编译面：与上面 test 源集同源的两条外部依赖（RealSqlDriver 用
     // androidx.sqlite 的 JVM bundled 驱动，RealCorpusCompile 用 :tools:erbcc 的 bridge 映射器）。
     // 方向仍是 core-vm(testFixtures) → erbcc(main)；render(test) → core-vm(testFixtures)。

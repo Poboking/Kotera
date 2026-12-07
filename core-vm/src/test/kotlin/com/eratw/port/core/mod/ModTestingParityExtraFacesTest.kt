@@ -26,7 +26,7 @@ import kotlin.test.assertTrue
  * 台架四张**此前完全未对拍**的作者面 × 生产实现的语义对拍（Lane DN / task-112）：
  * settings / services / strings / rng。
  *
- * 左边 = `:core-vm` 真宿主实现；右边 = `:mod-testing` 台架（`TestWorld.newContext(...)`）。判据与
+ * 左边 = `:core-vm` 真宿主实现；右边 = `:himera-testing` 台架（`TestWorld.newContext(...)`）。判据与
  * `ModTestingParityTest` / `ModResourceRecordingParityTest` 同口径：**语义一致的锁一致**；
  * 尚未收敛的写「差异登记」用例钉住现状 —— 每条都精确到可翻转（改台架后该断言应当红，
  * 由后续台架 lane 把断言翻成两侧等价）。
@@ -50,7 +50,7 @@ import kotlin.test.assertTrue
  * 逐条格式：`- 语义：引擎 = …；台架 = …；判定 = …`。
  *
  * - settings 合法读：引擎 `PackageSettingsApi`（`core-vm/src/main/kotlin/com/eratw/port/core/mod/
- *   ModSettingsApi.kt:97-124`）按声明类型取值；台架 `RecordingSettings`（`mod-testing/src/main/
+ *   ModSettingsApi.kt:97-124`）按声明类型取值；台架 `RecordingSettings`（`himera-testing/src/main/
  *   kotlin/com/eratw/port/modtesting/RecordingSettings.kt:17-71`）同读法；一致 = 是（合法持久值、
  *   `keys()`、`has()` 逐行同值）。
  * - settings 未声明键：两侧同抛 IAE，但拒绝文案不同：引擎用「包名/键」分隔并写「未声明的键不可读」
@@ -66,7 +66,7 @@ import kotlin.test.assertTrue
  *   （`RecordingSettings.kt:44-47`），无法表达「声明了但没落值」；判定 = 漂移（能力缺口，登记）。
  * - services：引擎 `ModServiceRegistryImpl` + `PackageServiceRegistry` 适配器（`core-vm/src/main/
  *   kotlin/com/eratw/port/core/mod/ModServiceRegistryImpl.kt`）支持发布/查找/owners/publishedTypes、
- *   多包冲突点名、冒名发布拒绝；台架 `TestContext`（`mod-testing/src/main/kotlin/com/eratw/port/
+ *   多包冲突点名、冒名发布拒绝；台架 `TestContext`（`himera-testing/src/main/kotlin/com/eratw/port/
  *   modtesting/TestContext.kt:63-265`）**未覆写 `services`** ⇒ 走 `ModContext.kt:145-148` 缺省
  *   桩，四入口一律 UOE；判定 = 漂移（能力缺口：作者在台架连 `context.services` 都调不了）。
  * - strings 三语/回落/校验：两侧同一 `ModStringsRegistry` 真实现（台架 `RecordingStrings.kt:25-33`

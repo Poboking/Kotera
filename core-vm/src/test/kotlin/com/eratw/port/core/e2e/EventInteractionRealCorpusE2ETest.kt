@@ -79,7 +79,7 @@ import kotlin.test.fail
  * ## 交互面可达性（实测结论，非假设）
  *
  * `ModInteractionWire` 属 `:app`（`app/src/main/kotlin/com/eratw/port/android/ModInteractionWire.kt`），
- * 而 :core-vm 的 test 源集只依赖 `:mod-api` / `:tools:erbcc` / `:mod-testing`（`core-vm/build.gradle.kts`
+ * 而 :core-vm 的 test 源集只依赖 `:himera-api` / `:tools:erbcc` / `:himera-testing`（`core-vm/build.gradle.kts`
  * dependencies），**编译面看不到 :app**。app 侧唯一的驱动点是
  * `app/src/main/kotlin/com/eratw/port/android/ModRuntimeAssembly.kt:1597`
  * `seams.interactionWire.consumeOnBoundary()`（页边界），宿主输入采集在 `GameHost.kt:1741/1752/1812`。

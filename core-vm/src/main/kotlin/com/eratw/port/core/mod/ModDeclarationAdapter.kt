@@ -56,7 +56,7 @@ import com.eratw.port.modapi.InteractionPhase as ModInteractionPhase
 /**
  * Kotlin mod 声明 → 引擎五域声明事务的适配器（K2，era-arch-v61u.md §18.6/§18.8/§5）。
  *
- * 把 mod 侧 [ModManifest]（:mod-api 干净声明形态）翻译成引擎权威 [ModuleDescriptor]，喂进
+ * 把 mod 侧 [ModManifest]（:himera-api 干净声明形态）翻译成引擎权威 [ModuleDescriptor]，喂进
  * **同一个** `DeclarationRegistry`（五域：global-dims / csv-patches / component-schemas /
  * entity-archetypes / relationship-schemas）。mod 声明不绕过 DeclarationRegistry 另搞一套——
  * 统一声明、冲突检测、冻结流程（§5）；双 mod 抢号 = 整包拒绝（无部分注册），复用 M1 判据。

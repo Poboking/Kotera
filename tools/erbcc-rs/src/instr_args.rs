@@ -1,0 +1,293 @@
+//! 带参 InstructionStmt 全族接线（RUSTFULL-5H / lane instr-args）。
+//!
+//! 本模块只有三件东西：①「语句码 → funcodes.tsv 的 ArgType」表 [PLAIN_INSTR_ARGS]，
+//! ②码/类型双校验（[supported_code] / [supported]），③把 family 层的参数构造转给
+//! [crate::args]。
+//!
+//! 边界（波次契约划分）：输入族 INPUT / INPUTS / TINPUT* / BINPUT / TONEINPUTS /
+//! SEQUENCEINPUT、无参族 WAIT / WAITANYKEY / DRAWLINE / CLEARLINE / REDRAW / FORCEWAIT /
+//! REUSELASTLINE / AWAIT / DEBUGPRINT* / NOSKIP / DEBUGCLEAR 归 instr-noarg 路；R-6
+//! （l06-instr）起存档 / 图层 / DT 列选项四型（SAVECHARA / SAVEDATA / SETIMAGELAYERL /
+//! DT_COLUMN_OPTIONS）已按 `ArgBuilders.kt` 与 `ErbcWriter.kt` 的 `ArgTag` 表逐字段接入本表。
+//!
+//! 语义权威：
+//! - Kotlin core-vm/src/main/kotlin/com/eratw/port/core/stmt/ArgBuilders.kt（构造判据）与
+//!   core-vm/src/main/kotlin/com/eratw/port/core/code/ErbcWriter.kt:889-1142（参数记录字段序）；
+//! - C# reference/emuera-cs/MinorShift.Emuera.GameProc.Function/ArgumentParser.cs 的
+//!   *_ArgumentBuilder（逐族锚见 args.rs 各 *_ast 的 KDoc）。
+
+use crate::args::{self, SBuild};
+use crate::expr::LooseTables;
+use crate::lexer::LexerConfig;
+
+/// 本路接线的语句码与 funcodes.tsv 的 ArgType（双列：上游改表后码与类型不符即不接，
+/// 不会静默落进错误分支）。
+pub(crate) const PLAIN_INSTR_ARGS: &[(&str, &str)] = &[
+    ("ADDCHARA", "INT_ANY"),
+    ("ADDCOPYCHARA", "INT_ANY"),
+    ("ALIGNMENT", "STR"),
+    ("ARRAYCOPY", "SP_COPY_ARRAY"),
+    ("ARRAYREMOVE", "SP_CONTROL_ARRAY"),
+    ("ARRAYSHIFT", "SP_SHIFT_ARRAY"),
+    ("ARRAYSORT", "SP_SORTARRAY"),
+    ("BEGIN", "STR"),
+    ("CLEARBIT", "BIT_ARG"),
+    ("CLEARTEXTBOX", "VOID"),
+    ("COPYCHARA", "SP_SWAP"),
+    ("CUSTOMDRAWLINE", "STR"),
+    ("CVARSET", "SP_CVAR_SET"),
+    ("DELCHARA", "INT_ANY"),
+    ("DELDATA", "INT_EXPRESSION"),
+    ("DISABLE_INPUT_MACRO", "VOID"),
+    ("DOTRAIN", "INT_EXPRESSION"),
+    ("DRAWLINEFORM", "FORM_STR"),
+    // R-6（l06-instr）：`DT, COL, 选项名, 值[, …]`（`ArgBuilders.kt:1668-1700`）。
+    ("DT_COLUMN_OPTIONS", "SP_DT_COLUMN_OPTIONS"),
+    ("DUMPRAND", "VOID"),
+    ("ENABLE_INPUT_MACRO", "VOID"),
+    ("FONTBOLD", "VOID"),
+    ("FONTITALIC", "VOID"),
+    ("FONTREGULAR", "VOID"),
+    ("FONTSTYLE", "INT_EXPRESSION_NULLABLE"),
+    ("HTML_PRINT", "SP_HTML_PRINT"),
+    ("HTML_PRINTC", "SP_HTML_PRINT"),
+    ("HTML_PRINTLC", "SP_HTML_PRINT"),
+    ("HTML_TAGSPLIT", "SP_HTMLSPLIT"),
+    ("INITRAND", "VOID"),
+    ("INVERTBIT", "BIT_ARG"),
+    ("LOADCHARA", "STR_EXPRESSION"),
+    ("LOADDATA", "INT_EXPRESSION"),
+    ("LOADGLOBAL", "VOID"),
+    ("PICKUPCHARA", "INT_ANY"),
+    ("PLAYBGM", "STR_EXPRESSION"),
+    ("PLAYSOUND", "SP_HTML_PRINT"),
+    ("POWER", "SP_POWER"),
+    ("PRINTBUTTON", "SP_BUTTON"),
+    ("PRINTBUTTONC", "SP_BUTTON"),
+    ("PRINTBUTTONLC", "SP_BUTTON"),
+    ("PRINTPLAIN", "STR_NULLABLE"),
+    ("PRINTPLAINFORM", "FORM_STR_NULLABLE"),
+    ("PRINT_RECT", "SP_PRINT_RECT"),
+    ("PRINT_SPACE", "SP_PRINT_SPACE"),
+    ("PUTFORM", "FORM_STR_NULLABLE"),
+    ("RANDOMIZE", "INT_EXPRESSION_NULLABLE"),
+    ("RESETBGCOLOR", "VOID"),
+    ("RESETCOLOR", "VOID"),
+    ("RESETDATA", "VOID"),
+    ("RESET_STAIN", "INT_EXPRESSION"),
+    // R-6（l06-instr）：两串 + 角色号（`ExpressionArrayArgument`）与 `int, str` 存档项。
+    ("SAVECHARA", "SP_SAVECHARA"),
+    ("SAVEDATA", "SP_SAVEDATA"),
+    ("SAVEGLOBAL", "VOID"),
+    ("SETBGCOLOR", "SP_COLOR"),
+    ("SETBIT", "BIT_ARG"),
+    ("SETCOLOR", "SP_COLOR"),
+    ("SETCOLORBYNAME", "STR"),
+    ("SETFONT", "STR_EXPRESSION_NULLABLE"),
+    // R-6（l06-instr）：8 槽 `ExpressionsArgument`（`ArgBuilders.kt:486-510`）。
+    ("SETIMAGELAYERL", "SP_SETIMAGELAYERL"),
+    ("SETSOUNDVOLUME", "INT_EXPRESSION"),
+    ("SKIPDISP", "INT_EXPRESSION"),
+    ("SPLIT", "SP_SPLIT"),
+    ("STOPBGM", "VOID"),
+    ("STOPSOUND", "VOID"),
+    ("STRLENFORM", "FORM_STR_NULLABLE"),
+    ("SWAP", "SP_SWAPVAR"),
+    ("TEXT_BGC_OFF", "VOID"),
+    ("TEXT_BGC_ON", "SP_SWAP"),
+    ("THROW", "FORM_STR_NULLABLE"),
+    ("TIMES", "SP_TIMES"),
+    ("TOOLTIP_SETDELAY", "INT_EXPRESSION"),
+    ("TOOLTIP_SETDURATION", "INT_EXPRESSION"),
+    ("TWAIT", "SP_SWAP"),
+    ("VARSET", "SP_VAR_SET"),
+    ("VARSIZE", "SP_VAR"),
+];
+
+/// 是否本路接线的语句码。
+///
+/// 按码判定、不按 ArgType：PRINTFORML 一类 FORM_STR_NULLABLE 的普通语句不在表里，若按类型
+/// 放行会把 FORM 支持泛化到别的族，破坏 args::build_ast 对非本族语句的既有契约。
+pub fn supported_code(code: &str) -> bool {
+    PLAIN_INSTR_ARGS.iter().any(|(c, _)| *c == code)
+}
+
+/// 码 + 类型双校验：表内码的 ArgType 与 funcodes.tsv 不符即不接。
+pub fn supported(code: &str, arg_type: &str) -> bool {
+    PLAIN_INSTR_ARGS.iter().any(|(c, t)| *c == code && *t == arg_type)
+}
+
+/// 参数构造：全权委托 [args::build_ast]（instr_ast 门在其中，交由 args.rs 统一判据）。
+pub fn build(
+    code: &str,
+    arg_type: &str,
+    text: &str,
+    line: i32,
+    loose: &LooseTables,
+    cfg: &LexerConfig,
+) -> SBuild {
+    args::build_ast(code, arg_type, text, None, line, loose, cfg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::args::{build_ast, SArg};
+    use crate::expr::Expr;
+    use crate::stmt::FunctionTables;
+
+    fn tables() -> LooseTables {
+        let ft: &'static FunctionTables = Box::leak(Box::new(
+            FunctionTables::from_tsv(include_str!("../tests/data/funcodes.tsv")).unwrap(),
+        ));
+        LooseTables::from_tables(ft)
+    }
+
+    /// 表只收本路码：白名单里的码能过双列校验，非本族码（PRINTFORML / INPUT）一律不接。
+    #[test]
+    fn table_is_lane_scoped() {
+        assert!(supported_code("SETBIT"));
+        assert!(supported("SETBIT", "BIT_ARG"));
+        assert!(supported("PRINTBUTTON", "SP_BUTTON"));
+        assert!(!supported("PRINTBUTTON", "STR"));
+        assert!(!supported_code("PRINTFORML"));
+        assert!(!supported_code("INPUT"));
+        // 计数随表扩张：72 是 SETBIT 一族的初值；l06 补入 SAVECHARA / SAVEDATA /
+        // SETIMAGELAYERL / DT_COLUMN_OPTIONS 四码后为 76（每码一行，自校验用）。
+        assert_eq!(PLAIN_INSTR_ARGS.len(), 76);
+    }
+
+    /// SETBIT：双实参 → 目标 + 位号列（ArgTag.BIT=7，ErbcWriter.kt:899-902）。
+    #[test]
+    fn setbit_builds_bit_argument() {
+        let t = tables();
+        let cfg = LexerConfig::default();
+        match build_ast("SETBIT", "BIT_ARG", "FLAG, 1, 2", None, 1, &t, &cfg) {
+            SBuild::Ok(b) => match b.arg {
+                SArg::Bit { ref bits, .. } => assert_eq!(bits.len(), 2),
+                other => panic!("SETBIT 应落 Bit 参数体，实际 {other:?}"),
+            },
+            other => panic!("SETBIT 应构造成功，实际 {other:?}"),
+        }
+        assert!(matches!(
+            build_ast("SETBIT", "BIT_ARG", "FLAG", None, 1, &t, &cfg),
+            SBuild::Fail
+        ));
+    }
+
+    /// PRINTBUTTON：串 + 串（含 @"" 表单形态）→ 两个 internOpt 槽（ArgTag.SP_BUTTON=17）。
+    #[test]
+    fn printbutton_builds_two_slots() {
+        let t = tables();
+        let cfg = LexerConfig::default();
+        for text in ["\"[↑] \", \"w\"", "\"a\", @\"b\""] {
+            match build_ast("PRINTBUTTON", "SP_BUTTON", text, None, 1, &t, &cfg) {
+                SBuild::Ok(b) => match b.arg {
+                    SArg::Opts { tag: 17, ref items } => assert_eq!(items.len(), 2),
+                    other => panic!("PRINTBUTTON 应落 Opts{{17}} 参数体，实际 {other:?}"),
+                },
+                other => panic!("PRINTBUTTON {text} 应构造成功，实际 {other:?}"),
+            }
+        }
+    }
+
+    /// HTML_PRINT：空文本 = 参数不足；串 + 整常量落常量身份（Argument.kt:281-288）。
+    #[test]
+    fn html_print_const_identity() {
+        let t = tables();
+        let cfg = LexerConfig::default();
+        assert!(matches!(
+            build_ast("HTML_PRINT", "SP_HTML_PRINT", "", None, 1, &t, &cfg),
+            SBuild::Fail
+        ));
+        match build_ast("HTML_PRINT", "SP_HTML_PRINT", "\"abc\", 1", None, 1, &t, &cfg) {
+            SBuild::Ok(b) => {
+                assert!(b.is_const);
+                assert_eq!(b.const_str, "abc");
+                assert_eq!(b.const_int, 1);
+                assert!(matches!(b.arg, SArg::Opts { tag: 27, .. }));
+            }
+            other => panic!("HTML_PRINT 常量应构造成功，实际 {other:?}"),
+        }
+    }
+
+    /// SPLIT / HTML_TAGSPLIT：目标数组只落名字，序号缺省 RESULT[0]
+    /// （ErbcWriter.kt:1108-1115 / :1098-1102）。
+    #[test]
+    fn split_keeps_dest_name() {
+        let t = tables();
+        let cfg = LexerConfig::default();
+        match build_ast("SPLIT", "SP_SPLIT", "\"a,b\", \",\", RESULTS", None, 1, &t, &cfg) {
+            SBuild::Ok(b) => match b.arg {
+                SArg::Split { ref dest_name, ref num, .. } => {
+                    assert_eq!(dest_name, "RESULTS");
+                    assert!(matches!(num, Some(Expr::VarRef { name, .. }) if name == "RESULT"));
+                }
+                other => panic!("SPLIT 应落 Split 参数体，实际 {other:?}"),
+            },
+            other => panic!("SPLIT 应构造成功，实际 {other:?}"),
+        }
+        match build_ast("HTML_TAGSPLIT", "SP_HTMLSPLIT", "\"<a>\", RESULTS", None, 1, &t, &cfg) {
+            SBuild::Ok(b) => match b.arg {
+                SArg::HtmlSplit { ref dest_name, .. } => assert_eq!(dest_name, "RESULTS"),
+                other => panic!("HTML_TAGSPLIT 应落 HtmlSplit 参数体，实际 {other:?}"),
+            },
+            other => panic!("HTML_TAGSPLIT 应构造成功，实际 {other:?}"),
+        }
+    }
+
+    /// ARRAYSORT：只有目标（无顶层逗号）⇒ ASCENDING + num1=0 + num2=null
+    /// （ArgBuilders.kt:828-880，spec ArgumentParser.cs:697-800）。
+    #[test]
+    fn arraysort_single_target() {
+        let t = tables();
+        let cfg = LexerConfig::default();
+        match build_ast("ARRAYSORT", "SP_SORTARRAY", "ARR", None, 1, &t, &cfg) {
+            SBuild::Ok(b) => match b.arg {
+                SArg::ArraySort { sort, ref num1, ref num2, .. } => {
+                    assert_eq!(sort, 1);
+                    assert!(matches!(num1, Some(Expr::IntLiteral(0, ..))));
+                    assert!(num2.is_none());
+                }
+                other => panic!("ARRAYSORT 应落 ArraySort 参数体，实际 {other:?}"),
+            },
+            other => panic!("ARRAYSORT 应构造成功，实际 {other:?}"),
+        }
+    }
+
+    /// PRINT_RECT：4 槽 + px 后缀 ⇒ mixedList（ErbcWriter.kt:1088-1094）。
+    #[test]
+    fn print_rect_four_slots() {
+        let t = tables();
+        let cfg = LexerConfig::default();
+        match build_ast("PRINT_RECT", "SP_PRINT_RECT", "1, 2, 3, 4 px", None, 1, &t, &cfg) {
+            SBuild::Ok(b) => match b.arg {
+                SArg::PrintShape(ref params) => {
+                    assert_eq!(params.len(), 4);
+                    assert_eq!(params[3].1, true);
+                    assert_eq!(params[0].1, false);
+                }
+                other => panic!("PRINT_RECT 应落 PrintShape 参数体，实际 {other:?}"),
+            },
+            other => panic!("PRINT_RECT 应构造成功，实际 {other:?}"),
+        }
+    }
+
+    /// FORM 串子词里的**未知**标识符：宽松档把未知名字一律按 INT 变量 / INT 返回型收，
+    /// 而 `%…%` 内要求串型（`StrForm.cs:272-349` / `FormStringTerm.kt:195-245`）⇒ 该语句
+    /// 构造失败，与 Kotlin 腿的差异全部来自「缺 ERH `#DIM(S)` 声明表 + 用户 `#FUNCTION`
+    /// 返回型」这一前端符号层缺口，不是参数构建器的语义错。已声明的串变量（`CSTR`）正常。
+    #[test]
+    fn form_sub_unknown_str_is_type_limited() {
+        let t = tables();
+        let cfg = LexerConfig::default();
+        assert!(matches!(
+            build_ast("THROW", "FORM_STR_NULLABLE", "%WEDDING_TYPE%", None, 1, &t, &cfg),
+            SBuild::Fail
+        ));
+        assert!(matches!(
+            build_ast("THROW", "FORM_STR_NULLABLE", "%CSTR:1%", None, 1, &t, &cfg),
+            SBuild::Ok(_)
+        ));
+    }
+}

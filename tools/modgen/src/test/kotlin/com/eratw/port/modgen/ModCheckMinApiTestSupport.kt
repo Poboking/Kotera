@@ -5,7 +5,7 @@ import java.nio.file.Path
 import kotlin.io.path.readText
 
 /** 真源 [ModApi.kt] 的仓库相对路径（与 [ModCheckMinApi] 找真源的仓库根口径一致）。 */
-private const val REAL_API_SOURCE = "mod-api/src/main/kotlin/com/eratw/port/modapi/ModApi.kt"
+private const val REAL_API_SOURCE = "himera-api/src/main/kotlin/com/eratw/port/modapi/ModApi.kt"
 
 /** 与 [ModCheckMinApi] 同口径的 `VERSION` 抽取（测试侧只用来读真实仓库的当前版本号）。 */
 private const val VERSION_CONST = """\bconst\s+val\s+VERSION\s*(?::\s*Int\s*)?=\s*(\d+)"""

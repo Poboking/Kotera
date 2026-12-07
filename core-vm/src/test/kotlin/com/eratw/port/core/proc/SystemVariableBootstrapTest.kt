@@ -1,5 +1,6 @@
 package com.eratw.port.core.proc
 
+import com.eratw.port.core.vars.DimParseConfig
 import com.eratw.port.core.vars.VariableStore
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -62,6 +63,37 @@ class SystemVariableBootstrapTest {
 
         assertEquals(1, result.declared)
         assertEquals("xml:リソースデータベース_TEMP", store.readStr("RM_XML_TEMP", longArrayOf(0L)))
+    }
+
+    @Test
+    fun `编译期常量覆盖压过语料字面初值`() {
+        // AI 对话按钮的判据 `AI对话补丁 || 模型API == "native:ai-chat"`：
+        // 只把哨兵写进 DimParseConfig.strConstants 不够，变量池若仍按 ERH 原文
+        // declare，运行期读到的就是 DeepSeek URL，OR 的右支恒假。
+        val store = VariableStore()
+        val result = SystemVariableBootstrap.install(
+            store,
+            listOf(decl("#DIMS CONST 模型API = \"https://api.deepseek.com/chat/completions\"")),
+            DimParseConfig(strConstants = mapOf("模型API" to "native:ai-chat")),
+        )
+
+        assertEquals(1, result.declared, "失败：${result.failures}")
+        assertEquals("native:ai-chat", store.readStr("模型API", longArrayOf(0L)))
+        assertEquals("native:ai-chat", result.strConstants["模型API"])
+    }
+
+    @Test
+    fun `编译期整型常量覆盖同样压过语料字面初值`() {
+        val store = VariableStore()
+        val result = SystemVariableBootstrap.install(
+            store,
+            listOf(decl("#DIM CONST LIMIT = 10")),
+            DimParseConfig(intConstants = mapOf("LIMIT" to 99L)),
+        )
+
+        assertEquals(1, result.declared, "失败：${result.failures}")
+        assertEquals(99L, store.readInt("LIMIT", longArrayOf(0L)))
+        assertEquals(99L, result.constants["LIMIT"])
     }
 
     @Test

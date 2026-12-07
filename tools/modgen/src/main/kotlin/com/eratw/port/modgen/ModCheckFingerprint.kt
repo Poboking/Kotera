@@ -20,20 +20,28 @@ import java.security.MessageDigest
  *    `src/generated`（生成物）、模块根 ERB、`<packageId>.assets/`、旁挂 `resources/mod` 与
  *    `sound/mod` 资源树等（[ModCheckResourceLiterals]/[ModCheckMediaResources] 按真实落点核对，
  *    所以这些文件也是输入）；
- * 3. 仓库级共享输入：`mod-api` 作者面源码（[ModCheckApiSurface]/[ModCheckMinApi] 从中抽
- *    `VERSION`）与同目录 `mod-*` 兄弟模块源码（[ModCheckRequires] 抽包名/依赖与成环）。
+ * 3. 仓库级共享输入：`himera-api` 作者面源码（[ModCheckApiSurface]/[ModCheckMinApi] 从中抽
+ *    `VERSION`）与 `samples/` 下的兄弟模块源码（[ModCheckRequires] 抽包名/依赖与成环）。
  *    模块不在仓库里（没有 `settings.gradle.kts` 标记）时整段跳过。
  *
  * 指纹只读不写。文本类文件按内容哈希；非文本文件 ≤1 MiB 也按内容哈希，更大的按
  * 「大小 + mtime」做廉价指纹 —— 只会让缓存更保守地失效，不会误命中内容已变的文件。
  */
 internal object ModCheckFingerprint {
-    /** 本工具（check-mod 检查语义）版本：语义改了必须 bump，旧缓存整体失效。 */
-    const val TOOL_VERSION: String = "1"
+    /**
+     * 本工具（check-mod 检查语义）版本：语义改了必须 bump，旧缓存整体失效。
+     *
+     * 2026-12-07 → 2：HIMERA-W1 把作者面模块 `mod-api` 改名成 `himera-api`、兄弟模块搬进
+     * `samples/`，指纹的输入树与盐水都换了；不 bump 会让旧缓存与新树误对齐。
+     */
+    const val TOOL_VERSION: String = "2"
 
     private const val REPO_MARKER = "settings.gradle.kts"
-    private const val API_SOURCE_DIR = "mod-api/src/main/kotlin"
-    private const val SIBLING_PREFIX = "mod-"
+    private const val API_SOURCE_DIR = "himera-api/src/main/kotlin"
+    /** 兄弟模块的家：HIMERA-W1 起全部样例在 `samples/<name>`（不再是根下平铺的 `mod-*`）。 */
+    private const val SAMPLES_DIR = "samples"
+    /** 作者用 `new-mod` 就地生成的模块前缀（根下 `mod-<名字>`，仅本地自测）。 */
+    private const val MOD_MODULE_PREFIX = "mod-"
     private const val SMALL_FILE_BYTES = 1L shl 20
     private const val BYTE_MASK = 0xFF
 
@@ -130,7 +138,7 @@ internal object ModCheckFingerprint {
         labeled.forEach { path -> feedFile(digest, path, "schema:${displayPath(path, root)}") }
     }
 
-    /** 仓库级共享输入：mod-api 源码树 + 同目录 `mod-*` 兄弟模块（模块不在仓库里时整段缺席）。 */
+    /** 仓库级共享输入：himera-api 源码树 + `samples/` 兄弟模块（模块不在仓库里时整段缺席）。 */
     private fun feedRepoInputs(digest: MessageDigest, root: Path) {
         val repoRoot = generateSequence(root) { path -> path.parent }
             .firstOrNull { path -> Files.isRegularFile(path.resolve(REPO_MARKER)) }
@@ -138,25 +146,40 @@ internal object ModCheckFingerprint {
             feedText(digest, "repo", "<absent>")
         } else {
             feedText(digest, "repo", repoRoot.fileName?.toString().orEmpty())
-            feedTree(digest, repoRoot.resolve(API_SOURCE_DIR), "repo/mod-api")
-            val siblings = siblingModules(root)
+            feedTree(digest, repoRoot.resolve(API_SOURCE_DIR), "repo/himera-api")
+            val siblings = siblingModules(repoRoot)
             feedText(digest, "siblings", siblings.joinToString(separator = ",") { path -> path.fileName.toString() })
-            siblings.forEach { sibling -> feedTree(digest, sibling, "repo/${sibling.fileName}") }
+            siblings.forEach { sibling ->
+                feedTree(digest, sibling, "repo/${displayPath(sibling, repoRoot)}")
+            }
         }
     }
 
-    /** [root] 同目录下的 `mod-*` 兄弟模块（不含自己），按目录名排序；读不到目录就当没有。 */
-    private fun siblingModules(root: Path): List<Path> {
-        val parent = root.parent ?: return emptyList()
-        return try {
-            Files.newDirectoryStream(parent, "$SIBLING_PREFIX*").use { entries ->
-                entries
-                    .filter { entry -> Files.isDirectory(entry) && entry.toAbsolutePath().normalize() != root }
-                    .sortedBy { entry -> entry.fileName.toString() }
+    /**
+     * 兄弟模块（不含 [root] 自己），按相对标签排序；读不到目录就当没有。
+     *
+     * HIMERA-W1（2026-12-07）后兄弟模块有两个家：
+     * - `samples/`：官方样例（family / memory / livingworld / template）；
+     * - 根下 `mod-*`：作者用 `new-mod` 就地生成的模块（仅本地自测，不进内置清单）。
+     *
+     * 两侧都要扫：`requires` 的「兄弟里有这个包」判据认的是「仓库里谁能提供这个包」，
+     * 与「谁进了 APK」是两件事 —— 后者由 `himera-runtime` 的显式清单决定。
+     */
+    private fun siblingModules(repoRoot: Path): List<Path> {
+        val self = repoRoot.toAbsolutePath().normalize()
+        fun list(dir: Path, predicate: (Path) -> Boolean): List<Path> =
+            try {
+                Files.newDirectoryStream(dir).use { entries ->
+                    entries.filter { entry ->
+                        Files.isDirectory(entry) && entry.toAbsolutePath().normalize() != self && predicate(entry)
+                    }.sortedBy { entry -> entry.fileName.toString() }
+                }
+            } catch (_: IOException) {
+                emptyList()
             }
-        } catch (_: IOException) {
-            emptyList()
-        }
+        val samples = list(repoRoot.resolve(SAMPLES_DIR)) { true }
+        val authorModules = list(repoRoot) { entry -> entry.fileName.toString().startsWith(MOD_MODULE_PREFIX) }
+        return samples + authorModules
     }
 
     /** [path] 相对 [base] 的 `/` 分隔标签；不在其下时退回归一绝对路径（显式模块外 schema 用）。 */

@@ -3,7 +3,6 @@ package com.eratw.port.core.host
 import com.eratw.port.core.diag.LockWatch
 import com.eratw.port.core.err.CodeEE
 import com.eratw.port.core.image.DemotedPngPixels
-import java.io.ByteArrayOutputStream
 import java.util.zip.CRC32
 import java.util.zip.Deflater
 
@@ -259,6 +258,14 @@ class GraphicsBuffer(
     @Volatile
     var fileSource: String? = null
         private set
+
+    /**
+     * 「本缓冲有一发出堆还在飞」的闸（见 [submitSpill]）：同一张 PNG 不许并发重复写盘。
+     *
+     * 只在 `demotePixelsToPng` 的提交点与 `adoptOffHeap` 的回调收尾处动，中间不读 —— 目的是
+     * 把「每问一次就再递一次」压成「落地前只递一次」，不是做状态机。
+     */
+    private val spillInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /**
      * 像素已被画写改过 ⇒ 文件源不再代表内容（见 [fileSource]）。
@@ -827,61 +834,204 @@ class GraphicsBuffer(
      *
      * ## 线程与记账
      *
-     * 编码在 `synchronized(this)` 内做（与 [pixels] 的「解码全程持锁」同口径：同一代只编
-     * 一次、换代与发布原子）——画写只在 VM 线程（[surface] KDoc 的线程契约），本函数也只在
-     * VM 线程（GraphicsPool 预算闸）被调，锁内不会与画写交叠；UI 线程同缓冲的像素读会
-     * 排队等一段编码时长（单张 600×600 实测量级几十 ms，与既有延迟解码的 UI 侧代价同形）。
-     * 换代经 [publishSurfaceLocked]，池级记账按「像素阵列 − PNG 载荷」的**差额**成对扣回：
-     * 真正省下多少堆，账本就降多少，不许多降一个字节。载荷仍被闭包强引用着，
-     * 把它记成 0 会让整条自救链按一个不存在的空闲额度判停（见 [publishSurfaceLocked] 的 KDoc）。
+     * **两段式：锁内只编码，IO 出锁、出线程**（2026-12-06，「0.2.488 一进游戏就卡死」的根修）。
+     *
+     * 第一段在 `synchronized(this)` 内：编码 + 发布**堆内**降级代（`DemotedPngPixels`）。
+     * 与 0.2.487 逐字同形 —— 同一代只编一次、换代与发布原子，锁内**零 IO**。
+     * 旧实现在这一段里同步 `payloadStore.spill`（`Files.write` + `FileChannel.map`），
+     * 而本函数是从 [GraphicsPool.get]（每条 G 语句取图）与预算闸里发起的，两处都持池锁：
+     * 一次降级要压着池锁 + 缓冲锁做一次磁盘 IO，UI 线程读像素（同一把缓冲锁）排队等它。
+     * 玩家的读数「装载期就在卡 / 没跑一页脚本」正对着这条热路径。
+     *
+     * 第二段在锁外、由 [PngPayloadStore.spillAsync] 的后台车道做：写盘 + mmap，落地后
+     * **短锁**换代成堆外闭包（`DecodeClosure`，账本记 0）。落地前若这一代已被晋升 /
+     * 重画 / dispose 抢走（凭据引用不等），产物当场 `close()` —— 与 [publishSurfaceLocked]
+     * 的「旧代载荷随换代 close」同一口径，不许留孤儿映射。
+     *
+     * 编不出来 / 通道拒收 / 落地失败三种情况都**保持堆内闭包**（0.2.487 形态）：
+     * 像素语义不变，只多占那一份 PNG 的账，账本口径照样说得清（[publishSurfaceLocked]）。
+     * 被拒的那一份**不会沉底**：缓冲已在降级态之后，每一趟降级检查都会拿现成的 PNG
+     * 零编码成本再递一次（[strandedHeapPayload] 的补投支）—— 否则它们会永久停在堆内闭包上，
+     * 因为 `isDemotable()` 对降级态恒假，再没有任何一档会把它们的字节搬出堆。
      *
      * 编码途中的 `OutOfMemoryError` 按「这张退不了」处理：捕住返回 0，让预算闸继续试下一张
      * （堆压力下逐张降压正是本函数的目的，不能因为一张编不动把整条 VM 线程炸穿 ——
      * `Error` 一路穿出 [get] 就是真机闪退）。zlib 流在 finally 里收尾，失败不留半开资源。
      *
-     * @param payloadStore 堆外载荷通道（OOM-B）：非 null 且 spill 成功时 PNG 写临时文件
-     *   mmap，闭包只持映射句柄、`retainedPayloadBytes` 记 0（账本口径是 **Java 堆**字节，
-     *   载荷已出堆）；null 或 spill 失败回落堆内闭包、照旧按 `png.size` 记账。
+     * @param payloadStore 堆外载荷通道（OOM-B）：非 null 时 PNG 由后台车道写临时文件 mmap，
+     *   落地后闭包只持映射句柄、`retainedPayloadBytes` 记 0（账本口径是 **Java 堆**字节）；
+     *   null / 通道拒收 / 落地失败回落堆内闭包、照旧按 `png.size` 记账。
      *   句柄随换代由 [publishSurfaceLocked] 统一 close（晋升 / dispose / 再降级全覆盖）。
+     * @param admission 堆准入（2026-12-02 OOM 波）：压 PNG 自己要在堆里落编码产物，
+     *   贴顶时这笔分配比它省下的更致命。额度不足 ⇒ **一次分配都不做**、收 0。
+     *   生产由 [GraphicsPool] 逐趟算一次传下来（免得每张图都去读堆）；
+     *   直调（定向单测）时缺省按真实堆现算。
      */
-    fun demotePixelsToPng(payloadStore: PngPayloadStore? = null): Long {
-        val probe = surface ?: return 0L
-        if (probe.pendingPixels != null) return 0L // 已在降级/延迟态
-        if (id < 0 || fileSource != null) return 0L // 可重解的走 evictDeferred，不走压缩档
-        if (probe.pixelData.isEmpty()) return 0L // 无像素可压
+    fun demotePixelsToPng(
+        payloadStore: PngPayloadStore? = null,
+        admission: DemoteAdmission = DemoteAdmission.currentHeap(),
+    ): Long {
+        // 第一段：持缓冲锁，只编码 + 发布堆内载荷。锁内零 IO（见 KDoc）。
+        val demoted = if (isDemotable()) synchronized(this) { demoteLocked(admission) } else null
+        if (demoted != null) {
+            // 第二段：锁外提交出堆；落地回调里短锁换代（通道缺省 = 同步 spill 的替身实现）。
+            submitSpill(payloadStore, demoted)
+        } else if (payloadStore != null) {
+            // 已在降级态但载荷还压在堆里（上一趟通道拒收 / 落地失败留下的）：补一次出堆。
+            // 零编码成本 —— 只是把那份现成的 PNG 再递一次，递不进（队列仍满）就下次再说。
+            // 少了这一补，被拒的那几张会**永久**停在堆内闭包上：缓冲已在降级态，
+            // isDemotable() 恒假，预算闸再也不会把它们的字节搬出堆。
+            strandedHeapPayload()?.let { stranded -> submitSpill(payloadStore, stranded) }
+        }
+        return demoted?.pixels ?: 0L
+    }
+
+    /**
+     * 提交一次出堆，并保证**同一缓冲同一时刻只有一发在飞**。
+     *
+     * 为什么要这道闸：本函数挂在 `GraphicsPool.get`（每条 G 语句取图）与预算闸上，同一缓冲
+     * 在一次静默窗内可能被连问几十次；落盘是毫秒级、且通道是**异步车道**，前一发的回调还没
+     * 回来时后面每一问都会再 `spillAsync` 一份同一张 PNG —— 队列里攒一堆同内容的写盘任务，
+     * 落地后除第一发之外全部走 `close()` 丢弃（正确但纯浪费，且在贴顶时正抢同一份堆）。
+     * 回调必定到达（[PngPayloadStore.spillAsync] 契约），闸在 [adoptOffHeap] 的 finally 里放。
+     */
+    private fun submitSpill(payloadStore: PngPayloadStore?, demoted: DemotedPng) {
+        if (payloadStore == null) return
+        if (!spillInFlight.compareAndSet(false, true)) return
+        runCatching { payloadStore.spillAsync(demoted.png) { payload -> adoptOffHeap(demoted, payload) } }
+            .onFailure { spillInFlight.set(false) }
+    }
+
+    /**
+     * 当代「已降级、载荷却还在 Java 堆」的那一份载荷（没有就 null）。
+     *
+     * 只读一眼 [surface]，不编码、不换代、不改账本；用途见 [demotePixelsToPng] 的补投支。
+     *
+     * **先无锁探一眼**：本函数挂在每条 G 语句的降级检查点上，一次要过整页图 —— 绝大多数
+     * 降级代的载荷早已出堆（`DecodeClosure`）或根本没降级，那些不该为「看一眼」付一次缓冲锁。
+     * 无锁那一读只当快速路径（`@Volatile` 的 `surface` 给出某一代的真实引用），
+     * 进锁后再按当代取一次，返回的 `bytes` 与 `credential` 必然同代。
+     */
+    private fun strandedHeapPayload(): DemotedPng? {
+        if (surface?.pendingPixels !is DemotedPngPixels) return null
         return synchronized(this) {
-            val cur = surface ?: return 0L
-            if (cur.pendingPixels != null || cur.pixelData.isEmpty()) return 0L
-            val freedPixels = cur.pixelData.size
-            val png = try {
-                toSavePng()
-            } catch (_: OutOfMemoryError) {
-                return 0L
-            }
-            // 堆外通道（OOM-B）：spill 成功 ⇒ 载荷出 Java 堆，账本记 0；失败 ⇒ 回落
-            // 堆内闭包、照旧记账。两条路的像素语义逐字相同（PNG 解码逐字复原）。
-            val spilled = payloadStore?.spill(png)
-            // 降级代：几何原样、像素空、压缩闭包挂 pendingPixels、deferredSource 置 null
-            //（内容不是文件解码结果，不许进 evictDeferred 的重解面，见上）。
-            // 堆内回落时 PNG 载荷仍被这个闭包强引用着、仍占 Java 堆的大对象空间，必须按它的
-            // 实际字节数入池级账本。少这一笔就是 2026-11-06 判死的「账本归零、载荷常驻」：
-            // 预算闸 / 水位档 / 合成图逐出档全部按账本判停，从此再也看不见这份驻留。
-            // 见 [publishSurfaceLocked] 的 KDoc。
-            if (spilled != null) {
-                publishSurfaceLocked(
-                    Surface(cur.width, cur.height, EMPTY_PIXELS, PngPayloadStore.DecodeClosure(spilled), null),
-                    retainedPayloadBytes = 0L,
-                )
-            } else {
+            val p = surface?.pendingPixels as? DemotedPngPixels
+            if (p == null) null else DemotedPng(0L, p.bytes, p)
+        }
+    }
+
+    /**
+     * 本缓冲**自身状态**允不允许降级（不含堆准入，那是 [DemoteAdmission] 的事）。
+     *
+     * 三条否定理由：已在降级/延迟态（`pendingPixels` 非空）、可重解的（有 `fileSource`，
+     * 走零分配的 `evictDeferred` 更划算）、无像素可压。
+     */
+    private fun isDemotable(): Boolean {
+        val probe = surface ?: return false
+        val hasPixels = probe.pendingPixels == null && !probe.pixelData.isEmpty()
+        return hasPixels && id >= 0 && fileSource == null
+    }
+
+    /**
+     * 第一段的主体（**调用方必须持有本实例监视器**）：准入判定 → 编码 → 发布**堆内**降级代。
+     *
+     * 只做这三件事，**不碰** [PngPayloadStore] —— 写盘 + mmap 是 [adoptOffHeap] 的事，
+     * 必须在锁外、在后台车道上做（见 [demotePixelsToPng] 的「两段式」KDoc）。
+     *
+     * 编码之后的**小对象分配**（`DemotedPngPixels` / [DemotedPng] / `Surface`）也按「这张退不了」
+     * 处理：贴顶时它们和编码产物抢同一个堆，`Error` 一旦穿出 [GraphicsPool.get] 就是真机闪退
+     * （既有口径见 [encodeForDemote]）。三者都在 [publishSurfaceLocked] 之前构造完，而换代口
+     * 本身**不分配** ⇒ 捕获时 `surface` 保证还没被换，返回 null 是干净状态。
+     */
+    private fun demoteLocked(admission: DemoteAdmission): DemotedPng? {
+        val cur = surface
+        val png = cur?.let { encodeForDemote(it, admission) }
+        return if (cur == null || png == null) {
+            null
+        } else {
+            try {
+                // 三个分配**全部**在换代之前完成：Surface 构造、载荷载体、返回包。
+                // 换代口只做引用替换与两个原子操作，不会分配 —— 于是 catch 住 OOM 时
+                // surface 保证还没被换，返回 null 是干净状态（账本与像素一致）。
+                //
                 // 堆内回落挂具名载体（DemotedPngPixels）而不是匿名 lambda：渲染侧要经
                 // demotedPngBytes() 只读拿到字节直解 native 位图，匿名 lambda 给不出字节
                 //（见该访问器 KDoc 的「查看其他人的位置」OOM 根因段）。
+                val credential = DemotedPngPixels(png)
+                val published = DemotedPng(cur.pixelData.size.toLong(), png, credential)
                 publishSurfaceLocked(
-                    Surface(cur.width, cur.height, EMPTY_PIXELS, DemotedPngPixels(png), null),
+                    Surface(cur.width, cur.height, EMPTY_PIXELS, credential, null),
                     retainedPayloadBytes = png.size.toLong(),
                 )
+                published
+            } catch (_: OutOfMemoryError) {
+                null
             }
-            freedPixels.toLong()
+        }
+    }
+
+    /**
+     * 准入判定 + 编码；不满足准入或编码失败返回 null（= 这张退不了）。
+     *
+     * **堆准入（2026-12-02 OOM 波）**：「压 PNG 省堆」这一笔自己要在 Java 堆里落一份
+     * 编码产物，贴顶时它就是压死骆驼的最后一根稻草 —— 额度不够就**一次分配都不做**，
+     * 宁可这张不退（退回可重解那一档是零分配的），也不许在死线上再开一笔新分配。
+     * 判据与口径见 [DemoteAdmission]；真机现场读数见该类 KDoc。
+     */
+    private fun encodeForDemote(cur: Surface, admission: DemoteAdmission): ByteArray? {
+        val maxEncoded = admission.maxEncodedBytes(rowBytes = 1L + cur.width * BYTES_PER_PIXEL)
+        if (cur.pendingPixels != null || cur.pixelData.isEmpty() || maxEncoded <= 0L) return null
+        return try {
+            encodePng(maxEncoded)
+        } catch (_: OutOfMemoryError) {
+            null
+        }
+    }
+
+    /**
+     * 第二段的收尾：出堆落地，把「堆内闭包」那一代换成「mmap 闭包」那一代。
+     *
+     * 三条判据（缺一条就会把已在别处的像素覆盖回去，或漏一个映射）：
+     * - 载荷为 null（通道拒收 / IO 失败 / 通道已关）⇒ **原地不动**，堆内闭包留着，
+     *   账本也还是那份 PNG 的字节数，语义与 0.2.487 逐字相同；
+     * - 这一代仍是当初那一代（`pendingPixels === credential`）⇒ 短锁换代，账本从
+     *   `png.size` 归 0（载荷真的出堆了）；
+     * - 已被晋升 / 重画 / dispose 抢走 ⇒ 产物当场 `close()`。不关就是一条活到 GC 的
+     *   孤儿映射 + 一个没人删的临时文件（真机 A/B 里这类泄漏会让 `live` 顶到 256 上界，
+     *   把后面真该出堆的全部挤回堆内）。
+     *
+     * 关闭责任用 `try/finally` 兜住而不是「if 分支里记账」：这一发跑在通道的后台车道上，
+     * 任何从换代口穿出来的异常都会被车道吞掉（它的契约就是「不得抛」），吞掉之后这个
+     * 载荷就再没人经手 —— 映射与临时文件会一路活到 GC。`adopted` 只在换代成功后置真，
+     * 于是「抛了」与「这一代已被抢走」走同一条 close 路。
+     */
+    private fun adoptOffHeap(demoted: DemotedPng, payload: PngPayloadStore.Payload?) {
+        if (payload == null) {
+            // 通道拒收 / IO 失败：保持堆内闭包；放闸让下一趟（零编码）再递一次。
+            spillInFlight.set(false)
+            return
+        }
+        var adopted = false
+        try {
+            synchronized(this) {
+                val cur = surface
+                if (cur != null && cur.pendingPixels === demoted.credential) {
+                    publishSurfaceLocked(
+                        Surface(
+                            cur.width,
+                            cur.height,
+                            EMPTY_PIXELS,
+                            PngPayloadStore.DecodeClosure(payload),
+                            null,
+                        ),
+                        retainedPayloadBytes = 0L,
+                    )
+                    adopted = true
+                }
+            }
+        } finally {
+            if (!adopted) runCatching { payload.close() }
+            spillInFlight.set(false)
         }
     }
 
@@ -1387,55 +1537,138 @@ class GraphicsBuffer(
      * （`OutOfMemoryError` 也是），由函数层按同一口径折成 0（见 `fn/GraphicsMethods.kt`
      * 的 GSAVE 段），这样「缓冲未创建」这类编程错误不会被静默吃掉。
      *
+     * ## 瞬时占用（2026-12-02 OOM 波）
+     *
+     * 本函数也是「降级档」的编码器（[demotePixelsToPng]），而降级是**为了省堆**才跑的 ——
+     * 于是编码器自己的瞬时占用就成了这条链上最讽刺的一笔：旧写法是「BAOS(idat) 攒压缩结果
+     * → 整幅拷一份 → BAOS(out) 攒整份 PNG → 再整幅拷一份」，同一时刻活着的字节是成品的
+     * 3~4 倍（两块 BAOS 各自的倍增扩容 + 两次整幅拷贝）。2026-12-02 真机报告的两条栈帧
+     * 正落在这两处（`toSavePng:1431` 的 `grow` 与 `toSavePng:1436` 的 `toByteArray`），
+     * 而那一刻堆已用 511/512 MiB。
+     *
+     * 现在改用一块自有的 [PngByteSink]：编码结果边压边攒，最后只做**一次**精确分配的拷贝 ⇒
+     * 峰值从「BAOS 双份 + 两次整幅拷贝」降到「一块倍增缓冲 + 一次精确分配」，
+     * 上界 `3×成品`（[DemoteAdmission.MATERIALIZATIONS]）。**产出的字节逐字不变**
+     * （块结构 / Deflater 参数 / 逐行 RGBA 输入全部照旧），GSAVE 落盘字节与降级载荷字节
+     * 两条契约都不受影响。
+     *
      * @throws IllegalStateException 缓冲未创建（宽或高为 0）
      */
     fun toSavePng(): ByteArray {
+        val encoded = encodePng(maxEncodedBytes = Long.MAX_VALUE)
+        // 上限为 Long.MAX_VALUE ⇒ 上限判定永不触发 ⇒ 这里拿不到 null。
+        checkNotNull(encoded) { "无上限的 PNG 编码不应放弃（上限判定只在有限上限时可能触发）" }
+        return encoded
+    }
+
+    /**
+     * 编码为 PNG，并给产物设一道**字节上限**。
+     *
+     * 与 [toSavePng] 的唯一差别是产物上限：[maxEncodedBytes] 之外的结果一律放弃
+     * （返回 null）。上限由 [DemoteAdmission] 算 —— 堆贴顶时「为了省堆而压 PNG」这一笔
+     * 自己要落的编码产物必须放得下，否则这一笔就是在死线上再开一次分配。
+     *
+     * 产出的**字节**与 [toSavePng] 逐字相同（同一套 Deflater 参数、同一份逐行 RGBA 输入、
+     * 同一套块结构）；上限只决定「要不要做」，不改「做成什么样」。
+     */
+    private fun encodePng(maxEncodedBytes: Long): ByteArray? {
         check(width > 0 && height > 0) { "未创建的缓冲不能编码 PNG（${width}x$height）" }
-        val out = ByteArrayOutputStream(1 shl 16)
+        // 像素数组取**一次**再进循环：旧写法是 `pixels[base + x]` —— 每格一次属性取值
+        // （volatile 读 surface + 两次判空），一张 600×600 就是 36 万次。2026-12-02 的
+        // 真机栈帧正落在这条循环里（`toSavePng:1431`），把它提成局部变量是纯收益。
+        val px = pixels
+        val sink = PngByteSink(PNG_HEADER_RESERVED)
         // PNG 文件签名（PNG 规范 5.2）：89 50 4E 47 0D 0A 1A 0A
-        out.write(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
-        // IHDR：宽、高、位深、色型、压缩方法、滤波方法、隔行扫描
-        val ihdr = ByteArray(13)
-        putIntBe(ihdr, 0, width)
-        putIntBe(ihdr, 4, height)
-        ihdr[8] = 8 // 位深 8 位/通道（与 0xAARRGGBB 逐通道对齐）
-        ihdr[9] = 6 // 色型 6 = 真彩 + alpha（RGBA，非预乘）
-        writeChunk(out, "IHDR", ihdr)
-        val idat = ByteArrayOutputStream(1 shl 16)
+        sink.write(PNG_SIGNATURE)
+        sink.writeChunk("IHDR", ihdrBytes())
+        // IDAT：块长要写在数据前面，而数据长度只有压完才知道 ⇒ 先占 4 字节（后填），
+        // 类型先写，数据紧接着追加（见 PNG 规范 5.3）。
+        val lengthAt = sink.length
+        sink.writeIntBe(0)
+        sink.write(IDAT_TAG)
+        val dataStart = sink.length
+        if (!deflateInto(sink, px, maxEncodedBytes)) return null
+        val dataLength = sink.length - dataStart
+        sink.putIntBe(lengthAt, dataLength)
+        // CRC32 覆盖「类型 + 数据」，不含长度字段（PNG 规范 5.3）。
+        val crc = CRC32()
+        crc.update(IDAT_TAG)
+        crc.update(sink.buffer, dataStart, dataLength)
+        sink.writeIntBe(crc.value.toInt())
+        sink.writeChunk("IEND", ByteArray(0))
+        return sink.toByteArray()
+    }
+
+    /** IHDR 块的 13 字节：宽、高、位深、色型、压缩方法、滤波方法、隔行扫描。 */
+    private fun ihdrBytes(): ByteArray {
+        val ihdr = ByteArray(PNG_IHDR_LENGTH)
+        putIntBe(ihdr, IHDR_WIDTH_OFFSET, width)
+        putIntBe(ihdr, IHDR_HEIGHT_OFFSET, height)
+        ihdr[IHDR_BIT_DEPTH_OFFSET] = PNG_BIT_DEPTH
+        ihdr[IHDR_COLOR_TYPE_OFFSET] = PNG_COLOR_TYPE_RGBA
+        return ihdr
+    }
+
+    /**
+     * 把像素逐行喂进 deflate，压缩结果写进 [sink]。
+     *
+     * 逐行喂入（不物化整幅 RGBA 原始流）：8192×8192 的扫描线是 256 MB，
+     * 一次分配就会在真机堆上炸。
+     *
+     * @return false = 产物超过 [maxEncodedBytes]（中途放弃，不留半开资源：deflater 在
+     *   finally 里收尾，攒到的那块随本函数返回成垃圾）。
+     */
+    private fun deflateInto(sink: PngByteSink, px: IntArray, maxEncodedBytes: Long): Boolean {
         val deflater = Deflater()
         try {
-            val row = ByteArray(1 + width * 4)
-            val buf = ByteArray(1 shl 16)
+            val row = ByteArray(1 + width * BYTES_PER_PIXEL)
+            val buf = ByteArray(DemoteAdmission.DEFLATE_OUTPUT_BUFFER_BYTES.toInt())
             for (y in 0 until height) {
-                row[0] = 0 // filter: None
-                var p = 1
-                val base = y * width
-                for (x in 0 until width) {
-                    val v = pixels[base + x]
-                    row[p++] = ((v shr 16) and 0xFF).toByte()
-                    row[p++] = ((v shr 8) and 0xFF).toByte()
-                    row[p++] = (v and 0xFF).toByte()
-                    row[p++] = (v ushr 24).toByte()
-                }
+                fillRow(row, px, y)
                 deflater.setInput(row)
-                while (!deflater.needsInput()) {
-                    val n = deflater.deflate(buf)
-                    if (n <= 0) break
-                    idat.write(buf, 0, n)
-                }
+                if (!pump(deflater, sink, buf, maxEncodedBytes) { deflater.needsInput() }) return false
             }
             deflater.finish()
-            while (!deflater.finished()) {
-                val n = deflater.deflate(buf)
-                if (n <= 0) break
-                idat.write(buf, 0, n)
-            }
+            return pump(deflater, sink, buf, maxEncodedBytes) { deflater.finished() }
         } finally {
             deflater.end()
         }
-        writeChunk(out, "IDAT", idat.toByteArray())
-        writeChunk(out, "IEND", ByteArray(0))
-        return out.toByteArray()
+    }
+
+    /**
+     * 从 deflater 里抽压缩输出写进 [sink]，直到 [done] 成立。
+     *
+     * 两处调用口径不同：喂行阶段以「输入已吃完」为终止（`needsInput`），收尾阶段以
+     * 「压缩流已完」为终止（`finished`）—— 与旧写法的两段循环逐字对应。
+     */
+    private fun pump(
+        deflater: Deflater,
+        sink: PngByteSink,
+        buf: ByteArray,
+        maxEncodedBytes: Long,
+        done: () -> Boolean,
+    ): Boolean {
+        while (!done()) {
+            val n = deflater.deflate(buf)
+            if (n <= 0) break
+            sink.write(buf, 0, n)
+            if (sink.length + DemoteAdmission.PNG_TAIL_BYTES > maxEncodedBytes) return false
+        }
+        return true
+    }
+
+    /** 把第 [y] 行像素按 RGBA 逐通道写进 [row]（首字节是 filter 标记）。 */
+    private fun fillRow(row: ByteArray, px: IntArray, y: Int) {
+        row[0] = 0 // filter: None
+        var p = 1
+        val base = y * width
+        for (x in 0 until width) {
+            val v = px[base + x]
+            row[p++] = ((v shr SHIFT_RED) and CHANNEL_MASK).toByte()
+            row[p++] = ((v shr SHIFT_GREEN) and CHANNEL_MASK).toByte()
+            row[p++] = (v and CHANNEL_MASK).toByte()
+            row[p++] = (v ushr SHIFT_ALPHA).toByte()
+        }
     }
 
     /**
@@ -1597,32 +1830,61 @@ class GraphicsBuffer(
                 "（原版 GraphicsImage.cs:109 在同形下抛 OutOfMemoryException，这里折成可诊断错误）"
         }
 
+        /** PNG 文件签名（PNG 规范 5.2）：89 50 4E 47 0D 0A 1A 0A。 */
+        private val PNG_SIGNATURE: ByteArray =
+            byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+
+        /** IDAT 块类型（PNG 规范 5.3）。 */
+        private val IDAT_TAG: ByteArray = "IDAT".toByteArray(Charsets.US_ASCII)
+
+        /**
+         * [PngByteSink] 的初始容量：签名 8 + IHDR 块 25 + IDAT 头 8 = 41。
+         * 留一点余量给 IDAT 数据的头几块，扩容从这一档起。
+         */
+        private const val PNG_HEADER_RESERVED: Int = 64
+
+        /** 一个像素的字节数（RGBA8888，4 通道各 1 字节）。 */
+        private const val BYTES_PER_PIXEL: Int = 4
+
+        /** IHDR 块的数据长度（PNG 规范 5.3）：宽 4 + 高 4 + 位深 1 + 色型 1 + 压缩 1 + 滤波 1 + 隔行 1。 */
+        private const val PNG_IHDR_LENGTH: Int = 13
+
+        /** IHDR 的位深（PNG 规范 5.3）：8 位/通道。 */
+        private const val PNG_BIT_DEPTH: Byte = 8
+
+        /** IHDR 的色型（PNG 规范 5.3）：6 = 真彩 + alpha。 */
+        private const val PNG_COLOR_TYPE_RGBA: Byte = 6
+
+        /** IHDR 里宽字段的偏移（4 字节大端）。 */
+        private const val IHDR_WIDTH_OFFSET: Int = 0
+
+        /** IHDR 里高字段的偏移（4 字节大端）。 */
+        private const val IHDR_HEIGHT_OFFSET: Int = 4
+
+        /** IHDR 里位深字段的偏移（1 字节）。 */
+        private const val IHDR_BIT_DEPTH_OFFSET: Int = 8
+
+        /** IHDR 里色型字段的偏移（1 字节）。 */
+        private const val IHDR_COLOR_TYPE_OFFSET: Int = 9
+
+        /** 通道掩码：取低 8 位（`0xAARRGGBB` 的每通道）。 */
+        private const val CHANNEL_MASK: Int = 0xFF
+
+        /** 红通道在 `0xAARRGGBB` 里的右移位数。 */
+        private const val SHIFT_RED: Int = 16
+
+        /** 绿通道在 `0xAARRGGBB` 里的右移位数。 */
+        private const val SHIFT_GREEN: Int = 8
+
+        /** alpha 通道在 `0xAARRGGBB` 里的右移位数。 */
+        private const val SHIFT_ALPHA: Int = 24
+
         /** 大端写 32 位整数（PNG 的块长 / CRC 与 IHDR 的宽高都是大端）。 */
         private fun putIntBe(dst: ByteArray, at: Int, v: Int) {
             dst[at] = (v ushr 24).toByte()
             dst[at + 1] = (v ushr 16).toByte()
             dst[at + 2] = (v ushr 8).toByte()
             dst[at + 3] = v.toByte()
-        }
-
-        /**
-         * 写一个 PNG 块：`长度(4) 类型(4) 数据 CRC(4)`（PNG 规范 5.3）。
-         *
-         * CRC32 覆盖「类型 + 数据」，不含长度字段。
-         */
-        private fun writeChunk(out: ByteArrayOutputStream, type: String, data: ByteArray) {
-            val len = ByteArray(4)
-            putIntBe(len, 0, data.size)
-            out.write(len)
-            val tag = type.toByteArray(Charsets.US_ASCII)
-            out.write(tag)
-            out.write(data)
-            val crc = CRC32()
-            crc.update(tag)
-            crc.update(data)
-            val sum = ByteArray(4)
-            putIntBe(sum, 0, crc.value.toInt())
-            out.write(sum)
         }
 
         /** 尺寸上限（`AbstractImage.MAX_IMAGESIZE`，AbstractImage.cs:8）。 */
@@ -1777,6 +2039,24 @@ class GraphicsBuffer(
         }
     }
 }
+
+/**
+ * 一次降级在第一段（持缓冲锁）产出的三样东西，交给第二段（锁外 / 后台车道）收尾。
+ *
+ * - [pixels]：本次省下的像素条数（[GraphicsBuffer.demotePixelsToPng] 的返回值口径）；
+ *   补投支（`strandedHeapPayload` 递上来的那一份）填 0 —— 那一趟没有
+ *   新像素退场，只是把已退场的载荷搬出堆，所以不许把它算进「本趟退了多少」；
+ * - [png]：编码产物 —— 出堆的**唯一**输入，出堆成功后它才真正离开 Java 堆；
+ * - [credential]：发布出去的那一代的凭据本体。第二段换代前按**引用**比对
+ *   `surface.pendingPixels === credential`，判「这一代还是不是当初那一代」——
+ *   晋升 / 重画 / dispose 都会换对象，换了就说明产物已经没主，见
+ *   [GraphicsBuffer.adoptOffHeap]。
+ */
+private class DemotedPng(
+    val pixels: Long,
+    val png: ByteArray,
+    val credential: DemotedPngPixels,
+)
 
 /**
  * `store.aux` 里图形池的槽名。
@@ -2012,12 +2292,16 @@ class GraphicsPool {
      *   整表退完仍超预算时，少了这一枚就会绕回来退掉调用方正要用的一张 ⇒ 每语句重解码死循环。
      * @param payloadStore 堆外载荷通道（OOM-B），透传给 [GraphicsBuffer.demotePixelsToPng]；
      *   null = 堆内闭包老路（纯 JVM 闸 / 语料对拍全是这种）。
+     * @param admission 降级的**堆准入**（2026-12-02 OOM 波）：压 PNG 自己要在堆里落一份
+     *   编码产物，贴顶时那笔分配比它省下的更致命。额度不足 ⇒ 这一档**一次编码都不发起**。
+     *   逐趟只算一次（省得每张图都去读堆），见 [evictWithinHeapHeadroom]。
      */
     @Synchronized
     fun evictDeferredPixelsWithinBudget(
         budgetBytes: Long = pixelBudgetBytes(),
         protect: GraphicsBuffer? = null,
         payloadStore: PngPayloadStore? = null,
+        admission: DemoteAdmission = DemoteAdmission.currentHeap(),
     ): Long {
         if (residentPixelBytes.get() <= budgetBytes) return 0L
         var freed = 0L
@@ -2046,7 +2330,7 @@ class GraphicsPool {
             for (buffer in buffers.values) {
                 if (residentPixelBytes.get() <= budgetBytes) break
                 if (buffer === protect) continue
-                freed += buffer.demotePixelsToPng(payloadStore)
+                freed += buffer.demotePixelsToPng(payloadStore, admission)
                 if (System.nanoTime() >= deadline) break
             }
         }
@@ -2076,15 +2360,32 @@ class GraphicsPool {
      * [SpritePool.evictDeferredPixelsWithinSharedBudget] 的 KDoc 判死过的形状（512 MiB 挡
      * 抬到 256 MiB 驻留，叠上基线就顶水位）。
      *
-     * ## 紧急档：取消降级时间帽
+     * ## 紧急档：补完第二档，但**不再没有帽**
      *
      * 当**堆余量**比像素预算更紧时（`headroom < pixelBudget`），本函数在
-     * [evictDeferredPixelsWithinBudget] 那一发（带 25 ms 帽）之后**把第二档补完**、不再设帽：
+     * [evictDeferredPixelsWithinBudget] 那一发（带 25 ms 帽）之后**把第二档补完**：
      * 绑定约束已经不是「池预算超一点，下一发语句再推」而是「下一条分配就可能 OOM」。
      * headless 实测（`-Xmx128m`、20 张 500×500 画布）：帽内只来得及降 2 张，紧接着的
      * `create(1000, 1000)` 仍然分配失败；补完第二档后同一形状整档退完（池级驻留 19 MiB → 0）、
-     * 分配成功。代价是这一发语句最多付「整页合成图编码」的秒级停顿 —— 与闪退相比这是较小的
-     * 代价，且只在越过安全线时发生。
+     * 分配成功。
+     *
+     * **2026-12-02 修订**：这一档原先把 25 ms 帽**整段取消**（代价是「这一发语句最多付
+     * 整页合成图编码的秒级停顿」）。真机报告（0.2.487 / `ba5671b`）把那个代价量出来了：
+     * 读档路径上脚本线程被钉住 **26 001 ms**，冻结哨兵抓到的栈正落在这一档的降级里
+     * （`GraphicsPool.get:1924` → `evictWithinHeapHeadroom:2129` → `demotePixelsToPng:857`
+     * → `toSavePng:1436`），玩家侧读成「读档时剧本读不到」。同时那一档的**前提**被证伪：
+     * 那一刻堆已用 511/512 MiB、GC 后只剩 201 824 B，压 PNG 要落的编码产物**放不下** ⇒
+     * 「补完」既减不了压，又占满整条语句。
+     *
+     * ⇒ 现在这一档有两道收敛：
+     * - **准入**（[admission]）：堆吃不下编码产物 ⇒ 一次编码都不发起，死线附近不再
+     *   「发一笔注定失败的编码去把堆压得更紧」（准入判据见 [DemoteAdmission]）；
+     * - **墙钟帽**（[EMERGENCY_DEMOTE_PASS_BUDGET_NS]，250 ms = 25 ms 档的十倍）：
+     *   额度够、确实能减压时，单条语句的紧急档占用有界，剩下的交给后续语句的检查点
+     *   逐发推进（总工作量不变，只是摊回多条语句，界面线程有机会插进来出帧）。
+     *
+     * 2026-11-09 那张 headless 复现（20 张 500×500）在 250 ms 额度下仍能一趟退完，
+     * 不因本帽而回归。
      *
      * ## 线程与成本
      *
@@ -2092,13 +2393,16 @@ class GraphicsPool {
      * 每发多付两处 `Runtime` 读数（`totalMemory` / `freeMemory`，各是一次 native 调用）——
      * 与 [get] 已有的 `maxMemory` + 两次属性查表同量级，已按「热路径代价实测」的规矩登记为
      * 下一手（TODO(verify)：真机 G 语句量级下这两发的分摊，卡点 = 需要 RunWatch 的
-     * 语句吞吐轨迹；桌面测不出 ART 的 native 调用成本）。
+     * 语句吞吐轨迹；桌面测不出 ART 的 native 调用成本）。2026-12-02 起另多付
+     * [DemoteAdmission.currentHeap] 的三发（`maxMemory` / `totalMemory` / `freeMemory`），
+     * 同一笔待办一并记着。
      *
      * @param usedHeapBytes 判定用的已用堆；生产取 [GraphicsBuffer.heapUsedBytes]，单测显式注入
      *   复刻「非像素堆已越过安全线」的形状（真机上要到 0.8×512 MiB 才成立，headless 造不出来）
      * @param maxMemoryBytes 判定用的堆上限；口径同 [GraphicsBuffer.heapHeadroomPixelBudget]
      * @param protect 同 [evictDeferredPixelsWithinBudget]
      * @param payloadStore 同 [evictDeferredPixelsWithinBudget]（mmap 载荷通道）
+     * @param admission 降级的堆准入（2026-12-02 OOM 波）；逐趟只算一次，见 [DemoteAdmission]
      * @return 退掉的像素条数（口径同 [evictDeferredPixelsWithinBudget]）
      */
     @Synchronized
@@ -2107,6 +2411,7 @@ class GraphicsPool {
         maxMemoryBytes: Long = Runtime.getRuntime().maxMemory(),
         protect: GraphicsBuffer? = null,
         payloadStore: PngPayloadStore? = null,
+        admission: DemoteAdmission = DemoteAdmission.currentHeap(),
     ): Long {
         val pixelBudget = pixelBudgetBytes()
         val headroom = GraphicsBuffer.heapHeadroomPixelBudget(
@@ -2115,7 +2420,12 @@ class GraphicsPool {
             maxMemoryBytes = maxMemoryBytes,
         )
         val budget = if (pixelBudget < headroom) pixelBudget else headroom
-        var freed = evictDeferredPixelsWithinBudget(budget, protect = protect, payloadStore = payloadStore)
+        var freed = evictDeferredPixelsWithinBudget(
+            budget,
+            protect = protect,
+            payloadStore = payloadStore,
+            admission = admission,
+        )
         // 紧急档判据：绑定约束是**进程堆安全线**（headroom 比像素预算更紧）而不是池预算。
         // 这一档把 25 ms 单发时间帽取消 —— 帽的立档理由是「整页合成图第一次越线别秒级停顿」，
         // 那是池预算越线、可以摊到后续语句点；进程堆越线是「下一条分配就可能 OOM」，摊不过去
@@ -2123,10 +2433,32 @@ class GraphicsPool {
         // 失败）。上面那一发已经跑过第一档（可重解）与第二档的帽内部分，这里把第二档剩下的
         // 候选用同一通道（[GraphicsBuffer.demotePixelsToPng]）退完，不新开释放路径。
         if (headroom < pixelBudget) {
+            // 紧急档的墙钟上限（2026-12-02 OOM 波）：这一档仍是「不等下一条语句就减压」，
+            // 但**单条 G 语句占住 VM 线程的时长必须有界**。
+            //
+            // 2026-11-09 立这一档时把 25 ms 帽整段取消，理由是「帽内只来得及降 2 张，
+            // 紧接着的 create(1000,1000) 仍然分配失败」（headless -Xmx128m 复现）。
+            // 2026-12-02 的真机报告证伪了这一档的前提：那一刻堆已用 511/512 MiB、
+            // GC 后只剩 201 824 B，**降级这一笔根本放不下编码产物** ⇒
+            // 「把第二档补完」既不能减压，又把脚本线程钉住 26 001 ms
+            // （冻结哨兵抓到的栈：`GraphicsPool.get:1924` → `evictWithinHeapHeadroom:2129`
+            // → `demotePixelsToPng:857` → `toSavePng:1436`），玩家侧读成「读档时剧本读不到」。
+            //
+            // 现在这一档由两道新机制共同收敛：
+            // - **准入**（[admission]）：堆吃不下编码产物 ⇒ 这一档一次编码都不发起，
+            //   死线附近不再是「发一笔注定失败的编码去把堆压得更紧」；
+            // - **墙钟帽**（[EMERGENCY_DEMOTE_PASS_BUDGET_NS]）：额度够、确实能减压时，
+            //   单条语句的紧急档最多占 250 ms，剩下的交给后续语句的检查点逐发推进
+            //   （与第二档同款「逐发推进」节律，只是额度更宽）。
+            //
+            // 250 ms 是 25 ms 档的十倍：2026-11-09 那张 headless 复现（20 张 500×500）
+            // 在这个额度下仍能一趟退完，不因本帽而回归。
+            val deadline = System.nanoTime() + EMERGENCY_DEMOTE_PASS_BUDGET_NS
             for (buffer in buffers.values) {
                 if (residentPixelBytes.get() <= budget) break
                 if (buffer === protect) continue
-                freed += buffer.demotePixelsToPng(payloadStore)
+                freed += buffer.demotePixelsToPng(payloadStore, admission)
+                if (System.nanoTime() >= deadline) break
             }
         }
         return freed
@@ -2320,7 +2652,7 @@ class GraphicsPool {
          * （回合轨迹的 `used=` 序列 + 图形池行的并排样本）到手后可能要把分母做成按挡位查表。
          * 卡点：需要装机的 RunWatch 轨迹上报样本，桌面复现不了 512 MiB 挡的分配形状。
          */
-        const val PIXEL_BUDGET_DIVISOR: Long = 4L
+        const val PIXEL_BUDGET_DIVISOR: Long = MemoryBudget.PIXEL_CAP_DIVISOR
 
         /**
          * 预算闸第二档（无损降级）单发时间帽（纳秒）：一次 [GraphicsPool.get] 出口的降级
@@ -2330,6 +2662,36 @@ class GraphicsPool {
          * 每语句检查点上。
          */
         const val DEMOTE_PASS_BUDGET_NS: Long = 25_000_000L
+
+        /**
+         * **紧急档**（堆余量比像素预算更紧时）单发墙钟上限（纳秒）：250 ms。
+         *
+         * ## 它替代的是什么
+         *
+         * 2026-11-09 立紧急档时把 25 ms 帽**整段取消**（理由：「帽内只来得及降 2 张，
+         * 紧接着的 `create(1000,1000)` 仍然分配失败」）。2026-12-02 的真机报告
+         * （0.2.487 / `ba5671b`，512 MiB 档）证伪了那档的前提并给出代价：
+         *
+         * - 那一发里堆已用 511/512 MiB、GC 后只剩 201 824 B ⇒ 降级要的编码产物**放不下**，
+         *   「把第二档补完」既减不了压，又把脚本线程钉住 26 001 ms
+         *   （冻结哨兵栈：`GraphicsPool.get:1924` → `evictWithinHeapHeadroom:2129` →
+         *   `demotePixelsToPng:857` → `toSavePng:1436`），玩家侧读成「读档时剧本读不到」；
+         * - 取消帽的**收益**（多降几张换下一条分配成功）在那一档**根本拿不到** ——
+         *   压不动的时候降多少张都是 0。
+         *
+         * ## 取 250 ms 的依据
+         *
+         * - 是 25 ms 档的**十倍**：2026-11-09 那张 headless 复现（20 张 500×500、单张编码
+         *   十毫秒量级）在这个额度下仍能一趟退完，不因本帽而回归；
+         * - 单条 G 语句的紧急档占用有界 ⇒ 界面线程有机会插进来出帧，读档期间**看起来是卡的
+         *   而不是死的**；
+         * - 剩下的额度交给后续语句的检查点**逐发推进**（与第二档同款节律）——
+         *   总工作量不变，只是摊回多条语句。
+         *
+         * 帽是**软帽**：一张已经开始的编码照常做完（最坏多付一张的编码时长），
+         * 与 [DEMOTE_PASS_BUDGET_NS] 同一口径。
+         */
+        const val EMERGENCY_DEMOTE_PASS_BUDGET_NS: Long = 250_000_000L
 
         /**
          * 预算覆写性质（字节）：仅供定向单测与性能装置在任意 JVM 挡位复刻设备挡位
@@ -2356,7 +2718,9 @@ class GraphicsPool {
          */
         fun defaultPixelBudgetBytes(maxMemoryBytes: Long = Runtime.getRuntime().maxMemory()): Long {
             if (maxMemoryBytes <= 0L || maxMemoryBytes == Long.MAX_VALUE) return Long.MAX_VALUE
-            return maxMemoryBytes / PIXEL_BUDGET_DIVISOR
+            // W2：算式上收到 `MemoryBudget.capsFor` 的单一供给，本类只剩「复述同一条分母」的身份。
+            // 数值逐字等价：`capsFor` 的像素档就是 `heapMax / PIXEL_CAP_DIVISOR`（= 本类旧算式）。
+            return MemoryBudget.capsFor(maxMemoryBytes).pixelsBytes
         }
 
         /**
@@ -3635,3 +3999,122 @@ class CbgPool {
  */
 fun seedGoldenRuntimeSprites(aux: RuntimeAux, count: Int): SpritePool =
     aux.slot("sprite") { SpritePool() }.also { it.seedRuntimeSprites(count) }
+
+/**
+ * PNG 编码用的**自有字节缓冲**（2026-12-02 OOM 波）。
+ *
+ * ## 为什么不用 [java.io.ByteArrayOutputStream]
+ *
+ * 旧写法是「BAOS(idat) 攒压缩结果 → `idat.toByteArray()` 整幅拷一份 → BAOS(out) 攒整份 PNG
+ * → `out.toByteArray()` 再整幅拷一份」。同一时刻活着的字节是**最终 PNG 的 3~4 倍**：
+ * 两块 BAOS 各自的倍增扩容（扩容瞬间新旧两块同时在世）+ 两次整幅拷贝。
+ * 2026-12-02 的真机栈帧正落在这两处（`toSavePng:1431` 的 `grow` 与 `toSavePng:1436` 的
+ * `toByteArray`），而那一刻堆已用 511/512 MiB —— 这几次拷贝就是压死 UI 主线程那 24 字节
+ * 分配的直接原因之一。
+ *
+ * 本类把「攒」与「产出」合成**一块**：编码结果边压边攒在这块里，最后只做**一次**精确
+ * 分配的拷贝（[toByteArray]）。峰值从「BAOS 双份 + 两次整幅拷贝」降到
+ * 「一块倍增扩容的缓冲（容量 `C < 2×成品`）+ 一次精确分配」⇒ `C + 成品 < 3×成品`，
+ * 这个上界就是 [DemoteAdmission.MATERIALIZATIONS] 的来处。
+ *
+ * ## 它不改变产出的字节
+ *
+ * 块结构、Deflater 参数、逐行 RGBA 输入都旧写法逐字一致 ⇒ PNG 产物**逐字节相同**
+ * （GSAVE 落盘字节、降级载荷字节两条契约都不受影响）。
+ */
+private class PngByteSink(initialCapacity: Int) {
+
+    /** 底层数组；容量按倍增增长（与 BAOS 同口径），`size` 是有效长度。 */
+    private var buf: ByteArray = ByteArray(if (initialCapacity < MIN_CAPACITY) MIN_CAPACITY else initialCapacity)
+
+    /** 有效字节数。 */
+    private var size: Int = 0
+
+    /** 已写入的字节数。 */
+    val length: Int get() = size
+
+    /** 底层数组（只读用途：给 CRC32.update 喂一段数据；不要越界读 [length] 之后的内容）。 */
+    val buffer: ByteArray get() = buf
+
+    fun write(src: ByteArray) = write(src, 0, src.size)
+
+    fun write(src: ByteArray, off: Int, len: Int) {
+        if (len <= 0) return
+        ensure(len)
+        System.arraycopy(src, off, buf, size, len)
+        size += len
+    }
+
+    /** 大端写 32 位整数。 */
+    fun writeIntBe(v: Int) {
+        ensure(INT_BYTES)
+        buf[size++] = (v ushr TOP_BITS).toByte()
+        buf[size++] = (v ushr HALF_BITS).toByte()
+        buf[size++] = (v ushr BYTE_BITS).toByte()
+        buf[size++] = v.toByte()
+    }
+
+    /** 回填 32 位整数（IDAT 的块长是压完才知道的，先占位后填）。 */
+    fun putIntBe(at: Int, v: Int) {
+        buf[at] = (v ushr TOP_BITS).toByte()
+        buf[at + 1] = (v ushr HALF_BITS).toByte()
+        buf[at + 2] = (v ushr BYTE_BITS).toByte()
+        buf[at + INT_LAST] = v.toByte()
+    }
+
+    /**
+     * 写一个 PNG 块：`长度(4) 类型(4) 数据 CRC(4)`（PNG 规范 5.3）。
+     *
+     * CRC32 覆盖「类型 + 数据」，不含长度字段。
+     */
+    fun writeChunk(type: String, data: ByteArray) {
+        writeIntBe(data.size)
+        val tag = type.toByteArray(Charsets.US_ASCII)
+        write(tag)
+        write(data)
+        val crc = CRC32()
+        crc.update(tag)
+        crc.update(data)
+        writeIntBe(crc.value.toInt())
+    }
+
+    /** 产出一份**精确长度**的副本（这是整条编码路径上唯一的一次整幅拷贝）。 */
+    fun toByteArray(): ByteArray = buf.copyOf(size)
+
+    private fun ensure(extra: Int) {
+        val need = size + extra
+        if (need <= buf.size) return
+        var cap = buf.size
+        while (cap < need) {
+            val grown = cap shl 1
+            // 倍增溢成非正数（容量的位移越过 Int 上限）⇒ 直接按需精确分配。
+            // 少了这一道，`cap` 会在 0 与负数之间来回、永远小于 `need` ⇒ 死循环。
+            if (grown <= 0) {
+                cap = need
+                break
+            }
+            cap = grown
+        }
+        buf = buf.copyOf(cap)
+    }
+
+    private companion object {
+        /** 底层数组的最小容量：够放 PNG 签名 + IHDR 块 + IDAT 头（41 字节）。 */
+        const val MIN_CAPACITY: Int = 16
+
+        /** 32 位整数的字节数。 */
+        const val INT_BYTES: Int = 4
+
+        /** 32 位整数最后一个字节相对起点的偏移（回填时用）。 */
+        const val INT_LAST: Int = 3
+
+        /** 一个字节的位数。 */
+        const val BYTE_BITS: Int = 8
+
+        /** 两个字节的位数（32 位整数的第 2 字节）。 */
+        const val HALF_BITS: Int = 16
+
+        /** 三个字节的位数（32 位整数的最高字节）。 */
+        const val TOP_BITS: Int = 24
+    }
+}

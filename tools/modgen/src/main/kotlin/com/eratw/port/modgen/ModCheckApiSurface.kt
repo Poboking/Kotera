@@ -6,7 +6,7 @@ import java.nio.file.Path
 import kotlin.io.path.name
 
 /** mod-api 作者面源码目录（相对仓库根）。 */
-private const val API_SOURCE_DIR = "mod-api/src/main/kotlin/com/eratw/port/modapi"
+private const val API_SOURCE_DIR = "himera-api/src/main/kotlin/com/eratw/port/modapi"
 
 /** 版本号与版本表所在的作者面入口文件。 */
 private const val API_FILE = "ModApi.kt"

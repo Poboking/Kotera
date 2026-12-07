@@ -242,6 +242,14 @@ interface InputSink {
      * 缺省实现返回 false——不区分提交来源的宿主（无宏/无 Esc 的测试装置）天然无跳过。
      */
     fun consumeMesSkip(): Boolean = false
+
+    /**
+     * 当前回合号（DEBUG-API v1 第 6 项）：每次进入输入等待 = 一个回合边界。
+     *
+     * 缺省 0 = 该宿主不区分回合（纯测试装置 / 无输入的宿主）：trace 事件的 `turnId` 恒 0，
+     * 语义与改造前逐条一致。生产装配由 [com.eratw.port.core.proc.QueueInputSink] 覆写。
+     */
+    fun turnId(): Long = 0L
 }
 
 /** 无操作输入宿主：等待立即返回默认值。 */

@@ -44,12 +44,13 @@ Kotera 起源于一个朴素的需求：想在 Android 上原生地玩 EraTW，�
 |---|---|
 | `core-vm` | ERA 语义虚拟机：ERB 字节码执行、变量与角色系统、存档读写、内建函数、SFMT 随机数、补丁 / Mod 运行时 |
 | `render` | 纯 JVM 渲染层：字形缓存、文本网格、按钮命中区、显示列表、图形层 |
-| `render-api` | 渲染开放面：纯 JVM 的片段值类型与屏声明线格式（RT2SCREENS/1）；`core-vm` / `mod-api` / `render` 的共同上游，只依赖 JDK |
+| `render-api` | 渲染开放面：纯 JVM 的片段值类型与屏声明线格式（RT2SCREENS/1）；`core-vm` / `himera-api` / `render` 的共同上游，只依赖 JDK |
 | `sqlite-adapter` | `SqlDriver` 端口的 AndroidX SQLite 适配器：随包 seed 库落成可写副本、原子刷新（SQLite 真实引擎的平台接线） |
-| `mod-api` | RT2 Mod SDK 的 API 面：实体 / 事件 / 函数 / Hook 等声明与宿主上下文 |
-| `mod-family` / `mod-memory` / `mod-livingworld` | 内置官方 Mod：家族谱系、记忆、生界（随包 manifest 的真源） |
-| `mod-registry` | 内置载体注册表：扫各 `mod-*` 模块的 `@ModCarrier` 声明生成唯一名单（取代构建期/设备侧双登记） |
-| `mod-template` / `mod-testing` | Mod 作者工具链：可直接抄改的最小载体模板，与不开引擎就能验业务逻辑的单测台架 |
+| `core-async` | 引擎异步底座：帧泵 / JobSystem / VmMailbox / TimerQueue（纯 JVM，无 Android） |
+| `himera-api` | Himera Mod SDK 的 API 面：实体 / 事件 / 函数 / Hook 等声明与宿主上下文（HIMERA-W1 由 `mod-api` 更名，包名与发布坐标不变） |
+| `samples/family` / `samples/memory` / `samples/livingworld` | 内置官方 Mod 样例：家族谱系、记忆、生界（随包 manifest 的真源） |
+| `samples/template` / `himera-testing` | Mod 作者工具链：可直接抄改的最小载体模板，与不开引擎就能验业务逻辑的单测台架 |
+| `desktop` | 无窗口 JVM 桌面宿主：真实装载同一份 `erbc.v1`，跑到 boot 与回合，输出可核对读数 |
 | `tools/erbcc` | ERB / ERH → `erbc.v1` 字节码容器编译器；含语料编译、符号审计与 Rust 对拍接线 |
 | `tools/freshness-parity` | erbc 产物新鲜度判定内核：编译器指纹、补丁面与期望值的单源（`buildSrc` 与 `vmdbg` 挂同一份源码编译） |
 | `tools/erbcc-rs` | erbcc 的 Rust 侧实现（Cargo 工程），用于与 Kotlin 编译器做逐字节对拍 |
@@ -75,13 +76,14 @@ Kotera 起源于一个朴素的需求：想在 Android 上原生地玩 EraTW，�
 ./gradlew :tools:vmdbg:installDist  # 调试 CLI
 ```
 
-CI 等价命令（十五个模块一起跑）：
+CI 等价命令（各模块一起跑）：
 
 ```bash
 ./gradlew --no-daemon \
-  :core-vm:test :render:test :sqlite-adapter:test \
-  :mod-api:test :mod-family:test :mod-memory:test :mod-livingworld:test \
-  :mod-registry:test :mod-template:test :mod-testing:test \
+  :core-vm:test :core-async:test :render:test :sqlite-adapter:test \
+  :himera-api:test :himera-testing:test \
+  :samples:family:test :samples:memory:test :samples:livingworld:test :samples:template:test \
+  :desktop:test \
   :tools:erbcc:test :tools:modgen:test :tools:modgen-accessors:test \
   :tools:vmdbg:test :tools:uipreview:test
 ```
@@ -119,11 +121,13 @@ cargo build --release --manifest-path tools/erbcc-rs/Cargo.toml
 ## 仓库关系
 
 ```
-Kotera（本仓库，MIT）     eratw-pocket（GPL-3.0）
-├── core-vm   ←────────────  ├── render-canvas
-├── render    ←────────────  ├── platform
-├── sqlite-adapter / mod-*   └── app（Compose 壳层）
-└── tools/erbcc
+Kotera（本仓库，MIT）            eratw-pocket（GPL-3.0）
+├── core-vm        ←─────────┬── render-canvas
+├── render         ←─────────├── platform
+├── core-async     ←─────────┤
+├── sqlite-adapter           ├── himera-runtime（含载体注册表）
+├── himera-api / samples/*   │
+└── tools/erbcc              └── app（Compose 壳层）
 ```
 
 eratw-pocket 对游戏语义一无所知——这是有意为之。脚本行为、内建函数、存档格式

@@ -201,7 +201,7 @@ class ModCheckResourceDirMismatchTest {
 
     @Test
     fun `builtin carriers stay silent`() {
-        listOf("mod-family", "mod-memory", "mod-template", "mod-livingworld").forEach { name ->
+        listOf("samples/family", "samples/memory", "samples/template", "samples/livingworld").forEach { name ->
             val root = repoRoot().resolve(name)
             assertTrue(Files.isDirectory(root), "缺少内置载体目录：$root")
             val ids = ModCheckResources.packageIds(ModCheckSources.scan(root, mutableListOf()))

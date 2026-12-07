@@ -144,8 +144,9 @@ internal object PcGoldenColumn {
             "   反感[..........]     0   不快[..........]     0   抑郁[..........]     0" +
                 "   眠奸[..........]     0",
         ),
-        // 261111 的 ERH 顶层 `NAME` 结尾 DIM 多 1 名（61 → 62）⇒ ENUMVAR 候选 92 → 93。
-        Row(454, "ENUMVARENDSWITH=92", "ENUMVARENDSWITH=93"),
+        // 261111 的 ERH 顶层 `NAME` 结尾 DIM 多 1 名（61 → 62）⇒ ENUMVAR 候选 92 → 93；
+        // 261116（2026-12-01 换代）再多 1 名（62 → 63）⇒ 93 → 94。
+        Row(454, "ENUMVARENDSWITH=92", "ENUMVARENDSWITH=94"),
     )
 
     /** 当前语料根档；判不出根（CI 无游戏数据 / 未登记版本，如退役的 261017）⇒ null，按基准原文逐行严格。 */

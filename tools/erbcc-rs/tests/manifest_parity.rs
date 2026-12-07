@@ -21,7 +21,8 @@ use std::path::{Path, PathBuf};
 
 use erbcc_rs::digest::{compiler_digest, sha256_file};
 use erbcc_rs::manifest::{
-    container_version_of, list_corpus_files, manifest_text, MANIFEST_FORMAT,
+    container_version_of, extras_from_manifest, list_corpus_files, manifest_text, DegradedSlice,
+    ManifestExtras, ProgramStats, MANIFEST_FORMAT,
 };
 use erbcc_rs::types::{absolutize, current_dir, find_repo_root, erbcc_version, HashEntry, ERBC_DIR_NAME};
 
@@ -157,14 +158,45 @@ fn compare_against_baseline(label: &str, out_dir: &Path, corpus_dir: &Path) {
 
     // corpus-root 是唯一会暴露 Windows 路径口径差异的行 —— 先单独钉一次，
     // 再进整文本比对（整文本红了也要一眼看出是不是这一行的事）。
+    // corpus-root 的**值**是本机绝对路径（由基准产出机与 worktree 决定），跨树/换盘必然不同，
+    // 不能与基准硬比 —— 硬比会让「换个 worktree 跑」直接红，那不是编译器差异。
+    // 要钉的是两件事：
+    //   ① 两处指向**同一份语料**（判据 = 都以「仓内相对路径」结尾）；
+    //   ② Rust `absolutize` 与 Kotlin `toAbsolutePath().normalize()` 同口径 —— Windows 侧
+    //      可判据的形态是：绝对路径、反斜杠分隔、无 `\\?\` 前缀、无 `.` / `..` / 重复分隔符。
+    // 整文本比对时把基准的这一行换成当前值（见下方 `want` 构造），使基准可跨 tree 复用。
     let local_corpus_root = corpus_abs.to_string_lossy().to_string();
-    assert_eq!(
-        local_corpus_root, base.corpus_root,
-        "{label}：`corpus-root` 行与 Kotlin `toAbsolutePath().normalize()` 不等 —— \
-         这是 Windows 路径口径（`\\\\?\\` 前缀 / 分隔符 / `..` 归一）的实弹判据。\n\
-         期望（Kotlin）: {}\n实际（Rust absolutize）: {local_corpus_root}\n\
-         基准产出后语料目录被搬过 ⇒ 重跑 compileCorpus 生成新基准\n",
+    let rel_win = corpus_abs
+        .strip_prefix(&repo_root())
+        .expect("小语料必须在仓库内")
+        .to_string_lossy()
+        .replace('/', "\\");
+    assert!(
+        base.corpus_root.ends_with(&rel_win),
+        "{label}：基准的 `corpus-root` 指向的不是同一份语料。\n\
+         期望以（仓内相对路径）结尾: {rel_win}\n基准记录: {}\n\
+         基准产出后语料搬过 ⇒ 重跑 compileCorpus 生成新基准\n",
         base.corpus_root
+    );
+    assert!(
+        local_corpus_root.ends_with(&rel_win),
+        "{label}：Rust `absolutize` 的结果没落在当前语料上: {local_corpus_root}"
+    );
+    assert!(
+        std::path::Path::new(&local_corpus_root).is_absolute(),
+        "{label}：`corpus-root` 必须是绝对路径（Kotlin `toAbsolutePath()`），实际: {local_corpus_root}"
+    );
+    assert!(
+        !local_corpus_root.starts_with("\\\\?\\"),
+        "{label}：`corpus-root` 不得带 `\\\\?\\` 扩展前缀（Kotlin `normalize()` 不产生它），实际: {local_corpus_root}"
+    );
+    assert!(
+        !local_corpus_root.contains('/'),
+        "{label}：`corpus-root` 必须是反斜杠分隔（Windows 口径），实际: {local_corpus_root}"
+    );
+    assert!(
+        !local_corpus_root.contains("\\\\"),
+        "{label}：`corpus-root` 不得含重复分隔符（归一未做），实际: {local_corpus_root}"
     );
 
     let stats = erbcc_rs::manifest::ProgramStats {
@@ -179,6 +211,33 @@ fn compare_against_baseline(label: &str, out_dir: &Path, corpus_dir: &Path) {
         binary_skipped: base.binary_skipped,
         file_limit: base.file_limit,
     };
+    let want_raw = String::from_utf8(baseline.clone()).expect("基准清单必须是 UTF-8");
+    // `corpus-root` 行的**值**换成当前树的值再整文本比对：它的值机器/树相关（见上方口径断言），
+    // 而它在清单里的**存在、位置与行形状**仍参与逐字节比对 —— 替换只改这一行的路径值。
+    // 基准里必须恰好有这一行（缺了说明基准形状坏了，不能静默放过）。
+    let want = {
+        let mut out = String::with_capacity(want_raw.len());
+        let mut replaced = 0usize;
+        for line in want_raw.split_inclusive('\n') {
+            if line.starts_with("corpus-root ") {
+                replaced += 1;
+                out.push_str("corpus-root ");
+                out.push_str(&local_corpus_root);
+                if line.ends_with('\n') {
+                    out.push('\n');
+                }
+            } else {
+                out.push_str(line);
+            }
+        }
+        assert_eq!(replaced, 1, "{label}：基准清单里 `corpus-root` 行应恰好一条，实际 {replaced} 条");
+        out
+    };
+    // 尾部四段（degraded-slices / disabled-erb / native-plugins / const-overrides，`ErbcArtifacts.kt:336-367`）
+    // 从基准清单自己回读：Kotlin 已按固定序写好，回读后再由 `manifest_text` 排一遍是幂等的。
+    // 全量基准若带 `disabled-erb` 段（171 B 缺口的正是那四行），本闸就真比到那 N 行。
+    let extras = extras_from_manifest(&want)
+        .expect("基准清单的尾部四段必须能被解析（形状 = ErbcArtifacts.kt:336-367）");
     let got = manifest_text(
         container_version,
         &version,
@@ -190,10 +249,9 @@ fn compare_against_baseline(label: &str, out_dir: &Path, corpus_dir: &Path) {
         &sources,
         &artifacts,
         Some(&stats),
+        &extras,
     )
     .expect("manifest_text 不该失败");
-
-    let want = String::from_utf8(baseline.clone()).expect("基准清单必须是 UTF-8");
     if got != want {
         let g: Vec<&str> = got.lines().collect();
         let w: Vec<&str> = want.lines().collect();
@@ -276,6 +334,7 @@ fn row_order_matches_kotlin_line_by_line() {
             sha256: "c".repeat(64),
         }],
         None,
+        &Default::default(),
     )
     .unwrap();
     let rows: Vec<&str> = text.lines().collect();
@@ -343,6 +402,7 @@ fn limited_mode_rows_are_present_only_when_stats_say_so() {
         &[],
         &[],
         Some(&stats),
+        &Default::default(),
     )
     .unwrap();
     let rows: Vec<&str> = text.lines().collect();
@@ -397,6 +457,7 @@ fn limited_mode_rows_are_present_only_when_stats_say_so() {
         &[],
         &[],
         None,
+        &Default::default(),
     )
     .unwrap();
     assert!(unknown.contains("build-mode unknown\n"), "{unknown}");
@@ -439,4 +500,167 @@ fn atomic_write_replaces_and_leaves_no_temp_file() {
     );
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ======================================================================
+// 尾部四段（ErbcArtifacts.kt:336-367）
+// ======================================================================
+
+fn zero_stats() -> ProgramStats {
+    ProgramStats {
+        instructions: 0,
+        statements: 0,
+        functions: 0,
+        strings: 0,
+        constants: 0,
+        expressions: 0,
+        global_slots: 0,
+        entry_function: 0,
+        binary_skipped: 0,
+        file_limit: None,
+    }
+}
+
+/// 段序 / 段内排序 / CR-LF 归一：四段都排在 program 八行之后，段序固定为
+/// degraded-slices → disabled-erb → native-plugins → const-overrides（`:336-367`）。
+#[test]
+fn extras_segments_follow_program_rows_in_kotlin_order() {
+    let stats = zero_stats();
+    let extras = ManifestExtras {
+        degraded: vec![
+            DegradedSlice { file: "b.ERB".into(), line: 9, message: "second".into() },
+            DegradedSlice { file: "a.ERB".into(), line: 12, message: "x\ry\nz".into() },
+        ],
+        disabled_erb: vec!["DLC/二.erb".into(), "DLC/一.erb".into()],
+        native_plugins: vec!["z.plugin".into(), "a.plugin".into()],
+        const_overrides: vec![("B".into(), "2".into()), ("A".into(), "1 1".into())],
+    };
+    let text = manifest_text(
+        2, "9.9.9-TEST", &"a".repeat(64), 7, "full", None, "C:/fake/corpus", &[], &[],
+        Some(&stats), &extras,
+    )
+    .unwrap();
+    let rows: Vec<&str> = text.lines().collect();
+    let tail_at = rows
+        .iter()
+        .position(|l| l.starts_with("degraded-slices "))
+        .expect("有降级条目就必须写 degraded-slices 段头（:337）");
+    assert_eq!(
+        &rows[tail_at..],
+        [
+            "degraded-slices 2",
+            "degraded a.ERB:12 x y z",
+            "degraded b.ERB:9 second",
+            "disabled-erb 2",
+            "disabled-erb-file DLC/一.erb",
+            "disabled-erb-file DLC/二.erb",
+            "native-plugins 2",
+            "native-plugin a.plugin",
+            "native-plugin z.plugin",
+            "const-overrides 2",
+            "const-override A 1 1",
+            "const-override B 2",
+        ],
+        "四段的段序/排序/归一必须与 ErbcArtifacts.kt:336-367 逐字一致：{text}"
+    );
+    let program_end = rows
+        .iter()
+        .position(|l| l.starts_with("program entry-function "))
+        .expect("program 八行（:332）");
+    assert!(program_end < tail_at, "四段必须在 program 八行之后（:333 ⇒ :336）");
+    assert!(text.ends_with("const-override B 2\n"), "清单以 const-overrides 末行收尾");
+}
+
+/// 负例：四段全空 ⇒ 段头一行都不写（干净语料字节不变的就靠这条），`disabled-erb 0` 尤其不许出现。
+#[test]
+fn extras_empty_segments_are_omitted_entirely() {
+    let stats = zero_stats();
+    let text = manifest_text(
+        2, "9.9.9-TEST", &"a".repeat(64), 7, "full", None, "C:/fake/corpus", &[], &[],
+        Some(&stats), &ManifestExtras::default(),
+    )
+    .unwrap();
+    for key in [
+        "degraded-slices",
+        "degraded ",
+        "disabled-erb",
+        "native-plugins",
+        "native-plugin ",
+        "const-overrides",
+        "const-override ",
+    ] {
+        assert!(
+            !text.lines().any(|l| l.starts_with(key)),
+            "空段必须整段省略（ErbcArtifacts.kt:336/347/355/361 的 isNotEmpty）：出现了 {key} ⇒ {text}"
+        );
+    }
+}
+
+/// 回读：Kotlin 形状的清单文本 → 四段条目，再经 `manifest_text` 出文本应逐字节复现那四段
+/// （这同时是「Rust 不重算、只透传」的判据：解析不排序，排序发生在 `manifest_text` 里）。
+#[test]
+fn extras_from_manifest_roundtrips_kotlin_shaped_segments() {
+    let tail = concat!(
+        "degraded-slices 2\n",
+        "degraded DLC/b.erb:9 second\n",
+        "degraded DLC/a.erb:12 first line\n",
+        "disabled-erb 2\n",
+        "disabled-erb-file DLC/乙.ERB\n",
+        "disabled-erb-file DLC/甲.erb\n",
+        "native-plugins 1\n",
+        "native-plugin p.plugin\n",
+        "const-overrides 2\n",
+        "const-override B 2\n",
+        "const-override A 1 1\n",
+    );
+    let kernel = format!("manifest-format 2\nsource-files 0\nprogram instructions 0\n{tail}");
+    let extras = extras_from_manifest(&kernel).expect("四段形状合法时必须解析成功");
+    assert_eq!(extras.degraded.len(), 2);
+    assert_eq!(extras.degraded[0].file, "DLC/b.erb");
+    assert_eq!(extras.degraded[0].line, 9);
+    assert_eq!(extras.degraded[1].message, "first line");
+    assert_eq!(extras.disabled_erb, vec!["DLC/乙.ERB".to_string(), "DLC/甲.erb".to_string()]);
+    assert_eq!(extras.native_plugins, vec!["p.plugin".to_string()]);
+    assert_eq!(
+        extras.const_overrides,
+        vec![("B".to_string(), "2".to_string()), ("A".to_string(), "1 1".to_string())]
+    );
+    // 回写：条目序与 Kotlin 的固定序不同（故意反序），`manifest_text` 必须排回来
+    let text = manifest_text(
+        2, "9.9.9-TEST", &"a".repeat(64), 7, "full", None, "C:/fake/corpus", &[], &[],
+        Some(&zero_stats()), &extras,
+    )
+    .unwrap();
+    // Kotlin 的固定序：degraded 按 (file, line, message)、disabled/native 按名字 sorted()、
+    // const 按名字序（`:338`/`:349`/`:357`/`:363`）；输入是反序，回写必须排回来。
+    let want = concat!(
+        "degraded-slices 2\n",
+        "degraded DLC/a.erb:12 first line\n",
+        "degraded DLC/b.erb:9 second\n",
+        "disabled-erb 2\n",
+        "disabled-erb-file DLC/乙.ERB\n",
+        "disabled-erb-file DLC/甲.erb\n",
+        "native-plugins 1\n",
+        "native-plugin p.plugin\n",
+        "const-overrides 2\n",
+        "const-override A 1 1\n",
+        "const-override B 2\n",
+    );
+    assert!(text.ends_with(want), "回写必须与 Kotlin 的段序/行序逐字节一致：\n{text}");
+}
+
+/// 负例：块头计数与条目数不符（清单被截断）、表外键（Kotlin 加了段而 Rust 没跟上）都必须报红 ——
+/// 「丢段不报错、只让 sha 差一点」正是 171 B 缺口教给我们的失效模式。
+#[test]
+fn extras_from_manifest_rejects_truncated_or_unknown_segments() {
+    let truncated = "disabled-erb 2\ndisabled-erb-file DLC/a.erb\n";
+    let e = extras_from_manifest(truncated).expect_err("声明 2 条只读到 1 条必须报红");
+    assert!(format!("{e:?}").contains("disabled-erb"), "报红要点名段名：{e:?}");
+
+    let unknown = "brand-new-segment 1\nbrand-new-row x\n";
+    let e = extras_from_manifest(unknown).expect_err("表外键必须报红（不静默丢段）");
+    assert!(format!("{e:?}").contains("brand-new-segment"), "报红要点名未知键：{e:?}");
+
+    let bad_shape = "degraded-slices 1\ndegraded 没有行号后缀 boom\n";
+    assert!(extras_from_manifest(bad_shape).is_err(), "degraded 行形状不符必须报红");
 }

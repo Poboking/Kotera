@@ -116,6 +116,11 @@ const OVERRIDES: &[(u32, u32)] = &[
 /// 逐字符处理，**保留多字符展开**（`ß` → `SS`、`ǰ` → `J` + U+030C）；只有命中补丁表的
 /// 那 95 个码点才改用 JDK 17 的单字符结果。
 pub fn uppercase_str(s: &str) -> String {
+    // ASCII 快路径：覆盖表里没有 ASCII 码点（全部 >= U+019B），逐字符二分查找纯属浪费；
+    // 语料里 99.9% 的标识符是 ASCII，这一条把每字符 O(log 95) 降到 O(1)。
+    if s.is_ascii() {
+        return s.to_ascii_uppercase();
+    }
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match OVERRIDES.binary_search_by_key(&(c as u32), |e| e.0) {

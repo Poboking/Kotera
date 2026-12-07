@@ -1,6 +1,11 @@
 package com.eratw.port.core.vars
 
 import com.eratw.port.core.compat.RelationMasternamePolicy
+import com.eratw.port.core.debug.DebugErrorCode
+import com.eratw.port.core.debug.LocalElemPage
+import com.eratw.port.core.debug.LocalKind
+import com.eratw.port.core.debug.LocalPage
+import com.eratw.port.core.debug.LocalVarView
 import com.eratw.port.core.entity.ICharaSlotProjector
 import com.eratw.port.core.entity.VirtualCharaIndexResolver
 import com.eratw.port.core.err.RAND_TOKEN_CLAMP_KIND
@@ -36,6 +41,12 @@ private const val BIND_MASK = BIND_SLOTS - 1
 
 /** 绑定缓存的「查过、确实不存在」哨兵（与 null 区分：null 表示这一槽还没填）。 */
 private val BIND_MISSING: Any = Any()
+
+/** `localPage` 单页变量条数硬上限（宿主分页；超了给 `E_BAD_RANGE`，不静默截断）。 */
+private const val MAX_LOCAL_PAGE = 512
+
+/** `localElements` 单页元素条数硬上限（大数组只翻一页，不深拷贝整张）。 */
+private const val MAX_LOCAL_ELEMS = 1024
 
 /**
  * [VariableStore.Frame.bySlot] 的初始容量。
@@ -709,6 +720,9 @@ class VariableStore(
 
     /** [frameSnapshotLines] 的导出序：整数在前、字符串在后（与 `#DIM` 声明顺序无关）。 */
     private val LOCAL_NAME_ORDER = arrayOf("LOCAL", "LOCALS", "ARG", "ARGS")
+
+    /** [localPage] 里的浮点槽导出序（4.981 fork 的两条局部浮点变量）。 */
+    private val floatLocalNameOrder = arrayOf("LOCALF", "ARGF")
 
     // ---- 角色模板 ----
     private val templatesByNo = LinkedHashMap<Long, CharacterTemplate>()
@@ -3477,6 +3491,225 @@ class VariableStore(
             }
         }
         return out
+    }
+
+    // ------------------------------------------------------------------
+    // 调试面：帧栈 / 局部变量只读快照（DEBUG-API v1 第 3、5 项的数据面）
+    // ------------------------------------------------------------------
+
+    /**
+     * 帧栈的**函数键**快照（最外层在前，`scopeDepth` 同序）。O(depth)，不碰变量表。
+     *
+     * 只给调试器用：正常执行路径一次都不调，缺省零成本。返回的是新建列表（调用方
+     * 可以安全持有），元素是帧上已归一的键（[upperOf] 后的值，`FuncMeta.key` 同口径）。
+     */
+    fun frameKeys(): List<String> {
+        if (frames.isEmpty()) return emptyList()
+        val out = ArrayList<String>(frames.size)
+        for (f in frames) out += f.funcKey
+        return out
+    }
+
+    /**
+     * 某帧的局部变量**名册页**（DEBUG-API v1 第 5 项）。
+     *
+     * 收录范围（顺序固定，宿主画变量树靠它稳定）：
+     * `LOCAL` / `LOCALS` / `ARG` / `ARGS`（四个内建槽总会列出，未触碰也给出声明长度）→
+     * `LOCALF` / `ARGF`（该帧真用过的浮点槽）→ 该函数私有 `#DIM`/`#DIMS`/`#DIMF`
+     * （按名字字典序）。
+     *
+     * **只读**：不 `getOrPut`、不给惰性数组分配内存 —— 未被触碰的局部变量被看一眼之后
+     * 仍然是「未触碰」形态（与 [frameSnapshotLines] 的判据同源）。
+     * **分页**：`offset`/`limit` 数的是变量条数；`limit` 硬上限 [MAX_LOCAL_PAGE]，
+     * 超了返回 [DebugErrorCode.BAD_RANGE]（不静默截断，宿主该知道自己越界了）。
+     * 元素值一律不在此返回：大数组走 [localElements] 分页，避免一次深拷贝几万个格子。
+     */
+    fun localPage(frameIndex: Int, offset: Int, limit: Int): LocalPage {
+        badPage(frameIndex, offset, limit, MAX_LOCAL_PAGE)?.let { return it }
+        val all = localViewsOf(frames[frameIndex])
+        val from = minOf(offset, all.size)
+        val to = minOf(from + limit, all.size)
+        return LocalPage(frameIndex, offset, limit, all.size, all.subList(from, to).toList())
+    }
+
+    /** 名册页的入参守卫（`null` = 参数与帧下标都合法）。 */
+    private fun badPage(frameIndex: Int, offset: Int, limit: Int, cap: Int): LocalPage? = when {
+        offset < 0 || limit < 0 || limit > cap ->
+            LocalPage(frameIndex, offset, limit, 0, emptyList(), DebugErrorCode.BAD_RANGE)
+
+        frameIndex !in frames.indices ->
+            LocalPage(frameIndex, offset, limit, 0, emptyList(), DebugErrorCode.BAD_FRAME)
+
+        else -> null
+    }
+
+    /** [localPage] 的完整名册（导出序写死：内建四槽 → 浮点槽 → 私有 `#DIM` 字典序）。 */
+    private fun localViewsOf(f: Frame): List<LocalVarView> {
+        val all = ArrayList<LocalVarView>(LOCAL_NAME_ORDER.size)
+        all += builtinLocalViews(f)
+        all += floatLocalViews(f)
+        all += privateLocalViews(f)
+        return all
+    }
+
+    /** 四个内建槽（总会列出：未触碰按声明长度报，不分配）。 */
+    private fun builtinLocalViews(f: Frame): List<LocalVarView> {
+        val out = ArrayList<LocalVarView>(LOCAL_NAME_ORDER.size)
+        for (name in LOCAL_NAME_ORDER) {
+            val def = registry.def(name) ?: continue
+            val size = f.locals[name]?.size ?: resolveLocalSize(f.funcKey, name, def)
+            val kind = if (def.type == VarType.STR) LocalKind.STR else LocalKind.INT
+            out += LocalVarView(name, kind, intArrayOf(size), size)
+        }
+        return out
+    }
+
+    /** 该帧真用过的浮点局部（`LOCALF`/`ARGF`；没用过就一条不报）。 */
+    private fun floatLocalViews(f: Frame): List<LocalVarView> {
+        val floats = floatLocalsByFunc[f.funcKey] ?: return emptyList()
+        val out = ArrayList<LocalVarView>(floatLocalNameOrder.size)
+        for (name in floatLocalNameOrder) {
+            val fl = floats[name] ?: continue
+            out += LocalVarView(fl.name, LocalKind.FLOAT, intArrayOf(fl.size), fl.size)
+        }
+        return out
+    }
+
+    /** 该函数私有的 `#DIM`/`#DIMS`/`#DIMF`（按名字字典序，维度尺寸复制出去）。 */
+    private fun privateLocalViews(f: Frame): List<LocalVarView> {
+        val priv = privateVars[f.funcKey] ?: return emptyList()
+        return priv.values.sortedBy { it.spec.name.uppercase() }.map { v ->
+            LocalVarView(v.spec.name, kindOfSpec(v.spec), v.spec.dims.copyOf(), v.spec.totalSize)
+        }
+    }
+
+    private fun kindOfSpec(spec: DimSpec): LocalKind = when {
+        spec.isFloat -> LocalKind.FLOAT
+        spec.isStr -> LocalKind.STR
+        else -> LocalKind.INT
+    }
+
+    /**
+     * 某帧某个局部变量的**元素页**（DEBUG-API v1 第 5 项的取值面）。
+     *
+     * 三个通道按变量类型只填一个：INT → [LocalElemPage.ints]、STR → `strs`（驻留池取回原文）、
+     * FLOAT → `floats`。未触碰的数组按「全默认值」读（整数 0 / 空串 / 0.0），**不顺带分配**
+     * —— 看一眼不该让一道 `FOR LOCAL` 的计数器变成「已分配」。
+     *
+     * 上限 [MAX_LOCAL_ELEMS]/页；`offset+limit` 越界按实际尾端截断（[LocalElemPage.total]
+     * 永远给全量长度，宿主自己知道还有多少）。
+     *
+     * 角色维私有变量（`#DIM …, CHARADATA`）返回 [DebugErrorCode.UNSUPPORTED]：本 API 没有
+     * 角色号维度，硬拿 charPos=0 读会把「某个角色的值」冒充成「这个变量的值」。
+     */
+    fun localElements(frameIndex: Int, name: String, offset: Int, limit: Int): LocalElemPage {
+        badElem(frameIndex, offset, limit)?.let { return it }
+        val f = frames[frameIndex]
+        return builtinElems(f, name.uppercase(), offset, limit)
+            ?: privateVarPage(f, name, offset, limit)
+            ?: badName(offset)
+    }
+
+    /** 元素页的入参守卫（`null` = 参数与帧下标都合法）。 */
+    private fun badElem(frameIndex: Int, offset: Int, limit: Int): LocalElemPage? = when {
+        offset < 0 || limit < 0 || limit > MAX_LOCAL_ELEMS ->
+            LocalElemPage(offset, 0, null, null, null, DebugErrorCode.BAD_RANGE)
+
+        frameIndex !in frames.indices ->
+            LocalElemPage(offset, 0, null, null, null, DebugErrorCode.BAD_FRAME)
+
+        else -> null
+    }
+
+    /** 内建槽（`LOCAL`/`ARG` 走整数、`LOCALS`/`ARGS` 走驻留池）；不是这四个返回 null。 */
+    private fun builtinElems(f: Frame, key: String, offset: Int, limit: Int): LocalElemPage? {
+        if (key !in LOCAL_NAME_ORDER) return null
+        val def = registry.def(key)
+        return when {
+            def == null -> badName(offset)
+            def.type == VarType.STR -> strSlotElems(f, key, def, offset, limit)
+            else -> intSlotElems(f, key, def, offset, limit)
+        }
+    }
+
+    private fun intSlotElems(f: Frame, key: String, def: VarDef, offset: Int, limit: Int): LocalElemPage {
+        val lv = f.locals[key]
+        val total = lv?.size ?: resolveLocalSize(f.funcKey, key, def)
+        val (from, to) = clampRange(offset, limit, total)
+        val src = lv?.ints
+        return LocalElemPage(offset, total, LongArray(to - from) { src?.get(from + it) ?: 0L }, null, null)
+    }
+
+    private fun strSlotElems(f: Frame, key: String, def: VarDef, offset: Int, limit: Int): LocalElemPage {
+        val lv = f.locals[key]
+        val total = lv?.size ?: resolveLocalSize(f.funcKey, key, def)
+        val (from, to) = clampRange(offset, limit, total)
+        val src = lv?.strs
+        val out = ArrayList<String>(to - from)
+        for (i in from until to) out += pool.lookup(src?.get(i) ?: 0)
+        return LocalElemPage(offset, total, null, out, null)
+    }
+
+    /**
+     * 浮点槽与私有变量两个通道的合取：先试 `LOCALF`/`ARGF`（真用过的浮点槽），
+     * 再按名字找私有 `#DIM`（大小写不敏感）。
+     *
+     * 角色维（`CHARADATA`）返回 [DebugErrorCode.UNSUPPORTED]：本 API 没有角色号维度。
+     */
+    private fun privateVarPage(f: Frame, name: String, offset: Int, limit: Int): LocalElemPage? =
+        floatSlotElems(f, name.uppercase(), offset, limit) ?: privateDimElems(f, name, offset, limit)
+
+    private fun privateDimElems(f: Frame, name: String, offset: Int, limit: Int): LocalElemPage? {
+        val v = privateVars[f.funcKey]?.values?.firstOrNull { it.spec.name.equals(name, ignoreCase = true) }
+            ?: return null
+        return when {
+            v.spec.isCharaData -> LocalElemPage(
+                offset, v.spec.totalSize, null, null, null, DebugErrorCode.UNSUPPORTED,
+            )
+
+            v.spec.isFloat -> floatVarElems(v, offset, limit)
+            v.spec.isStr -> strVarElems(v, offset, limit)
+            else -> intVarElems(v, offset, limit)
+        }
+    }
+
+    /** `LOCALF`/`ARGF`（真用过的浮点槽）；没用过返回 null，交给私有变量通道再试。 */
+    private fun floatSlotElems(f: Frame, key: String, offset: Int, limit: Int): LocalElemPage? {
+        val fl = floatLocalsByFunc[f.funcKey]?.get(key) ?: return null
+        val (from, to) = clampRange(offset, limit, fl.size)
+        val src = fl.data
+        val out = DoubleArray(to - from) { i -> src?.get(from + i) ?: 0.0 }
+        return LocalElemPage(offset, fl.size, null, null, out)
+    }
+
+    private fun floatVarElems(v: UserVar, offset: Int, limit: Int): LocalElemPage? {
+        val fv = v as? FloatUserVar ?: return null
+        val total = fv.spec.totalSize
+        val (from, to) = clampRange(offset, limit, total)
+        return LocalElemPage(offset, total, null, null, DoubleArray(to - from) { fv.readElem(from + it) })
+    }
+
+    private fun strVarElems(v: UserVar, offset: Int, limit: Int): LocalElemPage {
+        val total = v.spec.totalSize
+        val (from, to) = clampRange(offset, limit, total)
+        val out = ArrayList<String>(to - from)
+        for (i in from until to) out += v.readStr(0, i)
+        return LocalElemPage(offset, total, null, out, null)
+    }
+
+    private fun intVarElems(v: UserVar, offset: Int, limit: Int): LocalElemPage {
+        val total = v.spec.totalSize
+        val (from, to) = clampRange(offset, limit, total)
+        return LocalElemPage(offset, total, LongArray(to - from) { v.readInt(0, from + it) }, null, null)
+    }
+
+    private fun badName(offset: Int): LocalElemPage =
+        LocalElemPage(offset, 0, null, null, null, DebugErrorCode.BAD_NAME)
+
+    /** `[offset, offset+limit)` 按 `[0, total)` 夹紧（越界只截断，不抛）。 */
+    private fun clampRange(offset: Int, limit: Int, total: Int): Pair<Int, Int> {
+        val from = minOf(offset, total)
+        return from to minOf(from + limit, total)
     }
 
     private fun resetLocalsFor(funcKey: String) {

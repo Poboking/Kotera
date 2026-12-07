@@ -15,7 +15,7 @@ import kotlin.system.exitProcess
  * ```
  *
  * 生成六个条目（相对 `--out`）：
- * - `build.gradle.kts`：`api(project(":mod-api"))` + JUnit 5，形状照 `mod-family`。
+ * - `build.gradle.kts`：`api(project(":himera-api"))` + JUnit 5，形状照 `samples/family`。
  * - `src/main/kotlin/<包路径>/<Name>Declarations.kt`：`@ModCarrier` 载体声明，含
  *   component / archetype / relation / job 各一例。
  * - `src/main/kotlin/<包路径>/<Name>Mod.kt`：`EraMod` 六段生命周期，`ModContext` 的
@@ -62,7 +62,7 @@ object NewModScaffold {
         |参数：
         |  --package <id>   mod 包身份，同时用作 Kotlin 包名（点分段、全小写，如 eratw.mymod）
         |  --name <前缀>    类名前缀（PascalCase，如 My：生成 MyDeclarations / MyMod / MyModTest）
-        |  --out <目录>     模块根目录，建议 mod-<名字>（:mod-registry 只扫 mod-* 目录名）
+        |  --out <目录>     模块根目录，建议 mod-<名字>（仅本地骨架；要变成内置载体须写进 :himera-runtime 的 himeraCarriers 清单）
         |  --check          只打印将写哪些文件，绝不写盘；有冲突时退出码 1
         |  --force          允许覆盖已存在的同名文件（默认拒绝并列冲突）
         |
@@ -232,7 +232,7 @@ object NewModScaffold {
     private fun printNextSteps(request: ScaffoldRequest, out: PrintStream) {
         out.println("NEXT: 在 settings.gradle.kts 里自己加 include(\":${request.moduleName}\") —— 本工具不改共享文件")
         if (!request.moduleName.startsWith(MOD_MODULE_PREFIX)) {
-            out.println("WARN: 模块目录名不以 ${MOD_MODULE_PREFIX} 开头，:mod-registry 的 @ModCarrier 扫描不会收录它")
+            out.println("WARN: 模块目录名不以 ${MOD_MODULE_PREFIX} 开头，:himera-runtime 的 @ModCarrier 扫描不会收录它")
         }
     }
 }

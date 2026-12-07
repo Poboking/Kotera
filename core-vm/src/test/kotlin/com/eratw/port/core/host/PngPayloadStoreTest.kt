@@ -74,6 +74,8 @@ class PngPayloadStoreTest {
         assertEquals(sheetBytes, pool.residentBytes())
 
         assertEquals(sheetPixels, buffer.demotePixelsToPng(store))
+        // 出堆在后台车道（2026-12-06「锁内写盘」根修）：等落地再对账本与文件取证。
+        assertTrue(store.awaitIdle(5_000L), "出堆任务必须在超时内跑完")
         assertTrue(buffer.isPixelsDemoted)
         assertTrue(buffer.isCreated, "GCREATED 不翻")
         assertEquals(0L, pool.residentBytes(), "载荷已出 Java 堆，账本（堆字节口径）记 0")
@@ -98,6 +100,7 @@ class PngPayloadStoreTest {
         val b = painted(pool, 2, seed = 0x01000001)
         assertTrue(a.demotePixelsToPng(store) > 0L)
         assertTrue(b.demotePixelsToPng(store) > 0L)
+        assertTrue(store.awaitIdle(5_000L), "两发出堆都要落地（后台车道）")
         assertEquals(2, payloadFiles(dir).size)
         assertEquals(0L, pool.residentBytes())
 
@@ -155,6 +158,9 @@ class PngPayloadStoreTest {
         val buffer = painted(pool, 1)
         val png = buffer.toSavePng()
         assertEquals(sheetPixels, buffer.demotePixelsToPng(store))
+        // 出堆是后台车道做的（0.2.488「锁内写盘」根修）：换代要等落地，
+        // 落地前那一代是堆内闭包、账本按 png.size 记 —— 两条都在下面显式验证。
+        assertTrue(store.awaitIdle(5_000L), "出堆任务必须在超时内跑完")
 
         val cred = assertNotNull(buffer.demotedCredential(), "降级代必须给零分配凭据")
         assertTrue(cred is PngPayloadStore.DecodeClosure, "堆外载荷的凭据是闭包本体")

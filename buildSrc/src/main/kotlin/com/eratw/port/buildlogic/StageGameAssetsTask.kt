@@ -22,6 +22,9 @@ import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.TaskAction
+import org.gradle.process.ExecOperations
+import java.io.ByteArrayOutputStream
+import javax.inject.Inject
 
 /**
  * staging：把随包件搬到 `build/generated/gameAssets`，再由 AGP 当 assets 根打进 APK。
@@ -94,14 +97,14 @@ abstract class StageGameAssetsTask : DefaultTask() {
     @get:InputDirectory
     abstract val corpusPatchesDir: DirectoryProperty
 
-    /** 版本单源 Version.kt —— CMP-66：判据本身也是输入，改了必须重跑（对账才跑得到）。 */
+    /** 版本单源 Version.kt —— 保守输入指纹：改了必须重跑 staging（PK-3 闸本体读 Rust manifest，不直接读它）。 */
     @get:InputFile
     abstract val erbccVersionSource: RegularFileProperty
 
     /**
-     * CMP-66 编译器指纹的输入面：core-vm/src/main/kotlin 整树。改编译器实现不改 VERSION 时，
-     * 上一轮 staging 会命中 UP-TO-DATE、compiler-digest 对账就永远不跑。这里只登记输入指纹
-     * （不是跨项目 dependsOn，不触发编译）。
+     * 编译器源码树输入面：core-vm/src/main/kotlin 整树。PK-3 起新鲜度判据改读 Rust manifest.txt，
+     * 这里保留为保守增量指纹（改编译器实现后让 staging 重跑、闸重新现读 manifest）；只登记输入
+     * 指纹（不是跨项目 dependsOn，不触发编译）。
      */
     @get:InputFiles
     abstract val compilerSources: ConfigurableFileCollection
@@ -187,9 +190,23 @@ abstract class StageGameAssetsTask : DefaultTask() {
     @get:Internal
     abstract val erbcDirIsFallback: Property<Boolean>
 
-    /** 仓库根（[verifyErbcFreshness] 的版本单源与编译器指纹源码树挂在其下）。 */
+    /** 仓库根（PK-3 起供 Rust manifest 闸定位 devtools/rust_manifest_freshness.py 与补丁目录）。 */
     @get:Internal
     abstract val repoRoot: DirectoryProperty
+
+    /** PK-3：跑 Rust manifest 新鲜度闸的 python 可执行文件（app 脚本解析后注入；缺省 "python"）。 */
+    @get:Optional
+    @get:Input
+    abstract val pythonExecutable: Property<String>
+
+    /** PK-3：覆盖 manifest corpus-root 的本机语料根（-PeratwErbcCorpusRoot；跨机复用 pin 产物时用）。 */
+    @get:Optional
+    @get:Input
+    abstract val corpusRootOverride: Property<String>
+
+    /** 注入 ExecOperations：在 stage 动作里调 devtools/rust_manifest_freshness.py。 */
+    @get:Inject
+    abstract val execOperations: ExecOperations
 
     /** 要随包的语料目录名（[stagedDataDirs] 结果；内容指纹在 [corpusDirInputs]）。 */
     @get:Internal
@@ -245,24 +262,29 @@ abstract class StageGameAssetsTask : DefaultTask() {
             )
         }
 
-        // CMP-66：显式 pin 的 erbc 目录必须能自证「出自当前编译器 + 当前语料」。
-        // 判据全在 manifest（version / build-mode / 容器版本 / 产物摘要 / 逐文件源 sha）；
-        // 显式档 hard=true（不符即拒），兜底档沿用既有政策（警告 + report 标记，正式包
-        // 由 -PeratwRequireComplete 在下面挡）。fixture 用 -PeratwAllowStaleErbc 放行。
+        // PK-3：资产新鲜度 / 对账闸改以 Rust 侧 manifest.txt 为唯一判据（替代旧 CMP-66 内核口径）。
+        // 判据由 devtools/rust_manifest_freshness.py 现读现算：corpus-root 字段、source 逐文件
+        // size/sha、corpus-patches-digest（复用 rustcc_entry 帧摘要算法）、corpus-patch 留痕 ↔
+        // index.yaml、artifact 四件套自证；红文案指名到具体字段/文件。显式 pin 档 hard=true
+        // （闸非 0 即抛 GradleException），兜底档沿用既有政策（警告 + report 标记，正式包由
+        // -PeratwRequireComplete 在下面挡）；fixture 用 -PeratwAllowStaleErbc 放行。
         val erbcFreshness: String = when {
             erbcDir == null -> "no-erbc-dir"
             allowStaleErbc -> {
                 logger.warn(
-                    "stageGameAssets: -PeratwAllowStaleErbc → 跳过 CMP-66 新鲜度对账（$erbcDir）；" +
+                    "stageGameAssets: -PeratwAllowStaleErbc → 跳过 Rust manifest 新鲜度闸（$erbcDir）；" +
                         "只许在 fixture/体积测算用，正式包去掉这个开关",
                 )
                 "override(-PeratwAllowStaleErbc)"
             }
-            else -> verifyErbcFreshness(
-                erbcDir, gameRoot?.let { File(it, "ERB") }, hard = !erbcDirIsFallback,
-                repoRoot = repoRoot, logger = logger,
+            else -> runRustManifestFreshnessGate(
+                erbcDir = erbcDir,
+                repoRoot = repoRoot,
+                pythonExecutable = pythonExecutable.orNull,
+                corpusRootOverride = corpusRootOverride.orNull,
+                foreignCorpus = foreignCorpusEnabled,
+                hard = !erbcDirIsFallback,
             )
-                ?: "unverified(见上面的告警)"
         }
 
         // 幂等 staging：只整体重建 erbc.v1（几件、每次都要自证），语料四类目录改走
@@ -287,7 +309,7 @@ abstract class StageGameAssetsTask : DefaultTask() {
         report["erbc-source"] = erbcDir?.absolutePath ?: "-"
         // 兜底档 = 目录内容可能是上一次任意一次编译留下的；显式 pin 才是刻意复用。
         report["erbc-dir-fallback"] = erbcDirIsFallback.toString()
-        // CMP-66：新鲜度对账结论（verified(...) / override(...) / no-erbc-dir / unverified）。
+        // PK-3：Rust manifest 新鲜度闸结论（verified-rust-manifest(...) / override(...) / no-erbc-dir / unverified）。
         report["erbc-freshness"] = erbcFreshness
 
         // --- 1. 程序产物：单条或分片 + 侧车 + 编译清单 -------------------------------
@@ -761,6 +783,79 @@ abstract class StageGameAssetsTask : DefaultTask() {
             "stageGameAssets: 程序条目 ${if (programStored) "STORED（首启纯拷贝、可按字节判重拷）" else "允许 DEFLATE（首启多一次 inflate）"}；" +
                 "APK 体积上限 ${b(apkCeiling)} B（${mb(apkCeiling)}，含分片死区余量 ${b(alignSlack)} B）",
         )
+    }
+
+    /**
+     * PK-3：调 devtools/rust_manifest_freshness.py 跑 Rust manifest 新鲜度/对账闸。
+     *
+     * 判据本体在 Python 脚本（读 manifest.txt 的 corpus-root / source 逐文件 sha /
+     * corpus-patches-digest / corpus-patch 留痕 / artifact 自证），这里只负责：
+     *  - 组装命令（python 可执行文件由 app 脚本解析注入，缺省 "python"）；
+     *  - 捕获输出；闸非 0 时按 hard 决定抛 GradleException（显式 pin 档）还是告警放行（兜底档）；
+     *  - 成功时取 `verified-rust-manifest(...)` 单行写进 package.report 的 erbc-freshness。
+     *
+     * 注意：不传 gameRoot/ERB 作为 corpus-root 覆盖——manifest 的 source sha 是编译期 staging
+     * （已套补丁）语料，活游戏根 ERB 是未补丁原始树，直接比会误报；权威根是 manifest 的
+     * corpus-root 字段，跨机复用产物时才由 -PeratwErbcCorpusRoot 显式覆盖。
+     */
+    private fun runRustManifestFreshnessGate(
+        erbcDir: File,
+        repoRoot: File,
+        pythonExecutable: String?,
+        corpusRootOverride: String?,
+        foreignCorpus: Boolean,
+        hard: Boolean,
+    ): String {
+        val manifest = File(erbcDir, "manifest.txt")
+        if (!manifest.isFile) {
+            val msg = "Rust manifest 新鲜度闸：缺 ${manifest.absolutePath}（Rust 默认链产物必须带 manifest.txt；" +
+                "先跑 :app:rustccCompileErbc 或 devtools/rustcc_entry.py）"
+            if (hard) throw GradleException(msg)
+            logger.warn("stageGameAssets: $msg")
+            return "unverified(缺 manifest.txt)"
+        }
+        // ExecOperations 的默认工作目录是 :app projectDir（eratw-android/app），脚本必须用
+        // repoRoot 锚定的绝对路径，否则会被解析成 app/devtools/... 而找不到。
+        val gateScript = File(repoRoot, "devtools/rust_manifest_freshness.py")
+        if (!gateScript.isFile) {
+            val msg = "Rust manifest 新鲜度闸：缺闸脚本 ${gateScript.absolutePath}"
+            if (hard) throw GradleException(msg)
+            logger.warn("stageGameAssets: $msg")
+            return "unverified(缺闸脚本)"
+        }
+        val py = pythonExecutable?.takeIf { it.isNotBlank() } ?: "python"
+        val cmd = mutableListOf(
+            py, gateScript.absolutePath,
+            "--manifest", manifest.absolutePath,
+            "--erbc-dir", erbcDir.absolutePath,
+            "--patches-dir", File(repoRoot, "devtools/corpus-patches").absolutePath,
+            "--repo-root", repoRoot.absolutePath,
+            "--short",
+        )
+        corpusRootOverride?.takeIf { it.isNotBlank() }?.let { cmd += listOf("--corpus-root", it) }
+        if (foreignCorpus) cmd += "--foreign-corpus"
+
+        val output = ByteArrayOutputStream()
+        val execResult = execOperations.exec { spec ->
+            spec.commandLine(cmd)
+            spec.standardOutput = output
+            spec.errorOutput = output
+            spec.isIgnoreExitValue = true
+        }
+        val text = String(output.toByteArray(), Charsets.UTF_8)
+        if (execResult.exitValue != 0) {
+            val msg = "Rust manifest 新鲜度闸未通过（python exit=${execResult.exitValue}，erbcDir=$erbcDir）：\n$text"
+            if (hard) throw GradleException(msg)
+            logger.warn("stageGameAssets: $msg")
+            return "unverified(见上面的告警)"
+        }
+        val summary = text.lineSequence()
+            .lastOrNull { it.startsWith("verified-rust-manifest") }
+            ?.trim()
+            ?: text.lineSequence().lastOrNull { it.isNotBlank() }?.trim()
+            ?: "verified-rust-manifest(ok)"
+        logger.lifecycle("stageGameAssets: $summary")
+        return summary
     }
 }
 

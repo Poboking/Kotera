@@ -99,6 +99,35 @@ interface ConsoleSink {
     /** 临时行（REUSELASTLINE：替换最后一行）。spec: EmueraConsole.PrintTemporaryLine */
     fun printTemporaryLine(text: String)
 
+    /**
+     * 流式临时行（异步调用的分片上屏，ASYNC-A 第一期）：把一个增量分片**追加**到当前
+     * 流式行缓冲，实现方累积全文后按列宽折行、整行替换显示。
+     *
+     * ## 与 [printTemporaryLine] 的本质区别（硬约束）
+     *
+     * 流式行是**纯显示叠加层**：
+     * - **不进** `displayLines`（[displayedLines] / `lines()` 看不到它）；
+     * - **不置** [revision]、不进 [frameSnapshot]、不进金标哈希链（E2EGolden / L3HashChain）；
+     * - 不参与 LINECOUNT、CLEARLINE、MaxLog 淘汰与按钮表；
+     * - [clearLiveLine] 后屏上不得有任何残留。
+     *
+     * 正式回复仍由语料自己的 `PRINTFORM`/`PRINTL` 打印；流式行只负责「首字先上屏」的等待观感，
+     * 调用结束（Done/Fail/取消/超时）必须清掉。
+     *
+     * ## 线程归属
+     *
+     * **仅 VM 线程写**（[com.eratw.port.core.host.async.AsyncWait] 收到 Chunk 事件后调用）；
+     * UI 线程经实现方自己的只读快照面（如 `LineBufferConsoleSink.liveLineSnapshot()`）读，
+     * 不经过本接口。缺省 no-op：NoopConsoleSink / 诊断假 sink / 未接线宿主零改动。
+     */
+    fun appendLiveLine(text: String) {}
+
+    /**
+     * 清空流式临时行（Done / Fail / 取消 / 超时 / 等待点异常退出时**必调**，且幂等）。
+     * 缺省 no-op。契约同 [appendLiveLine]：不进任何缓冲、不动 [revision]。
+     */
+    fun clearLiveLine() {}
+
     /** 分隔线（DRAWLINE：PrintBar + NewLine 的 bar 部分）。spec: EmueraConsole.PrintBar */
     fun printBar()
 
@@ -311,6 +340,16 @@ interface ConsoleSink {
      * 线程：VM 线程写（宿主检查点），UI 线程读（每帧绘制）。
      */
     fun setBusyIndicator(indicator: BusyIndicator?) {}
+
+    /**
+     * 读回当前的忙碌指示器（纯显示态，不改任何状态）。缺省 **null** —— headless / golden /
+     * 装置不接线时与「从来没有指示器」同形。
+     *
+     * 谁需要读：**临时改写**指示器的执行期短段（[com.eratw.port.core.fn.BlockingNativeMethod]
+     * 的调用窗）—— 先存旧值、写完再原样放回，才能既不把长页自己的读数冲掉（横带会闪一下
+     * 再回来），也不在调用结束后凭空熄掉一条本来正在走的横带。
+     */
+    fun busyIndicator(): BusyIndicator? = null
 
     /**
      * 整组样式复位 —— 原版 `EmueraConsole.ResetStyle()`（spec: EmueraConsole.cs:2838-2842）：

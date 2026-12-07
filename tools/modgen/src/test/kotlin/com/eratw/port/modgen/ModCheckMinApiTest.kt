@@ -130,7 +130,7 @@ class ModCheckMinApiTest {
 
     @Test
     fun versionConstantSentinelInRealModApiSource() {
-        val text = Files.readString(repoRoot().resolve("mod-api/src/main/kotlin/com/eratw/port/modapi/ModApi.kt"))
+        val text = Files.readString(repoRoot().resolve("himera-api/src/main/kotlin/com/eratw/port/modapi/ModApi.kt"))
 
         assertTrue(
             text.contains("const val VERSION: Int ="),

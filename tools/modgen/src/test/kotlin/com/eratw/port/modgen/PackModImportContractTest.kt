@@ -241,7 +241,7 @@ class PackModImportContractTest {
     /** 文本哨兵：R2 复制的是 `ModStore.validateName` 的真源判据，真源变了这里必须红。 */
     @Test
     fun sourceNameRulesStayInSyncWithModStoreSource() {
-        val storeSource = repoRoot().resolve("mod-host/src/main/kotlin/com/eratw/port/platform/storage/ModStore.kt")
+        val storeSource = repoRoot().resolve("himera-runtime/src/main/kotlin/com/eratw/port/platform/storage/ModStore.kt")
         val text = storeSource.readText()
         val maxNameChars = assertNotNull(MAX_NAME_CHARS_LITERAL.find(text), "ModStore 里找不到 MAX_NAME_CHARS")
         assertEquals("128", maxNameChars.groupValues[1], "modgen 复制的长度上限与 ModStore 漂移：$storeSource")

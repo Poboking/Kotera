@@ -24,7 +24,7 @@ import kotlin.test.assertTrue
 /**
  * 台架补的「可开关日志硬化模拟」与生产 `PackageLogger`（core-vm 的 `ModContextImpl`）**逐字对拍**。
  *
- * 为什么要有这层对拍：台架缺省不硬化（作者断言原文），但作者若在 `:mod-testing` 里调
+ * 为什么要有这层对拍：台架缺省不硬化（作者断言原文），但作者若在 `:himera-testing` 里调
  * `context.hardenLogger()` 自己验洪水保护，就必须与真实引擎落同一条行、同一个截断点、同一句
  * 元告警。两侧硬编码各写一份 1000/1000 常量与两段文案，**任何一侧漂移这里就红** —— 这是两条
  * 实现之间唯一的锁。

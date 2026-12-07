@@ -209,7 +209,7 @@ class ModCheckStringsTest {
 
     @Test
     fun dslNamesStayInSyncWithStringsApiSource() {
-        val source = repoRoot().resolve("mod-api/src/main/kotlin/com/eratw/port/modapi/StringsApi.kt")
+        val source = repoRoot().resolve("himera-api/src/main/kotlin/com/eratw/port/modapi/StringsApi.kt")
         val text = source.readText()
 
         assertTrue(text.contains("fun declare(key: String"), "mod-api 侧 declare 签名变了，文本抽取会漏：$source")
@@ -420,7 +420,7 @@ class ModCheckStringsTest {
     @Test
     fun builtinCarriersHaveNoStringsFindings() {
         val root = repoRoot()
-        val carriers = listOf("mod-family", "mod-memory", "mod-template", "mod-livingworld")
+        val carriers = listOf("samples/family", "samples/memory", "samples/template", "samples/livingworld")
         val offenders = carriers.flatMap { name ->
             stringsFindings(root.resolve(name)).map { finding -> "$name: ${finding.message}" }
         }
@@ -430,7 +430,7 @@ class ModCheckStringsTest {
 
     @Test
     fun stringsLimitsStayInSyncWithStringsApiSource() {
-        val source = repoRoot().resolve("mod-api/src/main/kotlin/com/eratw/port/modapi/StringsApi.kt")
+        val source = repoRoot().resolve("himera-api/src/main/kotlin/com/eratw/port/modapi/StringsApi.kt")
         val text = source.readText()
         val maxKey = KEY_LIMIT_IN_SOURCE.find(text)?.groupValues?.get(1)?.toInt()
         val maxText = TEXT_LIMIT_IN_SOURCE.find(text)?.groupValues?.get(1)?.toInt()

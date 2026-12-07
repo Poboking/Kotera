@@ -1,0 +1,217 @@
+DIM_als.ERH
+DIM.ERH
+EJAC_EVENT.ERH
+天候システム.ERH
+CHARALIST_DT/TEMP_CHARA_LIST_BY_DT.ERH
+COLOREDMAPS/COLOREDOPTION.ERH
+DLC/DLC.ERH
+DLC/AI对话补丁/AI返回参数.ERH
+DLC/GENSOKYO_MAP_FIX/GENSOKYO_MAP_FIX.ERH
+DLC/MEDICINE/EIRIN.ERH
+DLC/MOVINGHOME_WISH/MHW_VARS.ERH
+DLC/SEX_TATTOO/SEX_TATTOO.ERH
+DLC/音乐补丁/补丁参数.erh
+DLC/完全新增的DLC模板/Addition_DLC_X.ERH
+DLC/小游戏/游戏变量.ERH
+DLC/小游戏/恶魔轮盘变量.ERH
+DLC/小游戏/锻税变量.ERH
+DLC/神签/神签.ERH
+DLC/生活系统大修/0_生活系统_变量.ERH
+DLC/背景图补丁/背景图参量.ERH
+DLC/魔法DLC/存档转换参数.ERH
+DLC/魔法DLC/魔法相关参数.ERH
+DLC/实用设置补丁/CharaImg.ERH
+DLC/实用设置补丁/实用设置.ERH
+fromEN/DAYEVENTS.ERH
+fromEN/LIST.ERH
+fromEN/ModularCharacterUpdate.ERH
+fromEN/SEX_CONSTANTS.ERH
+fromEN/TR_VARS.ERH
+fromEN/VARSET.ERH
+fromEN/Addition/ADD_ACTIVE_TOUCH.ERH
+fromEN/Addition/Add_HateMarkForgiveness.ERH
+fromEN/Addition/Add_ItemMod.ERH
+fromEN/Addition/Add_Milk.ERH
+fromEN/Addition/Add_Misc.ERH
+fromEN/Addition/Add_Mob.ERH
+fromEN/Addition/Banquets/Add_Banquet.ERH
+fromEN/Addition/Group Dates/MOREDATES.ERH
+fromEN/Addition/Marriage/Add_Marriage.ERH
+fromEN/Custom_Commands/Add_CUSTOM_COM0 Play Game.ERH
+fromEN/Custom_Commands/ADD_CUSTOM_COM100~102.ERH
+fromEN/Custom_Commands/Add_CUSTOM_COM18 Commission.ERH
+fromEN/Custom_Commands/Add_CUSTOM_COM1 Go Swimming.ERH
+fromEN/Custom_Commands/ADD_CUSTOM_COM500 宠物饲养.ERH
+fromEN/Custom_Commands/Add_Custom_Commands.ERH
+fromEN/Custom_Commands/Sex Modules/ADD_SEX_MODULES.ERH
+fromEN/DEBUG/DEBUG.ERH
+fromEN/HTML_TALENTS/KOJO_DESC.ERH
+fromEN/IMG/Add_Image.ERH
+fromEN/NEW_UPDATE/Update.ERH
+fromEN/NEW_UPDATE/MISC/●KOJO_COLOR.ERH
+fromEN/NEW_UPDATE/PatchNotes/PatchNotes.ERH
+fromEN/OMOGATARI/Omogatari.ERH
+fromEN/PREGNANCY/Add_PregnancyTypes.ERH
+fromEN/QOL/ANON.ERH
+fromEN/QOL/Com_Stuff.ERH
+fromEN/QOL/QoL_Com_Order.ERH
+fromEN/QOL/QoL_DateEvent.ERH
+fromEN/QOL/QoL_DetailedInfo.ERH
+fromEN/QOL/QoL_Misc.ERH
+fromEN/QOL/QoL_ShowRelation.ERH
+fromEN/QOL/QOL_VISITORS.ERH
+Headers/ALCOHOL_TAGS.ERH
+Headers/AutoConst_Abl.ERH
+Headers/AutoConst_Base.ERH
+Headers/AutoConst_BUFF.ERH
+Headers/AutoConst_CFLAG.ERH
+Headers/AutoConst_Counter.ERH
+Headers/AutoConst_CSTR.ERH
+Headers/AutoConst_DAY.ERH
+Headers/AutoConst_DISH.ERH
+Headers/AutoConst_DLC_Toggle_1.ERH
+Headers/AutoConst_EI_BASE.ERH
+Headers/AutoConst_EI_FLAG.ERH
+Headers/AutoConst_Equip.ERH
+Headers/AutoConst_ex.ERH
+Headers/AutoConst_exp.ERH
+Headers/AutoConst_FLAG.ERH
+Headers/AutoConst_Item.ERH
+Headers/AutoConst_Juel.ERH
+Headers/AutoConst_M_CFLAG.ERH
+Headers/AutoConst_M_FLAG.ERH
+Headers/AutoConst_M_SPELL_1.ERH
+Headers/AutoConst_M_SPELL_2.ERH
+Headers/AutoConst_M_TALENT.ERH
+Headers/AutoConst_M_TFLAG.ERH
+Headers/AutoConst_Mark.ERH
+Headers/AutoConst_Palam.ERH
+Headers/AutoConst_Setting_CFLAG.ERH
+Headers/AutoConst_Setting_FLAG.ERH
+Headers/AutoConst_source.ERH
+Headers/AutoConst_Stain.ERH
+Headers/AutoConst_Talent.ERH
+Headers/AutoConst_TCVAR.ERH
+Headers/AutoConst_Tequip.ERH
+Headers/AutoConst_TFLAG.ERH
+Headers/AutoConst_TIME.ERH
+Headers/AutoConst_TRAIN.ERH
+Headers/CARD_KEYS.ERH
+Headers/CHILDACT_TAGS.ERH
+Headers/DISHTYPE_TAGS.ERH
+Headers/EQUIPNAME_TAGS.ERH
+Headers/FESTIVAL_TAGS.ERH
+Headers/GIFTUI_TAGS.ERH
+Headers/INROOM_TAGS.ERH
+Headers/MAPMODE_TAGS.ERH
+Headers/MATERIAL_TAGS.ERH
+Headers/MOBGIRL_TAGS.ERH
+Headers/MONTH_TAGS.ERH
+Headers/OBJKEY_TAGS.ERH
+Headers/OBJMETHOD_TAGS.ERH
+Headers/PLACEATTR_TAGS.ERH
+Headers/STONE_TAGS.ERH
+Headers/TASTE_TAGS.ERH
+Headers/WEATHER_TAGS.ERH
+MOVEMENTS/MOVEMENT.ERH
+MOVEMENTS/湿身.ERH
+MOVEMENTS/物件関連/MAP_NODE_TO_XML.ERH
+MOVEMENTS/物件関連/PLACE_ERH_als.ERH
+MOVEMENTS/物件関連/PLACE_ERH.ERH
+NEWGAME/NEWGAME.ERH
+OBJ/OBJ.ERH
+SHOP関連/OPTION_COM_FILTER.ERH
+イベント関連/UFUFU_START_TIME.ERH
+イベント関連/お出かけイベント/イベント増やす時は.ERH
+イベント関連/デイリーイベント/DAILY_VARS.ERH
+イベント関連/宴会/ENKAI.ERH
+イベント関連/日記関連/DIARY.ERH
+カラム機能/ERH.ERH
+グラフィック表示ライブラリ/グラフィック表示.ERH
+コマンド関連/COMF/COMF26 抜く.ERH
+コマンド関連/COMF/依頼/一般依頼18_おなかすいた.ERH
+コマンド関連/COMF/外出系/FISH.ERH
+コマンド関連/COMF/外出系/STONE_ERH.ERH
+コマンド関連/COMF/外出系/COMF640-641_月虹市場&アビリティカード/COMF640-641 月虹市場&アビリティカード.ERH
+コマンド関連/COMF/外出系/COMF640-641_月虹市場&アビリティカード/COMF640 月虹市場_パックAA.ERH
+コマンド関連/COMF/外出系/COMF640-641_月虹市場&アビリティカード/COMF640 月虹市場_販売内容.ERH
+コマンド関連/COMF/外出系/COMF640-641_月虹市場&アビリティカード/COMF641 アビリティカード_カードパラメータ.ERH
+コマンド関連/COMF/日常系/COMF432 銭湯.ERH
+コマンド関連/COMF/日常系/EGGFARM.ERH
+コマンド関連/COMF/日常系/FOOD.ERH
+コマンド関連/COMF/日常系/HUNTING.ERH
+コマンド関連/COMF/日常系/MUSHI_ERH.ERH
+コマンド関連/COMF/日常系/SAKE_BREWING_GUIDE.ERH
+コマンド関連/COMF/日常系/SUIKA_ERH.ERH
+ステータス計算関連/ABL/ABL_UP_DATA.ERH
+ステータス計算関連/COUNTER/COUNTER_DIM.ERH
+ステータス表示関連/QOL_能力表示.ERH
+ステータス表示関連/TALENT_MAP.ERH
+ステータス表示関連/キャラ描画共通.ERH
+ステータス表示関連/グラフィック特殊効果.ERH
+ステータス表示関連/モブ子用.ERH
+ステータス表示関連/CN_GRAPHIC/_Dictionary.ERH
+ステータス表示関連/CN_GRAPHIC/_List.ERH
+ステータス表示関連/CN_GRAPHIC/Main.ERH
+口上・メッセージ関連/KOJO_MESSAGE.ERH
+口上・メッセージ関連/個人口上/005 Sunny [サニー]/幻想乡最完美的三妖精/M_KOJO_K5_THREE_FAIRIES_FAMILY.ERH
+口上・メッセージ関連/個人口上/005 Sunny [サニー]/幻想乡最完美的三妖精/SUNNY_DUEL.ERH
+口上・メッセージ関連/個人口上/005 Sunny [サニー]/幻想乡最完美的三妖精/THREE_FAIRIES_ACTIVITY.ERH
+口上・メッセージ関連/個人口上/005 Sunny [サニー]/幻想乡最完美的三妖精/THREE_FAIRIES_CONTEST.ERH
+口上・メッセージ関連/個人口上/005 Sunny [サニー]/幻想乡最完美的三妖精/THREE_FAIRIES_GARDEN.ERH
+口上・メッセージ関連/個人口上/005 Sunny [サニー]/幻想乡最完美的三妖精/THREE_FAIRIES_IDOL.ERH
+口上・メッセージ関連/個人口上/005 Sunny [サニー]/幻想乡最完美的三妖精/THREE_FAIRIES_NATIVE.ERH
+口上・メッセージ関連/個人口上/006 Luna [ルナ]/幻想乡最完美的三妖精/LUNA_MOON.ERH
+口上・メッセージ関連/個人口上/007 Star [スター]/幻想乡最完美的三妖精/STAR_MISTAKE.ERH
+口上・メッセージ関連/個人口上/010 Suika [萃香]/萃香 自制别人/MARKS_OF_SUIKA.ERH
+口上・メッセージ関連/個人口上/011 Marisa [魔理沙]/eraTW用霧雨魔理沙口上ver,0.03/M_KOJO_K11_TR.ERH
+口上・メッセージ関連/個人口上/011 Marisa [魔理沙]/雾雨迷境/M_KOJO_K11_2_DIM.ERH
+口上・メッセージ関連/個人口上/013 Daiyousei [大妖精]/幻想乡最完美的大酱/K13_CORE.ERH
+口上・メッセージ関連/個人口上/013 Daiyousei [大妖精]/幻想乡最完美的大酱/K13_PROACTIVE.ERH
+口上・メッセージ関連/個人口上/014 Cirno [チルノ]/AA琪露诺/一些变量.ERH
+口上・メッセージ関連/個人口上/015 Sakuya [咲夜]/TW咲夜逆輸入版/K15C_SAKUYADIM.ERH
+口上・メッセージ関連/個人口上/017 Alice [アリス]/アリス/追加ファイル/M_KOJO_K17_追加ライブラリ.ERH
+口上・メッセージ関連/個人口上/017 Alice [アリス]/爱丽丝百合测试版01/M_KOJO_K17_1_DIM变量.ERH
+口上・メッセージ関連/個人口上/023 Youmu [妖夢]/妖梦口上0.004α/妖梦，保守，但是不保守/追加/M_KOJO_K23_1_预定义.ERH
+口上・メッセージ関連/個人口上/027 Wriggle [リグル]/リグル/Lib/K27C_リグル用DIM.ERH
+口上・メッセージ関連/個人口上/031 Sanae [早苗]/早苗/ライブラリ/M_KOJO_K31_DIM定義.ERH
+口上・メッセージ関連/個人口上/031 Sanae [早苗]/早苗さん別人版/M_KOJO_K31_1_変数定義.ERH
+口上・メッセージ関連/個人口上/036 Orin [お燐]/【36】阿燐-吧友自制/K36.ERH
+口上・メッセージ関連/個人口上/038 Koishi [こいし]/ERATW用古明地恋口上《想起之途》2020 11 11/M_KOJO_K38_DEF.ERH
+口上・メッセージ関連/個人口上/042 Hatate [はたて]/はたて/Lib/K42C_はたて用DIM.ERH
+口上・メッセージ関連/個人口上/047 Rika [里香]/里香/M_KOJO_K47.ERH
+口上・メッセージ関連/個人口上/049 Satori [さとり]/天空录觉/BUTTON_49.ERH
+口上・メッセージ関連/個人口上/050 Flandre [フラン]/芙兰朵露海外版/K50C_FLANDREDIM.ERH
+口上・メッセージ関連/個人口上/051 Nitori [にとり]/Nitori/K51_DIM.ERH
+口上・メッセージ関連/個人口上/053 Tewi [てゐ]/てゐ/追加ファイル/てゐ用DIM.ERH
+口上・メッセージ関連/個人口上/053 Tewi [てゐ]/てゐ/追加ファイル/自動喘ぎ/K53_自動喘ぎ用DIM.ERH
+口上・メッセージ関連/個人口上/058 Meiling [美鈴]/新制美鈴口上/K58C_1美鈴用DIM.ERH
+口上・メッセージ関連/個人口上/058 Meiling [美鈴]/美鈴/K58C_美鈴用DIM.ERH
+口上・メッセージ関連/個人口上/060 Parsee [パルスィ]/Parsee/K60_2C_PARSEEDIM.ERH
+口上・メッセージ関連/個人口上/062 Kaguya [輝夜]/輝夜/K62C_輝夜用DIM.ERH
+口上・メッセージ関連/個人口上/063 Kagerou [影狼]/影狼/K63_VAR.ERH
+口上・メッセージ関連/個人口上/069 Mamizou [マミゾウ]/マミゾウ別人変身対応版/M_KOJO_K69_1.ERH
+口上・メッセージ関連/個人口上/077 Shizuha [静葉]/你好秋姑娘/M_KOJO_K77_CUSTOMVARS.ERH
+口上・メッセージ関連/個人口上/103 Yumeko [夢子]/強気デレ夢子/M_KOJO_K103_00_DIM.ERH
+口上・メッセージ関連/個人口上/132 Keiki [袿姫]/【132】eraTW_K132_袿姬个人KOJO/SHIROTREE_K132.ERH
+口上・メッセージ関連/個人口上/142 Momoyo [百々世]/Momoyo/K142C_MOMOYODIM.ERH
+口上・メッセージ関連/個人口上/143 Yuuma [尤魔]/尤魔/K143C_尤魔用DIM.ERH
+口上・メッセージ関連/個人口上/151 YuugenMagan [ユウゲンマガン]/YuugenMagan/K151C_YUUGENMAGANDIM.ERH
+潜伏モード関連/潜伏場所.ERH
+魔改内容/GRAPH_REGISTRY.ERH
+魔改内容/MODDING_DEBUG_DICTIONARY.ERH
+魔改内容/MODDING_VALUE.ERH
+魔改内容/QOL_IMAGE.ERH
+魔改内容/SEMEN_MATRIX.ERH
+魔改内容/PRINT系/UI_CHANNEL.ERH
+魔改内容/qol/qol_card.ERH
+魔改内容/qol/QOL_COM_STUFF.ERH
+魔改内容/qol/qol_db.ERH
+魔改内容/qol/qol_dish.ERH
+魔改内容/qol/qol_fish.ERH
+魔改内容/qol/qol_graph.ERH
+魔改内容/qol/qol_MAP.ERH
+魔改内容/qol/qol_option.ERH
+魔改内容/qol/qol_PHARMACY.ERH
+魔改内容/qol/QOL_USERCOM.ERH
+魔改内容/qol/qol_指令相关.ERH

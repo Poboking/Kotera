@@ -218,7 +218,7 @@ class ModCheckImagesTest {
 
     @Test
     fun dslNamesStayInSyncWithModApiSource() {
-        val source = repoRoot().resolve("mod-api/src/main/kotlin/com/eratw/port/modapi/ModUiElement.kt")
+        val source = repoRoot().resolve("himera-api/src/main/kotlin/com/eratw/port/modapi/ModUiElement.kt")
         val text = source.readText()
 
         assertTrue(text.contains("fun modUiImage("), "mod-api 侧 modUiImage DSL 改名了，文本抽取会漏：$source")

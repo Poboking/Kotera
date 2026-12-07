@@ -54,9 +54,9 @@ internal object ModCheckRequires {
      * 里的 `const val PACKAGE_ID`）。玩家机器上这些 mod 永远在场，第三方 mod 依赖它们时静态面
      * 必须认，否则会假 WARN「依赖包未找到」。
      *
-     * **示例模块不计入**：`mod-template`（本模块自带 `eratw.template` 与 `eratw.template.matrix`）
-     * 与 `mod-testing` 不随 app 分发，它们的载体只是给作者抄的样例 —— 把它们当「永远在场」会让
-     * check-mod 对真实第三方依赖静默放过。这条排除与 `:mod-registry` 构建期扫描的排除表同口径。
+     * **示例模块不计入**：`samples/template`（自带 `eratw.template` 与 `eratw.template.matrix`）
+     * 与 `himera-testing` 不随 app 分发，它们的载体只是给作者抄的样例 —— 把它们当「永远在场」会让
+     * check-mod 对真实第三方依赖静默放过。这条排除与 `:himera-runtime` 构建期扫描的排除表同口径。
      *
      * 漂移由 `ModCheckRequiresTest.builtinCarrierIdsStayInSyncWithRepoDeclarations` 兜底。
      */

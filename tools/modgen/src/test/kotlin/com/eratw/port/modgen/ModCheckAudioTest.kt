@@ -190,7 +190,7 @@ class ModCheckAudioTest {
 
     @Test
     fun playNameStaysInSyncWithAudioApiSource() {
-        val source = repoRoot().resolve("mod-api/src/main/kotlin/com/eratw/port/modapi/AudioApi.kt")
+        val source = repoRoot().resolve("himera-api/src/main/kotlin/com/eratw/port/modapi/AudioApi.kt")
         val text = source.readText()
 
         assertTrue(text.contains("fun play("), "mod-api 侧 AudioApi.play 改名了，文本抽取会漏：$source")

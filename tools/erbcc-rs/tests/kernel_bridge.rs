@@ -105,6 +105,9 @@ fn compile_via_production(corpus: &Path, out: &Path, limit: Option<&str>) -> Out
         corpus.to_string_lossy().into_owned(),
         "--out".to_string(),
         out.to_string_lossy().into_owned(),
+        // R9-F：缺省链已切到无 java Rust 装配；本测试要验的是 JVM kernel 桥本身，
+        // 必须显式点 `--kotlin` 才不会被缺省路由带到 Rust 链。
+        "--kotlin".to_string(),
     ];
     if let Some(n) = limit {
         args.push("--limit".to_string());

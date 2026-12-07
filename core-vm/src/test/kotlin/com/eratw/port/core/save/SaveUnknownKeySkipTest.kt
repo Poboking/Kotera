@@ -77,7 +77,7 @@ class SaveUnknownKeySkipTest {
 
     @Test
     fun `全档声明量顶穿预算时 给过滤器仍能读完`() {
-        // 384 个角色 × 10 万项 ≈ 292 MiB 声明量 > 256 MiB：不给过滤器必抛（真机同型）。
+        // 384 个角色 × 10 万项 ≈ 307 MiB 声明量 > 256 MiB：不给过滤器必抛（真机同型）。
         val gone = Array<String?>(100_000) { null }
         val blocks = Array(384) { ci ->
             listOf(SaveEntry.IntValue("NO", ci.toLong()), SaveEntry.StrArray1("GONE", gone.copyOf()))
@@ -90,6 +90,29 @@ class SaveUnknownKeySkipTest {
         val kept = SaveFormat.read(bytes) { it == "NO" }
         assertEquals(384, kept.characters.size, "过滤后整档读完")
         assertEquals(listOf("NO"), kept.characters.last().map { it.key })
+    }
+
+    @Test
+    fun `流式读按角色块清零 累计量超预算但单块不超时仍读完`() {
+        // 同一份「累计 307 MiB」的档：全量读必抛（上面那条），流式读按块清零 ⇒ 峰值 = 单块
+        // （100,000×8 = 800 KB），必须读完。这是 LOADDATA 的真实路径（FileSystemOps 的
+        // 二进制普通档走 SaveFormat.readStreaming），锁住它 = 锁住「真机读档不会被自己的闸拦下」。
+        val gone = Array<String?>(100_000) { null }
+        val blocks = Array(384) { ci ->
+            listOf(SaveEntry.IntValue("NO", ci.toLong()), SaveEntry.StrArray1("GONE", gone.copyOf()))
+        }
+        val bytes = saveWith(*blocks)
+
+        val seen = ArrayList<Long>()
+        var declared = -1
+        val head = SaveFormat.readStreaming(
+            bytes, keepKey = null, emKeepKey = null,
+            onCharaCount = { declared = it },
+            charaSink = { _, block -> seen.add((block.first { it.key == "NO" } as SaveEntry.IntValue).value) },
+        )
+        assertEquals(384, declared, "onCharaCount 报出的角色数")
+        assertEquals((0L until 384L).toList(), seen, "每块都按序交给 sink（逐块丢弃，不攒对象树）")
+        assertEquals(emptyList(), head.characters, "流式读不留角色对象树")
     }
 
     @Test
