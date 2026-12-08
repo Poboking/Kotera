@@ -17,6 +17,7 @@ import com.eratw.port.core.data.csv.CharaCsvLoader
 import com.eratw.port.core.data.csv.GameData
 import com.eratw.port.core.data.csv.GameDataLoader
 import com.eratw.port.core.data.csv.UserKeywordTables
+import com.eratw.port.core.debug.SourceMap
 import com.eratw.port.core.expr.Expr
 import com.eratw.port.core.frontend.Symbols
 import com.eratw.port.core.fn.BuiltinHost
@@ -697,6 +698,43 @@ class GameSession(
 
     /** 运行期（语句/表达式/CALL 家族/BEGIN 状态机）。 */
     val runtime: ProcessRuntime
+
+    /**
+     * 逐函数 `position` 列（装配期从侧车摘出）。
+     *
+     * 只留这一列、不留整份 [BootMetadata]：`fileByKey` / `#DIM` 原文 / 宏表等段在装配后
+     * 没有运行期读者（见类注释的处置表），而 `SourceMap` 只需要「函数下标 → position」。
+     */
+    private val debugPositions: List<String?> = debugPositionsOf(metadata)
+
+    private fun debugPositionsOf(meta: BootMetadata): List<String?> {
+        val n = program.functions.size
+        val out = arrayOfNulls<String>(n)
+        for (m in meta.functions) {
+            if (m.index in 0 until n) out[m.index] = m.position
+        }
+        return out.asList()
+    }
+
+    /**
+     * DEBUG-API v1 第 4 项：`SourceMap` 从 `tools/vmdbg` 提升到 `core-vm` 后的会话侧入口。
+     *
+     * 惰性构建一次（首次调用时装配），之后同一实例复用；输入 = [runtime] 的**活**程序
+     * （含热追加 MOD 的函数尾段）+ 装配期摘出的 position 列（MOD 追加的函数没有侧车
+     * position，按 null 计，`audit()` 会如实报 `funcNoPosition`）。行为与 vmdbg 的
+     * `srcmap` 逐字节一致（同一个 [SourceMap.of]/[SourceMap.build] 装配路径）。
+     */
+    val debugSourceMap: SourceMap by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        val prog = runtime.program
+        val n = prog.functions.size
+        SourceMap.build(
+            functionNames = prog.functions.map { it.name },
+            entryPcs = prog.functions.map { it.entryPc },
+            instructionCount = prog.instructionCount,
+            positions = List(n) { i -> debugPositions.getOrNull(i) },
+            lineOf = { prog.lineOf(it) },
+        )
+    }
 
     /**
      * 口上包**热启用**：把单个已编译 `.erbm` 模块追加到当前运行中程序尾段，并原子
@@ -1986,6 +2024,10 @@ class GameSession(
         // interrupt 叫醒等待（GameHost.close 会 interrupt，但会话也可能被单独关闭）。
         // 先清位再关输入队列：VM 恢复后若撞上输入等待，会按关闭口径抛 InputSinkClosedException。
         setBackgroundPaused(false)
+        // close 是终态收口：除了放行已停住的 park，还要像 resume 一样撤销「已登记但尚未
+        // 消费」的调试暂停请求并推进恢复代数 —— 否则 gate 已取走请求、park 尚未进锁时，
+        // 上面的解冻只改 releaseEpoch，VM 随后仍会按旧请求停住（单独 close 时无人再唤醒）。
+        runtimeRef?.resume()
         inputSink.close()
         // SQL 会话收口（CONTRACT-SQLITE-MIGRATION §2 / L1）：SqlSession 持有真实 SQLite
         // 连接与语句，不关就是漏 fd / 漏连接。S0 的 SqlSession 按契约实现 AutoCloseable，

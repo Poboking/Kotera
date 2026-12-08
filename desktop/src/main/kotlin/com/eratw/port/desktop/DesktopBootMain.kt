@@ -7,8 +7,11 @@ import com.eratw.port.core.loader.BootMetadata
 import com.eratw.port.core.loader.LoadStageMark
 import com.eratw.port.core.loader.MappedErbc
 import com.eratw.port.core.loader.ProgramLoader
+import com.eratw.port.core.fn.BuiltinHost
 import com.eratw.port.core.proc.GameSession
 import com.eratw.port.core.proc.NoSaveSystemOps
+import com.eratw.port.render.jvm.ScreenAssembly
+import com.eratw.port.render.view.ScreenLayout
 import com.eratw.port.sqlite.AndroidXSqliteDriver
 import java.nio.file.Files
 import java.nio.file.Path
@@ -51,6 +54,22 @@ private data class CliArgs(
     val turns: Int = 1,
     val input: String? = null,
     val renderEvents: String? = null,
+    /** 帧泵模式（`ScreenAssembly` 全链路；不建窗口）。无此开关 = 原 headless 闭环，逐行不变。 */
+    val pump: Boolean = false,
+    /** 非 null = 把最后一帧落成 PNG 到该路径（无人值守核对用）。 */
+    val screenshot: String? = null,
+    /** 画布宽（像素）。 */
+    val screenW: Int = 2400,
+    /** 画布高（像素）。 */
+    val screenH: Int = 1350,
+    /** 显示密度（只进字号反推的 18dp 兜底）。 */
+    val densityDpi: Int = 160,
+    /** 截图/基准模式下自动按回车次数（游戏开局有若干等待点）。 */
+    val advance: Int = 0,
+    /** >0 = 就位后强制整屏重绘 N 次并报 p95（D-2 性能判据）。 */
+    val bench: Int = 0,
+    /** >0 = 帧泵最多跑 N 毫秒自动收摊（防脚本挂死）。 */
+    val pumpMs: Long = 0,
     val help: Boolean = false,
 )
 
@@ -235,19 +254,57 @@ private fun runDesktop(args: Array<String>): Int {
         "seedRoot=$gameDir writeRoot=$sqlDir (corpus read-only; writes only into sqlDir)")
 
     // ---- 8) 装配 GameSession（纯 JVM 宿主；systemOps 用 core-vm 自带 NoSaveSystemOps）----
+    // 帧泵模式要「一屏一帧」（泵线程是帧读者，与 app 生产装配同口径）；headless 闭环保持原值。
+    val frameGate = cli.pump
+    // 版面反推必须在会话装配**之前**：`CLIENTWIDTH()` / `CLIENTHEIGHT()` 的注入端是
+    // GameSession 的 clientWidthPx / clientHeightPx，读数是装配期定下的（LIVE-REFLOW 之后
+    // 由 resizeConsole 跟随，但桌面画布恒定不转屏）。不喂这两条，脚本读到出厂 760×461
+    // ——TITLE.ERB:79 的 `xpos='{CLIENTWIDTH()-200}px'` 浮动 div（【欢落五子棋】按钮）
+    // 就会落在屏幕中段而不是右上角。
+    //
+    // ScreenLayout.fixedColumns 是 (宽, 密度, 列数) 的**纯函数**，而 runPumpMode 里
+    // ScreenAssembly 用同一组入参再算一次 —— 两处必然同值，故此处不传实例、只借用读数。
+    val layout = if (cli.pump) {
+        ScreenLayout.fixedColumns(cli.screenW, cli.densityDpi, CONSOLE_COLUMNS)
+    } else {
+        null
+    }
     val (session, sessionMs) = measureMs {
         GameSession(
             gameRoot = gameDir,
             program = program,
             metadata = metadata,
-            consoleWidth = 199,
+            consoleWidth = CONSOLE_COLUMNS,
             randSeed = 20260226L,
             systemOps = NoSaveSystemOps,
-            frameGateEnabled = false,
+            frameGateEnabled = frameGate,
             sqlDriver = sqlDriver,
+            // 设备像素两条 + 设备字号（折算比例的另一半）。缺省值 = 原版出厂窗口，
+            // headless 路径逐字不变（layout == null 时原样吃缺省）。
+            clientWidthPx = layout?.canvasWidthPx?.toLong() ?: BuiltinHost.DEFAULT_CLIENT_WIDTH,
+            clientHeightPx = layout?.let { cli.screenH.toLong() } ?: BuiltinHost.DEFAULT_CLIENT_HEIGHT,
+            deviceFontPixelSize = layout?.fontPixelSize ?: 0,
         )
     }
-    println("[desktop] GameSession assemble ms=$sessionMs (systemOps=NoSaveSystemOps, frameGateEnabled=false, sqlDriver=bundled-jvm)")
+    println(
+        "[desktop] GameSession assemble ms=$sessionMs " +
+            "(systemOps=NoSaveSystemOps, frameGateEnabled=$frameGate, sqlDriver=bundled-jvm)",
+    )
+    layout?.let {
+        val scriptFont = session.scriptFontPixelSize
+        println(
+            "[desktop] script-screen wired host: clientWidthPx=${it.canvasWidthPx} " +
+                "clientHeightPx=${cli.screenH} deviceFontPixelSize=${it.fontPixelSize} " +
+                "scriptFontPx=$scriptFont " +
+                "⇒ CLIENTWIDTH()=${session.screenState.scriptWidthPx(scriptFont)} " +
+                "CLIENTHEIGHT()=${session.screenState.scriptHeightPx(scriptFont)} (script px)",
+        )
+    }
+
+    // ---- 8.1) 帧泵分支（D-2 剩余物）：装配 ScreenAssembly，走帧泵 + 可选落 PNG ----
+    if (cli.pump) {
+        return runPumpMode(session, cli, workDir)
+    }
 
     // ---- 8.5) DS-3 headless 渲染事件记录：与 Android 同一注入点装 GraphicsSink ----
     val renderEventsPath = cli.renderEvents?.let { Paths.get(it) }
@@ -346,6 +403,69 @@ private const val BOOT_TIMEOUT_MS = 300_000L
 private const val TURN_CONSUME_TIMEOUT_MS = 180_000L
 private const val SETTLE_MS = 2_000L
 
+/** 折行宽（半角格）：core 侧 `consoleWidth` 与 render 侧 `clientWidth` 必须同值。 */
+private const val CONSOLE_COLUMNS = 199
+
+/** 缺省画布宽（像素）：2380 = 199 列 × 23px 字号下的整幅宽度（与 Android 侧同量级）。 */
+private const val DEFAULT_SCREEN_W = 2400
+
+/** 缺省画布高（像素）。 */
+private const val DEFAULT_SCREEN_H = 1350
+
+/** 缺省密度（dpi）：160 = 1dp = 1px，只进 `ScreenLayout.fixedColumns` 的 18dp 兜底。 */
+private const val DEFAULT_DENSITY_DPI = 160
+
+/** 截图模式最少帧数（首帧可能是空屏，多泵几帧拿到稳定画面）。 */
+private const val SHOT_FRAMES = 3
+
+/** 截图模式超时（TITLE 链含 DB 初始化，留足）。 */
+private const val SHOT_TIMEOUT_MS = 600_000L
+
+/** 帧泵超时：只防「脚本挂死但泵还在转」的无限等待。 */
+private const val PUMP_TIMEOUT_MS = 86_400_000L
+
+/**
+ * 帧泵模式（`CONTRACT-DESKTOP-1` D-2 剩余物）。
+ *
+ * 装配 [ScreenAssembly]（会话 → 一帧 Raster 的全链路，与 `:tools:uipreview` 共用同一份），
+ * 交给 [DesktopHost]：VM 线程跑会话循环，泵线程按 16 ms 节拍取帧。
+ *
+ * **不建窗口** —— 窗口与呈现归 `eratw-render` crate（`CONTRACT-RENDER-WGPU-1` §6，R5a 落地）。
+ * 本模式只给人位值守核对：`--screenshot=` 落 PNG，`--bench=` 出 p95。
+ */
+private fun runPumpMode(session: com.eratw.port.core.proc.GameSession, cli: CliArgs, workDir: Path): Int {
+    println("[desktop] ===== PUMP MODE (no window) =====")
+    println(
+        "[desktop] canvas=${cli.screenW}x${cli.screenH} columns=$CONSOLE_COLUMNS dpi=${cli.densityDpi} " +
+            "screenshot=${cli.screenshot ?: "null"} pumpMs=${cli.pumpMs}",
+    )
+    val assembly = ScreenAssembly(
+        session = session,
+        columns = CONSOLE_COLUMNS,
+        screenW = cli.screenW,
+        screenH = cli.screenH,
+        densityDpi = cli.densityDpi,
+    )
+    val shotPath = cli.screenshot?.let { raw ->
+        val p = Paths.get(raw)
+        if (p.isAbsolute) p else workDir.resolve(raw)
+    }
+    val host = DesktopHost(
+        session = session,
+        assembly = assembly,
+        screenshot = shotPath,
+        shotFrames = SHOT_FRAMES,
+        timeoutMs = if (shotPath != null) SHOT_TIMEOUT_MS else PUMP_TIMEOUT_MS,
+        autoAdvance = cli.advance,
+        benchFrames = cli.bench,
+        pumpMs = cli.pumpMs,
+    )
+    val code = host.run()
+    val mode = if (shotPath != null) "screenshot" else "pump"
+    println("[desktop] RESULT=${if (code == 0) "OK" else "FAIL"} mode=$mode")
+    return code
+}
+
 private fun parseArgs(args: Array<String>): CliArgs {
     var erbc: String? = null
     var game: String? = null
@@ -353,12 +473,44 @@ private fun parseArgs(args: Array<String>): CliArgs {
     var turns = 1
     var input: String? = null
     var renderEvents: String? = null
+    var pump = false
+    var screenshot: String? = null
+    var screenW = DEFAULT_SCREEN_W
+    var screenH = DEFAULT_SCREEN_H
+    var densityDpi = DEFAULT_DENSITY_DPI
+    var advance = 0
+    var bench = 0
+    var pumpMs = 0L
     var help = false
     var i = 0
     while (i < args.size) {
         val a = args[i]
         when {
             a == "--help" || a == "-h" -> help = true
+            a == "--pump" -> pump = true
+            a.startsWith("--screenshot=") -> { screenshot = a.substringAfter('='); pump = true }
+            a == "--screenshot" -> { i++; screenshot = args.getOrNull(i); pump = true }
+            a.startsWith("--screen=") -> {
+                val (w, h) = parseSize(a.substringAfter('='))
+                if (w > 0 && h > 0) { screenW = w; screenH = h }
+            }
+            a == "--screen" -> {
+                i++
+                val (w, h) = parseSize(args.getOrNull(i) ?: "")
+                if (w > 0 && h > 0) { screenW = w; screenH = h }
+            }
+            a.startsWith("--dpi=") -> densityDpi = a.substringAfter('=').toIntOrNull() ?: DEFAULT_DENSITY_DPI
+            a == "--dpi" -> { i++; densityDpi = args.getOrNull(i)?.toIntOrNull() ?: DEFAULT_DENSITY_DPI }
+            a.startsWith("--advance=") -> advance = a.substringAfter('=').toIntOrNull() ?: 0
+            a == "--advance" -> { i++; advance = args.getOrNull(i)?.toIntOrNull() ?: 0 }
+            a.startsWith("--bench=") -> bench = a.substringAfter('=').toIntOrNull() ?: 0
+            a == "--bench" -> { i++; bench = args.getOrNull(i)?.toIntOrNull() ?: 0 }
+            a.startsWith("--pump-ms=") -> { pumpMs = a.substringAfter('=').toLongOrNull() ?: 0L; pump = true }
+            a == "--pump-ms" -> {
+                i++
+                pumpMs = args.getOrNull(i)?.toLongOrNull() ?: 0L
+                pump = true
+            }
             a.startsWith("--erbc-dir=") -> erbc = a.substringAfter('=')
             a == "--erbc-dir" -> { i++; erbc = args.getOrNull(i) }
             a.startsWith("--game-dir=") -> game = a.substringAfter('=')
@@ -377,8 +529,17 @@ private fun parseArgs(args: Array<String>): CliArgs {
     }
     return CliArgs(
         erbcDir = erbc, gameDir = game, workDir = work, turns = turns, input = input,
-        renderEvents = renderEvents, help = help,
+        renderEvents = renderEvents, pump = pump, screenshot = screenshot,
+        screenW = screenW, screenH = screenH, densityDpi = densityDpi,
+        advance = advance, bench = bench, pumpMs = pumpMs, help = help,
     )
+}
+
+/** 解析 `宽x高`（也接受 `*` 与 `,` 分隔）。非法返回 (0, 0)。 */
+private fun parseSize(raw: String): Pair<Int, Int> {
+    val parts = raw.lowercase().split('x', '*', ',')
+    if (parts.size != 2) return 0 to 0
+    return (parts[0].trim().toIntOrNull() ?: 0) to (parts[1].trim().toIntOrNull() ?: 0)
 }
 
 private fun resolveDir(
@@ -513,10 +674,15 @@ private fun printUsage() {
     println(
         """
         Usage: gradlew :desktop:run [--args="--erbc-dir=<dir> --game-dir=<dir> --work=<dir> --turns=1 --input=<text> --render-events=<path>"]
+        帧泵模式（D-2 剩余物，不建窗口）：--pump [--pump-ms=15000]
+        截图模式（无人值守）：--screenshot=shot.png [--screen=2400x1350] [--dpi=160]
+                            [--advance=3]（开局自动按回车次数） [--bench=200]（整屏重绘压测）
+        窗口与呈现归 eratw-render crate（CONTRACT-RENDER-WGPU-1 §6，R5a 落地）；本 CLI 不出窗口。
         或 -Pdesktop.erbcDir=... -Pdesktop.gameDir=... -Pdesktop.xmx=3g
         环境变量：ERATW_ERBC_DIR / ERATW_GAMEDIR
         缺省候选路径相对 eratw.projectRoot（eratw-android/）解析；SQLite 写盘进临时 work/sql；
-        渲染事件默认写 <work>/render-events.jsonl（headless 事件捕获，无像素、无窗口，DS-3）。
+        渲染事件默认写 <work>/render-events.jsonl（headless 事件捕获，无像素）。
+        不带 --pump 时行为与 DS-2 headless 闭环逐行一致。
         """.trimIndent()
     )
 }

@@ -267,6 +267,8 @@ object CmdServe {
         renderer.close()
         return when (kind) {
             TerminalKind.QUIT -> 0
+            // 宿主主动关队列（收摊）：与 QUIT 同为正常退出。
+            TerminalKind.SHUTDOWN -> 0
             else -> 3
         }
     }

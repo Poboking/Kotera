@@ -33,6 +33,9 @@ tasks.named<Copy>("processResources") {
 dependencies {
     implementation(project(":core-vm"))
     implementation(project(":render"))
+    // CONTRACT-DESKTOP-1 D-1（R1 = a）：AwtGlyphRaster / JvmImageFrames / JvmGraphicsSink /
+    // InkPainter 已下沉 :render-jvm，与 :desktop 共用同一份实现 —— 本模块不再自带副本。
+    implementation(project(":render-jvm"))
     testImplementation(kotlin("test"))
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)

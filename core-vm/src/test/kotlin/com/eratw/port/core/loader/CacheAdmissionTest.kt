@@ -118,4 +118,83 @@ class CacheAdmissionTest {
             "只剩 100 B 余量 ⇒ 新块（16,400 B）不得硬分配",
         )
     }
+
+    // ---- W4 错误可见性：停缓存不再静默（契约 §1.2 第 5 条）----
+
+    /**
+     * 反向证明一：正常停摆记一次进入 + 原因 `NO_HEADROOM`，且停摆期间**不重复计数**。
+     *
+     * 改造前这条路径零读数 —— 玩家侧只看到「越玩越卡」，取证时无法回答「关了几次、为什么关」。
+     */
+    @Test
+    fun `停摆记一次进入且不重复计数`() {
+        val free = HeapReserve.reserveBytes(max) - 1L
+        val admission = CacheAdmission(release = { }, freeBytes = { free }, maxBytes = { max })
+        assertEquals(0L, admission.suspendEntryCount(), "还没停过")
+        assertTrue(admission.beforeDecode())
+        assertEquals(1L, admission.suspendEntryCount(), "首次停摆计一次")
+        assertEquals("NO_HEADROOM", admission.lastSuspendReasonOrNull())
+        assertTrue(admission.isSuspended())
+        repeat(5) { assertTrue(admission.beforeDecode(), "停摆期间继续直通") }
+        assertEquals(1L, admission.suspendEntryCount(), "停摆期间不得每句都记一笔")
+        assertEquals(0L, admission.releaseFailureCount(), "回收没炸 ⇒ 异常计数不动")
+    }
+
+    /**
+     * 反向证明二：回收回调自己抛 ⇒ `RELEASE_FAILED` 与「还了但没还够」**在账上可区分**。
+     *
+     * 这是 §1.2 第 5 条点名的那个缺口：原来 `runCatching { release() }` 把异常整个吞掉，
+     * 失败与「还了但没还够」在账上完全同形。
+     */
+    @Test
+    fun `回收抛异常记 RELEASE_FAILED 并与没还够区分`() {
+        val free = HeapReserve.reserveBytes(max) - 1L
+        val admission = CacheAdmission(
+            release = { error("逐出回调炸了") },
+            freeBytes = { free },
+            maxBytes = { max },
+        )
+        assertTrue(admission.beforeDecode())
+        assertEquals(1L, admission.releaseFailureCount(), "回收抛一次记一次")
+        assertEquals("RELEASE_FAILED", admission.lastSuspendReasonOrNull())
+        assertTrue(admission.describe().contains("relFail=1"), "诊断行必须带出这个数")
+    }
+
+    /** 反向证明三：恢复后累计时长入账，且 `now=0` —— 停摆时长不能因为恢复而消失。 */
+    @Test
+    fun `恢复后累计停摆时长入账`() {
+        var free = HeapReserve.reserveBytes(max) - 1L
+        var now = 1000L
+        val admission = CacheAdmission(
+            release = { },
+            freeBytes = { free },
+            maxBytes = { max },
+            clockMs = { now },
+        )
+        assertTrue(admission.beforeDecode(), "停摆起点 t=1000")
+        now = 3500L
+        free = max - HeapReserve.reserveBytes(max) - 1L
+        assertFalse(admission.beforeDecode(), "回到保留线之上 ⇒ 解除")
+        assertFalse(admission.isSuspended())
+        assertEquals(2500L, admission.suspendedMillis(), "本次停摆 2500 ms 必须入账")
+        assertEquals(1L, admission.suspendEntryCount())
+        assertTrue(admission.describe().contains("totalMs=2500"), "诊断行带累计时长")
+        assertTrue(admission.describe().contains("now=0"), "已恢复 ⇒ now=0")
+    }
+
+    /** 未武装时不记任何停摆账（装载趟 / 编译器档口径：行为与改造前逐字相同）。 */
+    @Test
+    fun `未武装时不记停摆账`() {
+        val free = HeapReserve.reserveBytes(max) - 1L
+        val admission = CacheAdmission(
+            release = { error("不该被调") },
+            enabled = { false },
+            freeBytes = { free },
+            maxBytes = { max },
+        )
+        assertFalse(admission.beforeDecode())
+        assertEquals(0L, admission.suspendEntryCount())
+        assertEquals(0L, admission.releaseFailureCount())
+        assertEquals("cache susp=0 totalMs=0 relFail=0 now=0 reason=-", admission.describe())
+    }
 }

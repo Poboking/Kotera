@@ -9,8 +9,9 @@
  * 回合可观测指标打到 stdout。
  *
  * 红线：
- *  - 不修改 core-vm / app / platform 任何源码；desktop 只依赖 :core-vm 的 main API。
- *  - 本模块【无窗口、无渲染】：winit / wgpu / skia 等 native 窗口与渲染是 DS-3 的活。
+ *  - 不修改 core-vm / app / platform / render 任何源码；desktop 只依赖它们的公开面。
+ *  - DS-2 段（无 --window）= headless 闭环，逐行行为不变；窗口化是 D-2，走 :render-jvm 的
+ *    ScreenAssembly + AWT 自绘面板（不引 Compose/Skiko）。
  *  - 不写桩、不 mock、不用兜底假数据：真实装载、真实 boot、真实喂输入。
  *
  * 运行（工程根 = 本仓根）：
@@ -37,6 +38,10 @@ dependencies {
     // :core-vm 是纯 kotlin.jvm + java-test-fixtures 模块（不是 Android 插件），
     // 桌面宿主可直接 implementation(project(":core-vm"))，无需 JNI。
     implementation(project(":core-vm"))
+    // D-2 窗口化：渲染装配在 :render-jvm（纯 JVM，无 Compose/Skiko），排版与命中在 :render。
+    // 两者都不带 Android API —— 这是「同一份渲染链跑在桌面」的前提。
+    implementation(project(":render"))
+    implementation(project(":render-jvm"))
     // 真实 SQLite 引擎（与 tools:vmdbg 同一适配器 + sqlite-bundled-jvm 2.5.2 / SQLite 3.46.0）。
     // TITLE 链 @SYSTEM_TITLE → QOL_DB_INIT → GRAPH_DB_INIT 会真实执行 SQL；
     // 不接驱动会在 SQL_CONNECT 抛 CodeEE（实测阻断点）。写盘由适配器限定在沙箱 sql/ 子树。

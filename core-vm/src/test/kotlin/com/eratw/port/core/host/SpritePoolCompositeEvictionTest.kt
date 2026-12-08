@@ -56,26 +56,56 @@ class SpritePoolCompositeEvictionTest {
     }
 
     @Test
-    fun `超预算按登记序逐出，回到预算内就停手`() {
+    fun `超预算先搬 native，名字一个都不摘`() {
         val pool = GraphicsPool()
         val sprites = SpritePool()
         val buffers = (1..4).map { composited(pool, it) }
         listOf("OLDEST", "MID1", "MID2", "NEWEST").forEachIndexed { i, name ->
             sprites.put(sprite(name, buffers[i]))
         }
-        // 预算 = 两张的量 ⇒ 最旧的两张该出去，较新的两张该留下
+        // 预算 = 两张的量 ⇒ 最旧的两张该让位，较新的两张该留下
+        //
+        // 2026-12-08 起「让位」的动作换成**搬 native**：映姫 差し替え包那 514 张只留一个
+        // 创建闸（`SPRITECREATED("別顔_裸_通常_30")`），摘掉最旧那一个名字 = 下一屏整批重算
+        // （真机两条 longturn 11 835 / 16 705 ms）。搬 native 拿到同样的「像素离开 Java 堆」，
+        // 而名字还在 ⇒ 语料的重算闸恒真、不重建。
         val r = sprites.evictCompositedSpritesWithinBudget(pool.residentBytes(), sheetBytes * 2)
-        assertEquals(2, r.sprites, "逐到预算内即停，不是一次清表")
+        assertEquals(0, r.sprites, "像素搬得动 ⇒ 一个名字都不摘，不是一次清表")
         assertEquals(sheetPixels * 2, r.pixels, "读数口径 = 像素条数（同 evictDeferredPixels）")
-        assertNull(sprites.find("OLDEST"))
-        assertNull(sprites.find("MID1"))
-        assertEquals(buffers[2], sprites.find("MID2")?.buffer, "回到预算内的第一张起不许动")
-        assertFalse(buffers[0].isCreated, "dispose 后 GCREATED=0 ⇒ 语料的空编号扫描能复用这个 gid")
-        assertTrue(buffers[3].isCreated)
+        assertEquals(sheetBytes, buffers[0].nativePixelBytes, "最旧那张整幅搬进 native")
+        assertEquals(sheetBytes, buffers[1].nativePixelBytes)
+        assertEquals(0L, buffers[2].nativePixelBytes, "回到预算内的第一张起不许动")
+        assertTrue(buffers[0].isCreated, "缓冲没有 dispose ⇒ 语料的空编号扫描拿不到这个 gid（但也不该拿）")
+        assertTrue(sprites.find("OLDEST")!!.isCreated, "SPRITECREATED 恒真 ⇒ 整批不重算")
+        assertEquals(buffers[0], sprites.find("OLDEST")?.buffer)
         assertTrue(
             pool.residentBytes() <= sheetBytes * 2,
-            "收完之后驻留必须真的回到预算内（记账成对，不是只摘名字不释放）",
+            "搬完之后 Java 驻留必须真的回到预算内（记账成对，不是只搬不记账）",
         )
+    }
+
+    /**
+     * 第三档剩下的**最后一手**（`dispose()` + 摘名）：只在「连 native 都搬不动」时才落地。
+     *
+     * 桌面装置造不出「native 也挤不出」的分配形状（`ByteBuffer.allocateDirect` 在测试 JVM 上
+     * 恒成功），所以用**已在降级态**的缓冲复刻那个判据：`isDemotable()` 对它恒假 ⇒
+     * `demotePixelsToNative()` 收 0 ⇒ 才轮到 dispose。真机现场与之同形 —— 那一批早就压成
+     * PNG/native 了，账本归 0 而池仍指着它们。
+     */
+    @Test
+    fun `连 native 都搬不动的降级代才真的 dispose 摘名`() {
+        val pool = GraphicsPool()
+        val sprites = SpritePool()
+        val sheet = composited(pool, 60)
+        assertTrue(sheet.demotePixelsToNative() > 0L, "前置：这一代已经搬进 native")
+        sprites.put(sprite("OUT_STAND", sheet))
+
+        // 驻留读数按旧值传（账本已归 0 而宿主拿的是上一拍的读数）
+        val r = sprites.evictCompositedSpritesWithinBudget(sheetBytes, 0L)
+        assertEquals(1, r.sprites, "搬不动的降级代才摘名")
+        assertEquals(0L, r.pixels, "它的 Java 驻留已经是 0，这一刀不释放像素")
+        assertNull(sprites.find("OUT_STAND"))
+        assertFalse(sheet.isCreated, "dispose 后 GCREATED=0 ⇒ 空编号可复用")
     }
 
     @Test
@@ -156,12 +186,13 @@ class SpritePoolCompositeEvictionTest {
         val pool = GraphicsPool()
         val sprites = SpritePool()
         val sheet = composited(pool, 40)
+        assertTrue(sheet.demotePixelsToNative() > 0L, "前置：已在降级态 ⇒ native 也搬不动")
         sprites.put(sprite("OUT_STAND", sheet))
         sprites.put(sprite("OUT_FACE", sheet))
 
         val r = sprites.evictCompositedSpritesWithinBudget(sheetBytes, 0L)
         assertEquals(2, r.sprites, "两个名字一起摘：读数是摘掉的**名字**数")
-        assertEquals(sheetPixels, r.pixels, "同一个缓冲只按一份像素入账，不重复计两遍")
+        assertEquals(0L, r.pixels, "降级代没有 Java 驻留可释放")
         assertNull(sprites.find("OUT_STAND"))
         assertNull(sprites.find("OUT_FACE"), "留一个指向已 dispose 缓冲的活名字 = 脸永久空白")
         assertFalse(sheet.isCreated)
@@ -173,15 +204,16 @@ class SpritePoolCompositeEvictionTest {
         val pool = GraphicsPool()
         val sprites = SpritePool()
         val sheet = composited(pool, 50)
+        assertTrue(sheet.demotePixelsToNative() > 0L, "前置：已在降级态 ⇒ native 也搬不动")
         sprites.put(sprite("OUT_STAND", sheet))
         assertTrue(sprites.find("OUT_STAND")!!.isCreated)
 
-        sprites.evictCompositedSpritesWithinBudget(pool.residentBytes(), 0L)
+        sprites.evictCompositedSpritesWithinBudget(sheetBytes, 0L)
 
         // 语料的创建闸（`HIGHRES_CHARA.ERB:174` 的 `IF !SPRITECREATED(OUT_STAND)`）吃的就是这个读数：
         // 查不到 ⇒ SPRITECREATED 假 ⇒ 下一次经过这一屏重合成一遍，自愈而不是缺图。
         assertNull(sprites.find("OUT_STAND"))
-        val rebuilt = composited(pool, 50)
+        val rebuilt = composited(pool, 51)
         sprites.put(sprite("OUT_STAND", rebuilt))
         assertTrue(sprites.find("OUT_STAND")!!.isCreated)
         assertEquals(sheetBytes, pool.residentBytes(), "重算后的驻留重新入账（逐出不留下欠账）")

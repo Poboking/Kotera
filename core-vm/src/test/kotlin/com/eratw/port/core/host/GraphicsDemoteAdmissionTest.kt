@@ -7,7 +7,6 @@ import java.util.zip.CRC32
 import java.util.zip.Deflater
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -32,16 +31,21 @@ import kotlin.test.assertTrue
  *
  * ## 钉的四件事
  *
- * 1. **准入算式**：额度扣不掉工作集 ⇒ 一张都不许发起（`maxEncodedBytes == 0`）；
- * 2. **准入拒绝 ⇒ 一次分配都不做**：降级收 0、缓冲**不进降级态**、像素与驻留读数逐字不变；
- * 3. **编码产物上限**：额度够开工但装不下产物 ⇒ 这一张放弃（收 0），不留半开资源；
+ * 1. **准入算式**：额度扣不掉工作集 ⇒ 一张都不许发起 PNG（`maxEncodedBytes == 0`）；
+ * 2. **准入拒绝 ⇒ PNG 一次分配都不做，改搬 native**（2026-12-08 修订）：像素离开 Java 堆、
+ *    张数与逐字节内容都不变，只是住所从「堆里的 PNG」换成 direct buffer
+ *    （[OffHeapPixels]）。旧契约是「额度不足就不降级、像素留在堆里」—— 那一条在映姫
+ *    差し替え包的真机现场（514 张 / 149 MiB / 每语句预算 0）等于「一张也退不了」，
+ *    于是堆一路贴到 511/512 交给第三档去摘名字，正是本次要根治的形状；
+ * 3. **编码产物上限**：额度够开工但装不下产物 ⇒ 这一张同样改搬 native，不留半开资源；
  * 4. **PNG 字节不变**：新编码器（自有 sink、单次精确分配）与旧写法（两块 BAOS + 两次
  *    整幅拷贝）**逐字节相同** —— GSAVE 落盘字节与降级载荷字节两条契约不受影响。
  *
  * ## 反向证明
  *
- * 把准入撤掉（改回「不设上限」）后 [降级拒绝时一次分配都不做] 与
- * [产物上限之内才放行] 两例红；把新编码器换回旧写法则 [PNG 字节与旧写法逐字相同] 红。
+ * 把 [GraphicsBuffer.demotePixelsToNative] 拿掉（额度不足时退回旧的「什么都不做」）后
+ * [额度不足时搬 native 而不是留在堆里] 与 [池级逐出走准入_额度不足时改搬 native] 两例红；
+ * 把新编码器换回旧写法则 [PNG 字节与旧写法逐字相同] 红。
  */
 class GraphicsDemoteAdmissionTest {
 
@@ -101,17 +105,19 @@ class GraphicsDemoteAdmissionTest {
     }
 
     // ------------------------------------------------------------------
-    // ② 准入拒绝 ⇒ 一次分配都不做
+    // ② 准入拒绝 ⇒ PNG 一次分配都不做，改搬 native
     // ------------------------------------------------------------------
 
     /**
-     * 准入拒绝时**一次分配都不做**：降级收 0、缓冲不进降级态、像素与驻留读数逐字不变。
+     * 准入拒绝时**PNG 一次分配都不做**：这一张不进「堆里挂 PNG」那条降级态，而是把像素整幅
+     * 搬进 direct buffer —— 像素与驻留读数逐字不变、张数不变，只是住所出了 Java 堆。
      *
      * 这一条是本 lane 的核心反证：旧写法在死线附近仍会发起编码（真机栈帧 `toSavePng:1431`
-     * / `:1436` 正落在那两处），那笔分配比它省下的更致命。
+     * / `:1436` 正落在那两处），那笔分配比它省下的更致命；而 2026-12-08 之前「额度不足 ⇒
+     * 什么都不做」同样致命 —— 像素留在堆里，第三档只能摘名字，摘掉一个名字就是整批重算。
      */
     @Test
-    fun `降级拒绝时一次分配都不做_像素与驻留逐字不变`() {
+    fun `额度不足时搬 native 而不是留在堆里`() {
         val pool = GraphicsPool()
         val canvas = paintedCanvas(pool, 1)
         val residentBefore = pool.residentBytes()
@@ -119,13 +125,14 @@ class GraphicsDemoteAdmissionTest {
 
         val freed = canvas.demotePixelsToPng(admission = DemoteAdmission(spendableBytes = 0L))
 
-        assertEquals(0L, freed, "额度为零 ⇒ 这一张不许降级")
-        assertFalse(canvas.isPixelsDemoted, "不许进降级态")
-        assertEquals(sheetBytes, canvas.pixelBytes, "像素仍在（降级没发生 ⇒ 像素不丢）")
-        assertEquals(sheetBytes, canvas.retainedBytes, "驻留读数不变")
-        assertEquals(residentBefore, pool.residentBytes(), "池级驻留不变")
+        assertEquals(sheetPixels, freed, "额度不足 ⇒ 改搬 native，省下的像素条数照记")
+        assertTrue(canvas.isPixelsDemoted, "必须进降级态（像素不在 Java 堆里）")
+        assertEquals(0L, canvas.pixelBytes, "像素阵列已让位")
+        assertEquals(0L, canvas.retainedBytes, "native 载荷不进 Java 堆账本")
+        assertEquals(sheetBytes, canvas.nativePixelBytes, "native 单列读数 = 整幅字节")
+        assertEquals(0L, pool.residentBytes(), "池级 Java 驻留清零")
         assertTrue(canvas.isCreated, "不许把 isCreated 打掉")
-        // 像素逐字节不变
+        // 像素逐字节不变（首读透明晋升）
         for (v in canvas.pixels) assertEquals(0xFF336699.toInt(), v, "像素逐字节相同")
     }
 
@@ -151,9 +158,10 @@ class GraphicsDemoteAdmissionTest {
     // ------------------------------------------------------------------
 
     /**
-     * 额度够开工但装不下产物 ⇒ 这一张放弃（收 0），**不留半开资源**。
+     * 额度够开工但装不下产物 ⇒ PNG 这一路放弃，**不留半开资源**，改搬 native 收场。
      *
-     * 额度给到「刚够工作集 + 一点点」：编码器会开工，但产物必然超限 ⇒ 必须干净地收 0。
+     * 额度给到「刚够工作集 + 一点点」：编码器会开工，但产物必然超限 ⇒ 必须干净地退到
+     * native（像素逐字节不变、Java 驻留归 0），而不是把半张 PNG 挂上去。
      */
     @Test
     fun `产物上限之内才放行_装不下就放弃且不留半开资源`() {
@@ -168,30 +176,36 @@ class GraphicsDemoteAdmissionTest {
 
         val freed = canvas.demotePixelsToPng(admission = admission)
 
-        assertEquals(0L, freed, "产物装不下 ⇒ 这一张退不了")
-        assertFalse(canvas.isPixelsDemoted, "不许进降级态")
-        assertEquals(sheetBytes, canvas.pixelBytes, "像素仍在")
-        assertEquals(sheetBytes, pool.residentBytes(), "池级驻留不变")
+        assertEquals(sheetPixels, freed, "PNG 装不下 ⇒ 改搬 native")
+        assertEquals(0L, canvas.retainedBytes, "没有半张 PNG 挂在堆里")
+        assertEquals(sheetBytes, canvas.nativePixelBytes, "整幅搬进 native")
+        assertEquals(0L, pool.residentBytes(), "池级 Java 驻留清零")
         for (v in canvas.pixels) assertEquals(0xFF336699.toInt(), v, "像素逐字节相同")
     }
 
     /**
-     * 池级逐出走准入：额度不足时**整趟一帧都不降级**（一次编码都不发起），
-     * 额度放开时照旧降级。
+     * 池级逐出走准入：额度不足时**整趟一样降级**（只是每条改走 native），
+     * 额度放开时照旧走 PNG（`retainedBytes > 0`）。
      */
     @Test
-    fun `池级逐出走准入_额度不足时整趟不降级`() {
+    fun `池级逐出走准入_额度不足时改搬 native`() {
         val pool = GraphicsPool()
         val canvases = (0 until 4).map { paintedCanvas(pool, 10 + it) }
         val resident = pool.residentBytes()
         assertEquals(sheetBytes * 4, resident, "四张都驻留")
 
         pool.evictDeferredPixelsWithinBudget(0L, admission = DemoteAdmission(spendableBytes = 0L))
-        assertTrue(canvases.none { it.isPixelsDemoted }, "额度不足 ⇒ 一张都不许降级")
-        assertEquals(resident, pool.residentBytes(), "池级驻留不变")
+        assertTrue(canvases.all { it.isPixelsDemoted }, "额度不足 ⇒ 照旧降级（改搬 native）")
+        assertEquals(0L, pool.residentBytes(), "池级 Java 驻留清零")
+        assertTrue(canvases.all { it.nativePixelBytes == sheetBytes }, "整幅都在 native")
 
-        pool.evictDeferredPixelsWithinBudget(0L, admission = DemoteAdmission.unlimited())
-        assertTrue(canvases.all { it.isPixelsDemoted }, "额度放开 ⇒ 整趟照旧降级")
+        // 反向：额度放开 ⇒ 走 PNG 那条（载荷按真实字节入账），一张都不进 native
+        val pngPool = GraphicsPool()
+        val pngCanvases = (0 until 4).map { paintedCanvas(pngPool, 20 + it) }
+        pngPool.evictDeferredPixelsWithinBudget(0L, admission = DemoteAdmission.unlimited())
+        assertTrue(pngCanvases.all { it.isPixelsDemoted }, "额度放开 ⇒ 整趟照旧降级")
+        assertTrue(pngCanvases.all { it.retainedBytes > 0L }, "PNG 优先：载荷仍按字节进 Java 账本")
+        assertTrue(pngCanvases.all { it.nativePixelBytes == 0L }, "PNG 落得下就不占 native")
     }
 
     // ------------------------------------------------------------------

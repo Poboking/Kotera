@@ -12,8 +12,9 @@
 
 ## 边界（重要）
 
-- **无窗口、无可见像素渲染**：不做 winit / wgpu / skia 等 native 窗口与光栅化。DS-3 已交付
-  **headless 渲染事件捕获**（只记录事件、不产出像素，见下）；可见渲染/窗口仍归后续 DS-4。
+- **本模块不建窗口**：AWT 壳层已删除（2026-12-08）。窗口与呈现归 `eratw-render` crate
+  （`docs/agent/CONTRACT-RENDER-WGPU-1.md` §6，R5a 落地）。本模块保留 `--pump` 帧泵
+  （`ScreenAssembly.pump` → PNG / 压测读数）供无人值守核对；DS-3 的 headless 渲染事件捕获仍在。
 - **不改 core-vm / app / platform**：desktop 只 `implementation(project(":core-vm"))`，
   走 core-vm main 公共 API（`ProgramLoader` / `BootMetadata` / `GameSession` /
   `QueueInputSink` 等）。`StmtOffsetSidecar` 由 `ProgramLoader.loadMapped` 内部消费，

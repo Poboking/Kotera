@@ -48,7 +48,7 @@ enum class KojoDispatchOutcome {
  *
  * [key] 是调用时的原样键（未归一）；[strRet] = 调用位期望的返回通道（true = 字符串）；
  * [ret] 是本次派发实际交回调用位的值（投影后口径），BYPASS/ORIGINAL/HOOK 都可能为
- * `null`（原函数无返回值）。
+ * `null`（原函数无返回值）；[charaNo] = 键里解析出的角色号（`M_KOJO…_K<n>…`，非口上键为 null）。
  */
 data class KojoDispatchEvent(
     val key: String,
@@ -57,6 +57,7 @@ data class KojoDispatchEvent(
     val strRet: Boolean,
     val outcome: KojoDispatchOutcome,
     val ret: ModValue?,
+    val charaNo: Int? = null,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -65,6 +66,7 @@ data class KojoDispatchEvent(
             strRet == other.strRet &&
             outcome == other.outcome &&
             ret == other.ret &&
+            charaNo == other.charaNo &&
             intArgs.contentEquals(other.intArgs) &&
             strArgs.contentEquals(other.strArgs)
     }
@@ -76,10 +78,11 @@ data class KojoDispatchEvent(
         result = 31 * result + strRet.hashCode()
         result = 31 * result + outcome.hashCode()
         result = 31 * result + (ret?.hashCode() ?: 0)
+        result = 31 * result + (charaNo?.hashCode() ?: 0)
         return result
     }
 
     override fun toString(): String =
         "KojoDispatchEvent(key=$key, intArgs=${intArgs.toList()}, strArgs=${strArgs.toList()}, " +
-            "strRet=$strRet, outcome=$outcome, ret=$ret)"
+            "strRet=$strRet, outcome=$outcome, ret=$ret, charaNo=$charaNo)"
 }

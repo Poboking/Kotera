@@ -1,4 +1,4 @@
-package com.eratw.port.uipreview
+package com.eratw.port.render.jvm
 
 import com.eratw.port.core.host.GraphicsSink
 import com.eratw.port.render.adapter.HtmlRunFlatten

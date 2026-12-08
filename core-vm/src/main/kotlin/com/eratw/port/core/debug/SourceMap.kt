@@ -342,10 +342,19 @@ internal class FnTable(
 ) {
     fun functionName(funcIndex: Int): String? = slots.getOrNull(funcIndex)?.name
 
-    fun findFunction(name: String): Int? {
-        val want = name.uppercase(Locale.ROOT)
-        return slots.firstOrNull { it.name.uppercase(Locale.ROOT) == want }?.funcIndex
+    /**
+     * 大写名 → 首个原下标（首次 [findFunction] 惰性建表，之后 O(1)）。
+     *
+     * 口径不变：`IGNORE CASE` 全等（`Config.StrComper` 的 OrdinalIgnoreCase），重名取首个
+     * 原下标。表只读装配期数据，与 [slots] 同生命周期。
+     */
+    private val byUpperName: Map<String, Int> by lazy {
+        val out = HashMap<String, Int>(slots.size * 2)
+        for (s in slots) out.putIfAbsent(s.name.uppercase(Locale.ROOT), s.funcIndex)
+        out
     }
+
+    fun findFunction(name: String): Int? = byUpperName[name.uppercase(Locale.ROOT)]
 
     fun summarize(funcIndex: Int): FuncSummary? {
         val slot = slots.getOrNull(funcIndex)
@@ -439,14 +448,26 @@ internal class LineIndex(
     /** 反向索引用的文件键表（归一化后的小写相对路径），下标参与 [reverseIndex] 打包。 */
     private var fileKeys: List<String>? = null
 
+    /** 归一化文件键 → 下标（首次反查时与 [fileKeys] 一起建；避免每次查询线性找文件）。 */
+    private var fileIndexMap: HashMap<String, Int>? = null
+
     fun pcsAt(file: String, line: Int): IntArray {
         if (line < 0 || slots.isEmpty()) return EMPTY_PCS
         val keys = fileKeys ?: buildFileKeys().also { fileKeys = it }
-        val fileIdx = keys.indexOf(SourceMap.normalizeFileKey(file))
+        val fileIdx = fileIndexOf(keys, SourceMap.normalizeFileKey(file))
         val index = if (fileIdx < 0) null else reverseIndex ?: buildReverseIndex(keys).also { reverseIndex = it }
         val hit = if (index == null) null else index[packKey(fileIdx, line)]
         // 拷一份再出门：反查表是缓存，宿主一旦就地排序/改写就会把之后每次查询都污染掉。
         return hit?.copyOf() ?: EMPTY_PCS
+    }
+
+    private fun fileIndexOf(keys: List<String>, key: String): Int =
+        (fileIndexMap ?: buildFileIndexMap(keys).also { fileIndexMap = it })[key] ?: -1
+
+    private fun buildFileIndexMap(keys: List<String>): HashMap<String, Int> {
+        val out = HashMap<String, Int>(keys.size * 2)
+        for (i in keys.indices) out[keys[i]] = i
+        return out
     }
 
     /** 展开出全部真实文件键（首次出现序，归一化后的小写相对路径）。 */
@@ -474,12 +495,13 @@ internal class LineIndex(
 
     /** 逐槽的「文件下标」表（-1 = 该函数不是真实文件归属 ⇒ 不进反查）。 */
     private fun slotFileIndexes(keys: List<String>): IntArray {
+        val index = fileIndexMap ?: buildFileIndexMap(keys).also { fileIndexMap = it }
         val keyOfSlot = IntArray(slots.size) { NO_FILE_INDEX }
         for (i in slots.indices) {
             val s = slots[i]
             val f = s.position.file
             if (s.position.kind == PositionKind.FILE_LINE && f != null) {
-                keyOfSlot[i] = keys.indexOf(SourceMap.normalizeFileKey(f))
+                keyOfSlot[i] = index[SourceMap.normalizeFileKey(f)] ?: NO_FILE_INDEX
             }
         }
         return keyOfSlot

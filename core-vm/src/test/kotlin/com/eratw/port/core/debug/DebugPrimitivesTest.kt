@@ -13,13 +13,17 @@ import com.eratw.port.core.stmt.InstructionStmt
 import com.eratw.port.core.stmt.PrintSpec
 import com.eratw.port.core.stmt.PrintStmt
 import com.eratw.port.core.stmt.Statement
+import com.eratw.port.core.vars.DimSpec
+import com.eratw.port.core.vars.VarWriteProbe
 import com.eratw.port.core.vars.VariableStore
 import kotlin.concurrent.thread
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
@@ -259,6 +263,85 @@ class DebugPrimitivesTest {
         assertEquals(0L, w.indices?.get(0))
         assertEquals("0", w.old, "写前旧值")
         assertEquals("42", w.new)
+    }
+
+    // ------------------------------------------------------------------
+    // 6'. traceSink 自动接管变量写通道（T5）+ 标量下标为 null（T11）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `只设 traceSink 自动串上变量写且清空后恢复原探针`() {
+        val store = VariableStore()
+        val original = object : VarWriteProbe {
+            override fun watches(name: String): Boolean = false
+        }
+        store.writeProbe = original
+        val events = ArrayList<TraceEvent>()
+        val rt = runtime(helloProgram(), store)
+        rt.traceSink = TraceSink { events.add(it) }
+        try {
+            rt.beforeStatementProbe = BeforeStatementProbe {
+                store.writeInt("LOCAL", longArrayOf(0), 42L)
+                true
+            }
+            val t = runAsync(rt)
+            assertNotNull(rt.awaitPaused(10_000))
+            rt.resume()
+            t.join(10_000)
+        } finally {
+            rt.traceSink = null
+        }
+        assertSame(original, store.writeProbe, "清空 sink 必须把宿主原来的 writeProbe 原样换回")
+        assertEquals(
+            1,
+            events.filterIsInstance<VarWriteTrace>().size,
+            "只设 sink 就要收到变量写事件，且低级入口不会二次包装形成重复事件",
+        )
+    }
+
+    @Test
+    fun `标量写事件的 indices 为 null 而不是空数组`() {
+        val store = VariableStore()
+        store.declareUserVar(DimSpec("SCAL_TEST", isStr = false, dims = intArrayOf()))
+        val events = ArrayList<TraceEvent>()
+        val rt = runtime(helloProgram(), store)
+        rt.traceSink = TraceSink { events.add(it) }
+        try {
+            rt.beforeStatementProbe = BeforeStatementProbe {
+                store.writeInt("SCAL_TEST", longArrayOf(), 3L) // 0 维用户变量 = 标量
+                true
+            }
+            val t = runAsync(rt)
+            assertNotNull(rt.awaitPaused(10_000))
+            rt.resume()
+            t.join(10_000)
+        } finally {
+            rt.traceSink = null
+        }
+        val w = events.filterIsInstance<VarWriteTrace>().single()
+        assertEquals("SCAL_TEST", w.name)
+        assertNull(w.indices, "标量（空下标）按契约给 null，不拿空数组冒充零维")
+    }
+
+    // ------------------------------------------------------------------
+    // 3'. 实时帧栈的返回形态（T7）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `frames 返回不可修改快照且非暂停态为空`() {
+        val rt = runtime(helloProgram())
+        rt.requestPause(PauseReason.STEP)
+        val t = runAsync(rt)
+        assertNotNull(rt.awaitPaused(10_000))
+        val frames = rt.frames()
+        assertEquals(1, frames.size)
+        assertFailsWith<UnsupportedOperationException> {
+            @Suppress("UNCHECKED_CAST")
+            (frames as MutableList<FrameView>).add(frames.single())
+        }
+        rt.resume()
+        t.join(10_000)
+        assertTrue(rt.frames().isEmpty(), "非暂停态必须返回空表")
     }
 
     // ------------------------------------------------------------------

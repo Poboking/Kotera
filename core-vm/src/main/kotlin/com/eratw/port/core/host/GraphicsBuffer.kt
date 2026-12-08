@@ -374,6 +374,13 @@ class GraphicsBuffer(
                     // （`GDRAWSPRITE` 的 arraycopy、`SpriteBitmapSource` 建 Bitmap）才不会越界；
                     // 全透明在屏上等价于「没画」。失败结果同样清掉源，免得每次访问都重试解码
                     // （`GCREATEFROMFILE` 读不出图时折成 0 同口径，FunctionMethodCreator.cs:6905）。
+                    //
+                    // W4 错误可见性（契约 §3.3 第一类）：原版语义要求的空白图**保留**，但不再静默 ——
+                    // 记一笔到池级 [poolSourceMisses]（`GraphicsPool.stats().sourceMisses` 可见），
+                    // 语义即契约的 `reason=BASELINE_BLANK`。注意此处**不会**与 `blitFrom` 的
+                    // 同一计数器重复：本分支发出的是**同尺寸**透明图，那里
+                    // `srcPixels.size != srcW * srcH` 的判式不成立。
+                    poolSourceMisses?.incrementAndGet()
                     val transparent = try {
                         IntArray(loadW * loadH)
                     } catch (t: Throwable) {
@@ -384,6 +391,9 @@ class GraphicsBuffer(
                         // [SpritePool.Sprite.isCreated] 的 SpriteF 登记期口径独立兜住
                         // （ASpriteSingle.cs:24-34 的官方语义）——不许把整张 CSV 父图切出来的
                         // sprite 一起判死，否则 `Toolkits.ERB:135` 会拿到 0 分母。
+                        // W4：连透明图都建不出时再记一笔，诊断上表现为同一资源两笔（解码失败 +
+                        // 分配失败），这是有意的——两件事都发生了，账上不该只留一件。
+                        poolSourceMisses?.incrementAndGet()
                         publishSurfaceLocked(Surface(0, 0, EMPTY_PIXELS, null, null))
                         return EMPTY_PIXELS
                     }
@@ -872,19 +882,70 @@ class GraphicsBuffer(
         admission: DemoteAdmission = DemoteAdmission.currentHeap(),
     ): Long {
         // 第一段：持缓冲锁，只编码 + 发布堆内载荷。锁内零 IO（见 KDoc）。
-        val demoted = if (isDemotable()) synchronized(this) { demoteLocked(admission) } else null
+        val outcome = if (isDemotable()) synchronized(this) { demoteLocked(admission) } else null
+        val demoted = outcome?.spill
         if (demoted != null) {
             // 第二段：锁外提交出堆；落地回调里短锁换代（通道缺省 = 同步 spill 的替身实现）。
             submitSpill(payloadStore, demoted)
-        } else if (payloadStore != null) {
+        } else if (outcome == null && payloadStore != null) {
             // 已在降级态但载荷还压在堆里（上一趟通道拒收 / 落地失败留下的）：补一次出堆。
             // 零编码成本 —— 只是把那份现成的 PNG 再递一次，递不进（队列仍满）就下次再说。
             // 少了这一补，被拒的那几张会**永久**停在堆内闭包上：缓冲已在降级态，
             // isDemotable() 恒假，预算闸再也不会把它们的字节搬出堆。
             strandedHeapPayload()?.let { stranded -> submitSpill(payloadStore, stranded) }
         }
-        return demoted?.pixels ?: 0L
+        return outcome?.pixels ?: 0L
     }
+
+    /**
+     * 把这一代**画过的**像素整幅搬进 direct buffer（native），返回省下的像素条数
+     * （0 = 不在候选集 / 已在延迟态 / native 搬不动）。
+     *
+     * ## 与 [demotePixelsToPng] 的分工
+     *
+     * 同一个语义（像素逐字保留、`GCREATED`/宽高/写代数不动、首读透明解回），两种代价：
+     * - PNG：载荷**几十至几百 KB**，但编码要 deflate（实测 5 ms/张）且**要在 Java 堆里落编码产物**
+     *   （[DemoteAdmission] 的额度）；
+     * - native（本函数）：`291 600 B/张` 的 direct 拷贝（0.1–0.3 ms），**不落 Java 堆、不要额度**，
+     *   解回是一次 memcpy。
+     *
+     * 两个调用面各自挑自己需要的那个：
+     * - 像素预算 / 堆余量两档（[GraphicsPool.evictDeferredPixelsWithinBudget] 与
+     *   [GraphicsPool.evictWithinHeapHeadroom]）走 [demotePixelsToPng] 的「PNG 优先、落不下才
+     *   native」—— 堆宽裕时省 native，贴顶时省堆；
+     * - 合成图逐出档（[GraphicsPool.evictCompositedSpritesWithinBudget]）走本函数 ——
+     *   那一档的动作是 `dispose()` + 摘 Sprite 名，而语料对「一批预合成图」只有**一个**
+     *   创建闸（映姫 的 514 张只认 `SPRITECREATED("別顔_裸_通常_30")`），摘掉最旧那一个名字
+     *   就整批重算。搬 native 保住名字、同样把像素从 Java 堆里挪走 ⇒ 逐出档只在
+     *   「连 native 都搬不动」时才真的 dispose。
+     *
+     * ## 记账
+     *
+     * 换代经 [publishSurfaceLocked] 发布「像素空 + native 闭包 + retainedPayloadBytes 0」，
+     * 于是 [retainedBytes] 归 0、池级 [GraphicsPool.residentPixelBytes] 成对扣减 ——
+     * 账本口径是 **Java 堆**字节（[retainedBytes] 的 KDoc），native 那一段由
+     * [nativePixelBytes] 单列给报告读，**不进**逐出判据（否则 native 一驻留，池就永远
+     * 「超预算」，逐出档会去摘名字，正好是本函数要避免的那件事）。
+     */
+    fun demotePixelsToNative(): Long {
+        if (!isDemotable()) return 0L
+        return synchronized(this) {
+            val cur = surface ?: return@synchronized 0L
+            demoteToNativeLocked(cur)
+        }
+    }
+
+    /**
+     * 当代压在 native 的像素字节数（0 = 不是 native 降级代）。
+     *
+     * 计算属性、无后备字段（同 [isPixelsDemoted] 的纪律）：[com.eratw.port.l3.StateHash]
+     * 只反射字段，方法不进 aux:gfx 簇。给报告读数用，不参与任何逐出判据。
+     */
+    val nativePixelBytes: Long
+        get() {
+            val pending = surface?.pendingPixels
+            return if (pending is OffHeapPixels.Closure) pending.bytes else 0L
+        }
 
     /**
      * 提交一次出堆，并保证**同一缓冲同一时刻只有一发在飞**。
@@ -943,11 +1004,14 @@ class GraphicsBuffer(
      * （既有口径见 [encodeForDemote]）。三者都在 [publishSurfaceLocked] 之前构造完，而换代口
      * 本身**不分配** ⇒ 捕获时 `surface` 保证还没被换，返回 null 是干净状态。
      */
-    private fun demoteLocked(admission: DemoteAdmission): DemotedPng? {
+    private fun demoteLocked(admission: DemoteAdmission): Demoted? {
         val cur = surface
         val png = cur?.let { encodeForDemote(it, admission) }
         return if (cur == null || png == null) {
-            null
+            // PNG 落不下（额度不足 / 编码失败 / 已在延迟态）：改搬 native。
+            // 这一支就是真机「堆贴顶时一张也压不下去」的出口 —— 见 OffHeapPixels 的 KDoc。
+            val pixels = if (cur == null) 0L else demoteToNativeLocked(cur)
+            if (pixels > 0L) Demoted(pixels, null) else null
         } else {
             try {
                 // 三个分配**全部**在换代之前完成：Surface 构造、载荷载体、返回包。
@@ -963,9 +1027,48 @@ class GraphicsBuffer(
                     Surface(cur.width, cur.height, EMPTY_PIXELS, credential, null),
                     retainedPayloadBytes = png.size.toLong(),
                 )
-                published
+                Demoted(published.pixels, published)
             } catch (_: OutOfMemoryError) {
                 null
+            }
+        }
+    }
+
+    /**
+     * 一次降级的结果：省下的像素条数 + 待出堆的 PNG 载荷（native 那条路没有载荷）。
+     *
+     * 为什么不让 [demoteLocked] 直接返回 `DemotedPng?`：native 支**没有** PNG 要交给出堆车道，
+     * 却同样要回一个「省了多少条」给预算闸与报告。旧形状用 null 同时表达「没降级」与
+     * 「降了但没载荷」，加上 native 之后就分不开了（预算闸会把省下的字节记成 0）。
+     */
+    private class Demoted(val pixels: Long, val spill: DemotedPng?)
+
+    /**
+     * 把 [cur] 这一代的像素整幅搬进 direct buffer 并换代（**调用方必须持有本实例监视器**）。
+     * 返回省下的像素条数；搬不动（native 贴顶 / 这一代本就没有像素）返回 0 且**不换代**。
+     */
+    private fun demoteToNativeLocked(cur: Surface): Long {
+        if (cur.pendingPixels != null || cur.pixelData.isEmpty()) return 0L
+        val buffer = OffHeapPixels.allocate(cur.pixelData)
+        return if (buffer == null) {
+            0L
+        } else {
+            // 换代前的那几个小对象（Surface / 闭包）也要兜 OOM：贴顶时它们和像素抢同一个堆，
+            // Error 一旦穿出 [GraphicsPool.get] 就是真机闪退（同 [encodeForDemote] 的口径）。
+            try {
+                val pixels = cur.pixelData.size
+                publishSurfaceLocked(
+                    Surface(
+                        cur.width,
+                        cur.height,
+                        EMPTY_PIXELS,
+                        OffHeapPixels.Closure(buffer, pixels),
+                        null,
+                    ),
+                )
+                pixels.toLong()
+            } catch (_: OutOfMemoryError) {
+                0L
             }
         }
     }
@@ -2079,6 +2182,13 @@ const val CBG_SLOT: String = "cbg"
 const val SPRITE_SLOT: String = "sprite"
 
 /**
+ * ARGB 一像素的字节数：文件级私有常量，[SpritePool] 的判停算术（`retained / n`、`native × n`）
+ * 与 [GraphicsBuffer] 的私有同名常量同一口径 —— 那两个类互相看不见对方的 companion，
+ * 而抄一份裸 `4` 就是 detekt 的 MagicNumber（本仓禁 `@Suppress`，改原代码）。
+ */
+private const val GRAPHICS_BYTES_PER_PIXEL: Long = 4L
+
+/**
  * 图形缓冲池。对应 `AppContents.gList`（AppContents.cs:20,28-37）。
  *
  * 按编号惰性建条目：`GetGraphics(i)` 对不存在的编号也会登记一个**未创建**的
@@ -2292,6 +2402,9 @@ class GraphicsPool {
      *   整表退完仍超预算时，少了这一枚就会绕回来退掉调用方正要用的一张 ⇒ 每语句重解码死循环。
      * @param payloadStore 堆外载荷通道（OOM-B），透传给 [GraphicsBuffer.demotePixelsToPng]；
      *   null = 堆内闭包老路（纯 JVM 闸 / 语料对拍全是这种）。
+     *
+     * 第二档的**首选仍是 PNG**，只有它落不下（额度不够 / 编码失败）才由
+     * [GraphicsBuffer.demotePixelsToNative] 顶上 —— 判据与代价形状见 `OffHeapPixels` 的 KDoc。
      * @param admission 降级的**堆准入**（2026-12-02 OOM 波）：压 PNG 自己要在堆里落一份
      *   编码产物，贴顶时那笔分配比它省下的更致命。额度不足 ⇒ 这一档**一次编码都不发起**。
      *   逐趟只算一次（省得每张图都去读堆），见 [evictWithinHeapHeadroom]。
@@ -3561,6 +3674,11 @@ class SpritePool {
      *
      * 拆出来只为一个理由：护栏装载的两条来源（`Set` / 复用面）之外，**判停算术与摘名一遍
      * 都不许多份**。本函数体与拆分前逐字相同（含下面那段资源表护栏）。
+     *
+     * 2026-12-08 起多一道**搬 native 优先**：候选在进 `chosen` 之前先试
+     * [GraphicsBuffer.demotePixelsToNative]，成了就只记「像素离开 Java 堆」、**不摘名字**。
+     * 理由见循环里那段正文与 `OffHeapPixels` 的 KDoc —— 摘名对「一批预合成图」是不可逆的
+     * 整批重算（映姫 514 张 = 149 MiB，一个创建闸）。
      */
     private fun evictCompositedLocked(
         gfxResidentBytes: Long,
@@ -3583,16 +3701,31 @@ class SpritePool {
             if (!buffer.isCreated) continue
             if (buffer.fileSource != null) continue
             if (owned.containsGuard(buffer)) continue
+            // **搬 native 优先于摘名字**（2026-12-08，映姫 差し替え包的真机现场）：
+            // 这一档的动作是 dispose()+摘名，而摘名不可逆 —— 语料对「一批预合成图」
+            // 只留**一个**创建闸（`@COMPOSE_SPRITE_30` 的 `SPRITECREATED("別顔_裸_通常_30")`，
+            // `ERB/リソース作成.ERB:439`；那批 = 514 张 270×270 = 149 MiB），摘掉最旧那一个
+            // 名字，下一屏整批重算（真机 11 835 ms + 16 705 ms 两条 longturn）。
+            // 搬 native 拿到同样的「像素离开 Java 堆」，而名字还在 ⇒ 语料的重算闸恒真、
+            // 不重建。搬不动（native 也挤不出）才退回既有的 dispose 路。
+            val native = buffer.demotePixelsToNative()
+            if (native > 0L) {
+                chosenPixels += native
+                projected -= native * GRAPHICS_BYTES_PER_PIXEL
+                continue
+            }
             if (!owned.addCandidate(buffer)) continue
             // 判停与释放量都按「这一代真实占有的 Java 堆字节」算：降级态缓冲的
             // pixelBytes 是 0，可它的 PNG 载荷还占着堆。按 0 算时 projected 一格不降，
             // 逐出档会把候选全选光也退不出预算，更糟的是账本归零后本档根本不触发。
             // 见 [GraphicsBuffer.publishSurfaceLocked] 的 KDoc。
             val retained = buffer.retainedBytes
-            chosenPixels += retained / 4L
+            chosenPixels += retained / GRAPHICS_BYTES_PER_PIXEL
             projected -= retained
         }
-        if (owned.candidateCount() == 0) return CompositedEviction(0, 0L)
+        // 没有候选只说明「一个名字都不用摘」，**不等于什么都没做**：搬 native 那一路已经
+        // 把像素挪出 Java 堆了，条数必须照实交回去（宿主拿它记 trim.sprites 的 freed）。
+        if (owned.candidateCount() == 0) return CompositedEviction(0, chosenPixels)
         var k = 0
         while (k < owned.candidateCount()) {
             owned.candidateAt(k).dispose()
@@ -3874,6 +4007,33 @@ class CbgPool {
     /** `CBG_ClearBMap`（:616-621）。 */
     fun clearButtonMap() {
         buttonMapGid = null
+    }
+
+    /**
+     * 把本池**引用着的**图形缓冲统统登记进「不许动」名单（[GraphicsPool.releaseUnused] 的护栏面）。
+     *
+     * ## 这是哪条欠账（2026-12-08，映姫 预合成波的同族）
+     *
+     * 回收白名单由三处引用面装成：`SpritePool.addReferencedGuards`（具名 sprite ∪ 动画帧 ∪
+     * CSV 资源表）+ 本池 + 宿主自带的一份包围。宿主此前只扫 `layers` 的 gid，而
+     * [buttonMapGid] 是**池级**字段、不在列表里 ⇒ CBG 按钮的取色图落在名单外：
+     * 堆 ≥92% 那一发 [GraphicsPool.releaseUnused] 会把它 dispose 掉（`GCREATED` 转假、
+     * 像素清零），渲染侧「按下态」比对（`CbgDrawOrder` 拿该 gid 的像素与 `buttonValue`
+     * 相与）当场失效；而语料只在 `CBGSETBMAPG` 那一刻设过它，**不会重设** ⇒ 按钮永久
+     * 失去按下态（静默 UI 回归：不掉帧、不报错，这正是这类缺陷最难发现的地方）。
+     *
+     * 与「映姫 514 张预合成图被第三档当『没人引用』摘名字」（同波）同族：
+     * **引用面漏登记 ⇒ 破坏性回收吃掉仍在用的缓冲**。谁是引用面由拥有它的类说了算
+     * （铁律 11：领域语义收敛在拥有它的类里），宿主不再逐个字段抄。
+     *
+     * 只 `peek`（**不建条目**）：已释放的 gid 给 null 就跳过，不会把死条目救活。
+     *
+     * @param gfx 图形缓冲池（同一次回收内由调用方持有）
+     * @param target 复用护栏面（[SpriteEvictScratch]，调用方负责清空与线程口径）
+     */
+    fun addReferencedGuards(gfx: GraphicsPool, target: SpriteEvictScratch) {
+        for (layer in layers) layer.gid?.let { gid -> gfx.peek(gid)?.let(target::addGuard) }
+        buttonMapGid?.let { gid -> gfx.peek(gid)?.let(target::addGuard) }
     }
 
     /**

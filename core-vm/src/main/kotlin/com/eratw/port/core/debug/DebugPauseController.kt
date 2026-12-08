@@ -1,6 +1,7 @@
 package com.eratw.port.core.debug
 
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
 
 /**
@@ -22,6 +23,17 @@ import java.util.concurrent.locks.ReentrantLock
  * - 快照 [snapshot] 是 @Volatile 的不可变对象：读者永远看到某一代完整的
  *   `(paused, reason, pc, site, generation)`，不会读到撕裂的组合。
  *
+ * ## 恢复代数（resumeEpoch）与「请求 → 落停」的竞态
+ *
+ * 旧实现只在 [park] 入口清一个 `resumeRequested` 布尔位，于是一条**已被 [takePending]
+ * 取走、还没走到 [park]** 的暂停请求会撞上「宿主在这两条指令之间 resume」的窗口：
+ * resume 发生时 park 还没进锁，恢复位无人消费 ⇒ VM 到边界仍会落停，停在一条永远不会
+ * 再来的 resume 上（DEBUG-API v1 P0-A）。
+ *
+ * 现在改成**单调递增的恢复代数** [resumeEpoch]：[request] 记下登记时的代数，[park] 拿到
+ * 期望代数后先比一次 —— 代数已前进（宿主恢复过了）就按「已恢复」直接返回，不落停、
+ * 不推代、不写快照。这同时覆盖「请求被取走后 resume」与「探针执行期间 resume」两条窗口。
+ *
  * ## 与 250 ms 轮询的区别
  *
  * `awaitPaused` 等的是**条件变量**（`Condition.awaitNanos`），park 的那一刻 `signalAll`
@@ -29,13 +41,30 @@ import java.util.concurrent.locks.ReentrantLock
  */
 internal class DebugPauseController {
 
+    /**
+     * 一次「下个语句边界停住」的待办请求（不可变）：[reason] 是停住原因，[epoch] 是登记
+     * 那一刻的 [resumeEpoch] —— 到 [park] 时若代数已前进，说明宿主已恢复，请求作废。
+     */
+    internal class PendingPause(val reason: PauseReason, val epoch: Long)
+
     private val lock = ReentrantLock()
 
     /** 状态变化（park / resume）的广播条件：`awaitPaused` 等它，`park` 也等它。 */
     private val changed = lock.newCondition()
 
-    /** 已受理的恢复请求（`park` 入口清位，避免上一轮的恢复穿透到下一次 park）。 */
-    private var resumeRequested = false
+    /** 恢复代数：每次 [resume] +1；[park] 用它识别「请求/断点登记后已被恢复」的过期落停。 */
+    @Volatile
+    private var resumeEpoch: Long = 0L
+
+    /**
+     * 解冻代数：每次 [release] +1；只用来唤醒**已经落停**的 [park]。
+     *
+     * 与 [resumeEpoch] 分开是刻意的：生命周期解冻（`setBackgroundPaused(false)`）只放行
+     * 当前停住的那一次，**不撤销**尚未消费的调试请求；显式 [resume] 才清请求并让后续
+     * 标记为过期的落停作废。
+     */
+    @Volatile
+    private var releaseEpoch: Long = 0L
 
     /** 真正 parked 的代数：每次 park +1（1 起），宿主用它丢过期事件。 */
     private var generation = 0L
@@ -44,12 +73,14 @@ internal class DebugPauseController {
     private var snapshot: PauseState = PauseState.IDLE
 
     /** 宿主请求的「下一个语句边界停住」原因；null = 没有待办请求。 */
-    @Volatile
-    private var pending: PauseReason? = null
+    private val pending = AtomicReference<PendingPause?>(null)
 
     fun pauseState(): PauseState = snapshot
 
     val isPaused: Boolean get() = snapshot.paused
+
+    /** 当前恢复代数（语句前闸在跑探针之前取一次，作为断点 park 的期望代数）。 */
+    fun currentEpoch(): Long = resumeEpoch
 
     /**
      * 登记一次「下个语句边界停住」的请求（reason = null 撤销）。
@@ -58,45 +89,53 @@ internal class DebugPauseController {
      * 本条是**一次性**的停住请求（调试器暂停键 / 单步），被 park 消费一次即失效。
      */
     fun request(reason: PauseReason?) {
-        pending = reason
+        pending.set(reason?.let { PendingPause(it, resumeEpoch) })
     }
 
-    fun hasPending(): Boolean = pending != null
+    fun hasPending(): Boolean = pending.get() != null
 
-    /** VM 线程消费一次待办请求（取走即清）。 */
-    fun takePending(): PauseReason? {
-        val p = pending
-        if (p != null) pending = null
-        return p
-    }
+    /** VM 线程消费一次待办请求（取走即清）；返回值带登记时的恢复代数。 */
+    fun takePending(): PendingPause? = pending.getAndSet(null)
 
     /**
      * VM 线程：在语句边界停住，直到 [resume]（或中断）。
      *
+     * [expectedEpoch] 非 null 时先比一次恢复代数：若不等于当前 [resumeEpoch]，说明宿主在
+     * 「请求/断点登记」与「走到这里」之间已经恢复过 —— 直接按正常恢复返回，不落停、不推代、
+     * 不写快照（这就是 P0-A 竞态的关闭点）。
+     *
      * [stillWanted] 是**落停前置条件**，在持锁后、发布 `paused` 前求值一次：冻结位那条路
      * （`parkAtStatementBoundary`）用它把「宿主刚好在这两条指令之间解冻」的窗口关掉 ——
      * 否则会 park 在一条永远不会再来的 resume 上（宿主已经 resume 过了）。返回 false
-     * （宿主已撤销）就当作一次正常恢复，不落停、不推代。
+     * （宿主已撤销）就当作一次正常恢复，不落停、不推代。**必须是最后一个参数**，让既有
+     * 尾部 lambda 调用 `park(reason, pc, site) { flag }` 继续编译。
      *
-     * @return true = 正常恢复（含被 [stillWanted] 撤销）；false = 等待期间线程被中断
-     *         （调用方按「宿主正在关闭」处理）
+     * @return true = 正常恢复（含被 [expectedEpoch] 判过期、被 [stillWanted] 撤销）；
+     *         false = 等待期间线程被中断（调用方按「宿主正在关闭」处理）
      */
     fun park(
         reason: PauseReason,
         pc: Int,
         site: SourceSite?,
+        expectedEpoch: Long? = null,
         stillWanted: (() -> Boolean)? = null,
     ): Boolean {
         lock.lock()
         var resumed = true
         var published = false
         try {
-            // 清上一轮的恢复位：`resume` 之后宿主可能马上又点「暂停」，那一代的位不许穿透。
-            resumeRequested = false
+            // 过期落停：登记之后宿主已恢复（代数前进）⇒ 不落停、不推代、不写快照。
+            if (expectedEpoch != null && expectedEpoch != resumeEpoch) return true
             if (stillWanted == null || stillWanted()) {
+                val parkEpoch = resumeEpoch
+                val parkRelease = releaseEpoch
                 markPaused(reason, pc, site)
                 published = true
-                while (!resumeRequested && !Thread.currentThread().isInterrupted) changed.await()
+                while (resumeEpoch == parkEpoch && releaseEpoch == parkRelease &&
+                    !Thread.currentThread().isInterrupted
+                ) {
+                    changed.await()
+                }
                 resumed = !Thread.currentThread().isInterrupted
             }
         } catch (_: InterruptedException) {
@@ -123,11 +162,34 @@ internal class DebugPauseController {
         changed.signalAll()
     }
 
-    /** 受理恢复（`resume` / `setBackgroundPaused(false)` 都走这里，幂等）。 */
+    /**
+     * 生命周期解冻（`setBackgroundPaused(false)` 走这里）：**只唤醒已落停的 [park]**，
+     * 不撤销尚未消费的待办请求，也不推进恢复代数。
+     *
+     * 为什么与 [resume] 分开：会话暂停（切后台）解除时，宿主刚登记的调试暂停/单步不该被
+     * 顺手撤销 —— 解冻只针对「已经停住的那一次」。真正取消请求要显式调 [resume]。
+     */
+    fun release() {
+        lock.lock()
+        try {
+            releaseEpoch += 1
+            changed.signalAll()
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    /**
+     * 受理恢复（显式 `resume` 走这里，幂等）。
+     *
+     * 推进 [resumeEpoch] 并清掉尚未消费的待办请求：这样既唤醒正在 [park] 的等待，也让
+     * 「请求已登记但还没走到 park」的那一代请求在到达边界时判为过期（见 [park]）。
+     */
     fun resume() {
         lock.lock()
         try {
-            resumeRequested = true
+            resumeEpoch += 1
+            pending.set(null)
             changed.signalAll()
         } finally {
             lock.unlock()

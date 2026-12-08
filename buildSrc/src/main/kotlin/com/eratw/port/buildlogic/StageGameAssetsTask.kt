@@ -4,6 +4,8 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
@@ -73,6 +75,20 @@ abstract class StageGameAssetsTask : DefaultTask() {
     /** staging 输出根（`assets.srcDir` 指它）。 */
     @get:OutputDirectory
     abstract val outRoot: DirectoryProperty
+
+    /**
+     * 「大块只读资产」的第二输出根（`-PeratwFatApk`；PERF-PACK-SPEED R3）。
+     *
+     * 给了值 ⇒ 可整目录链接的随包目录（`resources` / `sound` / `bad`）落在这里的 junction，
+     * **不进** [outRoot]，于是 AGP 只打包小件（CSV/plugins/erbc.v1/配置，约 257 件），
+     * 大块素材由 `devtools/apk_fat.py` 一次流式追加进 APK —— 省掉 AGP 把 11k 件文件
+     * 在 merge / compress / package 三段里各复制一遍的 408 s。
+     *
+     * 缺省不给 ⇒ 全部落 [outRoot]，与引入本开关前逐字节相同（AGP 单链出包）。
+     */
+    @get:Optional
+    @get:OutputDirectory
+    abstract val bigRoot: DirectoryProperty
 
     /** erbc 产物目录（program.erbc / program.meta / manifest.txt…）；未随包 erbc 时不给值。 */
     @get:Optional
@@ -485,13 +501,60 @@ abstract class StageGameAssetsTask : DefaultTask() {
         val stagedDirs = LinkedHashMap<String, Pair<Int, Long>>()
         val workers = stageWorkers.get().coerceAtLeast(1)
         if (gameRoot != null) {
-            // --- 2a. 先只做目录遍历、收集待同步件（单线程，不碰 I/O）------------------
+            // --- 2a. 落盘形态：干净大目录走目录 junction，其余实体化 ---------------------
+            // 本机文件系统**单文件创建固定 ~4-5 ms（与体积无关）**：11,477 条硬链接一轮要 30 s
+            // 以上，而 `resources/`(4,482) / `sound/`(166) / `bad/`(6,572) 三棵树既没有补丁目标、
+            // 也不接收任何叠加写入 —— 它们整目录 junction 过去，落盘成本归零。
+            //
+            // 判据是「后面有没有人往里写」：CSV 有 root=game 补丁（CB-005 等，删链接后写字节）、
+            // plugins 有预置 qol_data.db 叠加，这两个必须实体化（合计 252 件，本来就便宜）。
+            //
+            // junction 对文件 API 是**透明**的（Win32 FindFirstFile 直接穿透），已实测 Gradle
+            // 目录快照、AGP `mergeReleaseAssets`、`Files.walk` 都照常读到全部条目；但
+            // `Files.readAttributes(..., NOFOLLOW_LINKS).isOther` 能把它和实体目录区分开，
+            // 清理时必须走 [clearStagedPath]（递归进 junction = 删语料，违反 AGENTS 第 1 节）。
+            val patchTopDirs = gameRootPatches.keys.mapTo(HashSet()) { it.substringBefore('/') }
+            val junctionDirs = dataDirs.filter { it !in patchTopDirs && it !in OVERLAY_DATA_DIRS }.toSet()
+            val materialDirs = dataDirs.filter { it !in junctionDirs }
+            if (junctionDirs.isNotEmpty()) {
+                logger.lifecycle("stageGameAssets: 目录 junction（零落盘）：${junctionDirs.joinToString(",")}")
+            }
+
+            // --- 2b. 先只做目录遍历、收集待同步件（单线程，不碰 I/O）------------------
             val items = mutableListOf<StageItem>()
             dataDirs.forEach { name ->
                 val src = File(gameRoot, name)
                 if (!src.isDirectory) {
                     logger.warn("stageGameAssets: 游戏根缺 $name/（$src）：该类条目不随包")
                     stagedDirs[name] = 0 to 0L
+                    return@forEach
+                }
+                if (name in junctionDirs) {
+                    val junctionRoot = bigRoot.orNull?.asFile ?: outRoot
+                    // 切到双根形态时，outRoot 下可能还留着上一版（单根形态）的 junction；
+                    // 不清掉就会被 AGP 再打一遍（包体积翻倍）。
+                    if (junctionRoot != outRoot) {
+                        clearStagedPath(File(outRoot, name))
+                    }
+                    ensureJunction(File(junctionRoot, name), src)
+                    // 计数仍要真走一遍：`entries-`/`bytes-` 两列进 package.report，形态换了读数
+                    // 不能换（否则 APK 里自述面与实际条数对不上，inspect_apk 会判漂移）。
+                    var count = 0
+                    var bytes = 0L
+                    var noExt = 0
+                    src.walkTopDown().filter { it.isFile }.forEach { f ->
+                        count++
+                        bytes += f.length()
+                        if (!f.name.contains('.')) noExt++
+                    }
+                    linked += count
+                    extensionless += noExt
+                    stagedDirs[name] = count to bytes
+                    report["entries-$name"] = count.toString()
+                    report["bytes-$name"] = bytes.toString()
+                    logger.lifecycle(
+                        "stageGameAssets: $name $count 个文件 ${mb(bytes)}（${bytes} B，目录 junction）",
+                    )
                     return@forEach
                 }
                 src.walkTopDown().filter { it.isFile }.forEach { f ->
@@ -501,19 +564,20 @@ abstract class StageGameAssetsTask : DefaultTask() {
                     items += StageItem(f, File(outRoot, "$name/$rel"), rel, name, patched, !f.name.contains('.'))
                 }
             }
-            // --- 2b. 差量清理：源里已删的件不许留在 staged 里混进包 ------------------
-            dataDirs.forEach { name ->
+            // --- 2c. 差量清理：源里已删的件不许留在 staged 里混进包 ------------------
+            // 只对实体化目录做（junction 目录的内容恒等于源，没有「源里已删」这种状态）。
+            materialDirs.forEach { name ->
                 val expected = items.filter { it.group == name }.mapTo(HashSet()) { it.rel }
                 pruneStaged(File(outRoot, name), expected)
             }
-            // --- 2c. 并行落盘：10k 条硬链接/补丁写入分给 workers 条线程 --------------
+            // --- 2d. 并行落盘：实体化件分给 workers 条线程 ---------------------------
             val results = stageFilesParallel(items, workers)
             // 报告记当前形态（稳定），日志另报本次真动手的件数（看并行/幂等效果）
             linked += results.count { it.isLink }
             copied += results.count { !it.isLink }
             extensionless += results.count { it.extensionless }
             val byGroup = results.groupBy { it.group }
-            dataDirs.forEach { name ->
+            materialDirs.forEach { name ->
                 // 缺目录的形状与旧版逐字一致：stagedDirs 记 0，但不往 report 写这两列
                 if (!File(gameRoot, name).isDirectory) return@forEach
                 val rs = byGroup[name].orEmpty()
@@ -745,7 +809,14 @@ abstract class StageGameAssetsTask : DefaultTask() {
         // --- 4. 闸：单条目 2 GiB 上限 + 完整形态自检 --------------------------------
         // 单条目 2 GiB 是 ZIP32 / libziparchive 的硬上限；超了装得进也读不出。
         val cap = 2L * 1024L * 1024L * 1024L - 1L
-        val files = outRoot.walkTopDown().filter { it.isFile }.toList()
+        // 双根形态（-PeratwFatApk）下大块资产在 bigRoot，两个根都要过闸与计数。
+        val bigRootFile = bigRoot.orNull?.asFile
+        val files = buildList {
+            addAll(outRoot.walkTopDown().filter { it.isFile }.toList())
+            if (bigRootFile != null && bigRootFile.isDirectory) {
+                addAll(bigRootFile.walkTopDown().filter { it.isFile }.toList())
+            }
+        }
         files.filter { it.length() > cap }.forEach {
             throw GradleException("assets 单条目超过 2 GiB 上限：${it.name} = ${it.length()}")
         }
@@ -757,8 +828,9 @@ abstract class StageGameAssetsTask : DefaultTask() {
             }
             if (!File(artifactDir, "program.meta").isFile) missing += "erbc.v1/program.meta"
             dataDirs.forEach { name ->
-                val dir = File(outRoot, name)
-                if (!dir.isDirectory || dir.walkTopDown().none { it.isFile }) missing += "$name/"
+                val candidates = listOfNotNull(File(outRoot, name), bigRootFile?.let { File(it, name) })
+                val ok = candidates.any { it.isDirectory && it.walkTopDown().any { f -> f.isFile } }
+                if (!ok) missing += "$name/"
             }
             if (!File(outRoot, "emuera.config").isFile) missing += "emuera.config"
             // 正式包缺预置库 = 玩家首启回落到真机建图（36418 行 INSERT + VACUUM，秒级卡顿）；
@@ -1083,6 +1155,70 @@ internal fun sameFile(a: File, b: File): Boolean = try {
     Files.isSameFile(a.toPath(), b.toPath())
 } catch (_: Throwable) {
     false
+}
+
+/**
+ * 随包目录里**必须实体化**的那几个（不能整目录 junction 过去）。
+ *
+ * 判据是「这一层后面有没有人往 staging 里写字节」：
+ * - `plugins/` —— `-PeratwSeedQolDb` 会把预置 qol_data.db 叠进 `plugins/qol_data.db`；
+ * - `CSV/` —— 有 root=game 的语料补丁（CB-005 的 `_Rename.csv` 等），要「删链接 + 写字节」。
+ *
+ * 剩下的（`resources/` / `sound/` / `bad/`）只读，整目录链接即可。新增随包目录时先问一句
+ * 「出包期会不会往里写」，会写就加进本表。
+ */
+internal val OVERLAY_DATA_DIRS: Set<String> = setOf("plugins", "CSV")
+
+/**
+ * 目录链接判据：`NOFOLLOW_LINKS` 下 `isOther = true`（或 `isSymbolicLink = true`）。
+ *
+ * Windows junction 在 Java 眼里**不是** symbolic link（`Files.isSymbolicLink` 回 false），
+ * 只有 `BasicFileAttributes.isOther` 能把它与实体目录区分开（2026-12-08 实测：
+ * junction 的 `isDirectory=true` / `isOther=true` / `isSymbolicLink=false`）。
+ * 这个判据是「清理时绝不递归进链接」的唯一保险 —— 递归进 junction 就是删共享根语料。
+ */
+internal fun isLinkedDir(p: File): Boolean = try {
+    val attrs = Files.readAttributes(p.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+    attrs.isOther || attrs.isSymbolicLink
+} catch (_: Throwable) {
+    false
+}
+
+/** 安全清除：链接只摘链接本身（`Files.delete` 不动目标），实体目录才递归删。 */
+internal fun clearStagedPath(p: File) {
+    if (!p.exists()) return
+    if (isLinkedDir(p)) {
+        Files.delete(p.toPath())
+        return
+    }
+    p.deleteRecursively()
+}
+
+/**
+ * 把 [dst] 变成指向 [src] 的目录链接（已指向同一目标则幂等跳过）。
+ *
+ * Windows 走 `mklink /J`（junction 免管理员，symlink 要开发者模式）；其余平台走
+ * `Files.createSymbolicLink`。链接对文件 API 透明，Gradle 目录快照与 AGP 资产合并都能读到
+ * 全部条目（2026-12-08 实测 `mergeReleaseAssets` 经 junction 合并 4,482 个 resources 件）。
+ */
+internal fun ensureJunction(dst: File, src: File) {
+    val sameTarget = dst.exists() && isLinkedDir(dst) &&
+        runCatching { dst.toPath().toRealPath() == src.toPath().toRealPath() }.getOrDefault(false)
+    if (sameTarget) return
+    clearStagedPath(dst)
+    dst.parentFile?.mkdirs()
+    if (System.getProperty("os.name").orEmpty().lowercase().contains("win")) {
+        val proc = ProcessBuilder("cmd", "/c", "mklink", "/J", dst.absolutePath, src.absolutePath)
+            .redirectErrorStream(true)
+            .start()
+        val output = proc.inputStream.readBytes().toString(Charsets.UTF_8)
+        val code = proc.waitFor()
+        check(code == 0 && dst.isDirectory) {
+            "建目录 junction 失败（exit=$code）：$dst -> $src；输出：${output.trim()}"
+        }
+    } else {
+        Files.createSymbolicLink(dst.toPath(), src.toPath())
+    }
 }
 
 /**

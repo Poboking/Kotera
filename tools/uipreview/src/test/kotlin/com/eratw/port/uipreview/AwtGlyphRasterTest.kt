@@ -12,6 +12,7 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import com.eratw.port.render.jvm.AwtGlyphRaster
 
 /**
  * [AwtGlyphRaster] 的单元口径（CONTRACT-UP2 验收①的单元面）：

@@ -3523,13 +3523,41 @@ class VariableStore(
      * **分页**：`offset`/`limit` 数的是变量条数；`limit` 硬上限 [MAX_LOCAL_PAGE]，
      * 超了返回 [DebugErrorCode.BAD_RANGE]（不静默截断，宿主该知道自己越界了）。
      * 元素值一律不在此返回：大数组走 [localElements] 分页，避免一次深拷贝几万个格子。
+     *
+     * [generation] = 调用方那次落停的暂停代数（[com.eratw.port.core.debug.PauseState.generation]）。
+     * 同一代数、同一帧下标下的多次翻页复用同一份名册（只算一次）；代数变化即重算 ——
+     * 名册本身仍不分配、不写任何变量。宿主按单线程调用（VM 已 parked）。
      */
-    fun localPage(frameIndex: Int, offset: Int, limit: Int): LocalPage {
+    fun localPage(frameIndex: Int, offset: Int, limit: Int, generation: Long): LocalPage {
         badPage(frameIndex, offset, limit, MAX_LOCAL_PAGE)?.let { return it }
-        val all = localViewsOf(frames[frameIndex])
+        val all = cachedLocalViews(frameIndex, generation)
         val from = minOf(offset, all.size)
         val to = minOf(from + limit, all.size)
-        return LocalPage(frameIndex, offset, limit, all.size, all.subList(from, to).toList())
+        // 缓存的是名册结构，不缓存「宿主手里的对象」：dims 是可变 IntArray，直接回传缓存
+        // 实例会让宿主的一次就地改写污染之后每一页。按页拷贝（条数 ≤ MAX_LOCAL_PAGE）。
+        val page = all.subList(from, to).map { LocalVarView(it.name, it.kind, it.dims.copyOf(), it.total) }
+        return LocalPage(frameIndex, offset, limit, all.size, page)
+    }
+
+    /** 名册缓存键：帧下标 + 暂停代数 + 帧实例（同一停下期间多页只算一次）。 */
+    private var rosterGeneration: Long = Long.MIN_VALUE
+    private var rosterFrameIndex: Int = -1
+    private var rosterFrame: Frame? = null
+    private var roster: List<LocalVarView>? = null
+
+    private fun cachedLocalViews(frameIndex: Int, generation: Long): List<LocalVarView> {
+        val f = frames[frameIndex]
+        val cached = roster
+        if (cached != null) {
+            val same = rosterGeneration == generation && rosterFrameIndex == frameIndex && rosterFrame === f
+            if (same) return cached
+        }
+        val all = localViewsOf(f)
+        roster = all
+        rosterFrame = f
+        rosterFrameIndex = frameIndex
+        rosterGeneration = generation
+        return all
     }
 
     /** 名册页的入参守卫（`null` = 参数与帧下标都合法）。 */

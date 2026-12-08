@@ -309,6 +309,19 @@ interface VmHost {
     }
 
     /**
+     * **取走调试暂停累计纳秒**（DEBUG-API v1 第 2 项 · 计时补偿）。
+     *
+     * VM 主循环在每条语句 [executeStatement] 返回后调用一次，把自上次调用以来「断点/单步
+     * 停住」累计的墙钟时长平移出段落墙钟起点（`maxRunMillis` / `infiniteLoopAlertTimeMs`
+     * 共用的 `segStartMs` 与无进展起点），使调试暂停不被当成「本段落算了太久」而误触闸。
+     *
+     * 缺省 `0L` = 零行为（既有无调试宿主逐条不变）。实现方负责「取走即清零」。
+     * **后台冻结**（[backgroundPaused] 分支）的时长不经这里 —— 那条路自己平移段落起点，
+     * 两处互斥、不会双扣。
+     */
+    fun consumeDebugPausedNanos(): Long = 0L
+
+    /**
      * 语句执行钩子（契约 C4）：VM 主循环遇到 `op in 29..197` 时按语句池下标取出
      * [Statement] 交给宿主。**默认实现抛 CodeEE**——接线未完成时必须显式失败，
      * 不许静默当 NOP（否则 golden 语料会"跑通"却不输出）。
@@ -2635,6 +2648,21 @@ class VirtualMachine(
                     } else {
                         host.executeStatement(statementOf(a), envAt(pc))
                     }
+                    // 调试暂停时长平移（DEBUG-API v1 第 2 项 P0-B）：断点/单步在语句前闸
+                    // （`ProcessRuntime.gateBeforeStatement`）park 的墙钟时长经宿主累加器取回，
+                    // 与后台冻结（上方 backgroundPaused 分支）同一口径——从段落墙钟起点与
+                    // 无进展起点一起平移掉，否则暂停会被当成「本段落算了太久」而误触
+                    // `maxRunMillis` / `infiniteLoopAlertTimeMs`。后台冻结的 park 不经过语句前闸，
+                    // 不进这个累加器，二者互斥不双扣。缺省尺与宿主尺都平移：宿主尺量的是
+                    // 「前台墙钟」（调试暂停属于前台，宿主尺未必扣过这一维）。
+                    val debugPausedNs = host.consumeDebugPausedNanos()
+                    if (wallClockTracked && debugPausedNs > 0L) {
+                        val debugPausedMs = debugPausedNs / NANOS_PER_MILLI
+                        if (debugPausedMs > 0L) {
+                            segStartMs += debugPausedMs
+                            noProgressStartMs += debugPausedMs
+                        }
+                    }
                     // 让出边界（M10-RUNB 输入等待 / M10-AWAIT 帧让出）：这条语句跨过了它 ⇒ 段落交界，
                     // 装置预算的段落计数与**死循环告警的行数/墙钟**一起从 0 重算；
                     // runSteps（executedSteps 口径）不动。
@@ -3880,6 +3908,9 @@ class VirtualMachine(
          * 取模会在归零后错过对齐点，越线判定与原版逐次等距的观感一致。
          */
         const val INFINITE_LOOP_CHECK_LINES = 10_000L
+
+        /** 纳秒 → 毫秒的换算因子（调试暂停时长平移墙钟段落起点用，见主循环消费点）。 */
+        const val NANOS_PER_MILLI = 1_000_000L
 
     /**
      * 「继续」后退避的**封顶**（毫秒）= 30 分钟。

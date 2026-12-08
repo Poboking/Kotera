@@ -1,7 +1,9 @@
 package com.eratw.port.uipreview
 
 import com.eratw.port.core.host.FileOps
-import com.eratw.port.core.host.TimerSink
+import com.eratw.port.render.jvm.GuardTimerSink
+import com.eratw.port.render.jvm.WallGuard
+import com.eratw.port.render.jvm.WallLimitExceeded
 import com.eratw.port.core.loader.BootMetadata
 import com.eratw.port.core.loader.ProgramLoader
 import com.eratw.port.core.proc.GameSession
@@ -211,48 +213,4 @@ class DeferredSandboxSystemOps(
     override fun upcheck() = delegate.upcheck()
 
     override fun cupcheck(target: Long) = delegate.cupcheck(target)
-}
-
-/**
- * 墙钟防卡死的预算（与 vmdbg `WallBudget` 同思路，检查点形状不同）：
- * 口径 = **单次 `resumeSystem()` 调用内**的墙钟上限。VM 线程每从
- * `GameSession.resumeSystem()` 返回一次就调 [progress] 重置起点（回到输入等待是期望态，
- * 不该算挂死）；`AWAIT` 族是让出边界（步数闸在此重算）又不经输入 sink
- * —— 挂在 [GuardTimerSink] 的 [TimerSink.delay] 上补这个缺口（vmdbg
- * `Assembler.kt:136-139` 实锤的第三类无界点）。
- *
- * 超限抛 [WallLimitExceeded]（非 CodeEE：不能被脚本 TRYC 捕获吞掉），VM 循环折成失败终局。
- * `wallMs <= 0` = 关闭检查。纯 CPU 死循环不经过检查点，由步数闸（`--steps`）兜住。
- */
-class WallGuard(private val wallMs: Long) {
-
-    @Volatile
-    private var lastProgressNs = System.nanoTime()
-
-    /** 记一次进度（VM 线程在每次 `resumeSystem` 返回后调）。 */
-    fun progress() {
-        lastProgressNs = System.nanoTime()
-    }
-
-    /** 超预算抛 [WallLimitExceeded]；`wallMs <= 0` = 关闭。 */
-    fun check() {
-        if (wallMs <= 0) return
-        val elapsedMs = (System.nanoTime() - lastProgressNs) / 1_000_000L
-        if (elapsedMs > wallMs) throw WallLimitExceeded(wallMs, elapsedMs)
-    }
-}
-
-/** 墙钟预算超限（非 CodeEE：不能被脚本 TRYC 捕获吞掉）。 */
-class WallLimitExceeded(val wallMs: Long, val elapsedMs: Long) :
-    RuntimeException("uipreview 函数挂起保护：单次推进墙钟 ${elapsedMs}ms 超过预算 ${wallMs}ms")
-
-/**
- * [TimerSink] 实现：`AWAIT` 语句走 `TimerSink.delay`（StatementExecutor 的 AWAIT 分支），
- * 是让出边界又不经输入 sink —— 预算检查挂在这里（vmdbg `WallTimerSink` 同款缺口）。
- * 装配点 = `session.runtime.execContext.timer`（`ExecContext.kt:157` 的 var 注入点）。
- */
-class GuardTimerSink(private val guard: WallGuard) : TimerSink {
-    override fun delay(millis: Long) {
-        guard.check()
-    }
 }

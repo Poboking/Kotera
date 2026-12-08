@@ -1187,6 +1187,13 @@ class ProcessRuntime(
     private var inRun = false
 
     /**
+     * 调试暂停累计纳秒（DEBUG-API v1 第 2 项 · 计时补偿）：[gateBeforeStatement] 每 park 一次
+     * 就把停住的墙钟时长累加到这里，VM 主循环经 [consumeDebugPausedNanos] 取走并平移段落
+     * 墙钟起点（见 `VmHost.consumeDebugPausedNanos`）。**VM 线程单写单读**（ADR-003 单线程 VM）。
+     */
+    private var debugPausedNanos: Long = 0L
+
+    /**
      * VM 线程身份（AE 车 `events.trigger` 的线程闸）：首次根级 [runEntry] 进入时记录
      * `Thread.currentThread()`，`events.trigger` 拿同一线程对象身份比对。
      *
@@ -2322,13 +2329,24 @@ class ProcessRuntime(
         } finally {
             pauseLock.unlock()
         }
-        // 解冻同时放行边界暂停（含断点/单步停住的那一档）：`GameSession.close` 只走这条
-        // 路，若 VM 正停在调试器断点上而这里不放行，close 的 join 会一直等下去。
-        if (!paused) pauseCtl.resume()
+        // 解冻只放行**已停住**的边界暂停（含断点/单步停住的那一档），不撤销尚未消费的
+        // 调试请求：`GameSession.close` 只走这条路，若 VM 正停在调试器断点上而这里不放行，
+        // close 的 join 会一直等下去；而「取消请求」是 [resume] 的语义，别在解冻里顺手做掉。
+        if (!paused) pauseCtl.release()
     }
 
     /** 见 [com.eratw.port.core.code.VmHost.backgroundPaused]。 */
     override fun backgroundPaused(): Boolean = backgroundPausedFlag
+
+    /**
+     * 见 [com.eratw.port.core.code.VmHost.consumeDebugPausedNanos]：取走并清零
+     * [debugPausedNanos]，VM 主循环据此平移段落墙钟起点。
+     */
+    override fun consumeDebugPausedNanos(): Long {
+        val n = debugPausedNanos
+        debugPausedNanos = 0L
+        return n
+    }
 
     /**
      * 见 [com.eratw.port.core.code.VmHost.parkAtStatementBoundary]：后台冻结在这里**真的**
@@ -2415,11 +2433,17 @@ class ProcessRuntime(
      * 不丢事件、不做背压：sink 慢就等于 VM 慢（宿主责任）。
      *
      * null = 零行为（与 [beforeStatementProbe] 同一条守卫）。
+     *
+     * 赋值非 null 时**自动串上**变量写通道（[attachVarWriteTrace]，幂等）—— 宿主只设
+     * sink 就能收到 [VarWriteTrace]，不必记得额外调一次；赋 null 时自动卸掉包装、
+     * 恢复宿主原来的 `writeProbe`。手动 [attachVarWriteTrace] / [detachVarWriteTrace]
+     * 仍是可用的低级入口，重复接管不会二次包装（那样会一条写发两个事件）。
      */
     var traceSink: TraceSink?
         get() = debugTap?.sink
         set(value) {
             debugTap = combineTap(debugTap?.before, value)
+            if (value == null) detachVarWriteTrace() else attachVarWriteTrace()
         }
 
     private fun combineTap(before: BeforeStatementProbe?, sink: TraceSink?): DebugTap? =
@@ -2445,6 +2469,8 @@ class ProcessRuntime(
      * 才 +1（宿主据此丢弃排队里的过期事件）。
      */
     fun resume() {
+        // 两条语义分开：解冻（release）只唤醒已停住的 park，不动待办请求；显式 resume
+        // 还要撤销尚未消费的请求并推进恢复代数（见 DebugPauseController 的 release/resume）。
         setBackgroundPaused(false)
         pauseCtl.resume()
     }
@@ -2488,12 +2514,26 @@ class ProcessRuntime(
      *
      * 只读：逐帧读函数键（O(depth)）与两个 pc，不遍历任何变量表、不改 VM 状态。
      * 字段读不出一律降级成 null / -1（不抛）。
+     *
+     * 采集前后各取一次 [pauseState]：代数变化（宿主在采集期间 resume 并重新落停）就丢弃
+     * 整份返回空表；成功时返回**不可修改**列表，宿主拿到的是快照而不是内部帧栈。
      */
     fun frames(): List<FrameView> {
         // 停住的 pc 以 [PauseState] 为准：断点/单步是「在目标语句**执行前**停住」，
         // 这时 `activeVm.lastPc` 还指着上一条语句，拿它当顶帧 pc 会让宿主高亮偏一条。
-        val state = pauseCtl.pauseState()
-        val depth = if (state.paused) store.callDepth() else 0
+        val before = pauseCtl.pauseState()
+        if (!before.paused) return emptyList()
+        val out = collectFrames(before)
+        // 采集期间宿主可能已 resume 并在下一条语句重新落停：代数变了（或已不在暂停态）
+        // 就整份丢弃 —— 混着两代的帧栈比空表更误导。
+        val after = pauseCtl.pauseState()
+        if (!after.paused || after.generation != before.generation) return emptyList()
+        return java.util.Collections.unmodifiableList(out)
+    }
+
+    /** [frames] 的采集本体（调用方已确认暂停态；返回新列表，出包前再复核一代）。 */
+    private fun collectFrames(state: PauseState): List<FrameView> {
+        val depth = store.callDepth()
         if (depth <= 0) return emptyList()
         val keys = runCatching { store.frameKeys() }.getOrDefault(emptyList())
         val from = maxOf(0, depth - MAX_LIVE_FRAMES)
@@ -2526,7 +2566,8 @@ class ProcessRuntime(
         if (!pauseCtl.isPaused) {
             return LocalPage(frameIndex, offset, limit, 0, emptyList(), DebugErrorCode.NOT_PAUSED)
         }
-        return runCatching { store.localPage(frameIndex, offset, limit) }.getOrElse {
+        // generation = 本次落停的代数：同一暂停里翻多页复用变量名册，下一次落停自动重算。
+        return runCatching { store.localPage(frameIndex, offset, limit, pauseCtl.pauseState().generation) }.getOrElse {
             LocalPage(frameIndex, offset, limit, 0, emptyList(), DebugErrorCode.UNSUPPORTED)
         }
     }
@@ -2552,13 +2593,27 @@ class ProcessRuntime(
         // 宿主两套读数（实时帧栈 / 错误快照）的行序永远一致。
         val chain = runCatching { erbFrameStack() }.getOrDefault(emptyList())
         val top = chain.firstOrNull()
-        val site = top?.let {
-            SourceSite(
-                file = null,
-                line = it.line,
-                function = it.function,
-                pc = it.pc,
+        val code = error as? CodeEE
+        // 文件维度优先取异常自带的抛点文件（MODERN-R8-A 起 VM/语句层都会盖章）；没有时按
+        // 最内帧下标回退（与 `scriptFileOf` 同一判据，天然过滤空串与 `·` 合成入口）。
+        val file = code?.scriptFile?.takeIf { it.isNotEmpty() }
+            ?: top?.let { scriptFileOfIndex(it.functionIndex, it.function ?: "") }
+        val site = when {
+            top != null -> SourceSite(
+                file = file,
+                line = top.line,
+                function = top.function,
+                pc = top.pc,
             )
+            // 无异常离栈镜像（非 VM 线程 / 已回卷）但 CodeEE 自带位置：不能因为没帧就丢掉位置。
+            code != null && (code.funcName != null || code.line >= 0 || code.pc >= 0 || file != null) ->
+                SourceSite(
+                    file = file,
+                    line = code.line,
+                    function = code.funcName,
+                    pc = code.pc,
+                )
+            else -> null
         }
         return ErrorSnapshot(
             code = errorCodeOf(error),
@@ -2588,9 +2643,19 @@ class ProcessRuntime(
      *
      * 顺序刻意是「请求优先、探针后置」：`requestPause` 是宿主显式意图（暂停键 / 单步），
      * 不该因为探针恰好返回 false 而被吞掉。
+     *
+     * **恢复竞态（P0-A）**：登记时记下的恢复代数经 [DebugPauseController.PendingPause.epoch]
+     * 传进 [DebugPauseController.park]；探针在跑之前先取一次 [DebugPauseController.currentEpoch]，
+     * 用作断点（无显式请求）的期望代数。宿主在「取走请求 / 跑探针」到「真正 park」之间 resume
+     * 过，代数就前进，park 判为过期直接返回 —— 不再停在一条永远不会再来的 resume 上。
+     *
+     * **计时补偿（P0-B）**：各语句 park 的墙钟时长累加进 [debugPausedNanos]，由 VM 主循环
+     * 平移段落墙钟起点，避免断点/单步停住的时长被 `maxRunMillis` / 死循环闸误计。
      */
     private fun gateBeforeStatement(tap: DebugTap?, env: StmtEnv) {
-        var reason = pauseCtl.takePending()
+        val epochAtGate = pauseCtl.currentEpoch()
+        val pend = pauseCtl.takePending()
+        var reason = pend?.reason
         val before = tap?.before
         if (before != null) {
             val idx = activeVm.currentFunctionIndex
@@ -2606,8 +2671,15 @@ class ProcessRuntime(
             if (want && reason == null) reason = PauseReason.BREAKPOINT
         }
         val why = reason ?: return
+        // 显式请求用它登记时的代数；断点（无请求）用闸入口的代数。两者都随 resume 前进而失效。
+        val expected = pend?.epoch ?: epochAtGate
         val site = siteOf(env.pc, activeVm.currentFunctionIndex, env.functionKey)
-        if (pauseCtl.park(why, env.pc, site)) return
+        val pauseStartNs = System.nanoTime()
+        val resumed = pauseCtl.park(why, env.pc, site, expected)
+        // VM 线程单写：累计本语句的停顿，交给 VM 主循环平移墙钟段落起点（见调用点）。
+        val pausedNs = System.nanoTime() - pauseStartNs
+        if (pausedNs > 0L) debugPausedNanos += pausedNs
+        if (resumed) return
         // park 期间被中断（宿主 close / 会话拆解）：走与 VM 暂停分支同一条出口，
         // 让 close 的 join 不必等这一局跑完（消息逐字同 Vm.shutdownInterruptedAt）。
         throw CodeEE(
@@ -2766,7 +2838,8 @@ class ProcessRuntime(
                     function = functionNameOfKey(key),
                     depth = maxOf(scopeDepth - 1, 0),
                     name = name,
-                    indices = indices.copyOf(),
+                    // 标量写（空下标）按 KDoc/契约给 null，不拿空数组冒充「零维」。
+                    indices = indices.takeIf { it.isNotEmpty() }?.copyOf(),
                     old = boundValue(old),
                     new = boundValue(new),
                 ),
@@ -4647,7 +4720,12 @@ class ProcessRuntime(
     // ------------------------------------------------------------------
 
     /** 从程序入口执行到底（等价 `vm.run()`）。 */
-    fun execute(): Long = runEntry(program.entryFunction, null)
+    fun execute(): Long {
+        // 清一次上一局可能残留的调试暂停累计（异常退出时 VM 主循环没来得及消费），
+        // 避免把上一局的停顿时长错加到新一局的首段墙钟起点上（DEBUG-API v1 P0-B）。
+        debugPausedNanos = 0L
+        return runEntry(program.entryFunction, null)
+    }
 
     /**
      * 从任意函数启动一次完整执行：目标函数直接作为 VM 的第 0 帧

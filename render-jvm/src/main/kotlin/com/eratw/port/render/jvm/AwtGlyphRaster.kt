@@ -1,4 +1,4 @@
-package com.eratw.port.uipreview
+package com.eratw.port.render.jvm
 
 import com.eratw.port.render.glyph.CellMetrics
 import com.eratw.port.render.glyph.FallbackWidthClass

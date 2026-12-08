@@ -137,8 +137,10 @@ class RefBufferGuardFaceTest {
         val faceResult = b.sprites.evictCompositedSpritesWithinBudget(resident, 0L, guards, scratch)
 
         assertEquals(setResult, faceResult, "读数逐字一致（预算 0 ⇒ 候选穷尽才停）")
-        assertEquals(n, faceResult.sprites, "装置：除 CBG 那张外全摘")
-        assertEquals(pixelsPerSheet * n, faceResult.pixels, "释放条数 = 摘掉的 n 张 × 每张像素数")
+        // 2026-12-08 契约变更（映姫 预合成波的根治）：这一档不再直接摘名字，先把像素搬 native，
+        // 搬得动就一个名字都不摘 —— 摘名字会让唯一创建闸转假、下一屏整批重算（真机 11.8 s + 顶爆堆）。
+        assertEquals(0, faceResult.sprites, "新契约：像素搬得动就不摘名字（含 CBG 那张）")
+        assertEquals(pixelsPerSheet * n, faceResult.pixels, "释放条数 = 搬 native 的 n 张 × 每张像素数")
         assertEquals(a.sprites.names(), b.sprites.names(), "剩下的名字集合逐字相同")
         assertEquals(bytesPerSheet, a.cbg.pixelBytes, "旧臂：CBG 那张驻留不动")
         assertEquals(bytesPerSheet, b.cbg.pixelBytes, "新臂：CBG 那张驻留不动（护栏面真被闸用了）")

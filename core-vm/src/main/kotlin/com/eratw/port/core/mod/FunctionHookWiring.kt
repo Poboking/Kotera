@@ -7,6 +7,7 @@ import com.eratw.port.core.vars.VariableStore
 import com.eratw.port.modapi.KojoRouteDecision
 import com.eratw.port.modapi.ModCallArg
 import com.eratw.port.modapi.ModValue
+import java.util.Locale
 
 /**
  * 函数 / 事件 Hook 的**生产接线**（§20.1 的执行侧）。
@@ -52,21 +53,26 @@ object FunctionHookWiring {
     const val AUX_SLOT = "mod.functionhooks"
 
     /**
-     * 口上派发的只读观察口（DEBUG-API v1 的 P2 第 9 项；null = 零行为）。
+     * 装/卸**本会话**的口上派发观察口（DEBUG-API v1 的 P2 第 9 项；null = 卸载）。
      *
-     * 宿主/调试器**只装不写**：实现拿到的是拷贝后的现场，改不动实参、也改不了返回值；
-     * 抛错一律吞掉（观测口不许掐玩家指令）。@Volatile 单写多读。
+     * 观察口挂在会话 [Handle] 上而不是 object 单槽：多会话（读档重装 / 并行宿主）各看各的，
+     * 互不覆盖。宿主/调试器**只装不写**：实现拿到的是拷贝后的现场，改不动实参、也改不了
+     * 返回值；抛错一律吞掉（观测口不许掐玩家指令）。@Volatile 单写多读。
      */
-    @Volatile
-    private var dispatchObserver: KojoDispatchObserver? = null
-
-    /** 装/卸观察口（null = 卸载）；重复安装 = 覆盖。 */
-    fun installDispatchObserver(observer: KojoDispatchObserver?) {
-        dispatchObserver = observer
+    fun installDispatchObserver(store: VariableStore, observer: KojoDispatchObserver?) {
+        val handle = store.aux.slot(AUX_SLOT) { Handle(null, null, null, {}) }
+        handle.dispatchObserver = observer
     }
 
-    /** 事件发射（拷贝实参 + 吞异常；observer 缺席时只多一次 @Volatile 读）。 */
+    /** 按实例同一性摘除观察口（不误伤后一会话装的另一个）。 */
+    fun uninstallDispatchObserver(store: VariableStore, observer: KojoDispatchObserver) {
+        val handle = store.aux.peek<Handle>(AUX_SLOT) ?: return
+        if (handle.dispatchObserver === observer) handle.dispatchObserver = null
+    }
+
+    /** 事件发射（拷贝实参 + 吞异常；handle / observer 缺席时零行为）。 */
     private fun observeDispatch(
+        handle: Handle?,
         key: String,
         intArgs: LongArray,
         strArgs: Array<String>,
@@ -74,7 +80,7 @@ object FunctionHookWiring {
         outcome: KojoDispatchOutcome,
         ret: ModValue?,
     ) {
-        val observer = dispatchObserver ?: return
+        val observer = handle?.dispatchObserver ?: return
         runCatching {
             observer.onDispatch(
                 KojoDispatchEvent(
@@ -84,6 +90,9 @@ object FunctionHookWiring {
                     strRet = strRet,
                     outcome = outcome,
                     ret = ret,
+                    charaNo = runCatching {
+                        KojoRouteRegistry.charaNoOf(key.uppercase(Locale.ROOT))
+                    }.getOrNull(),
                 ),
             )
         }
@@ -97,6 +106,7 @@ object FunctionHookWiring {
      * [value] 是 by-value 实参，求值一次、只回传一次，不重复调用 [original]。
      */
     private fun observed(
+        handle: Handle?,
         key: String,
         intArgs: LongArray,
         strArgs: Array<String>,
@@ -104,7 +114,7 @@ object FunctionHookWiring {
         outcome: KojoDispatchOutcome,
         value: ModValue,
     ): ModValue {
-        observeDispatch(key, intArgs, strArgs, strRet, outcome, value)
+        observeDispatch(handle, key, intArgs, strArgs, strRet, outcome, value)
         return value
     }
 
@@ -123,7 +133,11 @@ object FunctionHookWiring {
         var route: KojoRouteRegistry?,
         var comTrigger: ComDispatchTrigger?,
         var logSink: (String) -> Unit,
-    )
+    ) {
+        /** 本会话的调试观察口；[install] 不重置它（调试设施，读档重装保留）。 */
+        @Volatile
+        var dispatchObserver: KojoDispatchObserver? = null
+    }
 
     /** 把本会话的全链引擎挂到 [store]；重复安装 = 覆盖（读档后重装同形）。[kojoRoute] 缺省 null = 不装路由表（关态直通）。 */
     fun install(
@@ -194,11 +208,15 @@ object FunctionHookWiring {
         original: (LongArray, Array<String>) -> ModValue,
     ): ModValue {
         val handle = store.aux.peek<Handle>(AUX_SLOT)
-            ?: return observed(key, intArgs, strArgs, strRet, KojoDispatchOutcome.BYPASS, original(intArgs, strArgs))
+            ?: return observed(
+                null, key, intArgs, strArgs, strRet, KojoDispatchOutcome.BYPASS, original(intArgs, strArgs),
+            )
         val route = handle.route
         val nothingWired = route == null && handle.pipeline == null && handle.comTrigger == null
         if (nothingWired) {
-            return observed(key, intArgs, strArgs, strRet, KojoDispatchOutcome.BYPASS, original(intArgs, strArgs))
+            return observed(
+                handle, key, intArgs, strArgs, strRet, KojoDispatchOutcome.BYPASS, original(intArgs, strArgs),
+            )
         }
         // COM 派发触发（M4 COM 级 witness 缝，FAMILY-READY 批次 3）：键集命中 = 玩家刚发起一次
         // 互动（语料 USERCOM 入口），在路由/hook/原函数**之前**给触发器一次只读观察机会——
@@ -219,21 +237,25 @@ object FunctionHookWiring {
             when (val decision = route.resolve(key, combine(intArgs, strArgs))) {
                 is KojoRouteDecision.TakeOver -> {
                     val value = resultOf(handle, key, decision.value, strRet)
-                    return observed(key, intArgs, strArgs, strRet, KojoDispatchOutcome.TAKE_OVER, value)
+                    return observed(
+                        handle, key, intArgs, strArgs, strRet, KojoDispatchOutcome.TAKE_OVER, value,
+                    )
                 }
                 else -> Unit
             }
         }
         val pipeline = handle.pipeline
         if (pipeline == null || !pipeline.hasHooks(key)) {
-            return observed(key, intArgs, strArgs, strRet, KojoDispatchOutcome.ORIGINAL, original(intArgs, strArgs))
+            return observed(
+                handle, key, intArgs, strArgs, strRet, KojoDispatchOutcome.ORIGINAL, original(intArgs, strArgs),
+            )
         }
         val args = combine(intArgs, strArgs)
         val outcome = pipeline.dispatch(key, args) {
             original(intsOf(args, intArgs.size), strsOf(args, intArgs.size))
         }
         val value = resultOf(handle, key, outcome.returnValue, strRet)
-        observeDispatch(key, intArgs, strArgs, strRet, KojoDispatchOutcome.HOOK, value)
+        observeDispatch(handle, key, intArgs, strArgs, strRet, KojoDispatchOutcome.HOOK, value)
         reportFailures(handle, outcome.failures)
         return value
     }

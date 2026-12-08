@@ -5,6 +5,7 @@ import com.eratw.port.core.compile.ErbProgramCompiler
 import com.eratw.port.core.compile.FuncSig
 import com.eratw.port.core.compile.FunctionBytecode
 import com.eratw.port.core.config.ConfigKey
+import com.eratw.port.core.debug.PauseReason
 import com.eratw.port.core.err.CodeEE
 import com.eratw.port.core.expr.Expr
 import com.eratw.port.core.expr.OperandType
@@ -25,6 +26,7 @@ import com.eratw.port.core.vars.DimParser
 import com.eratw.port.core.vars.DimSpec
 import java.nio.file.Files
 import java.nio.file.Path
+import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -202,6 +204,39 @@ class GameSessionTest {
             // 所以被选中的 AAA/BBB 与下一条 PRINTL TAILED 拼在同一显示行。
             assertTrue(lines[2] == "AAATAILED" || lines[2] == "BBBTAILED", "PRINTDATA 必须命中数据节，实为 ${lines[2]}")
             assertEquals(3, lines.size, "不应有多余行: $lines")
+        } finally {
+            s.close()
+        }
+    }
+
+    @Test
+    fun `debugSourceMap 惰性单实例且反查与审计可用`(@TempDir dir: Path) {
+        val f = fixture()
+        val s = session(f, dir)
+        try {
+            val map = s.debugSourceMap
+            assertSame(map, s.debugSourceMap, "惰性只装配一次，宿主可缓存")
+            assertTrue(map.audit().pcTotal > 0)
+            assertEquals(0, map.findFunction("system_title"), "函数名查找大小写不敏感")
+            assertEquals("TEST.ERB", map.at(0).file, "pc 归属走侧车 position")
+            val line0 = map.at(0).line0
+            assertTrue(map.pcsAt("TEST.ERB", line0).contains(0), "位置 → pc 反查命中首条指令")
+        } finally {
+            s.close()
+        }
+    }
+
+    @Test
+    fun `close 撤销已登记的调试暂停请求`(@TempDir dir: Path) {
+        val s = session(fixture(), dir)
+        try {
+            s.runtime.requestPause(PauseReason.STEP)
+            s.close()
+            // close 是终态收口：请求必须被撤销，否则单独 close（不 interrupt）后 VM 会停在
+            // 一个无人唤醒的调试 park 上。这里跑一遍执行流，线程必须能自行结束。
+            val t = thread(name = "debug-close-race-vm") { runCatching { s.runtime.execute() } }
+            t.join(5_000)
+            assertFalse(t.isAlive, "close 后 VM 不应停在调试暂停上")
         } finally {
             s.close()
         }

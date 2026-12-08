@@ -345,12 +345,32 @@ object MemoryBudget {
         if (whole <= 0L) "?" else ((part * PERCENT_SCALE) / whole).toString()
 
     /**
-     * 临时解码额度的记账面（W1 只有记账，没有门禁）。
+     * 一笔临时额度票据（W3）。[bytes] 是本笔独占的 SCRATCH 字节，[serial] 只用于诊断去重。
+     *
+     * 票据由 [Ledger.request] 发放、由 [Ledger.release] 或 [Ledger.transfer] 结清；两者都**幂等**
+     * （[settled] 一经置位就不再动账），这样 `try/finally` 与成功转交两条路同时走也不会双还。
+     *
+     * 线程口径：本对象在发放它的那把 [Ledger] 锁内改 [settled]，调用方只读取，不自己改状态。
+     */
+    class Grant internal constructor(
+        val bytes: Long,
+        val serial: Long,
+    ) {
+        internal var settled: Boolean = false
+    }
+
+    /**
+     * 临时解码额度账本（W1 只记账；W3 起兼作**跨线程门禁 + 原子转交**）。
      *
      * 单锁内的 `Long` 计数：`inFlight` 是当前在飞的临时字节，`peak` 是历史最高水位。
-     * W3 的申请门禁会拿 `inFlight + request <= scratchCap` 判；W5 的峰值预测吃 [peak]。
+     * [request] 拿 `inFlight + bytes <= cap` 做“还能不能给”的唯一判定 —— 解码 worker 与
+     * VM 线程共用同一把锁，这是防超卖的唯一入口（契约 §2.2）。[transfer] 在**同一临界区**
+     * 完成“票据出账 + 最终资源入 EVICTABLE 账”，堵住契约 §3.1.1 的无账窗口。
      *
-     * 线程口径：解码 worker 与 VM 线程都会进，所以必须同锁；锁内不回调、不分配。
+     * W1 的 [enter] / [exit] / [noteDenial] 全部保留：前者是老调用面的免票记账（不改变语义），
+     * 后两者现在记的是真实拒单而非占位。
+     *
+     * 锁内不回调、不分配（稳态零分配口径与 [SpriteEvictScratch] 同族）。
      */
     class Ledger {
 
@@ -359,8 +379,88 @@ object MemoryBudget {
         private var peak = 0L
         private var enters = 0L
         private var denials = 0L
+        private var serial = 0L
+        private var evictableBytes = 0L
+        private var transferred = 0L
 
-        /** 登记一笔临时占用（进入解码）。 */
+        /**
+         * 门禁是否**已武装**（W3-b，接线前置安全条件）：默认 `false` = 只记账、永不拒。
+         *
+         * 为什么默认关：`GraphicsBuffer` / `GraphicsPool` / `SpriteBitmapSource` 都是 L3
+         * `StateHash` 按字段名反射混入 `aux:gfx` 簇的对象（`GraphicsBuffer.kt:2093` 的硬纪律：
+         * 给它们加字段就要重落一次链常量，那是组长的活）。所以「把 `Ledger` 注入到四条解码路径」
+         * 在本波内**无法在不加字段的前提下完成** —— 而门禁一旦提前生效、宿主又还没配 `cap`，
+         * 每次 `request` 都会因 `cap <= 0` 被拒 ⇒ 全部解码失败，游戏当场废掉。
+         *
+         * 于是把「武装」与「接线」拆开：接线方注入 `Ledger` 后必须显式 `enabled = true` 才生效；
+         * 未武装时 [request] 仍记账（`inFlight` / `peak` / `enters` 照常更新，W5 观测要吃这些数），
+         * 但**永不拒单**、`denials` 恒 0 —— 运行期行为与改造前逐字相同。
+         *
+         * 线程口径：宿主要在 bootstrap 完成后写一次（单写者），读侧在 [request] 的锁内。
+         */
+        @Volatile
+        var enabled: Boolean = false
+
+        /**
+         * 申请一笔临时额度。拿得到返回票据，拿不到返回 null 并记一次拒单。
+         *
+         * 判式写成 `bytes <= cap - inFlight` 而非 `inFlight + bytes <= cap`，避免超大额度加法溢出；
+         * [cap] 是当前可花 SCRATCH 额度（由宿主按堆况动态给），`<= 0` 表示此刻无额度。
+         * 未武装（[enabled] = false）时跳过这条判式：只记账、不拒。
+         *
+         * [bytes] 为 0 时发一张免票成功的零额票据（不占额度、[release] / [transfer] 均为空操作），
+         * 免得调用方为“不需要临时缓冲”的解码再分一条分支。
+         */
+        fun request(bytes: Long, cap: Long): Grant? {
+            if (bytes < 0L) return null
+            return synchronized(lock) {
+                if (bytes == 0L) {
+                    Grant(0L, ++serial)
+                } else if (!enabled || (cap > 0L && bytes <= cap - inFlight)) {
+                    inFlight += bytes
+                    enters++
+                    serial++
+                    if (inFlight > peak) peak = inFlight
+                    Grant(bytes, serial)
+                } else {
+                    denials++
+                    null
+                }
+            }
+        }
+
+        /** 归还一笔票据（幂等；重复归还或零额票据不改账）。 */
+        fun release(grant: Grant) {
+            if (grant.bytes <= 0L || grant.settled) return
+            synchronized(lock) {
+                if (grant.settled) return@synchronized
+                grant.settled = true
+                inFlight -= grant.bytes
+                if (inFlight < 0L) inFlight = 0L
+            }
+        }
+
+        /**
+         * 原子转交：同一锁内“票据出账 + 最终资源入 EVICTABLE 账”（契约 §3.1.1）。
+         *
+         * [finalBytes] 是解码产物最终驻留的字节数，可与票据额度不同（中间副本会归还）；
+         * 负数钳到 0。转交后票据即结清，再 [release] 不会重复出账。
+         */
+        fun transfer(grant: Grant, finalBytes: Long) {
+            if (grant.settled) return
+            synchronized(lock) {
+                if (grant.settled) return@synchronized
+                grant.settled = true
+                if (grant.bytes > 0L) {
+                    inFlight -= grant.bytes
+                    if (inFlight < 0L) inFlight = 0L
+                }
+                if (finalBytes > 0L) evictableBytes += finalBytes
+                transferred++
+            }
+        }
+
+        /** 登记一笔临时占用（W1 免票记账口径，保留；W3 的门禁走 [request]）。 */
         fun enter(bytes: Long) {
             if (bytes <= 0L) return
             synchronized(lock) {
@@ -379,7 +479,7 @@ object MemoryBudget {
             }
         }
 
-        /** 记一次「申请被拒」（W3 才有真的拒；W1 只留位，恒 0）。 */
+        /** 记一次「申请被拒」（W1 只留位恒 0；W3 由 [request] 真实拒单时自增）。 */
         fun noteDenial() {
             synchronized(lock) { denials++ }
         }
@@ -392,11 +492,18 @@ object MemoryBudget {
 
         fun denialCount(): Long = synchronized(lock) { denials }
 
-        /** 记账行：`scr in=12 peak=64 enters=7 denials=0`（MiB）。 */
+        /** 已转交入 EVICTABLE 账的驻留字节（本波只记账，不参与淘汰判据）。 */
+        fun evictableBytes(): Long = synchronized(lock) { evictableBytes }
+
+        /** 原子转交次数（W3 出口的“成功解码”计数）。 */
+        fun transferredCount(): Long = synchronized(lock) { transferred }
+
+        /** 记账行：`scr in=12 peak=64 enters=7 denials=0 evict=96 xfer=7`（MiB）。 */
         fun describe(): String = synchronized(lock) {
             val inMib = inFlight / BYTES_PER_MIB
             val peakMib = peak / BYTES_PER_MIB
-            "scr in=$inMib peak=$peakMib enters=$enters denials=$denials"
+            val evictMib = evictableBytes / BYTES_PER_MIB
+            "scr in=$inMib peak=$peakMib enters=$enters denials=$denials evict=$evictMib xfer=$transferred"
         }
     }
 }

@@ -12,6 +12,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import com.eratw.port.render.jvm.JvmGraphicsSink
 
 /**
  * 图片入帧（CONTRACT-UP2 验收②③）：资源名 → 文件解析（GameImageFiles 口径）→

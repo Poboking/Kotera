@@ -176,4 +176,31 @@ class MemoryBudgetTest {
         assertTrue(line.contains("dv=437 nat=99 oth=154"), line)
         assertTrue(line.contains(" ok "), "PSS 未校准 ⇒ 不得把进程级 89% 算成 tight：$line")
     }
+
+    /**
+     * 内存紧张恢复的**装置面**（契约 §5-6 的纯 JVM 那一半）。
+     *
+     * 真机读数真值仍 `BLOCKED(无设备)`；这里交付的是可复跑判据：同一份读数口径下，
+     * 档位随堆填充率单调升降，且回落即回 NORMAL —— **不许黏住**（黏住就等于一次紧张
+     * 之后永久降档，玩家再也拿不回缓存加速面）。
+     */
+    @Test
+    fun `紧张档位随读数升降且回落可逆`() {
+        fun band(used: Long): MemoryBudget.Pressure = MemoryBudget.pressureOf(
+            MemoryBudget.indexOf(MemoryBudget.Reading(heapUsed = used, heapMax = heap512)),
+        )
+
+        assertEquals(MemoryBudget.Pressure.NORMAL, band(256L * mib), "50% = ok")
+        assertEquals(MemoryBudget.Pressure.TIGHT, band(455L * mib), "88.9% = tight")
+        assertEquals(MemoryBudget.Pressure.CRITICAL, band(490L * mib), "95.7% = crit")
+        assertEquals(MemoryBudget.Pressure.TIGHT, band(455L * mib), "回落一档 ⇒ tight")
+        assertEquals(MemoryBudget.Pressure.NORMAL, band(256L * mib), "回到 NORMAL，不得黏住")
+
+        // 同一条恢复路：可花额度必须跟着回升，否则「回 NORMAL」只是标签变了。
+        assertTrue(
+            MemoryBudget.spendableBytes(256L * mib, heap512) >
+                MemoryBudget.spendableBytes(490L * mib, heap512),
+            "回落之后可花额度必须回升",
+        )
+    }
 }

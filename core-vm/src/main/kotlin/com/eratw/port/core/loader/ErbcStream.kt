@@ -2330,7 +2330,35 @@ internal class CacheAdmission(
     private val enabled: () -> Boolean = { true },
     private val freeBytes: () -> Long = { HeapReserve.freeBytes() },
     private val maxBytes: () -> Long = { HeapReserve.maxBytes() },
+    private val clockMs: () -> Long = { System.nanoTime() / NANOS_PER_MILLI },
 ) {
+
+    /**
+     * 停缓存计数面（W4，契约 §1.2 第 5 条）。
+     *
+     * 改造前这里是一处**静默降级**：回收异常被 `runCatching` 吞掉、`suspended` 一置位就再没人知道
+     * 「这台设备已经关掉条目缓存加速面多久、关了几次、为什么关」。玩家侧只表现为「越玩越卡」，
+     * 取证时无从判定。本计数面把四件事记成可读账：进入停摆次数、累计停摆时长、
+     * 回收异常次数、最近一次停摆原因。
+     *
+     * 热路径口径：`beforeDecode` 每次语句物化都进，这里只做 `Long` 自增与一次时钟读，
+     * 不分配、不拼串；串只在 [describe] 里拼（诊断口径，非热路径）。
+     */
+    /** 进入停摆的累计次数（只在 false → true 的转变点 +1，停摆期间不重复计）。 */
+    private var suspendEntries = 0L
+
+    /** 累计停摆毫秒数（每次解除时把「本次停摆时长」加上去；未解除的那一段不在账上）。 */
+    private var suspendedTotalMs = 0L
+
+    /** 回收回调抛异常的次数（这是 `runCatching` 原来完全吞掉的那一类）。 */
+    private var releaseFailures = 0L
+
+    /** 最近一次进入停摆的原因：`RELEASE_FAILED` / `NO_HEADROOM`，`null` = 从未停过。 */
+    private var lastSuspendReason: String? = null
+
+    /** 本次停摆的起点（毫秒；0 = 未停摆）。 */
+    private var suspendSinceMs = 0L
+
     /** 是否已停缓存：进保留线且还不回来时置位，回到保留线之上自动解除。 */
     private var suspended = false
 
@@ -2340,15 +2368,63 @@ internal class CacheAdmission(
         val max = maxBytes()
         if (suspended) {
             if (!HeapReserve.admit(freeBytes(), max, 0L)) return true
-            suspended = false
+            resume()
             return false
         }
         if (HeapReserve.admit(freeBytes(), max, 0L)) return false
-        // 回收是尽力而为：炸了等于没还回来（见类头第二条边界），异常不上抛。
-        runCatching { release() }
+        // 回收是尽力而为：炸了等于没还回来（见类头第二条边界），异常不上抛——但**要记账**
+        // （原先这一行是纯 `runCatching`，失败与「还了但没还够」在账上无法区分）。
+        val released = runCatching { release() }.isSuccess
+        if (!released) releaseFailures++
         if (HeapReserve.admit(freeBytes(), max, 0L)) return false
-        suspended = true
+        suspend(if (released) REASON_NO_HEADROOM else REASON_RELEASE_FAILED)
         return true
+    }
+
+    /** 置停摆态并记一笔进入（[reason] 进 [lastSuspendReason]）。 */
+    private fun suspend(reason: String) {
+        suspended = true
+        suspendEntries++
+        suspendSinceMs = clockMs()
+        lastSuspendReason = reason
+    }
+
+    /** 解除停摆并把本次时长并入累计（时钟回拨时按 0 计，不让负数污染账）。 */
+    private fun resume() {
+        val since = suspendSinceMs
+        if (since != 0L) {
+            val elapsed = clockMs() - since
+            if (elapsed > 0L) suspendedTotalMs += elapsed
+        }
+        suspended = false
+        suspendSinceMs = 0L
+    }
+
+    /** 进入停摆的累计次数（W4 读数；装载趟与 [enabled] 关闭时不参与）。 */
+    fun suspendEntryCount(): Long = suspendEntries
+
+    /** 累计停摆毫秒数（不含正在进行的这一段）。 */
+    fun suspendedMillis(): Long = suspendedTotalMs
+
+    /** 回收回调抛异常的次数（「按没还回来处理」的真实发生次数）。 */
+    fun releaseFailureCount(): Long = releaseFailures
+
+    /** 当前是否在停摆态。 */
+    fun isSuspended(): Boolean = suspended
+
+    /** 最近一次进入停摆的原因；从未停过为 `null`。 */
+    fun lastSuspendReasonOrNull(): String? = lastSuspendReason
+
+    /**
+     * 诊断行：`cache susp=3 totalMs=4120 relFail=1 now=0 reason=NO_HEADROOM`。
+     *
+     * 进 `mem.txt` 的六相位快照（契约 §2.4 口径：观测量进 mem，不塞 trail）。
+     * 未停过时 `reason=-`，不写假读数。
+     */
+    fun describe(): String {
+        val now = if (suspended) 1 else 0
+        return "cache susp=$suspendEntries totalMs=$suspendedTotalMs " +
+            "relFail=$releaseFailures now=$now reason=${lastSuspendReason ?: "-"}"
     }
 
     /** 写缓存前判式：块已分配（不再新增背衬）恒放行；要新分配时按 [blockBytes] 过保留线。 */
@@ -2357,6 +2433,16 @@ internal class CacheAdmission(
         if (suspended) return false
         if (blockAllocated) return true
         return HeapReserve.admit(freeBytes(), maxBytes(), blockBytes)
+    }
+
+    companion object {
+        private const val NANOS_PER_MILLI: Long = 1_000_000L
+
+        /** 停摆原因：还过一次仍不够（回收正常但没还够）。 */
+        private const val REASON_NO_HEADROOM: String = "NO_HEADROOM"
+
+        /** 停摆原因：回收回调本身抛了（与「还了但没还够」区分开，这是 W4 要暴露的那一类）。 */
+        private const val REASON_RELEASE_FAILED: String = "RELEASE_FAILED"
     }
 }
 
