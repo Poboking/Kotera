@@ -27,7 +27,30 @@ use std::sync::OnceLock;
 
 /// 冻结的 ja-JP CollationKey 表（`name \t hex(key bytes)`）。
 /// 由 `gen/dump-load-order.ps1` 生成；运行期只读、不依赖 JVM。
+///
+/// 这是**编进二进制的出厂表**（eraTW 语料的冻结结果）。第三方语料（名字集合不同）在
+/// `ERBCC_RS_DATA_DIR` 指向的目录里放一份按本语料生成的同名表即可覆盖，无需重编二进制；
+/// 缺省仍读出厂表，行为与引入本开关前逐字节相同。
 const KEY_TABLE_TSV: &str = include_str!("../data/ja-jp-collation-keys.tsv");
+
+/// 取生效的键表正文：`ERBCC_RS_DATA_DIR/ja-jp-collation-keys.tsv` 存在则用它，否则回退出厂表。
+///
+/// 为什么需要：第三方语料（EraPorter 的 14 款）文件名集合与 eraTW 不同，出厂表查不到就
+/// fail-closed；而 `include_str!` 的表只能重编二进制才能换。出包侧（`pack_release.py` /
+/// `build_all.py`）可以按语料生成一次表、用这个环境变量指过去。
+fn key_table_text() -> &'static str {
+    static OVERRIDE: OnceLock<Option<String>> = OnceLock::new();
+    OVERRIDE
+        .get_or_init(|| {
+            let dir = std::env::var("ERBCC_RS_DATA_DIR").ok()?;
+            if dir.trim().is_empty() {
+                return None;
+            }
+            std::fs::read_to_string(Path::new(dir.trim()).join("ja-jp-collation-keys.tsv")).ok()
+        })
+        .as_deref()
+        .unwrap_or(KEY_TABLE_TSV)
+}
 
 /// 装载序 fail-closed 错误。调用方应让它硬失败（panic / `?` 上抛），不得吞掉后退回序数序。
 #[derive(Debug)]
@@ -97,7 +120,7 @@ fn key_table() -> &'static HashMap<String, Vec<u8>> {
     static TABLE: OnceLock<HashMap<String, Vec<u8>>> = OnceLock::new();
     TABLE.get_or_init(|| {
         let mut map = HashMap::new();
-        for line in KEY_TABLE_TSV.lines() {
+        for line in key_table_text().lines() {
             let line = line.trim_end_matches('\r');
             let Some((name, hex)) = line.split_once('\t') else {
                 continue;
@@ -158,7 +181,19 @@ pub fn walk_sorted(root: &Path, suffix: &str) -> Result<Vec<PathBuf>, LoadOrderE
         // 后者每个条目额外一次 stat（Windows 上本项目语料实测单次毫秒级，5085 条目合计数十秒，
         // 是 walk+sort 从 175ms 退化到 ~20s 的根因）。枚举结果里已带类型，零额外 syscall。
         let ft = entry.file_type().map_err(|e| LoadOrderError::io(root, e))?;
-        if ft.is_dir() {
+        // Windows 目录 junction / 符号链接：`file_type()` 只报「重解析点」，既不是 dir
+        // 也不是 file ⇒ 会被整棵跳过（实测：EraPorter 的 staging 用 junction 挂语料子目录，
+        // 走查只看到根层 1 个文件）。这里对链接项再做一次跟随 stat 判真实类型；
+        // 只在 DSH/EraPorter 这类「链接农场」语料上生效，实体目录路径行为不变。
+        let (is_dir, is_file) = if ft.is_symlink() {
+            match fs::metadata(&path) {
+                Ok(m) => (m.is_dir(), m.is_file()),
+                Err(_) => (false, false),
+            }
+        } else {
+            (ft.is_dir(), ft.is_file())
+        };
+        if is_dir {
             let key = collation_key(&name)?.to_vec();
             dirs.push((key, path));
         } else if ft.is_file()
