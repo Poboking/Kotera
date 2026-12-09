@@ -33,8 +33,23 @@ use crate::types::{ErbccError, Outcome, EXIT_OK};
 /// `repo_root` 用于两件与语料无关的清单判据：`compiler-digest`（`digest::compiler_digest`）
 /// 与引擎版本串（`types::erbcc_version` 读 `Version.kt`），以及 NativePlugin 账本
 /// （[`crate::native_plugins::load`]）。
-pub fn run_rust_only(repo_root: &Path, corpus_root: &str, out_dir: &Path, jobs: usize) -> Outcome<i32> {
-    let corpus = PathBuf::from(corpus_root);
+/// 记一条「切片被跳过」：上屏 + 收进严格档的失败清单。
+///
+/// 单独成函数是为了让两个跳过点（probe 失败 / 正式发射失败）用同一份留痕形状 ——
+/// 严格档收尾时要把它们原样逐条打出来给用户看，两处文案分叉就等于有两套失败口径。
+fn report_skip(notes: &mut Vec<String>, skipped: &mut usize, name: &str, file: &str, err: &str) {
+    eprintln!("skip unit {name} ({file}): {err}");
+    notes.push(format!("{file} · {name}: {err}"));
+    *skipped += 1;
+}
+
+pub fn run_rust_only(
+    repo_root: &Path,
+    corpus_root: &str,
+    out_dir: &Path,
+    jobs: usize,
+    profile: Option<&'static crate::engine_profile::Profile>,
+) -> Outcome<i32> {    let corpus = PathBuf::from(corpus_root);
     if !corpus.is_dir() {
         return Err(ErbccError::Usage(format!("corpus 不是目录: {corpus_root}")));
     }
@@ -95,6 +110,24 @@ pub fn run_rust_only(repo_root: &Path, corpus_root: &str, out_dir: &Path, jobs: 
         |e| ErbccError::Io(format!("读 funcodes.tsv 失败: {e}")),
     )?)
     .map_err(|e| ErbccError::Io(format!("funcodes.tsv 解析失败: {e}")))?;
+    // `--engine-profile`：装上本轮档位（进程级只读配置，见 `engine_profile::active` 的 KDoc）。
+    // 生效点在**下游两处**，不在这里改表：
+    // - 语句层行首分派（`StmtParser::parse_code_line`：命令/方法腿按档位放行）；
+    // - 表达式层函数面（`LooseTables::resolve_variable/resolve_function`：被裁名落「未定义」）。
+    // 这样全量表始终在手上，被裁名才认得出「本来是内建、只是本档没有」，不会静默退化成变量。
+    if let Some(p) = profile {
+        crate::engine_profile::install(Some(p))
+            .map_err(|e| ErbccError::Io(format!("档位装载失败: {e}")))?;
+        eprintln!(
+            "engine-profile: {}（engine={} version={} family={}）；函数面 {} 个 / 行首合法 {} 个",
+            p.target.profile_id,
+            p.target.engine,
+            p.target.version,
+            p.target.family,
+            p.functions.len(),
+            p.commands.len()
+        );
+    }
     let ops = OpcodeTable::from_tsv(&std::fs::read_to_string(data.join("opcodes.tsv")).map_err(
         |e| ErbccError::Io(format!("读 opcodes.tsv 失败: {e}")),
     )?)
@@ -183,6 +216,8 @@ pub fn run_rust_only(repo_root: &Path, corpus_root: &str, out_dir: &Path, jobs: 
     let mut ref_sites: Vec<family::RefArgSite> = Vec::new();
     let mut emitted = 0usize;
     let mut skipped = 0usize;
+    // 被跳过的切片逐条留痕（严格档拒落盘时要原样上屏，见收尾处的 strict 判决）。
+    let mut skip_notes: Vec<String> = Vec::new();
     let mut with_params = 0usize;
 
     // 每个名字在 units 里的**最后出现下标**：非事件重名组只有它持裸名，其余持 `name#defIndex`
@@ -254,11 +289,29 @@ pub fn run_rust_only(repo_root: &Path, corpus_root: &str, out_dir: &Path, jobs: 
     // 这里在调度前就滤掉，归并期保持 uidx 升序（= ADR-006 装载序）。
     let mut todo: Vec<(usize, &Unit, usize)> = Vec::with_capacity(units.len());
     for (uidx, u) in units.iter().enumerate() {
+        // 先看**解析失败**：这一类不是「本版没实现」，而是「这行根本解析不了」——Kotlin
+        // `--mode strict` 下整包拒落盘。原来它被 `note_unsupported` 静默吞掉，于是
+        // `--engine-profile` 挡下的行既不报错也不影响退出码，产物却少了几条语句（实测
+        // eratohoymaem v24 档下 6 处 TRYCALLFORMF/UPDATECHECK/EXISTFUNCTION 就是这样消失的）。
+        if let Some((line_no, msg)) = u.parse_fails.first() {
+            report_skip(
+                &mut skip_notes,
+                &mut skipped,
+                &u.name,
+                &u.file,
+                &format!(
+                    "解析失败 {} 条，首条 {}:{}: {msg}",
+                    u.parse_fails.len(),
+                    u.file,
+                    line_no + 1
+                ),
+            );
+            continue;
+        }
         match &probes[uidx] {
             Ok(t) => todo.push((uidx, u, *t)),
             Err(e) => {
-                eprintln!("skip unit {} ({}): {e}", u.name, u.file);
-                skipped += 1;
+                report_skip(&mut skip_notes, &mut skipped, &u.name, &u.file, &e);
             }
         }
     }
@@ -380,8 +433,7 @@ pub fn run_rust_only(repo_root: &Path, corpus_root: &str, out_dir: &Path, jobs: 
         let work = match slot {
             Ok(w) => w,
             Err(e) => {
-                eprintln!("skip unit {} ({}): {e}", u.name, u.file);
-                skipped += 1;
+                report_skip(&mut skip_notes, &mut skipped, &u.name, &u.file, &e);
                 continue;
             }
         };
@@ -618,6 +670,26 @@ pub fn run_rust_only(repo_root: &Path, corpus_root: &str, out_dir: &Path, jobs: 
 
     let entry_function = family::default_entry_function(&units).unwrap_or(0);
     tm.lap("call-fixup");
+    // ---- 严格档判决（Kotlin `--mode strict` 的等价物，缺省即 strict）----
+    //
+    // Kotlin 的 strict 档：任何切片解析失败都**拒落盘**（`Main.kt` 的 `--mode` 说明：
+    // 「防编译器回归被吞」）。Rust 腿此前是「跳过该切片、继续出部分产物」——那会让一个
+    // 语法过不去的语料悄悄产出一份**缺函数**的容器，运行期才炸成「未定义的函数」。
+    // 2026-12-09 实测：`--engine-profile v24_1824` 下 eratohoymaem 有 6 个切片被门控挡下，
+    // 旧行为仍 exit 0 并落了一份少 6 个函数的产物；Kotlin 同语料同档位是**拒落盘**。
+    //
+    // 诊断口子：`ERBCC_RS_ALLOW_SKIP=1` 临时放行（只为对拍/探针，不进产线）。
+    if skipped > 0 {
+        let allow = std::env::var("ERBCC_RS_ALLOW_SKIP").map(|v| v == "1").unwrap_or(false);
+        if !allow {
+            return Err(ErbccError::Io(format!(
+                "严格档拒落盘：{skipped} 个切片解析失败（Kotlin strict 同判决，不落任何产物）。逐条 ↓\n{}\n\
+                 （仅为对拍/探针可设 ERBCC_RS_ALLOW_SKIP=1 临时放行）",
+                skip_notes.join("\n")
+            )));
+        }
+        eprintln!("警告：ERBCC_RS_ALLOW_SKIP=1，{skipped} 个失败切片按跳过处理（产物不完整，勿用作出包）");
+    }
     let program = cb
         .build(entry_function)
         .map_err(|e| ErbccError::Io(format!("CodeBuilder.build: {e}")))?;

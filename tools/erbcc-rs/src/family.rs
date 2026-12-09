@@ -347,6 +347,15 @@ pub struct Unit {
     pub classes: HashMap<String, usize>,
     /// `CASE` 参数解析失败的样本（行号 + 原文，每函数至多 32 条，供排期定位）。
     pub case_fails: Vec<(i32, String)>,
+    /// 本函数内**解析失败**的逻辑行（0 基行号 + 报错正文，至多 32 条）。
+    ///
+    /// 与 [`Self::unsupported`] 的区别：`unsupported` 是「本版没实现这条语句」（可容忍，
+    /// 只是覆盖不到）；这里是「这行**根本解析不了**」——Kotlin `--mode strict` 下等于失败切片、
+    /// 整包拒落盘。Rust 腿原来把两者都灌进 `note_unsupported` 静默吞掉，于是
+    /// `--engine-profile` 挡下的行（实测 eratohoymaem 的 `TRYCALLFORMF`/`UPDATECHECK`）
+    /// 既不报错也不影响退出码，产物却少了几条语句。严格档判据见
+    /// [`crate::rustcompile::report_skip`] 的调用点。
+    pub parse_fails: Vec<(i32, String)>,
 }
 
 /// 语料级（ERH + 各函数私有之外的）`#DIM` 声明表：只用于 `SELECTCASE` 目标定向，
@@ -986,6 +995,9 @@ fn collect_impl(
     // 「变量 X 的下标过多」、`#DIMS` 变量被当 INT 参与算术而报「数值型 + 字符串型」。
     // 声明口径与 Kotlin 预扫描同源（`CorpusScan.kt:188-254` / `UserDefinedVariableData.cs:437`）。
     // 函数私有声明随后用 `with_local_decls` 覆盖同名（原版作用域「私有优先」）。
+    // 档位门控的追加放行集：语料内**全部**用户函数名（Kotlin `CorpusCompile.kt:610-613` 的
+    // `scan.funcTypes.keys`）。`user_funcs` 在下面 `loose` 里被 `into_iter()` 吃掉，故先留名。
+    let user_func_names: BTreeSet<String> = user_funcs.keys().cloned().collect();
     let loose = {
         let g = gdecls.decls();
         let base = if g.is_empty() {
@@ -1020,8 +1032,11 @@ fn collect_impl(
         StmtParser::new(funcs)
             .with_lexer_config(cfg.clone())
             .with_user_methods(&user_methods)
+            .with_head_extras(&user_func_names)
     } else {
-        StmtParser::new(funcs).with_lexer_config(cfg.clone())
+        StmtParser::new(funcs)
+            .with_lexer_config(cfg.clone())
+            .with_head_extras(&user_func_names)
     };
     // 改名表（`CSV/_Rename.csv`）：替换在**读行层**（原版 `EraStreamReader.cs:106-119` 的
     // `useRename`；口径 = `RenameDictionary.kt:42-54`），词法器永远看不到 `[[`。
@@ -1314,7 +1329,7 @@ fn parse_one_file(
                     let raw = std::mem::take(&mut line.content);
                     match rec {
                         Ok(rec) => push_stmt(u, &rec, raw, line.line_no, lt, lt_g, funcs, ops, cfg, emit_methods),
-                        Err(_) => note_unsupported(u, "解析失败", "-"),
+                        Err(e) => note_parse_failure(u, &e, line.line_no),
                     }
                 }
             }
@@ -1333,7 +1348,7 @@ fn parse_one_file(
                 let raw = std::mem::take(&mut line.content);
                 match rec {
                     Ok(rec) => push_stmt(u, &rec, raw, line.line_no, lt, lt_g, funcs, ops, cfg, emit_methods),
-                    Err(_) => note_unsupported(u, "解析失败", "-"),
+                    Err(e) => note_parse_failure(u, &e, line.line_no),
                 }
             }
         }
@@ -1487,6 +1502,7 @@ fn new_unit(content: &str, line: i32) -> Unit {
         local_refs: Vec::new(),
         classes: HashMap::new(),
         case_fails: Vec::new(),
+            parse_fails: Vec::new(),
     }
 }
 
@@ -1752,6 +1768,18 @@ fn note_unsupported(u: &mut Unit, class: &str, code: &str) {
     u.unsupported += 1;
     let key = if code.is_empty() || code == "__NULL__" { class.to_string() } else { format!("{class}/{code}") };
     *u.classes.entry(key).or_insert(0) += 1;
+}
+
+/// 记一条**解析失败**的逻辑行（与 [`note_unsupported`] 分开：那条是「没实现」，这条是「解析不了」）。
+///
+/// 两件事一起做：沿用既有 `unsupported` 计数（覆盖读数面口径不变），另把行号 + 正文收进
+/// [`Unit::parse_fails`] —— 严格档要拿它把整包判死（Kotlin `--mode strict` 的同判决）。
+/// 每函数至多留 32 条（同一个坑通常成片出现，够定位就行，不拿内存换明细）。
+fn note_parse_failure(u: &mut Unit, err: &crate::stmt::StmtError, line_no: i32) {
+    note_unsupported(u, "解析失败", "-");
+    if u.parse_fails.len() < 32 {
+        u.parse_fails.push((line_no, err.message.clone()));
+    }
 }
 
 /// `Symbols.IDENT_TERMINATORS`（标签名遇到即止）。
@@ -7150,6 +7178,7 @@ mod tests {
             local_refs: Vec::new(),
             classes: std::collections::HashMap::new(),
             case_fails: Vec::new(),
+            parse_fails: Vec::new(),
         }
     }
 

@@ -165,6 +165,7 @@ impl FunctionTables {
     pub fn method_names(&self) -> &BTreeSet<String> {
         &self.methods
     }
+
 }
 
 /// 一行语句的**分派面**观测值（P2-2a 对拍面；不含参数树）。
@@ -390,6 +391,13 @@ pub struct StmtParser<'a> {
     /// `None` = 不做用户方法识别（既有调用点行为不变）；`Some(set)` 时行首标识符命中即
     /// 分类为 `MethodStmt`（`LineParser.kt:211` 的 `resolver.isUserMethod(first)`）。
     user_methods: Option<&'a BTreeSet<String>>,
+    /// 档位门控的**追加放行集**（不影响 METHOD 分类，只影响「行首合不合法」这一步）。
+    ///
+    /// Kotlin `CorpusCompile.kt:610-613` 的 `allowedHead` 除了引擎名单，还要并入
+    /// `scan.funcTypes.keys`（= 语料内**全部**用户函数名，含 `#FUNCTIONF`/`#FUNCTIONS`）。
+    /// 这与 [`Self::user_methods`] 不是一回事：后者只装 `#FUNCTION` 且会改变分派结果，
+    /// 这里只用来「别把语料自己的函数调用行判成非法行首」。
+    head_extras: Option<&'a BTreeSet<String>>,
 }
 
 impl<'a> StmtParser<'a> {
@@ -400,6 +408,7 @@ impl<'a> StmtParser<'a> {
             use_scoped_variable_instruction: false,
             system_allow_full_space: true,
             user_methods: None,
+            head_extras: None,
         }
     }
 
@@ -411,6 +420,12 @@ impl<'a> StmtParser<'a> {
     /// 注入用户 `#FUNCTION` 方法名全集（大写），开启语句位用户方法调用分类。
     pub fn with_user_methods(mut self, methods: &'a BTreeSet<String>) -> Self {
         self.user_methods = Some(methods);
+        self
+    }
+
+    /// 注入档位门控的追加放行集（语料内用户函数名；语义见 [`Self::head_extras`] 的 KDoc）。
+    pub fn with_head_extras(mut self, names: &'a BTreeSet<String>) -> Self {
+        self.head_extras = Some(names);
         self
     }
 
@@ -482,32 +497,53 @@ impl<'a> StmtParser<'a> {
         let first = &content[..first_end];
         let name_end = first.len();
         let upper = uppercase_str(first);
-        if let Some(code) = self.tables.code_of(&upper) {
-            return self.parse_instruction_line(code, first, content, name_end, line_no);
-        }
-        // 3. 内建方法名 → METHOD
-        if self.tables.has_method(&upper) {
-            let arg_text = self.split_args(content, name_end, line_no, &first)?;
-            return Ok(StmtRecord {
-                class: "MethodStmt",
-                code: "METHOD".to_string(),
-                arg_text,
-                extra: format!("label={}", first),
-                dest_text: String::new(),
-            });
-        }
-        // 3b. 用户 `#FUNCTION` 方法名 → METHOD（`LineParser.kt:211`
-        // `first in BuiltinSymbols.methods || resolver.isUserMethod(first)` 的第二支）。
-        // 内建名已在步骤 3 先行返回，这里只接用户方法；未注入集合（`None`）时行为与旧版一致。
-        if self.user_methods.map(|s| s.contains(&upper)).unwrap_or(false) {
-            let arg_text = self.split_args(content, name_end, line_no, &first)?;
-            return Ok(StmtRecord {
-                class: "MethodStmt",
-                code: "METHOD".to_string(),
-                arg_text,
-                extra: format!("label={}", first),
-                dest_text: String::new(),
-            });
+        // `--engine-profile` 的行首门控（Kotlin `CorpusCompile.kt:875-914` 的预识别判决，
+        // 这里是同一判决的**内联形态**）：行首名不在「命令 ∪ 函数 ∪ 端口扩展 ∪ 结构码」内，
+        // 就不再当命令/方法分派，直接落到第 4 步赋值两段式 —— 读得出赋值运算符 ⇒ 合法赋值行，
+        // 读不出 ⇒ 由 [`Self::parse_assignment_line`] 报解析失败（与 Kotlin 毒化切片同一行）。
+        //
+        // 门控只挡「命令/方法」这两条分派腿，不挡赋值：官方引擎从来没有「行首白名单拒绝赋值行」
+        // 这回事（`LogicalLineParser.cs:530-556` 的非命令行首一律先按赋值试）。
+        //
+        // 追加放行：语料自己的用户函数名。Kotlin 的 `allowedHead` 是「引擎名单 ∪
+        // `scan.funcTypes.keys`」（`CorpusCompile.kt:610-613`），漏了这一步就会把
+        // `GET_KOJO_IMAGE_FACE(...)` 这类裸调用行判成非法行首 —— 实测在 eratohoymaem 上
+        // 多挡掉 3 个切片（`D_L_CALL.ERB` / `create_night_event_map.ERB` 的注册函数），
+        // 而 Kotlin 同档位下那 3 个切片是能编过的。
+        let user_head = self.user_methods.map(|s| s.contains(&upper)).unwrap_or(false)
+            || self.head_extras.map(|s| s.contains(&upper)).unwrap_or(false);
+        let head_allowed = match crate::engine_profile::active() {
+            Some(p) => p.head_allowed(&upper) || user_head,
+            None => true,
+        };
+        if head_allowed {
+            if let Some(code) = self.tables.code_of(&upper) {
+                return self.parse_instruction_line(code, first, content, name_end, line_no);
+            }
+            // 3. 内建方法名 → METHOD
+            if self.tables.has_method(&upper) {
+                let arg_text = self.split_args(content, name_end, line_no, &first)?;
+                return Ok(StmtRecord {
+                    class: "MethodStmt",
+                    code: "METHOD".to_string(),
+                    arg_text,
+                    extra: format!("label={}", first),
+                    dest_text: String::new(),
+                });
+            }
+            // 3b. 用户 `#FUNCTION` 方法名 → METHOD（`LineParser.kt:211`
+            // `first in BuiltinSymbols.methods || resolver.isUserMethod(first)` 的第二支）。
+            // 内建名已在步骤 3 先行返回，这里只接用户方法；未注入集合（`None`）时行为与旧版一致。
+            if self.user_methods.map(|s| s.contains(&upper)).unwrap_or(false) {
+                let arg_text = self.split_args(content, name_end, line_no, &first)?;
+                return Ok(StmtRecord {
+                    class: "MethodStmt",
+                    code: "METHOD".to_string(),
+                    arg_text,
+                    extra: format!("label={}", first),
+                    dest_text: String::new(),
+                });
+            }
         }
         // 4. 赋值两段式
         self.parse_assignment_line(content, line_no)

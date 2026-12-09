@@ -720,6 +720,34 @@ impl LooseTables {
         }
     }
 
+    /// 这个名字**本来是内建**（内建函数表或语句位方法表里有），但目标档没声明它。
+    ///
+    /// ## 为什么目前**不**在表达式层硬拒（2026-12-09 实测结论）
+    ///
+    /// Kotlin 侧的档位函数面（`EngineSurface`）把被裁名从内建表里摘掉，随后落到「未定义的
+    /// 函数」——但那条路**不是硬失败**：`CorpusCompile.kt:1468-1480` 会给静态 `_CALL`
+    /// 目标补 0 参空体桩、带实参的未知调用也照旧发射。实测证据（eratohoymaem，v24 档）：
+    /// 语料里有 3 处 `EXISTFUNCTION(...)`（v24 不声明该内建），Kotlin **没有**在它们身上失败，
+    /// 只在 `TRYCALLFORMF` / `UPDATECHECK` 三处**行首命令**上报解析失败。
+    ///
+    /// 所以 Rust 腿若在 `resolve_function` 里对被裁名返 `None`，就会比 Kotlin 多挡掉切片
+    /// （实测 6 个 unit vs Kotlin 的 3 行），失败集合对不上。目前的做法：
+    /// **行首命令面硬门控**（[`crate::stmt::StmtParser::parse_code_line`]），
+    /// **函数面先不硬拒**（保持宽松档既有兜底，等 0 参空体桩那条腿补齐后再按档位收口）。
+    /// 本函数保留下来是因为桩腿接线时要的正是这个判据，删了就得再写一遍。
+    #[allow(dead_code)]
+    #[inline]
+    fn blocked_by_profile(&self, name: &str) -> bool {
+        let Some(profile) = crate::engine_profile::active() else {
+            return false;
+        };
+        if profile.function_visible(name) {
+            return false;
+        }
+        // 只挡「全量表认得出」的名字：真·未知名走既有兜底/报错路径，不在这里替它背锅。
+        Self::map_get(&self.funcs, name).is_some() || Self::set_contains(&self.methods, name)
+    }
+
     /// 追加**函数私有** `#DIM` / `#DIMS` / `#DIMF` 声明（宽松档原本只有内建变量表）。
     ///
     /// 只在语句层用：`#DIMS L_CALL` 这类私有串变量若不进表，`L_CALL '= "…"` 会被判

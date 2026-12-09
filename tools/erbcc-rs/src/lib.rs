@@ -49,6 +49,7 @@ pub mod tables;
 pub mod timing;
 pub mod digest;
 pub mod emit_driver;
+pub mod engine_profile;
 pub mod meta_build;
 pub mod meta_gen;
 pub mod native_plugins;

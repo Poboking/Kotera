@@ -87,6 +87,9 @@ pub struct CompileArgs {
     pub kotlin: bool,
     /// `--jobs` 并行度（仅 Rust 前端 `collect_jobs` 使用）。
     pub jobs: usize,
+    /// `--engine-profile <profile_id>`（Kotlin B6 ENGC-3b 的同名开关；三档见
+    /// [`crate::engine_profile::all`]）。`None` = 零过滤，行为与产物和不带时逐字节一致（I7）。
+    pub engine_profile: Option<&'static crate::engine_profile::Profile>,
 }
 
 /// R9-F 路由裁决：返回 `Some(true)` = 走无 java Rust 链，`Some(false)` = 走 JVM kernel。
@@ -148,12 +151,22 @@ pub fn orchestrate(
             &parsed.corpus_root,
             &parsed.out_dir,
             parsed.jobs,
+            parsed.engine_profile,
         );
     }
     if parsed.limit.is_some() && !parsed.kotlin && !parsed.native {
         eprintln!(
             "提示：--limit 受限调试档走 JVM kernel（Rust 全量链不支持受限编译；正式产物请全量）"
         );
+    }
+    // `--engine-profile` 目前只在 Rust 全量链生效（表在 `rustcompile` 装载期裁）。
+    // JVM 桥那一档虽然 Kotlin CLI 自己也认这个开关，但本路 `run_kernel` 的入参面只有
+    // 语料/产物/limit —— 不把它透传下去等于**静默忽略**一个改变语义的参数，故当场拒。
+    if parsed.engine_profile.is_some() {
+        return Err(ErbccError::Usage(
+            "--engine-profile 只在 Rust 全量链生效；--kotlin/--native/--limit 受限档尚未透传档位"
+                .into(),
+        ));
     }
     // Main.kt:339 —— 降级模式警告在编译之前打，且打的是**请求值**（不是生效值）。
     if let Some(n) = parsed.limit {
@@ -372,6 +385,7 @@ pub fn parse_args(args: &[String]) -> Outcome<CompileArgs> {
     let mut rust_only = false;
     let mut kotlin = false;
     let mut jobs = crate::pipeline::default_jobs();
+    let mut engine_profile: Option<&'static crate::engine_profile::Profile> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -422,6 +436,17 @@ pub fn parse_args(args: &[String]) -> Outcome<CompileArgs> {
                 })? .max(1);
                 i += 1;
             }
+            "--engine-profile" => {
+                let v = args.get(i + 1).cloned().ok_or_else(|| {
+                    ErbccError::Usage("--engine-profile 需要参数".into())
+                })?;
+                // 未知档位 = 参数错误（退出码 2），正文与 Kotlin
+                // `EngineProfileView.unknownProfileMessage` 逐字同形（含支持表三行）。
+                engine_profile = Some(crate::engine_profile::get(&v).ok_or_else(|| {
+                    ErbccError::Usage(crate::engine_profile::all().unknown_profile_message(&v))
+                })?);
+                i += 1;
+            }
             other => {
                 return Err(ErbccError::Usage(format!("无法识别的 compile 参数: {other}")))
             }
@@ -447,6 +472,7 @@ pub fn parse_args(args: &[String]) -> Outcome<CompileArgs> {
         rust_only,
         kotlin,
         jobs,
+        engine_profile,
     })
 }
 

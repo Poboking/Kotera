@@ -185,7 +185,7 @@ pub fn walk_sorted(root: &Path, suffix: &str) -> Result<Vec<PathBuf>, LoadOrderE
         // 也不是 file ⇒ 会被整棵跳过（实测：EraPorter 的 staging 用 junction 挂语料子目录，
         // 走查只看到根层 1 个文件）。这里对链接项再做一次跟随 stat 判真实类型；
         // 只在 DSH/EraPorter 这类「链接农场」语料上生效，实体目录路径行为不变。
-        let (is_dir, is_file) = if ft.is_symlink() {
+        let (is_dir, _is_file) = if ft.is_symlink() {
             match fs::metadata(&path) {
                 Ok(m) => (m.is_dir(), m.is_file()),
                 Err(_) => (false, false),

@@ -40,6 +40,7 @@ fn unit(name: &str, is_method: bool, stmts: Vec<SBody>) -> Unit {
         local_refs: Vec::new(),
         classes: HashMap::new(),
         case_fails: Vec::new(),
+        parse_fails: Vec::new(),
     }
 }
 

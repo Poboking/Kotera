@@ -2191,6 +2191,7 @@ mod tests {
             local_refs: Vec::new(),
             classes: HashMap::new(),
             case_fails: Vec::new(),
+            parse_fails: Vec::new(),
         }
     }
 
