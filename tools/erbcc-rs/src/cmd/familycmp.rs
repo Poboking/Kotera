@@ -1808,6 +1808,34 @@ pub fn compare_built_arg(
             (*bd, *bc, bcols, be),
             (*ad, *ac, acols, ae),
         ),
+        // 5 `INT_ASIGN` / 6 `STR_ASIGN`（VARI / VARS，`ErbcWriter.kt:954-964`）：
+        // 名是**语句串池**下标（两池量级/序都不同，必须按串内容比）；长度列是裸 `i32`，
+        // 逐位硬比；尾项按标签分 —— 5 是表达式节点（走 `cmp_nodes`）、6 是语句串池下标。
+        (
+            ArgBody::VarArray { name: bn, array: ba, tail: bt },
+            ArgBody::VarArray { name: an, array: aa, tail: at },
+        ) => {
+            if ba != aa {
+                return Some(Diff {
+                    hard: true,
+                    kind: "计数",
+                    what: format!("VARI/VARS 长度列 基线 {aa:?} vs 构造 {ba:?}"),
+                });
+            }
+            if let Some(d) = cmp_stmt_string_slots(cb, pool, &[(*bn, *an)], 0) {
+                return Some(d);
+            }
+            match (b.tag, *bt, *at) {
+                (6, x, y) => cmp_stmt_string_slots(cb, pool, &[(x, y)], 2),
+                (_, x, y) if x == NONE_U32 && y == NONE_U32 => None,
+                (_, x, y) if x == NONE_U32 || y == NONE_U32 => Some(Diff {
+                    hard: true,
+                    kind: "操作数槽",
+                    what: format!("VARI 初值槽 基线 {} vs 构造 {}", node_desc(&pool.nodes, y), node_desc(cb.stmt_nodes(), x)),
+                }),
+                (_, x, y) => cmp_nodes(cb.stmt_nodes(), &pool.nodes, x, y, "右值"),
+            }
+        }
         (b, a) => Some(Diff {
             hard: true,
             kind: "元数据",

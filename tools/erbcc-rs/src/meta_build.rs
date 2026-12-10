@@ -3364,33 +3364,19 @@ fn save_in_binary(game_root: &Path) -> bool {
     //   CSV/_default.config（缺则 CSV/default.config）→ ExeDir/emuera.config → CSV/_fixed.config（缺则 fixed.config）
     // 后层覆盖前层。此前只看 `emuera.config` 一层 ⇒ 语料把该值写在 CSV 配置里时全部漏读
     // （实测 eraMaouEx `CSV/_fixed.config` = YES、eratohoymaem staging `_default`/`_fixed` = YES，
-    // 而 queen `_default` = NO；meta 的 `dim-config` 位因此三款分别是 1/1/0，本侧恒 0）。
-    let csv = game_root.join("CSV");
-    let candidates = [
-        [csv.join("_default.config"), csv.join("default.config")],
-        [game_root.join("emuera.config"), game_root.join("emuera.config")],
-        [csv.join("_fixed.config"), csv.join("fixed.config")],
-    ];
-    let mut value = false;
-    for pair in candidates {
-        let text = std::fs::read_to_string(&pair[0])
-            .or_else(|_| std::fs::read_to_string(&pair[1]));
-        let Ok(text) = text else { continue };
-        for line in text.lines() {
-            let Some((k, v)) = line.split_once(':') else {
-                continue;
-            };
-            let key = k.trim().to_uppercase();
-            if key == "USE THE BINARY FORMAT FOR SAVING DATA"
-                || key == "セーブデータをバイナリ形式で保存する"
-            {
-                if let Some(b) = parse_bool(v.trim()) {
-                    value = b;
-                }
-            }
-        }
-    }
-    value
+    // 而 queen `_default` = NO；meta 的 `dim-config` 位因此三款分别是 1/1/0）。
+    //
+    // 2026-12-10 收口：层定位与取值折法**统一走** `config::chain_files` / `config::chain_value`
+    // （与词法器开关同一份实现）—— 本函数原先把这段链手写第二遍，正是「两处口径漂移」的来源。
+    crate::config::chain_value(
+        game_root,
+        &[
+            "USE THE BINARY FORMAT FOR SAVING DATA",
+            "セーブデータをバイナリ形式で保存する",
+        ],
+    )
+    .and_then(|v| parse_bool(&v))
+    .unwrap_or(false)
 }
 
 fn parse_bool(raw: &str) -> Option<bool> {

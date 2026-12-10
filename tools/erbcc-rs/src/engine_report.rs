@@ -504,6 +504,18 @@ pub fn take_commands(file_rank: &HashMap<String, usize>) -> Vec<Row> {
     rows
 }
 
+/// 丢掉「语料自己定义过」的名字（复刻 Kotlin `CorpusCompile.kt:1268-1270` 的 `userDefKeys`
+/// 过滤：`if (key !in userDefKeys) unknownFunctions.add(...)`）。
+///
+/// 为什么必须过滤：`funcodes` 是全档位的内建总表，目标档没声明的名字在**函数解析位**
+/// 看起来就是「被裁的内建」，可语料若自己写了 `@ROUND(...)`（eratohoreverse
+/// `FUNCTION/PROCESS/COMMON_PROCESS_CALC.ERB:914` 就是），调用的其实是用户函数 ——
+/// 不过滤就报 4 行假缺口（`假报告比没有更糟`，见模块 KDoc）。
+/// `user_defs` 的元素必须已是**大写**口径（Kotlin 侧同用 `uppercase(Locale.ROOT)`）。
+pub fn drop_user_defined(rows: Vec<Row>, user_defs: &BTreeSet<String>) -> Vec<Row> {
+    rows.into_iter().filter(|r| !user_defs.contains(&r.name)).collect()
+}
+
 /// 取走已收集的函数缺口行，并按 `(行号, 名字)` 排序（file 恒空，唯一可排的维度）。
 pub fn take_functions() -> Vec<Row> {
     let mut rows = FUNCTIONS

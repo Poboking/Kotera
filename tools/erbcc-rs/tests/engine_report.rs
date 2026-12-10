@@ -141,6 +141,26 @@ fn rows_render_with_kotlin_shape_and_path_normalisation() {
     );
 }
 
+/// 函数面缺口必须按「语料自己定义过」过滤（Kotlin `CorpusCompile.kt:1268-1270` 的
+/// `userDefKeys`）：eratohoreverse `FUNCTION/PROCESS/COMMON_PROCESS_CALC.ERB:914` 的
+/// `@ROUND(...)` 与内建名同名，不过滤就是 4 行假缺口（实测 rust 报 4 行 / kotlin 报 0 行）。
+#[test]
+fn user_defined_names_are_dropped_from_function_gaps() {
+    let rows = vec![
+        Row { name: "ROUND".into(), file: String::new(), line: 652 },
+        Row { name: "NO_SUCH_FN_XYZ".into(), file: String::new(), line: 8 },
+    ];
+    let user_defs: std::collections::BTreeSet<String> =
+        ["ROUND".to_string(), "MAIN".to_string()].into_iter().collect();
+    let kept = engine_report::drop_user_defined(rows, &user_defs);
+    assert_eq!(kept.len(), 1, "只留真正的外部缺口：{kept:?}");
+    assert_eq!(kept[0].name, "NO_SUCH_FN_XYZ");
+    // 全空集 = 恒等（无 --engine-profile 或没定义过任何函数时不改变任何行）。
+    let rows = vec![Row { name: "ROUND".into(), file: String::new(), line: 1 }];
+    let kept = engine_report::drop_user_defined(rows, &std::collections::BTreeSet::new());
+    assert_eq!(kept.len(), 1);
+}
+
 /// 能力面与 Kotlin 生成物逐条对拍（见模块 KDoc 第 2 条）。
 #[test]
 fn capability_table_matches_kotlin_generated_source() {

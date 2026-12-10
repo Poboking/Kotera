@@ -59,6 +59,9 @@ pub(crate) const PLAIN_INSTR_ARGS: &[(&str, &str)] = &[
     ("DT_COLUMN_OPTIONS", "SP_DT_COLUMN_OPTIONS"),
     ("DUMPRAND", "VOID"),
     ("ENABLE_INPUT_MACRO", "VOID"),
+    // ENCODETOUNI：单 FORM 串（`FunctionCode.kt:59` 的 FORM_STR_NULLABLE，与 THROW/PUTFORM 同形态），
+    // 同时是内建函数（`BuiltinSymbols.kt:980` 的 SpGetInt 家族成员），语句位是 VARIABLE 类。
+    ("ENCODETOUNI", "FORM_STR_NULLABLE"),
     ("FONTBOLD", "VOID"),
     ("FONTITALIC", "VOID"),
     ("FONTREGULAR", "VOID"),
@@ -99,7 +102,13 @@ pub(crate) const PLAIN_INSTR_ARGS: &[(&str, &str)] = &[
     ("SAVECHARA", "SP_SAVECHARA"),
     ("SAVEDATA", "SP_SAVEDATA"),
     ("SAVEGLOBAL", "VOID"),
+    // SAVENOS：结果写目标的存档槽数（`FunctionCode.kt:405` 的 SP_GETINT；`SpGetIntArgument`，
+    // 写侧 `ErbcWriter.kt:1061` ArgTag 26）。
+    ("SAVENOS", "SP_GETINT"),
     ("SETBGCOLOR", "SP_COLOR"),
+    // SETBGMVOLUME（Rorona 16 处）：`FunctionCode.kt` 的 INT_EXPRESSION，与 SETSOUNDVOLUME 同形
+    // （`opcodes.tsv` alias SETBGMVOLUME 189 0）。
+    ("SETBGMVOLUME", "INT_EXPRESSION"),
     ("SETBIT", "BIT_ARG"),
     ("SETCOLOR", "SP_COLOR"),
     ("SETCOLORBYNAME", "STR"),
@@ -110,12 +119,22 @@ pub(crate) const PLAIN_INSTR_ARGS: &[(&str, &str)] = &[
     // SORTCHARA: 排序键 + 方向（FunctionCode.kt:420 的 SP_SORTCHARA）。
     ("SORTCHARA", "SP_SORTCHARA"),
     ("SKIPDISP", "INT_EXPRESSION"),
+    // SKIPLOG（eraOCG2 6 处）：`FunctionCode.kt:480` 的 INT_EXPRESSION；opcode 表 alias
+    // SKIPLOG → 192 SKIPLOG（`tests/data/opcodes.tsv`），与 SKIPDISP 同一形态。
+    ("SKIPLOG", "INT_EXPRESSION"),
+    // PRINT_MARK（eraOCG2 1 处）：opcode 表把它当别名折到 PRINT_ABL（74，arity 2），
+    // ArgType 仍是 INT_EXPRESSION（`FunctionCode.kt` 同形）⇒ 走同一构造器即可。
+    ("PRINT_MARK", "INT_EXPRESSION"),
     ("SPLIT", "SP_SPLIT"),
     ("STOPBGM", "VOID"),
     ("STOPSOUND", "VOID"),
     // STRLEN: 单串表达式（FunctionCode.kt:426 的 STR_NULLABLE）。
     ("STRLEN", "STR_NULLABLE"),
     ("STRLENFORM", "FORM_STR_NULLABLE"),
+    // STRLENFORMU（eraFL 9 处）：`funcodes.tsv:261` 的 ArgType 与 STRLENFORM 同为
+    // `FORM_STR_NULLABLE`（`FunctionCode.kt` 同一构造器 ⇒ `ExpressionArgument(FormStringTerm)`
+    // ⇒ ArgTag 2）。裸写 `STRLENFORMU %文字列%` 的 `%…%` 是 FORM 串，与 STRLENFORM 同路。
+    ("STRLENFORMU", "FORM_STR_NULLABLE"),
     ("SWAP", "SP_SWAPVAR"),
     ("TEXT_BGC_OFF", "VOID"),
     ("TEXT_BGC_ON", "SP_SWAP"),
@@ -123,6 +142,13 @@ pub(crate) const PLAIN_INSTR_ARGS: &[(&str, &str)] = &[
     ("TIMES", "SP_TIMES"),
     ("TOOLTIP_SETDELAY", "INT_EXPRESSION"),
     ("TOOLTIP_SETDURATION", "INT_EXPRESSION"),
+    // TOOLTIP 字型/排列四型（eraFL `FL_INIT_TOOLCHIP` 各 1 处）：`funcodes.tsv:271-278`
+    // 的 ArgType = INT_EXPRESSION / STR_EXPRESSION（与 SETFONT / SKIPDISP 同构造器，
+    // `ArgBuilders` 的 INT_EXPRESSION / STR_EXPRESSION 两支 ⇒ 单 `ExpressionArgument`）。
+    ("TOOLTIP_CUSTOM", "INT_EXPRESSION"),
+    ("TOOLTIP_FORMAT", "INT_EXPRESSION"),
+    ("TOOLTIP_SETFONT", "STR_EXPRESSION"),
+    ("TOOLTIP_SETFONTSIZE", "INT_EXPRESSION"),
     ("TWAIT", "SP_SWAP"),
     ("VARSET", "SP_VAR_SET"),
     ("VARSIZE", "SP_VAR"),
@@ -179,7 +205,14 @@ mod tests {
         // 计数随表扩张：72 是 SETBIT 一族的初值；l06 补入 SAVECHARA / SAVEDATA /
         // SETIMAGELAYERL / DT_COLUMN_OPTIONS 四码后为 76（每码一行，自校验用）。
         // 语句族补齐（BAR / CALLTRAIN / ADDSPCHARA）后为 79。
-        assert_eq!(PLAIN_INSTR_ARGS.len(), 86);
+        // 2026-12-10 parity-3：补 SAVENOS（SP_GETINT）与 ENCODETOUNI（FORM_STR_NULLABLE）两码
+        // ⇒ 86 + 2 = 88。
+        // parity-3 第二波：再补 SKIPLOG / PRINT_MARK 两码 ⇒ 88 + 2 = 90。
+        // parity-3 第三波：再补 SETBGMVOLUME ⇒ 90 + 1 = 91。
+        // parity-4（VARI/VARS 定义腿收口）：补 STRLENFORMU（FORM_STR_NULLABLE）与
+        // TOOLTIP_CUSTOM / TOOLTIP_FORMAT / TOOLTIP_SETFONT / TOOLTIP_SETFONTSIZE 四码
+        // ⇒ 91 + 5 = 96。
+        assert_eq!(PLAIN_INSTR_ARGS.len(), 96);
     }
 
 

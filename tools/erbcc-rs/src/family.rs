@@ -85,6 +85,18 @@ pub enum SBody {
     /// 本批只收白名单 [`PLAIN_INSTR_CODES`]（颜色 / 计时 / 变量赋值四种）；`DATA` 族
     /// （`DataStmt` / `DataListStmt` / `EndBlockStmt`）的类字段与文本来源不同，留 d-7b。
     Plain { code: String, arg: SBuilt },
+    /// 作用域私有变量声明（`VarDeclStmt` = `VARI` / `VARS`，`Statement.kt:245-251`）。
+    ///
+    /// 发射 = 单条 marker（`compilePlainInstruction` → `marker(s)`，
+    /// `ErbProgramCompiler.kt:3589-3600`；op 走别名表 `VARI`=130 / `VARS`=131，
+    /// `opcodes.tsv:565`）+ 语句池 tag **10** `VAR_DECL`（`ErbcWriter.kt:1243`
+    /// `stmtHead(out, StmtTag.VAR_DECL, s) { }`，**无类字段**）；参数记录是
+    /// `IntAsignArgument`（ArgTag5）/ `StrAsignArgument`（ArgTag6）。
+    ///
+    /// 与 [`SBody::Plain`] 的差别只有语句池 tag：VARI/VARS 也是 `InstructionStmt` 子类、
+    /// 同样只发一条 marker，但写侧按**具体类**分支（`ErbcWriter.kt:1243` 排在
+    /// `is InstructionStmt` 兜底之前），落池 tag 10 而不是 1。
+    VarDecl { code: String, arg: SBuilt },
     /// 数据节单文本语句（`DataStmt` = `DATA` / `DATAFORM`）：`StmtTag.DATA`=37，类字段是
     /// **语句串池下标**（`ErbcWriter.kt:1146` 的 `str(s.text)`），`text` 取参数 `const_str`
     /// （`LineParser.rawTextOfArg` = `term.constStr()`，非常量表单恒空串）。
@@ -132,7 +144,17 @@ pub enum SBody {
     /// 语句池 tag = `FLOW`(31)（`ErbcWriter.kt:1228` 的 `is FlowStmt`），
     /// marker op = `QUIT`=186（`OpcodeTable.kt:509`）。参数形态恒 `VOID`（`FunctionCode.kt:382`）。
     Quit,
-    /// `$标签` 行（`GotoLabelStmt` → `defineLabel:1399-1415`）：零指令零池记录，
+    /// `QUIT_AND_RESTART`（**入池 + 一条 marker**，与 [`SBody::Quit`] 同形，只有池 code 名不同）：
+    /// eraOCG2 `99.その他（Commonなど）/SYSTEM.ERB:531` 全语料唯一一处。原版是独立
+    /// `FunctionCode.QUIT_AND_RESTART`（`FunctionCode.kt` 的 VOID / 别名
+    /// `opcodes.tsv` alias QUIT_AND_RESTART 187 0），marker op = 187；`marker(s)` 的 else 支
+    /// 与 QUIT 同一处（`ErbProgramCompiler.kt:1306-1309`），语句池 tag = FLOW(31)。
+    QuitAndRestart,
+    /// `FORCE_QUIT`（**入池 + 一条 marker**，与 [`SBody::Quit`] 同形，只有池 code 名不同）：
+    /// Rorona `EVENT/*.ERB` 等 1 处。别名 `opcodes.tsv` alias FORCE_QUIT 179 0；参数形态恒
+    /// `VOID`（`funcodes.tsv` code 75）。`FORCE_QUIT_AND_RESTART` 暂不接（无在册语料命中，
+    /// 接入方式与 [`SBody::QuitAndRestart`] 完全相同：池 code 换名 + 别名 opcode）。
+    ForceQuit,    /// `$标签` 行（`GotoLabelStmt` → `defineLabel:1399-1415`）：零指令零池记录，
     /// 标签 pc = 标签行后第一条语句的 pc（`labels[key] = out.here()`）。重复标签
     /// **首定义生效**（原版 TryAdd 警告不失败，`LabelDictionary.cs:342-350`）。
     GotoLabel { name: String },
@@ -212,6 +234,7 @@ impl SBody {
       }
       SBody::CallSharp { .. } => "CALLSHARP",
       SBody::Plain { code, .. } => code,
+      SBody::VarDecl { code, .. } => code,
       SBody::Data { code, .. }
       | SBody::DataList { code }
       | SBody::EndBlock { code }
@@ -229,6 +252,9 @@ impl SBody {
       // RESTART 进不了池（`backJump` 只发指令），这里只服务诊断名；QUIT 的池 code = "QUIT"。
       SBody::Restart => "RESTART",
       SBody::Quit => "QUIT",
+      // QUIT_AND_RESTART 与 QUIT 同形，只有池 code 名不同（`FunctionCode.QUIT_AND_RESTART`）。
+      SBody::QuitAndRestart => "QUIT_AND_RESTART",
+      SBody::ForceQuit => "FORCE_QUIT",
       SBody::GotoLabel { .. } => "$LABEL",
       SBody::Goto { code, .. } => code,
       SBody::GotoForm { code, .. } => code,
@@ -249,12 +275,17 @@ impl SBody {
         | SBody::Assign { .. }
         | SBody::Return { .. }
         | SBody::Plain { .. }
+        // VARI/VARS：`compilePlainInstruction` → `marker(s)`（同上），池 tag 10。
+        | SBody::VarDecl { .. }
         | SBody::Data { .. }
         | SBody::DataList { .. }
         | SBody::EndBlock { .. }
         | SBody::PrintData { .. }
-        // QUIT：`marker(s)` 的 else 支（`ErbProgramCompiler.kt:1306-1309`）⇒ 入池一条 FLOW 记录。
+        // QUIT / QUIT_AND_RESTART：`marker(s)` 的 else 支（`ErbProgramCompiler.kt:1306-1309`）
+        // ⇒ 入池一条 FLOW 记录。
         | SBody::Quit
+        | SBody::QuitAndRestart
+        | SBody::ForceQuit
         // CALLSHARP 恒一条 tag8 marker（`ErbcWriter.kt:1201`）。
         | SBody::CallSharp { .. }
         // METHOD 三分支都恰发一条 marker：内建/FLOAT = 本条 tag9 marker；用户 INT/STR =
@@ -767,7 +798,18 @@ fn parse_dim_decl_ex(line: &str) -> Option<DimDecl> {
             continue;
         }
         // 名字后面可能紧跟 `, 10` / `= 3` / `:` 等，按这些分隔符截名字。
-        let name: String = tok.chars().take_while(|c| !matches!(c, ',' | '=' | ':' | ';' | '\'' | '(')).collect();
+        //
+        // **任意空白也是名字终止符**（Kotlin `CorpusScan.kt:225`
+        // `head.takeWhile { it != ',' && it != '=' && it != ';' && !it.isWhitespace() }`
+        // 与 `Symbols.kt` 的 `scanLabels` 同口径）。本行的切词只按 `' '` / `'\t'` 切，
+        // 全角空格 U+3000 会留在词里 ⇒ `#DIMS 対象文字　`（eraFL `_COM_ONOMATOPE.ERB:322`）
+        // 的名字会带一个尾随 U+3000，引用点 `対象文字 '= ""` 于是查不到、整族 SET 掉出覆盖。
+        // Rust 的 `char::is_whitespace` 按 Unicode White_Space 判（含 U+3000），与 Kotlin
+        // `Char.isWhitespace`（`isWhitespace || isSpaceChar`）在这一族上同集。
+        let name: String = tok
+            .chars()
+            .take_while(|c| !matches!(c, ',' | '=' | ':' | ';' | '\'' | '(') && !c.is_whitespace())
+            .collect();
         if name.is_empty() {
             return None;
         }
@@ -1414,6 +1456,188 @@ fn merge_prescan_local(
     user_methods.extend(local.methods.iter().cloned());
 }
 
+// ---------------------------------------------------------------------------
+// 作用域私有变量声明（VARI / VARS）—— 装载相位预扫描 + 单行解析
+// ---------------------------------------------------------------------------
+
+/// 取首个**顶层** `=` 切分（引号 / 括号内的 `=` 不算）—— `LineParser.splitTopLevelEquals`
+/// （`LineParser.kt:545-567`）的逐字移植。
+///
+/// 返回「声明头」与「`=` 之后原文」；无顶层 `=`（或先撞上顶层 `;` 注释）时初值为 `None`。
+/// 判定顺序与 Kotlin 的 `when` 分支序**同**：`"` 恒先切换引号状态（引号内外的 `"` 都切换），
+/// 引号内不数括号；`==` / `<=` / `>=` / `!=` 不当作赋值符；`;` 只在括号外（且必在引号外）
+/// 截断。
+fn split_top_level_equals(text: &str) -> (String, Option<String>) {
+    let chars: Vec<char> = text.chars().collect();
+    let mut quote = false;
+    let mut paren: i32 = 0;
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '"' {
+            quote = !quote;
+        } else if quote {
+            // 引号内：括号与 `;` 都不生效。
+        } else if c == '(' || c == '[' {
+            paren += 1;
+        } else if c == ')' || c == ']' {
+            paren -= 1;
+        } else if c == '=' && paren == 0 {
+            // 排除 `==` / `<=` / `>=` / `!=`：前一个字符是运算符符号，或后一个字符是 `=`。
+            let prev = if i > 0 { chars[i - 1] } else { ' ' };
+            let next = if i + 1 < chars.len() { chars[i + 1] } else { ' ' };
+            if !matches!(prev, '=' | '<' | '>' | '!') && next != '=' {
+                return (chars[..i].iter().collect(), Some(chars[i + 1..].iter().collect()));
+            }
+        } else if c == ';' && paren == 0 {
+            return (chars[..i].iter().collect(), None);
+        }
+        i += 1;
+    }
+    (text.to_string(), None)
+}
+
+/// 取首尾半角引号之间的正文（`LineParser.extractQuoted`，`LineParser.kt:569-574`）。
+///
+/// 只做「首个 `"` 到最后一个 `"`」切片，**不**还原转义（原版 `StrAsignArgument.value` 收的
+/// 就是这段原文）；没有任何引号、或只有一个引号（`last <= first`）时 `None`。
+/// `""`（空串字面量）落到 `Some("")` —— 与原版 `b <= a` 的取反同口径（两个引号下标 0/1，
+/// `1 <= 0` 不成立 ⇒ 返回 `substring(1, 1)` = 空串，**不是** null）。
+fn extract_quoted(text: &str) -> Option<String> {
+    let a = text.find('"')?;
+    let b = text.rfind('"')?;
+    if b <= a {
+        return None;
+    }
+    Some(text[a + 1..b].to_string())
+}
+
+/// `VARI` / `VARS` 一行的解析结果（`LineParser.parseVarDecl`，`LineParser.kt:470-519`）。
+///
+/// 三个字段分别喂两处消费面：
+/// - `name` / `dim` → 私有变量表（`declarePrivateVariable`，:499-505）；
+/// - `name` / `lengths` / `init` → 参数记录（`IntAsignArgument` / `StrAsignArgument`，:511-517）。
+#[derive(Debug, Clone)]
+struct VarDeclParts {
+    /// 语句码名（`VARI` / `VARS`，规范大写）。
+    code: String,
+    /// 变量名原文（只 `trim`，不归一大小写 —— 基线 `VarRef` 用声明处大小写）。
+    name: String,
+    /// 参数记录里的长度列：**无维时替身 `[1]`**、带维时逐项（:480-491）。
+    lengths: Vec<i32>,
+    /// 私有变量表的维数 = `lengths.len().coerceIn(1,3)`（:492-505）。
+    dim: i32,
+    /// 是否写了维度 —— 写了就丢掉 `=` 之后的初值（:506-510 的 `effInit`）。
+    has_dims: bool,
+    /// `=` 之后的原文（顶层 `=`；没有则 `None`）。
+    init: Option<String>,
+}
+
+/// `VARI` / `VARS` 记录 → `VarDeclParts`。名字 / 长度不合法（原版 `CodeEE`）时 `None`。
+fn parse_var_decl_record(rec: &crate::stmt::StmtRecord) -> Option<VarDeclParts> {
+    let code = rec.code.to_uppercase();
+    if code != "VARI" && code != "VARS" {
+        return None;
+    }
+    let (head, init) = split_top_level_equals(rec.arg_text.as_str());
+    let segs: Vec<&str> = head.split(',').collect();
+    let name = segs[0].trim().to_string();
+    if name.is_empty() {
+        return None;
+    }
+    let mut lengths: Vec<i32> = Vec::new();
+    let has_dims = segs.len() > 1;
+    if has_dims {
+        for s in &segs[1..] {
+            // 原版 `toIntOrNull() ?: throw StmtParseException`：非整数长度整行作废。
+            lengths.push(s.trim().parse::<i32>().ok()?);
+        }
+    } else {
+        lengths.push(1);
+    }
+    let dim = (lengths.len() as i32).clamp(1, 3);
+    Some(VarDeclParts { code, name, lengths, dim, has_dims, init })
+}
+
+/// 预扫描侧的 `VARI`/`VARS` 收集（`CorpusScan.parseScopedVarDecl`，`CorpusScan.kt:310-330`）。
+///
+/// **与语句侧不同源**：这里是原版的「字面切分」—— 先 `;` 截断、再 `=` 截断、按 `,` 盲切，
+/// 不认引号与括号（`LineParser` 侧的 `splitTopLevelEquals` 才认）。两处必须各自照抄，
+/// 否则「预扫描登记了但语句解析失败」或反之会让私有表与语句池各有一套事实。
+///
+/// 返回 `(名原文, 类型, 维数)`；类型 = `VARS`→STR / `VARI`→INT，维数 = 长度个数 clamp(1,3)。
+fn parse_scoped_var_decl(content: &str) -> Option<(String, OperandType, i32)> {
+    let ident: String =
+        content.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+    let kw = ident.to_uppercase();
+    if kw != "VARI" && kw != "VARS" {
+        return None;
+    }
+    let ty = if kw == "VARS" { OperandType::Str } else { OperandType::Int };
+    let arg = &content[ident.len()..];
+    let head = arg.split(';').next().unwrap_or("").split('=').next().unwrap_or("");
+    let segs: Vec<&str> = head.split(',').collect();
+    let name = segs[0].trim().to_string();
+    if name.is_empty() {
+        return None;
+    }
+    let mut n = 1usize;
+    if segs.len() > 1 {
+        for s in &segs[1..] {
+            // 长度非整数 ⇒ 该行在切片侧必然 StmtParseException，预扫描不替它登记半截结果。
+            s.trim().parse::<i32>().ok()?;
+            n += 1;
+        }
+    }
+    Some((name, ty, (n as i32).clamp(1, 3)))
+}
+
+/// 单文件 `VARI`/`VARS` 装载相位预扫描（`CorpusScan.kt:258-276`）。
+///
+/// 原版在**装载期**扫到声明行就 `parentLine.AddPrivateVariable`，而函数体行的实参解析被推到
+/// 整文件扫描之后（`ErbLoader.cs:514-521`）⇒ 声明对**整个函数体**可见、与书写位置无关。
+/// 只登记「本行之后」会把先引用后声明的行判成未定义标识符（eraFL `EQUIP/_FUNCTION_WEAPON.ERB`
+/// 的 `VARS STR_GENRE` 之后整片 `STR_GENRE '= …`）。
+///
+/// 键 = 标签**逻辑行**的物理行号，与 `parse_one_file` 建 `Unit` 时用的 `line.line_no` 同源
+/// （读同一个 `LogicalLineReader`、同一份 `lines`），故查表不会错位。同一函数体内**重名先到者胜**
+/// （`AddPrivateVariable` 对已存在的键返回 false，`FunctionLabelLine.cs:98-111`；
+/// `CorpusScan.kt:273` 的 `getOrPut` 即此口径）。
+fn prescan_scoped_vars(
+    lines: &[String],
+    rel: &str,
+    cfg: &LexerConfig,
+) -> HashMap<i32, Vec<(String, OperandType, i32)>> {
+    let mut out: HashMap<i32, Vec<(String, OperandType, i32)>> = HashMap::new();
+    let mut seen: HashMap<i32, HashSet<String>> = HashMap::new();
+    // 预扫描必须与解析遍用**同一台读取器**（同一份 cfg / 同一空宏表），否则 `{}` 续行、
+    // 预处理区间与行号会各走一套。
+    let mut reader = LogicalLineReader::with_config(lines.to_vec(), rel, cfg.clone(), Vec::new());
+    let mut cur: Option<i32> = None;
+    loop {
+        let line = match reader.read_logical_line() {
+            Ok(Some(l)) => l,
+            Ok(None) => break,
+            // 读取错误在原版是装载期失败；预扫描不负责报错（解析遍会原样复现同一条错误）。
+            Err(_) => break,
+        };
+        match line.kind {
+            LineKind::FunctionLabel => cur = Some(line.line_no),
+            LineKind::Code => {
+                let Some(def) = cur else { continue };
+                let Some((raw_name, ty, dim)) = parse_scoped_var_decl(&line.content) else {
+                    continue;
+                };
+                if seen.entry(def).or_default().insert(raw_name.to_uppercase()) {
+                    out.entry(def).or_default().push((raw_name, ty, dim));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// 单文件 parse+lower（PERF-08 抽出）：读行 → rename 替换 → 逻辑行 → 语句/表达式 → AST 降级。
 ///
 /// 纯函数纪律（审计 §2-③ 的并行前提）：只依赖「本文件字节 + 只读表」——`bytes`/
@@ -1450,6 +1674,10 @@ fn parse_one_file(
             }
         }
     }
+    // 装载相位预扫描：本文件所有 `VARI`/`VARS` 声明按**定义行**分组（对齐 Kotlin
+    // `CorpusScan` 的 `AddPrivateVariable`），使声明对整个函数体可见。必须在
+    // `LogicalLineReader` 吃掉 `lines` 之前跑完（它按行 `mem::take`，读完即空）。
+    let scoped_vars = prescan_scoped_vars(&lines, &rel, cfg);
     let mut reader = LogicalLineReader::with_config(lines, &rel, cfg.clone(), Vec::new());
     let mut cur: Option<Unit> = None;
     // `#` 行只归属紧跟在标签行之后的位置（原版 `ErbLoader.cs:415-424`：
@@ -1477,7 +1705,13 @@ fn parse_one_file(
                 expand_unit_defaults(&mut nu, cfg);
                 cur = Some(nu);
                 sharp_attach = true;
+                // 新定义的私有表 = 本行 `VARI`/`VARS` 预扫描结果（先到者胜，与
+                // `AddPrivateVariable` 同口径）；`#DIM` 声明在下面逐行继续追加。
                 local_decls.clear();
+                if let Some(vars) = scoped_vars.get(&line.line_no) {
+                    local_decls
+                        .extend(vars.iter().map(|(n, t, d)| (n.clone(), *t, *d, false)));
+                }
                 loose_cur = None;
                 loose_cur_g = None;
             }
@@ -1524,13 +1758,34 @@ fn parse_one_file(
                 let Some(u) = cur.as_mut() else {
                     continue;
                 };
+                // 语句层解析是纯结构化（不查变量表），故先解析、再登记本行可能带的私有声明、
+                // 最后才物化符号器 —— 顺序对齐 Kotlin `parseVarDecl` 内部
+                // （先 `declarePrivateVariable`、再返回语句，:499-518）。
+                let rec = parser.parse_logical_line(&line.content, line.kind, line.line_no);
+                // `VARI`/`VARS` 的**行内**登记：只影响本行之后的语句
+                // （整函数可见性由装载相位预扫描 `prescan_scoped_vars` 保证）。同名后定义覆盖
+                // 先定义（Kotlin `CompileResolver.declarePrivateVariable` 走 Map 赋值，
+                // `CorpusScan.kt:414-423`）。
+                if let Ok(r) = &rec {
+                    if r.class == "VarDeclStmt" {
+                        if let Some(p) = parse_var_decl_record(r) {
+                            let ty = if p.code == "VARS" {
+                                OperandType::Str
+                            } else {
+                                OperandType::Int
+                            };
+                            local_decls.push((p.name, ty, p.dim, false));
+                            loose_cur = None;
+                            loose_cur_g = None;
+                        }
+                    }
+                }
                 if !local_decls.is_empty() && loose_cur.is_none() {
                     loose_cur = Some(loose.with_local_decls_konst(&local_decls));
                     loose_cur_g = Some(loose_g.with_local_decls_konst(&local_decls));
                 }
                 let lt = loose_cur.as_ref().unwrap_or(loose);
                 let lt_g = loose_cur_g.as_ref().unwrap_or(loose_g);
-                let rec = parser.parse_logical_line(&line.content, line.kind, line.line_no);
                 let raw = std::mem::take(&mut line.content);
                 match rec {
                     Ok(rec) => push_stmt(u, &rec, raw, line.line_no, lt, lt_g, funcs, ops, cfg, emit_methods),
@@ -2452,7 +2707,10 @@ fn push_stmt(
             "CONTINUE" => Some(SBody::Continue),
             "RESTART" => Some(SBody::Restart),
             "QUIT" => Some(SBody::Quit),
-            // QUIT_AND_RESTART / FORCE_QUIT / FORCE_QUIT_AND_RESTART / STOPCALLTRAIN 不在本棒面内。
+            // QUIT_AND_RESTART：与 QUIT 同一 marker 支，池 code 名不同（eraOCG2 1 处）。
+            "QUIT_AND_RESTART" => Some(SBody::QuitAndRestart),
+            "FORCE_QUIT" => Some(SBody::ForceQuit),
+            // FORCE_QUIT / FORCE_QUIT_AND_RESTART / STOPCALLTRAIN 不在本棒面内。
             _ => None,
         };
         if let Some(body) = body {
@@ -2614,6 +2872,73 @@ fn push_stmt(
             line: line_no,
             raw,
             body: Some(SBody::Method { name, term, builtin }),
+        });
+        return;
+    }
+    // 作用域私有变量声明（`VarDeclStmt` = `VARI` / `VARS`，`LineParser.parseVarDecl:470-519`）。
+    //
+    // 三条 Kotlin 事实，逐条照抄：
+    // 1. 语句 = 一条 marker（`compilePlainInstruction` → `marker(s)`），池记录 tag
+    //    **10**（`StmtTag.VAR_DECL`，`ErbcWriter.kt:1243`，`**无类字段**`）；
+    // 2. 参数 = `IntAsignArgument`（ArgTag5）/ `StrAsignArgument`（ArgTag6），字段序
+    //    「名 → `i32` 长度列 → 尾项」（`ErbcWriter.kt:954-964`）；
+    // 3. 初值**只在不带维时**才吃 —— 带维时 `=` 之后原样丢弃（`LineParser.kt:506-510`）。
+    if rec.class == "VarDeclStmt" {
+        let Some(p) = parse_var_decl_record(rec) else {
+            // 名字为空 / 长度非整数：原版抛 `StmtParseException`（整行作废、变量不登记）。
+            note_unsupported(u, rec.class, &rec.code);
+            u.stmts.push(SStmt { line: line_no, raw, body: None });
+            return;
+        };
+        let arg = if p.code == "VARS" {
+            // `extractQuoted`（:515）：只取首尾引号之间；带维时 `value = null`（`NONE_REF`）。
+            let value = if p.has_dims { None } else { p.init.as_deref().and_then(extract_quoted) };
+            SBuilt {
+                is_const: false,
+                // `StrAsignArgument.init { constStr = name }`（`Argument.kt:90-92`）⇒ header
+                // bit1 置位、preamble 先写名（与体里的 `str(name)` 同一下标）。
+                const_str: p.name.clone(),
+                const_int: 0,
+                arg: SArg::StrAsign { name: p.name.clone(), lengths: p.lengths.clone(), value },
+            }
+        } else {
+            let mut exp: Option<Expr> = None;
+            if !p.has_dims {
+                if let Some(t) = p.init.as_deref() {
+                    if !t.trim().is_empty() {
+                        match args::int_expr_ast(t, line_no, loose, cfg) {
+                            Some(e) => exp = Some(e),
+                            None => {
+                                // 原版 `reduceIntegerTerm` 要求整型（`LineParser.kt:521-542`），
+                                // 非整型（`VARI A = \"x\"`）抛 `StmtParseException` ⇒ 整行作废。
+                                note_parse_failure(
+                                    u,
+                                    &crate::stmt::StmtError {
+                                        line: line_no,
+                                        col: -1,
+                                        name: p.code.clone(),
+                                        message: "VARI 初值非法".to_string(),
+                                    },
+                                    line_no,
+                                );
+                                u.stmts.push(SStmt { line: line_no, raw, body: None });
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            SBuilt {
+                is_const: false,
+                const_str: p.name.clone(),
+                const_int: 0,
+                arg: SArg::IntAsign { name: p.name.clone(), lengths: p.lengths.clone(), exp },
+            }
+        };
+        u.stmts.push(SStmt {
+            line: line_no,
+            raw,
+            body: Some(SBody::VarDecl { code: p.code.clone(), arg }),
         });
         return;
     }
@@ -2978,6 +3303,28 @@ fn build_arg(cb: &mut CodeBuilder, line: i32, b: &SBuilt, use_pos: bool) -> Resu
         }
         // `VoidArgument`（`ErbcWriter.kt:894`）。
         SArg::Void => (1u8, ArgBody::Void),
+        // `IntAsignArgument`（`ArgTag.INT_ASIGN`=5，VARI）：`str(name)` / `intArray(lengths)` /
+        // `internOpt(exp)`（`ErbcWriter.kt:954-958`）。写序 = 名 → 长度列 → 初值项；
+        // 串池因此按「名（`constPreamble` 的 `constStr`，与体里的名同一下标）→ 初值项自己的串」
+        // 增长，与 Kotlin 逐字节同序。
+        SArg::IntAsign { name, lengths, exp } => {
+            let n = cb.seed_stmt_string(name);
+            let tail = match exp {
+                Some(e) => lower_node(cb, e, line, use_pos)?,
+                None => NONE_REF,
+            };
+            (5u8, ArgBody::VarArray { name: n, array: lengths.clone(), tail })
+        }
+        // `StrAsignArgument`（`ArgTag.STR_ASIGN`=6，VARS）：`str(name)` / `intArray(lengths)` /
+        // `strOpt(value)`（`ErbcWriter.kt:960-964`）。`value == None` ⇒ `NONE_REF`（不占串池）。
+        SArg::StrAsign { name, lengths, value } => {
+            let n = cb.seed_stmt_string(name);
+            let tail = match value {
+                Some(v) => cb.seed_stmt_string(v),
+                None => NONE_REF,
+            };
+            (6u8, ArgBody::VarArray { name: n, array: lengths.clone(), tail })
+        }
         // `SpColorArgument`：写侧次序 `r/g/b/rgb`（`ErbcWriter.kt:989-994`），两组互斥。
         SArg::Color(v) => {
             let ColorArg { rgb, r, g, b } = &**v;
@@ -3118,6 +3465,9 @@ fn build_arg(cb: &mut CodeBuilder, line: i32, b: &SBuilt, use_pos: bool) -> Resu
         }
         // SpVarsizeArgument（45）：单变量名串（ErbcWriter.kt:1140）。
         SArg::Varsize(name) => (45u8, ArgBody::One(cb.seed_stmt_string(name))),
+        // SpGetIntArgument（26）：单变量引用（`ErbcWriter.kt:1061` 的 `it.u32(ref(a.dest))`）——
+        // 与 tag 2/9/10/12 同形（`ir.rs:605` 与 `:2632` 已把 26 归进 One），槽值是变量 ref。
+        SArg::GetInt { dest } => (26u8, ArgBody::One(lower_node(cb, dest, line, use_pos)?)),
         // `SpInputsArgument`（`ArgTag.SP_INPUTS`=29）：三个 `internOpt`（`ErbcWriter.kt:1034-1038`）。
         SArg::SpInputs(v) => {
             let SpInputsArg { def, mouse, can_skip } = &**v;
@@ -3285,6 +3635,16 @@ pub fn build_stmt(
                 arg: Some(build_arg(cb, s.line, arg, keep)?),
             }
         }
+        // 作用域私有变量声明（`StmtTag.VAR_DECL`=10，**无类字段**，`ErbcWriter.kt:1243`）：
+        // 与 `SBody::Plain` 同形（marker 一条 + 参数记录），只有池 tag 不同。
+        SBody::VarDecl { arg, .. } => Stmt {
+            tag: 10,
+            line: s.line,
+            raw,
+            code,
+            body: StmtBody::NoFields,
+            arg: Some(build_arg(cb, s.line, arg, keep)?),
+        },
         // 普通指令（`StmtTag.INSTRUCTION`，无类字段；参数记录随语句形态，`ErbcWriter.kt:1258`）。
         SBody::Plain { code, arg } => Stmt {
             tag: 1,
@@ -3297,7 +3657,7 @@ pub fn build_stmt(
         // `FlowStmt`（`StmtTag.FLOW`=31，**无类字段**；`ErbcWriter.kt:1228` 的 `is FlowStmt`
         // 分支排在 `is InstructionStmt` 兜底之前），参数 = `VoidArgument`（`ArgTag.VOID`=1，
         // `ErbcWriter.kt:894`）。`code` 名走 `code_name()` = "QUIT"。
-        SBody::Quit => Stmt {
+        SBody::Quit | SBody::QuitAndRestart | SBody::ForceQuit => Stmt {
             tag: 31,
             line: s.line,
             raw,
@@ -3906,6 +4266,8 @@ fn body_exprs<'a>(b: &'a SBody, out: &mut Vec<&'a Expr>) {
             }
             SArg::PrintData { dest } => out.extend(dest.iter()),
             SArg::StrData { dest } => out.push(dest),
+            // SpGetIntArgument：目标变量引用是唯一表达式位。
+            SArg::GetInt { dest } => out.push(dest),
             SArg::Bit { dest, bits } => {
                 out.push(dest);
                 out.extend(bits.iter());
@@ -3969,12 +4331,16 @@ fn body_exprs<'a>(b: &'a SBody, out: &mut Vec<&'a Expr>) {
             // `SpDtColumnOptions` 落在 `:2602` 的 `else -> {}`，不贡献。
             SArg::Expressions(items) => out.extend(items.iter().filter_map(|(_, e)| e.as_ref())),
             SArg::DtColumn { .. } => {}
+            // VARI 的初值项是表达式根（带维时恒 None）；VARS 的初值是串池里的文本，不是表达式。
+            SArg::IntAsign { exp, .. } => out.extend(exp.iter()),
+            SArg::StrAsign { .. } => {}
         }
     }
     match b {
         SBody::Print { arg: a, .. } => arg(&a.arg, out),
         SBody::Assign { arg: a, .. } => arg(&a.arg, out),
         SBody::Plain { arg: a, .. } => arg(&a.arg, out),
+        SBody::VarDecl { arg: a, .. } => arg(&a.arg, out),
         SBody::Data { arg: a, .. } | SBody::PrintData { arg: a, .. } => arg(&a.arg, out),
         SBody::DataList { .. } | SBody::EndBlock { .. } => {}
         SBody::Return { values, arg: a, .. } => {
@@ -4009,7 +4375,7 @@ fn body_exprs<'a>(b: &'a SBody, out: &mut Vec<&'a Expr>) {
         SBody::Loop { cond } => out.extend(cond.iter()),
         SBody::Next | SBody::Wend | SBody::Do | SBody::Break | SBody::Continue => {}
         // RESTART 的目标是函数入口 pc（常量 0）、QUIT 是 VoidArgument：两者都没有表达式位。
-        SBody::Restart | SBody::Quit => {}
+        SBody::Restart | SBody::Quit | SBody::QuitAndRestart | SBody::ForceQuit => {}
         // d-8b-1：GOTO 目标是常量名快照（非表达式）；`$标签` 行无表达式。
         SBody::GotoLabel { .. } | SBody::Goto { .. } => {}
         // 动态 `$标签`：名字项是表达式（其求值进临时槽后交给 `_JUMP_BY_NAME`）。
@@ -5400,6 +5766,21 @@ fn emit_one(
             em.drain_rets(mark);
             Ok(())
         }
+        // VARI / VARS：与 `SBody::Plain` 同一条 `marker(s)` 通道（`compilePlainInstruction`），
+        // 只有语句池 tag 不同（10 vs 1）。参数记录 ArgTag5/6 无表达式位可降（Kotlin
+        // `lowerArgument` 没有这两族的臂）⇒ 参数原样，只前置 mark / 后置 drain。
+        SBody::VarDecl { code, arg } => {
+            let mark = em.pending.len();
+            let body2 = SBody::VarDecl { code: code.clone(), arg: arg.clone() };
+            let op = ops
+                .alias(code)
+                .map(|a| a.opcode as i32)
+                .ok_or_else(|| format!("指令表缺语句别名: {code}"))?;
+            let idx = build_stmt(cb, s, &body2, em)?;
+            em.emit(op, idx as i32, 0, NONE);
+            em.drain_rets(mark);
+            Ok(())
+        }
         SBody::Plain { code, arg } => {
 
             // `marker(s)`（`ErbProgramCompiler.kt:3609-3614`）：先 `lowerStatementForPool`
@@ -5595,12 +5976,15 @@ fn emit_one(
         // `QUIT`：`marker(s)`（`ErbProgramCompiler.kt:1306-1309` 的 else 支）——
         // `lowerStatementForPool` 对 VoidArgument 无表达式位可降 ⇒ 与 `SBody::Plain` 同形，
         // 只是池记录 tag = FLOW(31)。
-        SBody::Quit => {
+        // QUIT_AND_RESTART 走同一支：marker op 取各自别名（`opcodes.tsv` 的
+        // `alias QUIT_AND_RESTART 187 0 QUIT_AND_RESTART` / `alias QUIT 186 0 QUIT`）。
+        SBody::Quit | SBody::QuitAndRestart | SBody::ForceQuit => {
+            let name = body.code_name();
             let op = ops
-                .alias("QUIT")
+                .alias(name)
                 .map(|a| a.opcode as i32)
-                .ok_or_else(|| "指令表缺语句别名: QUIT".to_string())?;
-            let body2 = SBody::Quit;
+                .ok_or_else(|| format!("指令表缺语句别名: {name}"))?;
+            let body2 = body.clone();
             let idx = build_stmt(cb, s, &body2, em)?;
             em.emit(op, idx as i32, 0, NONE);
             Ok(())
@@ -7196,9 +7580,25 @@ fn lower_arg(a: &SArg, cx: &Ctx, em: &mut Emitter) -> Result<SArg, String> {
         // 基线整函数只有一条 marker，见 `SBody::Plain` 的发射注释）。故整支原样返回。
         // `SpSortcharaArgument` 在 Kotlin `lowerArgument` 里**没有**降级臂（排序键是 `VarRef`）⇒ 原样。
         SArg::Color(_) | SArg::Times { .. } | SArg::Varsize(_) | SArg::SortChara { .. } => Ok(a.clone()),
+        // `IntAsignArgument` / `StrAsignArgument`（VARI / VARS）：Kotlin `lowerArgument`
+        // （`ErbProgramCompiler.kt:2841-3024`）**没有**这两族的降级臂 ⇒ 初值项原样落池。
+        // （VARI 的初值只在不带维时存在，形态是纯常量/算术式；带用户方法调用的写法在语料里
+        // 未出现，真出现也照 Kotlin 原样保留节点，不在这里自造 `_CALL`。）
+        SArg::IntAsign { .. } | SArg::StrAsign { .. } => Ok(a.clone()),
+        // SpGetIntArgument（SAVENOS / PRINTCPERLINE）：目标恒是 `VarRef`，Kotlin `lowerArgument`
+        // （ErbProgramCompiler.kt:2841-3024）没有该形态的降级臂 ⇒ 原样返回（同上一条口径）。
+        SArg::GetInt { .. } => Ok(a.clone()),
         SArg::VarSet(v) => {
+            // `SpVarSetArgument` 在 Kotlin `lowerArgument`（`ErbProgramCompiler.kt:2925-2929`）
+            // 里**只降 term/start/end，不降 dest**：
+            // `SpVarSetArgument(a.dest, t, st, en)` 原样带回 dest。
+            // 旧实现在这里也 `lower_expr(dest)`，于是 `VARSET COM_FORBIDDEN:(NAME_TO_CHARA(…)):0, 1`
+            // 的下标调用被**多降一次**、多发 `_SET_STR/_MOV_STR/_CALL` 三条
+            // （eraFL `QST_QUEST_57_FINISHED` 等 4 个函数实测 +3 条/函数，指令流整体 +62）。
+            // 赋值语句的左值降级在 `SBody::Assign` 的 `lower_built` → `SArg::Set` 里做（那支与
+            // Kotlin 的 `lowerVarRef(s.dest)` 对应），与 VARSET 无交集。
             let VarSetArg { dest, term, start, end } = &**v;
-            let d = lower_expr(dest, cx, em)?;
+            let d = dest.clone();
             let mut out = [None, None, None];
             for (k, e) in [term, start, end].iter().enumerate() {
                 if let Some(x) = e {

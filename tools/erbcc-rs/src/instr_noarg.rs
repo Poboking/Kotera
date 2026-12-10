@@ -121,6 +121,10 @@ pub const EXPR_ARRAY_CODES: &[&str] = &["ADDCHARA", "ADDCOPYCHARA", "DELCHARA", 
 /// 递归降级槽位里的用户方法调用。
 pub const INPUT_CODES: &[&str] = &[
     "BINPUT",
+    // BINPUTS（eraFL 4 处裸用）：`funcodes.tsv:21` 的 ArgType = `SP_INPUTS`，
+    // 与 INPUTS 同一构造器（`ArgBuilders` 的 SP_INPUTS 分支），参数记录是
+    // 三槽全 `NONE_REF` 的 `SpInputsArgument`。
+    "BINPUTS",
     "INPUT",
     "INPUTS",
     // ONEINPUT / ONEINPUTS：SP_INPUT / SP_INPUTS 的「一行输入」变体

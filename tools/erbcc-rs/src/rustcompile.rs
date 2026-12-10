@@ -169,15 +169,31 @@ pub fn run_rust_only(
     .map_err(|e| ErbccError::Io(format!("opcodes.tsv 解析失败: {e}")))?;
     tm.lap("boot-tables");
 
-    // ---- 词法器配置（加载 game-root/emuera.config，对齐基线 allow_full_space=false）+ ERH 宏表 ----
-    let mut lex_args: Vec<String> = Vec::new();
-    let emu_config = game_root.join("emuera.config");
-    if emu_config.is_file() {
-        lex_args.push("--emuera-config".to_string());
-        lex_args.push(emu_config.to_string_lossy().into_owned());
+    // ---- 词法器配置（三层配置链，对齐 Kotlin `CorpusCompile.kt:624-626`）+ ERH 宏表 ----
+    // 口径 = `EmueraConfigParser.loadChainFromDisk`（spec: `ConfigData.cs:479-510`）：
+    // `CSV/_default.config`（缺则 `default.config`）→ `emuera.config` → `CSV/_fixed.config`
+    // （缺则 `fixed.config`），后层覆盖前层、缺层静默跳过。此前只读 `<game-root>/emuera.config`
+    // 一层 ⇒ 第三方语料把 `SystemIgnoreTripleSymbol` 写在 CSV 里时全部漏读（eraMaouEx 判例：
+    // `CSV/_fixed.config` 的 `FORM中の三連記号を展開しない:YES` 读不到，FORM 串的 `===`/`***`
+    // 被当三连记号展开点，段 3 差 124 B、meta 差 8 B）。
+    //
+    // 已无 `--emuera-config` 单文件通道：单文件是三层链的真子集，链才是权威口径。
+    let (flags, lex_warnings) = crate::config::SystemLexerFlags::from_game_root(&game_root);
+    for w in &lex_warnings {
+        eprintln!("警告: {w}");
     }
-    let (mut cfg, note) = crate::config::lexer_config_from_cli(&lex_args);
-    eprintln!("lexer-config: {note}");
+    let chain = crate::config::chain_files(&game_root);
+    let mut cfg = crate::lexer::LexerConfig::from_system(flags);
+    eprintln!(
+        "lexer-config: {}（配置链命中 {} 层：{}）",
+        crate::config::describe_flags(flags, "三层链 CSV/_default → emuera → CSV/_fixed"),
+        chain.len(),
+        chain
+            .iter()
+            .map(|(_, p)| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(" → ")
+    );
     let macros = crate::config::attach_erh_macros(&mut cfg, &erb_root);
     eprintln!(
         "erh-macros: {} 个 / ERH {} 份 / 留痕 {} 条",
@@ -1167,7 +1183,15 @@ fn write_engine_report(ctx: &ReportCtx, units: &[family::Unit], compiled: usize)
         }
     }
     let unknown_commands = crate::engine_report::take_commands(&ctx.file_rank);
-    let unknown_functions = crate::engine_report::take_functions();
+    // Kotlin `CorpusCompile.kt:1268-1270`：函数面缺口先按「语料自己定义过的名字」过滤，
+    // 否则 `@ROUND(...)` 一类用户函数会被当成被裁内建误报（假缺口）。定义面取本次编译的
+    // unit 名（每个 unit = 一个 `@标签` 定义），大写归一后与 `note_gated_function` 的键同口径。
+    let user_defs: std::collections::BTreeSet<String> = units
+        .iter()
+        .map(|u| crate::java_unicode_upper::uppercase_str(&u.name))
+        .collect();
+    let unknown_functions =
+        crate::engine_report::drop_user_defined(crate::engine_report::take_functions(), &user_defs);
     let report = crate::engine_report::build(crate::engine_report::Inputs {
         profile_id: &ctx.profile.target.profile_id,
         engine: &ctx.profile.target.engine,
@@ -1512,6 +1536,69 @@ fn split_top_level_commas(body: &str) -> Vec<String> {
     out
 }
 
+/// 形参下标折成**规范十进制**（Kotlin `constSubscripts` 口径：`0x10` → `16`、`(1)`/`+1` → `1`）。
+///
+/// 只认「装载期能定值」的形态；折不出的（`C_INDEX` 一类 `#DIM CONST` 名、任意表达式）返回
+/// `None`，由调用方按原文保留 —— 不发明值（Kotlin 侧对非字面量是 `ArgSubscriptOnlyConst`，
+/// 语料 0 例，见 `LineParserParamSubscriptTest.kt` 的拒绝用例）。
+fn fold_subscript(raw: &str) -> Option<i64> {
+    let t = raw.trim();
+    // `(1)` / `+1` / `-1`：括号与一元符号在装载期都能折（`constSubscripts` 折一元 `-`/`+`）。
+    let t = t.trim_start_matches('(').trim_end_matches(')').trim();
+    let t = t.strip_prefix('+').unwrap_or(t);
+    if let Some(rest) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        return i64::from_str_radix(rest, 16).ok();
+    }
+    t.parse::<i64>().ok()
+}
+/// 反复剥掉「完整包住本段」的外层成对括号（Kotlin `LineParser.outerParenWrapped` 的循环口径）。
+///
+/// 判据 = Kotlin `LineParser.extractLabelParamRefs`（`LineParser.kt:895-903`）：参考树把形参项
+/// **整体当表达式**归约后再 `Restructure` 判定 `is VariableTerm`（em `ErbLoader.cs:591-618`；
+/// 同形 v24 `:533-560` / snake `:664-691` / cs `:714-726`），而表达式层的括号**不产生节点**
+/// ⇒ `@F, (ARG:0)` 与 `@F(ARG:0)` 等价、`@F, ((OUT:1))` 也与 `@F(OUT:1)` 等价（Kotlin 侧
+/// `LineParserParamSubscriptTest.kt:181` 钉住 `@F, ((OUT:1))` → `paramRefs = [OUT:1]`）。
+///
+/// 只剥「首 `(` 的配对右括号正好是本段末尾」的形态（不是单一项就原样交回，fail-closed）。
+fn strip_outer_parens(mut s: &str) -> &str {
+    loop {
+        let t = s.trim();
+        if !t.starts_with('(') {
+            return t;
+        }
+        let mut depth = 0i32;
+        let mut quote: Option<char> = None;
+        let mut prev = '\0';
+        let mut close_at: Option<usize> = None;
+        for (i, c) in t.char_indices() {
+            if let Some(q) = quote {
+                if c == q && prev != '\\' {
+                    quote = None;
+                }
+                prev = c;
+                continue;
+            }
+            match c {
+                '"' | '\'' => quote = Some(c),
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close_at = Some(i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            prev = c;
+        }
+        match close_at {
+            Some(i) if t[i + 1..].trim().is_empty() => s = &t[1..i],
+            _ => return t,
+        }
+    }
+}
+
 /// 单个形参段 → 形参名：取第一个 `=`（默认值）之前的变量项，**保留 `:n` 下标**并折成
 /// 规范十进制（Kotlin `LineParser.extractLabelParamRefs` → `FuncLabelStmt.paramRefs`
 /// → `FuncSig.paramNames`，段 8 落盘的就是它；`LineParser:793` 的 `paramNames` 才剥下标）。
@@ -1520,9 +1607,7 @@ fn param_name_token(seg: &str) -> String {
     // （Kotlin `extractLabelParamRefs` 取 identifier token + `:n` 下标；括号由 `isRef` 位表达）。
     // 判例 eraMaouEx `侵略/GROUP_BATTLE.ERB:4` 的 `@GROUP_BATTLE, (ARG:0)`：此前 `(` 是词法
     // 终止符 ⇒ 名字整段为空 ⇒ 段 8 漏一位形参、`function` 行的 argInt/argStr 也少一。
-    let seg = seg.trim();
-    let seg = seg.strip_prefix('(').unwrap_or(seg);
-    let seg = seg.strip_suffix(')').unwrap_or(seg);
+    let seg = strip_outer_parens(seg);
     // `;` 起行内注释：形参名/下标不可能含它（Kotlin 在词法层就此截断整行）。
     // 判例（eratohoymaem staging 2 个函数）：`@X,ARG,ARG:1;注释` 本侧曾把注释文本并进下标
     // 解析成 `ARG:1;エピソード表示`，Kotlin 是 `ARG:1`（段 8 PARAM_NAMES −31 B）。
@@ -1549,13 +1634,64 @@ fn param_name_token(seg: &str) -> String {
     let mut out = String::from(name);
     for part in subs.split(':') {
         let p = part.trim();
-        match p.parse::<i64>() {
-            Ok(v) => out.push_str(&format!(":{v}")),
-            Err(_) => {
+        match fold_subscript(p) {
+            Some(v) => out.push_str(&format!(":{v}")),
+            None => {
                 out.push(':');
                 out.push_str(p);
             }
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_label_param_names;
+
+    /// 逗号式 **REF 括号形参**：@F, (ARG:0) 与 @F(ARG:0) 同解 —— 段 8 收的是剥掉外层括号后的
+    /// 变量项原文（含 :n 下标），**不带括号**。
+    ///
+    /// 判据链：Kotlin LineParser.extractLabelParamRefs（LineParser.kt:895-903，形参项整体
+    /// 当表达式归约后 Restructure 判 is VariableTerm，表达式层括号不产生节点）→
+    /// FuncLabelStmt.paramRefs → CorpusCompile.compileOne(…, s.paramRefs) →
+    /// FuncSig(paramNames = paramRefs) → ErbcWriter 段 8（ErbcWriter.kt:551-556）。
+    /// 参考树 em ErbLoader.cs:591-618 / v24 :533-560 / snake :664-691 / cs :714-726。
+    ///
+    /// 判例 eraMaouEx 侵略/GROUP_BATTLE.ERB:4：漏掉这一段会同时打成三处（function 行
+    /// 0 0 vs 0 1、signature SIG1|ret:U vs SIG1|I,-,R,1|ret:U、ref 位丢失）。
+    #[test]
+    fn label_param_names_comma_ref_paren_is_unwrapped() {
+        assert_eq!(parse_label_param_names("@GROUP_BATTLE, (ARG:0)"), vec!["ARG:0"]);
+        assert_eq!(parse_label_param_names("@GROUP_BATTLE, (ARG:0)"), parse_label_param_names("@GROUP_BATTLE(ARG:0)"));
+    }
+
+    /// 外层括号**可重复剥**（Kotlin outerParenWrapped 的 while 循环，
+    /// LineParserParamSubscriptTest.kt:181 钉住 @F, ((OUT:1)) → [OUT:1]）。
+    #[test]
+    fn label_param_names_strips_repeated_outer_parens() {
+        assert_eq!(parse_label_param_names("@F, ((OUT:1))"), vec!["OUT:1"]);
+        assert_eq!(parse_label_param_names("@F(((OUT:1)))"), vec!["OUT:1"]);
+        // 不是「整段被一对括号包住」就不剥；`(A)+1` 不是单一变量项 ⇒ 本侧**静默丢位**
+        // （Kotlin `extractLabelParamRefs` 会在 `head.firstOrNull() as? Token.Identifier`
+        // 处抛 `ArgCanOnlyAssignableVar`，整条 @行 判解析失败）。
+        // TODO(verify)：语料 0 例；要收口得先定「丢位 vs 判死」哪一侧迁就，属 fail-closed 面，
+        // 不在本轮（2026-12-10）的字节对拍范围内。
+        assert!(parse_label_param_names("@F, (A)+1").is_empty());
+    }
+
+    /// 括号形参常规形态 + 缺省值截断 + 下标折十进制（0x10 → 16）。
+    ///
+    /// `B$` 的 `$` **不在**名字里：两侧词法器的标识符终止集都含 `$`
+    /// （Rust `lexer::is_identifier_terminator` / Kotlin `IDENT_TERMINATORS`，
+    /// `LexicalAnalyzer.kt:39-40`、spec `LexicalAnalyzer.cs:28`）⇒ 名字就是 `B`。
+    /// Kotlin 测试里出现的 `ARGS$` 是**手搓 `FuncSig`**（`ErbModuleCompilerTest.kt:59`）
+    /// 而不是解析产物，不能拿来当段 8 的口径证据。语料四款 0 例 `$` 形参。
+    #[test]
+    fn label_param_names_classic_forms() {
+        assert_eq!(parse_label_param_names("@F(A, B$)"), vec!["A", "B"]);
+        assert_eq!(parse_label_param_names("@F(OUT:0x10)"), vec!["OUT:16"]);
+        assert_eq!(parse_label_param_names("@PRINTLINE, ARGS, ARGS:1 = '-'"), vec!["ARGS", "ARGS:1"]);
+        assert!(parse_label_param_names("@NOARGS").is_empty());
+    }
 }

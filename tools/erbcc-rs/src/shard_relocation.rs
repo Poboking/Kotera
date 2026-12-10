@@ -726,8 +726,9 @@ impl LocalStmtPool {
 /// **串 vs 节点**的归属按生产侧（`family::build_stmt` / `family::build_arg`）逐字段对照
 /// 得出——`seed_stmt_string` 出来的走 `string` 表，`lower_node` 出来的走 `node` 表。
 ///
-/// 构建路径不可达的变体（只由解码器产出：`VarArray` / `Ref` / `PrintImg` / `SaveVar` /
-/// `HtmlLineEnd` / `Case` / `If` / `FuncLabel` / `GotoLabel` / `Sharp`）**一律 fail-closed**：
+/// 构建路径不可达的变体（只由解码器产出：`Ref` / `Cases` / `SaveVar` / `HtmlLineEnd` /
+/// `If` / `FuncLabel` / `GotoLabel` / `Sharp`）**一律 fail-closed**：
+/// （`VarArray` 自 VARI/VARS 定义腿接线起**可达**：名串 / 长度列 / 尾项按标签 5/6 分别归位。）
 /// 一旦将来有人给它们加了生产点又忘了在这里分类，会当场报错而不是静默留局部下标进产物。
 pub fn relink_stmt_slots(stmts: &mut [Stmt], maps: &StmtMaps<'_>) -> Result<usize, String> {
     for s in stmts.iter_mut() {
@@ -919,11 +920,21 @@ fn relink_arg(a: &mut Arg, maps: &StmtMaps<'_>) -> Result<(), String> {
                 }
             }
         }
-        A::VarArray { .. }
-        | A::Ref { .. }
-        | A::Cases(_)
-        | A::SaveVar { .. }
-        | A::HtmlLineEnd { .. } => {
+        // 5 `INT_ASIGN` / 6 `STR_ASIGN`（VARI / VARS）：名是语句串池槽；长度列是裸 `i32`、
+        // 不指向任何池；尾项两家不同 —— VARI 的初值是**表达式节点**，VARS 的初值是**语句串**
+        // （`ErbcWriter.kt:954-964` 的 `internOpt(exp)` 与 `strOpt(value)`）。`NONE_REF` 由
+        // `map_slot_*` 原样放行。
+        A::VarArray { name, tail, .. } => {
+            *name = map_slot_str(*name, maps.string, "VarArray.name")?;
+            *tail = match tag {
+                5 => map_slot_node(*tail, maps.node, "VarArray.tail(node)")?,
+                6 => map_slot_str(*tail, maps.string, "VarArray.tail(str)")?,
+                _ => {
+                    return Err(format!("ArgBody::VarArray 的标签 {tag} 无法判定串/节点归属"));
+                }
+            };
+        }
+        A::Ref { .. } | A::Cases(_) | A::SaveVar { .. } | A::HtmlLineEnd { .. } => {
             return Err(format!("ArgBody 标签 {tag} 只由解码器产出（构建路径不可达），未登记段 3 归并分类"));
         }
     }

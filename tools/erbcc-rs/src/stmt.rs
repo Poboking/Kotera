@@ -401,11 +401,22 @@ pub struct StmtParser<'a> {
 }
 
 impl<'a> StmtParser<'a> {
+    /// 缺省口径 = **Kotlin StmtParseConfig 的出厂值**（ParseSupport.kt:74
+    /// useScopedVariableInstruction: Boolean = true）。
+    ///
+    /// 为什么不跟随 setting.json：Kotlin 编译腿（CorpusCompile.kt:741 的
+    /// LineParser(CompileResolver(scan), …)）**不传** stmtConfig，解析期永远是默认 true；
+    /// setting.json 的 UseScopedVariableInstruction 只在**运行期**生效（core-vm 的
+    /// ScopedVariableSwitch，eraFL 语料 191 文件 1,450 处 VARI/VARS 就靠它）。
+    /// Rust 侧此前取 false，与 Kotlin 编译腿相反 ⇒ eraFL(em_ee) 1,018 个切片在
+    /// VARI/VARS 行被拒、Kotlin 全过（四件套因此不可能相等）。dump 探针
+    /// （cmd/argdump.rs / cmd/exprdump.rs / 本文件单测）按 Kotlin DumpStmt.kt:126 的口径
+    /// **显式** with_scoped_variables(false)，不受本缺省值影响。
     pub fn new(tables: &'a FunctionTables) -> Self {
         Self {
             tables,
             lexer: ErbLexer::new(crate::lexer::LexerConfig::default()),
-            use_scoped_variable_instruction: false,
+            use_scoped_variable_instruction: true,
             system_allow_full_space: true,
             user_methods: None,
             head_extras: None,
@@ -551,7 +562,13 @@ impl<'a> StmtParser<'a> {
         // 行首名不在目标档合法集内、且这行读不出赋值运算符 ⇒ 既不是命令也不是赋值，
         // 就是「目标档不认这个行首命令」。纯副作用，**不参与成败判定**（下面的 Err 照旧
         // 毒化切片），关闭态（未带 `--engine-report`）零开销。
-        if rec.is_err() && !head_allowed {
+        // 判据不是「行首不在本档合法集内」，而是「走到这里就说明三条腿全落空」：
+        // 命令表（code_of）与内建方法表（has_method）都已 Miss、用户方法支也不命中，
+        // 赋值两段式又读不出运算符 ⇒ 这行既不是命令、不是方法、也不是赋值。
+        // 旧代码多挂了一条 !head_allowed，于是 head_allowed == true 却仍落空的行
+        // （行首名在档位名单/方法表里，真实分派没接住）对 --engine-report 完全隐形：
+        // unknownCommands 报 0，与真实失败集合不一致（诊断面缺陷，只记账、不参与成败）。
+        if rec.is_err() {
             crate::engine_report::note_gated_command(&upper, line_no);
         }
         rec
@@ -803,6 +820,68 @@ mod tests {
     fn decrement_line_is_assign_decrement() {
         let rec = parser().parse_code_line("--FLAG:700", 1).expect("自减行应可解析");
         assert_eq!(rec.extra, "op=DECREMENT");
+    }
+
+    /// 未显式改开关的缺省解析器（= Kotlin `StmtParseConfig` 出厂值，VARI/VARS 可用）。
+    fn default_parser() -> StmtParser<'static> {
+        let tables: &'static FunctionTables = Box::leak(Box::new(
+            FunctionTables::from_tsv(include_str!("../tests/data/funcodes.tsv"))
+                .expect("funcodes.tsv 可解析"),
+        ));
+        StmtParser::new(tables)
+    }
+
+    /// VARI / VARS 的开关缺省值必须 = Kotlin `StmtParseConfig.useScopedVariableInstruction`
+    /// 的出厂值 `true`（`ParseSupport.kt:74`）：Kotlin 编译腿不传 stmtConfig
+    /// （`CorpusCompile.kt:741`），eraFL 语料 1,450 处 VARI/VARS 全靠它；Rust 取 false 时
+    /// 这些切片整片解析失败（实测 1,018 个切片），四件套不可能与 Kotlin 相等。
+    #[test]
+    fn scoped_variable_instruction_defaults_to_kotlin_true() {
+        let rec = default_parser()
+            .parse_code_line("VARI CSV_NO", 42)
+            .expect("缺省开关下 VARI 应可解析");
+        assert_eq!(rec.class, "VarDeclStmt");
+        assert_eq!(rec.code, "VARI");
+        assert_eq!(rec.arg_text, " CSV_NO", "VARI 实参 = 名之后全部字符");
+        let rec = default_parser()
+            .parse_code_line("VARS STR_GENRE", 266)
+            .expect("缺省开关下 VARS 应可解析");
+        assert_eq!(rec.code, "VARS");
+        // 显式关掉（dump 探针口径）仍是拒绝。
+        let err = parser()
+            .parse_code_line("VARI CSV_NO", 42)
+            .expect_err("关掉开关后 VARI 应报错");
+        assert!(err.message.contains("UseScopedVariableInstruction"), "实际: {}", err.message);
+    }
+
+    /// eraFL `DEBUGMENU/MAPEDITER/MAPEDIT.ERB:73` 的最小用例：`DT_SELECT` 不是 FunctionCode、
+    /// 也不是赋值，落在内建方法表（`funcodes.tsv` 的 `method DT_SELECT`）⇒ METHOD 腿。
+    /// 这条腿走丢时整行落到赋值两段式，报「无法解释为赋值语句」。
+    #[test]
+    fn dt_select_head_parses_as_method() {
+        let rec = default_parser()
+            .parse_code_line("DT_SELECT \"GMAPDATA\",,, nodeDID", 73)
+            .expect("DT_SELECT 应走 METHOD 腿");
+        assert_eq!(rec.class, "MethodStmt");
+        assert_eq!(rec.code, "METHOD");
+        assert_eq!(rec.arg_text, "\"GMAPDATA\",,, nodeDID");
+        assert_eq!(rec.extra, "label=DT_SELECT");
+    }
+
+    /// 诊断面：三条腿（命令 / 方法 / 赋值）全落空的行必须进 `--engine-report` 的
+    /// `unknownCommands`。旧实现多挂了一条 `!head_allowed`，无档位（`active() == None` ⇒
+    /// `head_allowed == true`）时这些行对报告完全隐形。
+    #[test]
+    fn uncovered_head_is_reported_even_when_head_allowed() {
+        crate::engine_report::arm();
+        let err = default_parser()
+            .parse_code_line("FOOBAR_TAIL baz", 7)
+            .expect_err("三条腿全落空应报解析失败");
+        assert!(err.message.contains("无法解释为赋值语句"), "实际: {}", err.message);
+        let rows = crate::engine_report::take_commands(&std::collections::HashMap::new());
+        let hit = rows.iter().find(|r| r.name == "FOOBAR_TAIL");
+        let hit = hit.unwrap_or_else(|| panic!("缺口行应进报告，实际 {rows:?}"));
+        assert_eq!(hit.line, 8, "报告行号是 1 基（0 基 7 + 1）");
     }
 
     /// 裸 `+` 不是自增（原版 `行首为'+'但不是自增`）。

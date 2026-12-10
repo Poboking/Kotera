@@ -3307,9 +3307,11 @@ fn parse_dest(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> 
         Ok(t) => t,
         Err(_) => return Err(()),
     };
-    if tokens.iter().any(|t| t.kind == TokKind::Form) {
-        return Err(());
-    }
+    // 左值里的 FORM 词不预挡：`@"…"` 在**下标位**是合法的变量下标（`GLOBALS:@"键"` /
+    // `CFLAG:@"%ARGS%取消修正"`，eratohoreverse 8 条），Kotlin `Parser.kt:355-360` 把它
+    // 折成变量下标的 `FormStringTerm`，最终仍是 `VarRef`。此处只保留尾判（必须落到一个
+    // 非 const 的 `VarRef`），首部 FORM 形态照样在尾判被拒。
+
     let mut p = expr::ExprParser::new(&tokens, loose);
     let mut list = p.reduce_arguments(expr::ArgsEnd::Eol).map_err(|_| ())?;
     if list.is_empty() || list[0].is_none() || list.len() != 1 {
@@ -3775,6 +3777,8 @@ pub fn in_b1(arg_type: &str) -> bool {
             | "SP_PRINT_RECT"
             | "SP_PRINT_SPACE"
             | "SP_DT_COLUMN_OPTIONS"
+            // SpGetIntArgument（SAVENOS / PRINTCPERLINE）。
+            | "SP_GETINT"
             // P2-2c：FORM 串族三型（约 1,881 行）。
             | "SP_CALLFORM"
             | "SP_CALLFORMF"
@@ -3912,6 +3916,21 @@ pub enum SArg {
     /// `VoidArgument`：无字段（`RESETCOLOR` / `DATALIST` / `ENDFUNC` 一类的 `VOID` 参数，
     /// `ErbcWriter.kt:894` 的 `ArgTag.VOID`）。
     Void,
+    /// `IntAsignArgument`（`ArgTag.INT_ASIGN`=5，**VARI**）：作用域私有整型变量声明。
+    ///
+    /// 写侧 `ErbcWriter.kt:954-958`：`str(name)` + `intArray(lengths)` + `internOpt(exp)`，
+    /// 即 `ArgBody::VarArray`。三处口径逐条对齐 Kotlin：
+    /// - `name` 是**原文名**（`LineParser.kt:478` 只 `trim`，不归一大小写）；
+    /// - `lengths` 是**声明里写的全部长度**（无维时替身 `[1]`，`LineParser.kt:480-491`），
+    ///   与「维数」不是一回事（维数收进 1..3 给私有变量表用）；
+    /// - `exp` 初值**只在不带维时**才存在（`LineParser.kt:510` 的 `effInit`）。
+    IntAsign { name: String, lengths: Vec<i32>, exp: Option<Expr> },
+    /// `StrAsignArgument`（`ArgTag.STR_ASIGN`=6，**VARS**）：作用域私有字符串变量声明。
+    ///
+    /// 写侧 `ErbcWriter.kt:960-964`：`str(name)` + `intArray(lengths)` + `strOpt(value)`
+    /// （`value == None` ⇒ `NONE_REF`）。`value` 取引号内原文（`LineParser.kt:515`
+    /// `extractQuoted`，取首尾引号之间、不做转义还原）。
+    StrAsign { name: String, lengths: Vec<i32>, value: Option<String> },
     /// `SpColorArgument`：`r/g/b` 与 `rgb` 两组互斥（三参给分量、单参给整值），写侧
     /// `internOpt` 四个下标（`None` ⇒ `NONE_REF`，`ErbcWriter.kt:989-994`）。
     Color(Box<ColorArg>),
@@ -3948,6 +3967,9 @@ pub enum SArg {
     PrintShape(Vec<(Option<Expr>, bool)>),
     /// `SpVarsizeArgument`（`ArgTag.SP_VARSIZE`=45）：单变量名串（`ErbcWriter.kt:1140`）。
     Varsize(String),
+    /// `SpGetIntArgument`（`ArgTag.SP_GET_INT`=26）：单个可写变量引用（`Argument.kt:272-275`；
+    /// 写侧 `ErbcWriter.kt:1061` 的 `it.u32(ref(a.dest))`）。服务 SAVENOS / PRINTCPERLINE。
+    GetInt { dest: Expr },
     /// `SpInputsArgument`（`ArgTag.SP_INPUTS`=29）：`INPUT` / `INPUTS` / `BINPUT` 的三槽位
     /// `def` / `mouse` / `canSkip`（`core-vm/src/main/kotlin/com/eratw/port/core/stmt/Argument.kt:303`；
     /// 写侧 `ErbcWriter.kt:1034-1038` 三个 `internOpt`）。
@@ -5031,6 +5053,32 @@ fn var_size_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -
     sarg_ok(SArg::Varsize(name.to_string()))
 }
 
+/// SP_GETINT（`ArgBuilders.kt:1359-1365`，spec `ArgumentParser.cs:2082-2110`）：
+/// 空实参 ⇒ `defaultVar(RESULT)`（一维 `RESULT[0]`）；否则 `checkTypes([INT], 0, argAny=false)`
+/// 后取第 1 参的**可写变量引用**（`changeable(list, 1)`）。形态 = `SpGetIntArgument(dest)`
+/// （`Argument.kt:272-275`），写侧 `ErbcWriter.kt:1061` 只有 `it.u32(ref(a.dest))` 一个 ref。
+fn get_int_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
+    let list = match pop_terms_instr(text, line, loose, cfg) {
+        PopTerms::Terms(v) => v,
+        PopTerms::Fail => return SBuild::Fail,
+    };
+    if list.is_empty() {
+        return sarg_ok(SArg::GetInt { dest: default_var("RESULT", OperandType::Int) });
+    }
+    // `checkTypes(ctx, list, [INT], 0, argAny = false)`：每个非空实参都必须是 INT。
+    for e in list.iter() {
+        match e {
+            None => return SBuild::Fail,
+            Some(x) if x.operand_type() != OperandType::Int => return SBuild::Fail,
+            _ => {}
+        }
+    }
+    match changeable(&list, 1) {
+        Ok(dest) => sarg_ok(SArg::GetInt { dest }),
+        Err(_) => SBuild::Fail,
+    }
+}
+
 /// SP_SAVECHARA（`ArgBuilders.kt:1458-1475`，spec `ArgumentParser.cs:2287-2333`）：
 /// `checkTypes([STR,STR,INT], 3, argAny=true)`，第 3 参起的常量角色号要
 /// `0 ≤ v ≤ Int.MAX` 且互不重复；构造的是 `ExpressionArrayArgument`（`ArgTag.EXPRESSION_ARRAY`=3，
@@ -5445,6 +5493,8 @@ fn instr_ast(
         "SP_BAR" => bar_ast(arg_text, line, loose, cfg),
         "SP_SETIMAGELAYERL" => set_image_layer_l_ast(arg_text, line, loose, cfg),
         "SP_DT_COLUMN_OPTIONS" => dt_column_options_ast(arg_text, line, loose, cfg),
+        // SP_GETINT（SAVENOS / PRINTCPERLINE）：单可写整型变量引用，1 u32 ref（ArgTag 26）。
+        "SP_GETINT" => get_int_ast(arg_text, line, loose, cfg),
         // EXPRESSIONS（INPUTMOUSEKEY）：项表 + 固定 INT 类型表。
         "EXPRESSIONS" => input_mouse_key_ast(arg_text, line, loose, cfg),
         "STR" | "STR_NULLABLE" | "FORM_STR" | "FORM_STR_NULLABLE" => {
@@ -6162,6 +6212,67 @@ mod tests {
         // 缺闭合 `%` ⇒ 词法错误 ⇒ 失败（不是 skip）。
         let a = set_of("STR:0", "ASSIGNMENT");
         assert!(matches!(build_stmt("SET", "SP_SET", "a%X", Some(&a), 1, &t), ArgBuild::Fail));
+    }
+
+    /// SP_GETINT（SAVENOS / PRINTCPERLINE）：空实参 ⇒ `RESULT[0]`；给参数 ⇒ 第 1 参的
+    /// 可写整型变量引用（`ArgBuilders.kt:1359-1365`，写侧 `ErbcWriter.kt:1061` ArgTag 26）。
+    #[test]
+    fn savenos_sp_getint_builds_var_ref() {
+        let t = tables();
+        let cfg = LexerConfig::default();
+        match build_ast("SAVENOS", "SP_GETINT", "", None, 30, &t, &cfg) {
+            SBuild::Ok(b) => match b.arg {
+                SArg::GetInt { dest: Expr::VarRef { name, .. } } => {
+                    assert_eq!(name, "RESULT", "省略实参 = defaultVar(RESULT)");
+                }
+                other => panic!("SAVENOS 空实参应落 RESULT 引用，实际 {other:?}"),
+            },
+            other => panic!("SAVENOS 空实参应构造成功，实际 {other:?}"),
+        }
+        // eraAWT 实样（05_SHOP_04_PCACT_01_システム_02_記録_01_オートセーブ.ERB:30）。
+        match build_ast("SAVENOS", "SP_GETINT", "MAX_DATA", None, 30, &t, &cfg) {
+            SBuild::Ok(b) => match b.arg {
+                SArg::GetInt { dest: Expr::VarRef { name, .. } } => assert_eq!(name, "MAX_DATA"),
+                other => panic!("SAVENOS MAX_DATA 应落变量引用，实际 {other:?}"),
+            },
+            other => panic!("SAVENOS MAX_DATA 应构造成功，实际 {other:?}"),
+        }
+        // 常量位不是可写变量 ⇒ 失败（`changeable` 判据）。
+        assert!(matches!(build_ast("SAVENOS", "SP_GETINT", "1", None, 1, &t, &cfg), SBuild::Fail));
+    }
+
+    /// ENCODETOUNI（eratohoreverse `TRAIN/USERCOM.ERB:107` `ENCODETOUNI %RESULTS%`）：
+    /// 语句位参数是 `FORM_STR_NULLABLE`（`FunctionCode.kt:61`），与 THROW/PUTFORM 同形态。
+    #[test]
+    fn encodetouni_form_arg_builds() {
+        let t = tables();
+        let cfg = LexerConfig::default();
+        match build_ast("ENCODETOUNI", "FORM_STR_NULLABLE", "%RESULTS%", None, 107, &t, &cfg) {
+            SBuild::Ok(b) => assert!(matches!(b.arg, SArg::Expr(Some(_)))),
+            other => panic!("ENCODETOUNI %RESULTS% 应构造成功，实际 {other:?}"),
+        }
+    }
+
+    /// 赋值左值里的 FORM 下标（`GLOBALS:@"…"` / `CFLAG:@"…"`，eratohoreverse 8 条）：
+    /// `@"…"` 在下标位是合法的 FormStringTerm，整体仍须落 `VarRef`（判据不放宽）。
+    #[test]
+    fn set_dest_accepts_form_string_index() {
+        let t = tables();
+        let cfg = LexerConfig::default();
+        let a = set_of("GLOBALS:@\"自动模式登录{LOCAL}\"", "ASSIGNMENT");
+        match build_ast("SET", "SP_SET", "1", Some(&a), 492, &t, &cfg) {
+            SBuild::Ok(b) => match b.arg {
+                SArg::Set { dest: Expr::VarRef { name, indices, .. }, .. } => {
+                    assert_eq!(name, "GLOBALS");
+                    assert_eq!(indices.len(), 1, "字符串下标仍是一个下标位");
+                }
+                other => panic!("GLOBALS:@… 应落 VarRef，实际 {other:?}"),
+            },
+            other => panic!("GLOBALS:@… = 应构造成功，实际 {other:?}"),
+        }
+        // 尾判仍生效：首部 FORM 不是变量 ⇒ 失败。
+        let bad = set_of("@\"x\"", "ASSIGNMENT");
+        assert!(matches!(build_ast("SET", "SP_SET", "1", Some(&bad), 1, &t, &cfg), SBuild::Fail));
     }
 
     /// A 路（FORM 作字符串 term）：字符串左值 `'=`（`ASSIGNMENT_STR`）右值为 FORM 时，
