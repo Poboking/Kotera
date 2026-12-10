@@ -1036,35 +1036,48 @@ fn scan_corpus(
     }
     tm.lap("scan-store");
     // 同名非事件函数重复定义（`Symbols.kt:714-732` 的 `duplicateFunctionWarnings`）：
-    // 判据 = 按装载序逐条 `@标签` 登记，同键（大写）第二次起、且**非事件**才告警；
+    // 判据 = 按**装载序**逐条 `@标签` 登记，同键（大写）第二次起、且**非事件**才告警；
     // 文案 `函数"@{名}"已经被定义过({首定义文件}的{首定义行}行)`（Lang.cs:2434 /
     // `emuera-zhs.xml:563`），行号 1 基；参照**首定义**（不是上一条定义）。
     // 顺序 = 各「被遮蔽定义」的装载序（`defIndex` 升序）。
-    let mut first_def: std::collections::HashMap<String, (String, i64)> = std::collections::HashMap::new();
-    let mut dup_warnings: Vec<(String, i64, String)> = Vec::new();
+    //
+    // 归因方向全靠这个序（`Symbols.kt:719-727`）：`for (d in group.drop(1))` ⇒ 告警的
+    // `file/lineNo` 是**本条（后到的）定义**，文案里 `${first.file}的${first.lineNo}` 是
+    // **首定义**；`group` 已按 `defIndex` 升序，故第 3 次定义仍援引第 1 次。
+    //
+    // **装载序不能用 `store` 的迭代序顶替**：`store` 跟 `list_corpus_files` 的绝对路径
+    // 码元序走（那是 `global-dims` / 预扫描告警的 Kotlin 口径，别动），而 `defIndex` 来自
+    // `LabelTable.loadOrder` → `getFiles`（`Symbols.kt:786-803`）的 DFS ——
+    // **同层文件先于同层子目录**，与全路径码元序会倒挂。eraFL 实况即此：
+    // `QUEST/クエストデータ/QUEST_23_飛竜退治.ERB`（本层文件）先于
+    // `QUEST/クエストデータ/QUEST_22_ノアレルム辺境の賊徒/QUEST_22_….ERB`（子目录内文件）
+    // 装载 ⇒ 首定义是 23 的 125 行、被遮蔽定义是 22 的 131 行。按路径序裁决会把这两行
+    // 咬反（两行等长，字节数看不出，只有归因方向不同）。
+    // `units` 已按 `walk_erb` 装载序展开（`family::collect_impl` 的 R9-E 口径），故该文件
+    // 首个 unit 的 uidx（`by_rel[rel][0]`）就是它的装载序下标。
+    let mut rel_rank: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::with_capacity(by_rel.len());
+    for (uidx, u) in units.iter().enumerate() {
+        rel_rank.entry(u.file.as_str()).or_insert(uidx);
+    }
+    // (装载序, 文件下标, 文件内出现序, 名, 行号 1 基, 事件位)
+    let mut label_defs: Vec<(usize, usize, usize, String, i64, bool)> = Vec::new();
+    let mut rels: Vec<String> = Vec::with_capacity(store.len());
     for (rel, _, mut part) in store {
-        for (name, line1, is_event) in std::mem::take(&mut part.label_defs) {
-            let key = name.to_uppercase();
-            match first_def.get(&key) {
-                Some((frel, fline)) => {
-                    if !is_event {
-                        dup_warnings.push((
-                            rel.clone(),
-                            line1,
-                            format!("函数\"@{name}\"已经被定义过({frel}的{fline}行)"),
-                        ));
-                    }
-                }
-                None => {
-                    first_def.insert(key, (rel.clone(), line1));
-                }
-            }
+        let rel_idx = rels.len();
+        rels.push(rel);
+        let rel_s = rels[rel_idx].as_str();
+        let rank = rel_rank.get(rel_s).copied().unwrap_or(usize::MAX);
+        for (seq, (name, line1, is_event)) in
+            std::mem::take(&mut part.label_defs).into_iter().enumerate()
+        {
+            label_defs.push((rank, rel_idx, seq, name, line1, is_event));
         }
         scan.global_dims.extend(std::mem::take(&mut part.global_dims));
         scan.warnings.extend(std::mem::take(&mut part.warnings));
         scan.dim_decls.extend(std::mem::take(&mut part.dim_decls));
         // `labels` 从文件内序换算回 uidx（`by_rel` 按装载序建表）。
-        if let Some(uids) = by_rel.get(rel.as_str()) {
+        if let Some(uids) = by_rel.get(rel_s) {
             for (pos, lm) in std::mem::take(&mut part.labels) {
                 if let Some(&uidx) = uids.get(pos) {
                     scan.labels.insert(uidx, lm);
@@ -1072,10 +1085,54 @@ fn scan_corpus(
             }
         }
     }
-    scan.warnings.extend(dup_warnings);
+    scan.warnings
+        .extend(duplicate_def_warnings(label_defs, &rels));
     tm.lap("scan-merge");
     tm.report();
     Ok(scan)
+}
+
+/// 同名非事件函数重复定义的归因表（`Symbols.kt:714-732` 的 `duplicateFunctionWarnings`）。
+///
+/// 输入 `rows` = 各 `@标签` 定义 `(装载序, 文件下标, 文件内出现序, 名, 行号 1 基, 事件位)`，
+/// `rels` = 文件下标 → 相对路径。返回 `(本条文件, 本条行号, 文案)`，按「被遮蔽定义」的
+/// 装载序输出。
+///
+/// 三条口径（照抄 Kotlin，别改）：
+/// 1. **参照首定义** —— `group.drop(1)` 逐条告警，文案援引 `group.first()`；
+/// 2. **事件函数不告警** —— 同名事件全进桶按 `_CALL` 序执行，不是覆盖关系；
+/// 3. **告警挂在后到的那条定义上** —— 判据是装载序，不是文件路径序（见调用点注释）。
+fn duplicate_def_warnings(
+    mut rows: Vec<(usize, usize, usize, String, i64, bool)>,
+    rels: &[String],
+) -> Vec<(String, i64, String)> {
+    // 装载序即 `defIndex` 序；同 rank 只在「该文件没有任何 unit」时出现，用路径/文件内序
+    // 兜底成确定序（绝不退化为无序，否则告警顺序随 HashMap 抖动）。
+    rows.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| rels[a.1].cmp(&rels[b.1]))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    let mut first_def: HashMap<String, (usize, i64)> = HashMap::new();
+    let mut out: Vec<(String, i64, String)> = Vec::new();
+    for (_, ridx, _, name, line1, is_event) in rows {
+        let key = name.to_uppercase();
+        match first_def.get(&key) {
+            Some(&(fidx, fline)) => {
+                if !is_event {
+                    out.push((
+                        rels[ridx].clone(),
+                        line1,
+                        format!("函数\"@{name}\"已经被定义过({}的{fline}行)", rels[fidx]),
+                    ));
+                }
+            }
+            None => {
+                first_def.insert(key, (ridx, line1));
+            }
+        }
+    }
+    out
 }
 
 struct PendingLabel {
@@ -3723,6 +3780,52 @@ mod tests {
         // 例：`I,LSW50...,R,1|ret:I` 的编码口径由 core-vm 实现决定，这里只验 base64。
         assert_eq!(b64_url(b"IntLiteral(value=7, line=0, col=27)"),
             "SW50TGl0ZXJhbCh2YWx1ZT03LCBsaW5lPTAsIGNvbD0yNyk");
+    }
+
+    /// eraFL 残差（2026-12-11）：装载序（`getFiles` DFS：**同层文件先于同层子目录**）与
+    /// 全路径码元序倒挂时，重复定义告警必须挂在**后到的那条定义**上、援引**首定义**。
+    ///
+    /// 实况：`QUEST/クエストデータ/QUEST_23_飛竜退治.ERB`（本层文件，装载序 3）先装，
+    /// `QUEST/クエストデータ/QUEST_22_…/QUEST_22_….ERB`（子目录内文件，装载序 7）后装。
+    /// 两条 `@QST_QUEST_22_ABORT` 定义在 125 / 131 行，两行等长 ⇒ 反向时字节数不变。
+    #[test]
+    fn duplicate_warning_blames_the_later_definition_not_the_path_order() {
+        let p22 = "QUEST/クエストデータ/QUEST_22_ノアレルム辺境の賊徒/QUEST_22_ノアレルム辺境の賊徒.ERB";
+        let p23 = "QUEST/クエストデータ/QUEST_23_飛竜退治.ERB";
+        let rels = vec![p22.to_string(), p23.to_string()];
+        // (rank, 文件下标, 文件内序, 名, 行号, 事件位)：下标 1（23）装载在先。
+        let rows = vec![
+            (7usize, 0usize, 0usize, "QST_QUEST_22_ABORT".to_string(), 131i64, false),
+            (3usize, 1usize, 0usize, "QST_QUEST_22_ABORT".to_string(), 125i64, false),
+        ];
+        let got = duplicate_def_warnings(rows, &rels);
+        assert_eq!(got.len(), 1, "同名非事件函数的两条定义只出 1 条告警");
+        assert_eq!(got[0].0, p22, "告警必须挂在**后到的**那条定义上");
+        assert_eq!(got[0].1, 131, "行号是后到定义的 1 基行号");
+        assert_eq!(
+            got[0].2,
+            format!("函数\"@QST_QUEST_22_ABORT\"已经被定义过({p23}的125行)"),
+            "文案援引首定义"
+        );
+    }
+
+    /// 三条口径：事件函数不告警（同名事件按桶执行，不是覆盖）；第 3 次定义仍援引**首**定义。
+    #[test]
+    fn duplicate_warning_skips_event_labels_and_cites_first_definition() {
+        let rels = vec!["A.ERB".to_string(), "B.ERB".to_string(), "C.ERB".to_string()];
+        let rows = vec![
+            (0usize, 0usize, 0usize, "FOO".to_string(), 10i64, false),
+            (1usize, 1usize, 0usize, "FOO".to_string(), 20i64, false),
+            (2usize, 2usize, 0usize, "FOO".to_string(), 30i64, false),
+            (3usize, 0usize, 1usize, "EV_ONLY".to_string(), 40i64, true),
+            (4usize, 1usize, 1usize, "EV_ONLY".to_string(), 50i64, true),
+        ];
+        let got = duplicate_def_warnings(rows, &rels);
+        assert_eq!(got.len(), 2, "FOO 的两条被遮蔽定义各一条；事件组零告警");
+        assert_eq!(got[0].0, "B.ERB");
+        assert_eq!(got[0].2, "函数\"@FOO\"已经被定义过(A.ERB的10行)");
+        assert_eq!(got[1].0, "C.ERB", "第 3 次定义仍报首定义");
+        assert_eq!(got[1].2, "函数\"@FOO\"已经被定义过(A.ERB的10行)");
     }
 }
 
