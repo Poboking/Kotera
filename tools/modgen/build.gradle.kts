@@ -170,7 +170,7 @@ tasks.register<JavaExec>("generateBuiltinRt2Manifest") {
     // 以免与 ManifestBuild.kt 的顶层 main 争抢同包裸 main(...) 的解析。
     mainClass.set("com.eratw.port.modgen.BuiltinManifestBuild")
     classpath = sourceSets["main"].runtimeClasspath
-    val defaultOutput = rootProject.projectDir.parentFile.resolve("app/src/main/assets-samples/mods/rt2")
+    val defaultOutput = rootProject.projectDir.parentFile.resolve("eratw-pocket/app/src/main/assets-samples/mods/rt2")
     val outputDir = providers.gradleProperty("manifestOutputDir")
         .map { file(it) }
         .orElse(defaultOutput)
@@ -191,7 +191,7 @@ tasks.register<JavaExec>("generateDemoErbModule") {
     // 入口是 object 内的 @JvmStatic main（同 BuiltinManifestBuild 的先例，不与既有顶层 main 抢解析）。
     mainClass.set("com.eratw.port.modgen.DemoModuleBuild")
     classpath = sourceSets["main"].runtimeClasspath
-    val defaultOutput = rootProject.projectDir.parentFile.resolve("app/src/main/assets-samples/mods/rt2")
+    val defaultOutput = rootProject.projectDir.parentFile.resolve("eratw-pocket/app/src/main/assets-samples/mods/rt2")
     val outputDir = providers.gradleProperty("demoModuleOutput")
         .map { file(it) }
         .orElse(defaultOutput)

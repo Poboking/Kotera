@@ -89,8 +89,7 @@ object BuiltinManifestBuild {
             Path.of(args[0])
         } else {
             // 手动运行时相对 :tools:modgen 的模块目录；Gradle task 一律传绝对路径。
-            // 子模块布局：引擎在 <pocket>/Kotera，app 资产在 <pocket>/app。
-            Path.of("../../../app/src/main/assets-samples/mods/rt2")
+            Path.of("../../../eratw-pocket/app/src/main/assets-samples/mods/rt2")
         }
         writeAll(outputDir)
     }

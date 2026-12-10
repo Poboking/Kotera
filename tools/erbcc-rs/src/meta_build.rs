@@ -7,15 +7,14 @@
 //! - `labels` / `files` / `functions`：`Program.functions` + unit 的 defIndex/位置；
 //! - `data-sections`：段 3 语句池的 PRINTDATA 家族（按池下标）；
 //! - `global-dims` / `load-warnings`：按 `listCorpusFiles` 的绝对路径序重放 ERB/ERH；
-//! - `private-dims`：标签行之后紧跟的 `#DIM/#DIMS/#DIMF`（只做声明子集）；
+//! - `private-dims`：标签行之后紧跟的 `#DIM/#DIMS/#DIMF` **+ 函数体内的 `VARI/VARS`**；
 //! - `macros` / `constants` / `str-constants`：ERH `#DEFINE` + `#DIM CONST` 定点折叠，
 //!   叠加 NativePlugin 账本的常量覆盖；
 //! - `param-defaults` / `method-types` / 尾部 `signatures`：unit 级编译期模型。
 //!
 //! 尚未闭合（如实保留差异，不伪造）：
-//! 1. 函数体里的 `VARI/VARS` 私有声明（`collectPrivateDims` 的第二段）未进 `private-dims`；
-//! 2. 非字面量形参默认值在 `param-defaults`/`signatures` 里只能记 `-`/`NONE`；
-//! 3. `#DIM` 初值表达式只支持整数/引号串，复合表达式留空。
+//! 1. 非字面量形参默认值在 `param-defaults`/`signatures` 里只能记 `-`/`NONE`；
+//! 2. `#DIM` 初值表达式只支持整数/引号串，复合表达式留空。
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -310,6 +309,59 @@ fn build_unit_rows(uidx: usize, ctx: &GlobalCtx<'_>) -> UnitMetaRows {
                             line1: u.line as i64 + 1,
                         });
                     }
+                    // VARI/VARS 私有声明（`CorpusCompile.kt:2220-2258` 的**第二段**）。
+                    //
+                    // 原版装载期同样走 `parentLine.AddPrivateVariable`（spec:
+                    // `LogicalLineParser.cs:463-471` / `:500-508`），`Static=false` ⇒ 每次进
+                    // 函数都由 `ScopeIn` 重新压栈。侧车缺这一整段时，运行期
+                    // `ctx.variables.userVar(name)` 查不到 ⇒ `execVarDeclFlat` 退回 Normal、
+                    // 初值赋值与后续引用整条落空（eraFL 实测缺 1,437 条 / −109,296 B）。
+                    //
+                    // 三条口径与基线逐字一致：
+                    // ① 长度列 = 语句参数记录里的 `lengths`（**无维时替身 `[1]`**，
+                    //    `family::parse_var_decl_record` 与 `LineParser.kt:480-491` 同源），
+                    //    不是「维数」（维数另收 1..3 给私有变量表，与侧车无关）；
+                    // ② `isStr` 取 `VARS`/`VARI`，其余标志与初值全空（`Static=false`；
+                    //    `isPrivate` 由 [`encode_private_dim`] 恒写 1，与 `:2253` 的
+                    //    `isPrivate = true` 同值）；
+                    // ③ `seen` 与上面 `#DIM` **共用同一个集合** —— 同一条定义内 `#DIM X`
+                    //    之后又 `VARI X` 属病态声明，取先出现的类（`:2191-2192` / `:2245`），
+                    //    与「跨定义重名折并」是两条不同的通道，不混。
+                    for st in &u.stmts {
+                        let Some(crate::family::SBody::VarDecl { arg, .. }) = st.body.as_ref()
+                        else {
+                            continue;
+                        };
+                        let (name, is_str, lengths) = match &arg.arg {
+                            crate::args::SArg::IntAsign { name, lengths, .. } => (name, false, lengths),
+                            crate::args::SArg::StrAsign { name, lengths, .. } => (name, true, lengths),
+                            _ => continue,
+                        };
+                        let name_upper = name.to_uppercase();
+                        if !seen.insert(name_upper.clone()) {
+                            continue;
+                        }
+                        rows.private_dim_rows.push(PrivateDimSeed {
+                            key: u.name.clone(),
+                            name_upper,
+                            spec: PrivateDim {
+                                name: name.clone(),
+                                is_str,
+                                is_const: false,
+                                is_ref: false,
+                                is_global: false,
+                                is_savedata: false,
+                                is_chara: false,
+                                is_static: false,
+                                is_float: false,
+                                dims: lengths.iter().map(|v| i64::from(*v)).collect(),
+                                defaults_int: None,
+                                defaults_str: None,
+                            },
+                            file: u.file.clone(),
+                            line1: u.line as i64 + 1,
+                        });
+                    }
                 }
             }
         }
@@ -382,7 +434,13 @@ fn build_unit_rows(uidx: usize, ctx: &GlobalCtx<'_>) -> UnitMetaRows {
                 canon.push(',');
                 canon.push_str(&dims.to_string());
             }
-            let ret = if u.returns_str {
+            let ret = if sig_key != &u.name {
+                // 多定义键（`name#defIndex`）：`funcTypes` 里没有这一串 ⇒ UNKNOWN
+                // （`SignatureExport.kt:223-228` 的查表键是**签名键整串**）。不能用本 unit
+                // 自己的 `returns_str/is_float/is_method` 反推：eraFL 实测 `ZYOSYU_MODE#6833`
+                // （基线 'U' vs 旧实现 'S'）与 `SHOP_LIFE_CHECKCHARA_ZYOSYU#6834`（'U' vs 'I'）。
+                'U'
+            } else if u.returns_str {
                 'S'
             } else if u.returns_float {
                 'F'
@@ -1777,6 +1835,10 @@ struct PrivateDim {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct DimCtx {
     var_sizes: BTreeMap<String, Vec<i64>>,
+    /// 装载期静态颜色面（`Config.ForeColor`，`GETDEFCOLOR()` 的折叠值）。
+    /// `None` = 无配置面（Kotlin `UserVariables.kt:261` 的 null 分支 ⇒ 不折）。
+    #[serde(default)]
+    def_fore: Option<i64>,
     keywords: BTreeMap<String, BTreeMap<String, i64>>,
 }
 
@@ -1787,6 +1849,8 @@ struct DimCtxBlob {
     format: String,
     key: String,
     var_sizes: BTreeMap<String, Vec<i64>>,
+    #[serde(default)]
+    def_fore: Option<i64>,
     keywords: BTreeMap<String, BTreeMap<String, i64>>,
 }
 
@@ -1796,6 +1860,50 @@ fn dim_csv_dir(game_root: &Path) -> PathBuf {
         .into_iter()
         .find(|d| d.is_dir())
         .unwrap_or_else(|| game_root.join("CSV"))
+}
+
+/// `emuera.config` 的默认前景色（`Config.ForeColor`，`GETDEFCOLOR()` 的装载期折叠值）。
+///
+/// 行形态 = `<标签>:<值>`（eraFL 实况 `文字色:192,192,192`）；标签按 `ConfigSpec.kt:131`
+/// 的三条（日/英/中）判，值按 `r,g,b` 合成 `r<<16|g<<8|b`。文件缺席、键缺席、值解析失败
+/// 一律回**出厂值** 0xC0C0C0（`ConfigSpec.kt:131` 的 192,192,192）—— 与 Kotlin「配置面
+/// 缺席即用缺省」同口径，不因为读不到配置就放弃折叠。
+fn read_config_fore_color(game_root: &Path) -> Option<i64> {
+    const DEFAULT: i64 = 0x00C0_C0C0;
+    let path = game_root.join("emuera.config");
+    let Ok(bytes) = std::fs::read(&path) else {
+        return Some(DEFAULT);
+    };
+    for line in crate::logical::read_all_lines(&bytes) {
+        let t = line.trim_start_matches('\u{feff}').trim();
+        if t.is_empty() || t.starts_with(';') {
+            continue;
+        }
+        let Some((key, value)) = t.split_once(':').or_else(|| t.split_once('=')) else {
+            continue;
+        };
+        let key = key.trim();
+        if !(key.eq_ignore_ascii_case("文字色")
+            || key.eq_ignore_ascii_case("Text color")
+            || key.eq_ignore_ascii_case("文本颜色")
+            || key.eq_ignore_ascii_case("ForeColor"))
+        {
+            continue;
+        }
+        let parts: Vec<&str> = value.split(',').collect();
+        if parts.len() == 3 {
+            let r = parts[0].trim().parse::<i64>().ok();
+            let g = parts[1].trim().parse::<i64>().ok();
+            let b = parts[2].trim().parse::<i64>().ok();
+            if let (Some(r), Some(g), Some(b)) = (r, g, b) {
+                if (0..=255).contains(&r) && (0..=255).contains(&g) && (0..=255).contains(&b) {
+                    return Some((r << 16) | (g << 8) | b);
+                }
+            }
+        }
+        return Some(DEFAULT);
+    }
+    Some(DEFAULT)
 }
 
 /// PERF-13 候选 2b：`build_dim_ctx`（CSV/ALS 名字表 + 变量尺寸快照）的内容寻址缓存。
@@ -1855,11 +1963,12 @@ fn build_dim_ctx(game_root: &Path, scan: &Scan, consts: &BTreeMap<String, i64>) 
     let path = crate::corpus_cache::cache_dir(&absolutize(game_root)).join("dim-ctx.bin");
     if let Ok(bytes) = std::fs::read(&path) {
         if let Ok(b) = bincode::deserialize::<DimCtxBlob>(&bytes) {
-            if b.format == "dim-ctx-v1" && b.key == key {
+            if b.format == "dim-ctx-v2" && b.key == key {
                 tm.lap("hit");
                 tm.report();
                 return DimCtx {
                     var_sizes: b.var_sizes,
+                    def_fore: b.def_fore,
                     keywords: b.keywords,
                 };
             }
@@ -1868,9 +1977,10 @@ fn build_dim_ctx(game_root: &Path, scan: &Scan, consts: &BTreeMap<String, i64>) 
     tm.lap("miss-read");
     let ctx = build_dim_ctx_uncached(game_root, scan, consts);
     let blob = DimCtxBlob {
-        format: "dim-ctx-v1".to_string(),
+        format: "dim-ctx-v2".to_string(),
         key,
         var_sizes: ctx.var_sizes.clone(),
+        def_fore: ctx.def_fore,
         keywords: ctx.keywords.clone(),
     };
     if let Ok(bytes) = bincode::serialize(&blob) {
@@ -1895,6 +2005,12 @@ fn build_dim_ctx_uncached(
         .into_iter()
         .find(|d| d.is_dir())
         .unwrap_or_else(|| game_root.join("CSV"));
+    // 装载期静态颜色面（`Config.ForeColor` ⇒ `GETDEFCOLOR()` 的折叠值）。
+    // `emuera.config` 的**颜色键**（`ConfigSpec.kt:131` 的标签「文字色」/「Text color」，
+    // 出厂值 192,192,192 ⇒ 12632256）按 `r,g,b` 写；没有该行/没有配置 ⇒ 出厂值。
+    // 反例：eraFL 的 `SYSTEM/FUNCTION/_FUNCTION_DESIGN.ERB:429` `#DIM 指定カラー = GETDEFCOLOR()`
+    // 折不出初值时整条私有声明消失（侧车 −72 B）。
+    let def_fore = read_config_fore_color(game_root);
     let mut var_sizes: BTreeMap<String, Vec<i64>> = BTreeMap::new();
     // `VariableSize.csv`：`NAME,尺寸[,尺寸…]`（`;` 注释行跳过）。
     for name in ["VariableSize.csv", "VariableSize.CSV"] {
@@ -1932,8 +2048,17 @@ fn build_dim_ctx_uncached(
             continue;
         };
         let mut sizes = Vec::new();
+        // 尺寸段要按**已建到这一行的快照**折（原版装载序：`VariableSize.csv` 先、
+        // ERH 边装边注册）。`#DIM CHARADATA ABL引き継ぎ, VARSIZE("ABL")` 这类链就靠它：
+        // 用不含快照的 `eval_int` 折不出 VARSIZE ⇒ 该名不进快照 ⇒ 下游
+        // `#DIM ABL保存, VARSIZE("ABL引き継ぎ")` 整条丢失（eraFL 实测 4 条）。
+        let partial = DimCtx {
+            var_sizes: user_ctx.clone(),
+            def_fore: None,
+            keywords: BTreeMap::new(),
+        };
         for seg in &d.dims {
-            match eval_int(seg, consts) {
+            match eval_int_ctx(seg, consts, Some(&partial)) {
                 Some(v) => sizes.push(v),
                 None => {
                     sizes.clear();
@@ -1941,9 +2066,30 @@ fn build_dim_ctx_uncached(
                 }
             }
         }
+        // 无显式尺寸段但带初值 ⇒ 尺寸 = 初值个数（`DimParser.parse` 的
+        // `if (dims.isEmpty()) dims.add(if (isStr) strs.size else ints.size)`，
+        // `UserVariables.kt:836-838`）。此前这里直接跳过：`#DIM CONST
+        // WPN_EQUIP_SLOT_ID_LIST = 0, 14, 15`（`EQUIP/VARIABLE_CLOTH.ERH:95` 的 `{ }`
+        // 续行块）不进快照 ⇒ 12 条 `#DIM X, VARSIZE("WPN_EQUIP_SLOT_ID_LIST")` 私有声明
+        // 在 `parse_private_dim` 折不出尺寸、整条丢失（eraFL 实测）。
+        if sizes.is_empty() && d.dims.is_empty() {
+            if let Some(init) = &d.initializer {
+                let n = top_level_commas(init).len();
+                if n > 0 {
+                    sizes.push(n as i64);
+                }
+            }
+        }
         if !sizes.is_empty() {
             user_ctx.insert(d.name.to_uppercase(), sizes);
         }
+    }
+    // 名字表与数据表同尺寸（原版 `CsvLoader` 的口径：`CSTR.CSV` 的尺寸来自
+    // VariableSize，`CSTRNAME` 跟着 `CSTR` 走）。语料实况 `#DIMS TMP_CSTRNAME,
+    // VARSIZE("CSTRNAME")`（`SHOW_INFO_PORTRAIT_EDIT.ERB:840`）：只登记 `CSTR` 时
+    // 这条声明折不出尺寸、整条丢失。
+    if let Some(sz) = user_ctx.get("CSTR").cloned() {
+        user_ctx.entry("CSTRNAME".to_string()).or_insert(sz);
     }
     var_sizes = user_ctx;
 
@@ -1990,6 +2136,7 @@ fn build_dim_ctx_uncached(
     DimCtx {
         var_sizes,
         keywords,
+        def_fore,
     }
 }
 
@@ -2132,6 +2279,15 @@ fn parse_private_dim(
             for p in &parts {
                 let tt = p.trim();
                 if let Some(s) = parse_str_literal(tt) {
+                    vals.push(s);
+                } else if let Some(s) = tt.strip_prefix('@').and_then(parse_str_literal) {
+                    // `@"…"`（FORM 串字面量）：**无替换位**时它就是字面量本身
+                    // （语料实况 `#DIMS EVENT_SLOT_NAME = @"潮池"`、
+                    // `#DIMS CONST ATR_DIV = @"rect = '5000, …'"`）。带 `%…%` 替换位
+                    // 的交给运行期求值，本侧不猜 ⇒ 整条丢弃（与 `reduceStr` 折不出同结局）。
+                    if s.contains('%') {
+                        return None;
+                    }
                     vals.push(s);
                 } else if let Some(s) = strs.get(&tt.to_uppercase()) {
                     vals.push(s.clone());
@@ -2923,6 +3079,16 @@ impl<'a> IntParser<'a> {
                 let sizes = self.ctx?.var_sizes.get(&key.to_uppercase())?;
                 sizes.get(dim).or_else(|| sizes.first()).copied()
             }
+            // `GETDEFCOLOR()`：装载期静态颜色面（`Config.ForeColor`）。
+            // Kotlin `UserVariables.kt:299` 的 `configColor { it.defFore }` 折的就是这一位。
+            "GETDEFCOLOR" => {
+                let v = self.ctx?.def_fore?;
+                if matches!(self.peek(), Some(ITok::Op(','))) {
+                    self.pos += 1;
+                    self.expr(0)?;
+                }
+                Some(v)
+            }
             // `GETNUM(TABLE, "名"[,dim])`：CSV 名表 + ALS 别名的反查。
             "GETNUM" => {
                 let table = self.var_name_arg()?;
@@ -3460,7 +3626,7 @@ mod tests {
     fn private_dim_bits_match_fixture() {
         let consts = BTreeMap::new();
         let strs = BTreeMap::new();
-        let ctx = DimCtx { var_sizes: Default::default(), keywords: Default::default() };
+        let ctx = DimCtx { var_sizes: Default::default(), def_fore: None, keywords: Default::default() };
         let d = parse_private_dim("#DIM SC_LOCAL, 2", &consts, &strs, &ctx).unwrap();
         let atom = encode_private_dim("SC_ALPHA", &d);
         assert_eq!(atom, "\"SC_ALPHA\" \"SC_LOCAL\" 0 0 0 0 0 0 1 1 0 2 - -");
@@ -3477,6 +3643,7 @@ mod tests {
         .into_iter()
         .collect();
         let ctx = DimCtx {
+            def_fore: None,
             var_sizes: [("DLC_TOGGLE".to_string(), vec![200i64, 10i64])]
                 .into_iter()
                 .collect(),

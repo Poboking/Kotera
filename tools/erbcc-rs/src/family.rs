@@ -1667,8 +1667,15 @@ fn collect_impl(
             stmts
         );
     }
+    // 形参默认值的**位置口径**只有一处来源：`new_unit_at`（见那里的 KDoc）。此处不再改写
+    // `u.defaults` —— 同名多处定义时两表的胜者判据不同（`Calls::from_units` = 先到者胜；
+    // 预扫 = 长者胜/平局先到），覆盖会换掉 `Calls::defaults` 里的选行：eraTW 红线实测
+    // `@COLOR_LINE`（`_Design.erb:226` 的 `指定カラー = C_GRAY` 顶掉
+    // `UI_Components_&_Tables.ERB:1707` 的 `L_BASE_C = -1`）与 `@HEART`（2 参退 1 参 ⇒
+    // 帧临时基址 2→1、全语料 −102 条指令）都是这么被打破的。
     Ok(all)
 }
+
 
 /// 单文件 prescan 的**局部**产出（PERF-08 并行抽出）。
 ///
@@ -1724,6 +1731,9 @@ fn prescan_one_file(bytes: &[u8], enable_user_methods: bool, cfg: &LexerConfig) 
                     .map(|b| {
                         split_top_level_segments_offsets(&b)
                             .into_iter()
+                            // 尾逗号产生的空段不是形参（`arity` 同口径），否则 `u.defaults`
+                            // 比形参多一位 `None` ⇒ `param-defaults` 行尾多一个 `-`。
+                            .filter(|(seg, _)| !seg.trim().is_empty())
                             .map(|(seg, off)| {
                                 let seg_lead = (seg.chars().count()
                                     - seg.trim_start().chars().count())
@@ -2078,7 +2088,7 @@ fn parse_one_file(
                 if let Some(u) = cur.take() {
                     all.push(u);
                 }
-                let mut nu = new_unit(&line.content, line.line_no).with_file(&rel);
+                let mut nu = new_unit_at(&line.content, line.line_no, line.col).with_file(&rel);
                 // `#DEFINE` 默认值在词法层已展开口径下折成字面量（见 `expand_unit_defaults`）。
                 expand_unit_defaults(&mut nu, cfg);
                 cur = Some(nu);
@@ -2284,6 +2294,20 @@ mod r9a_load_order_walk_tests {
 
 /// `@NAME` / `@NAME(A, B$)` → [`Unit`]（名大写、形参个数按顶层逗号段数）。
 fn new_unit(content: &str, line: i32) -> Unit {
+    new_unit_at(content, line, 0)
+}
+
+/// [`new_unit`] 的**带列版**：`col` = 逻辑行首字符在物理行里的 0 基字符列（`LogicalLine.col`，
+/// 即被剥掉的行首空白个数）。
+///
+/// 为什么要它：形参默认值折出的 `IntLiteral`/`StrLiteral` 必须带**真实 token 位置**
+/// （Kotlin `LineParser` 的 `ParamDefault` 就是这样；实测 `@HAS_PENIS(ARG:0, 貞操保護 = 0)`
+/// 的默认值位是 `line=1531, col=25`）。位置是 `Expr` 相等性的一部分 ⇒ 直接决定表达式池里
+/// 补位节点能否与已 intern 的同一节点合并（eraFL 实测：(-1,-1) 会让 `IS_ESTRUS`/
+/// `HAS_PENIS`/`HAS_VAGINA` 的补位节点各多出一份，EXPRESSIONS +285 B）。
+/// 列号公式与预扫 `prescan_one_file` 逐字同源（`after_col + body_start + 段偏移 + 段内前导`）：
+/// 两条路分别服务「解析期的 `Unit::defaults`」与「预扫的 `prescan_defaults`」，口径不许分叉。
+fn new_unit_at(content: &str, line: i32, col: i32) -> Unit {
     let rest = content.trim_start();
     let rest = rest.strip_prefix('@').unwrap_or(rest);
     let mut name_end = 0;
@@ -2300,7 +2324,27 @@ fn new_unit(content: &str, line: i32) -> Unit {
         .unwrap_or(0);
     let defaults = body
         .as_deref()
-        .map(|b| split_top_level_segments(b).iter().map(|s| default_of_param(s.trim(), -1, 0)).collect())
+        .map(|b| {
+            // 段偏移 = 段首在 `b`（形参表正文，`(`/`,` 已剥掉）里的字符下标；列号公式与预扫
+            // `prescan_one_file` 同源。**空段**（尾逗号 `@HAS_CLOTH_TAG(..., TAGS:4 = "",)`）
+            // 不是形参 —— `arity` 早已按非空段计数，`defaults` 必须同口径，否则
+            // `param-defaults` 行比形参多一位 `-`（eraFL `HAS_CLOTH_TAG` 实测 +2 B）。
+            let after_trim_len = after.trim_start().chars().count();
+            let body_start = (after.chars().count() - after_trim_len) as i32 + 1;
+            let after_col = col.max(0) + 1 + name.chars().count() as i32;
+            split_top_level_segments_offsets(b)
+                .into_iter()
+                .filter(|(seg, _)| !seg.trim().is_empty())
+                .map(|(seg, off)| {
+                    let seg_lead = (seg.chars().count() - seg.trim_start().chars().count()) as i32;
+                    default_of_param(
+                        seg.trim(),
+                        line,
+                        after_col + body_start + off as i32 + seg_lead,
+                    )
+                })
+                .collect()
+        })
         .unwrap_or_default();
     Unit {
         name,
@@ -4416,8 +4460,8 @@ impl Calls {
     }
 }
 
-/// 惰性求值位的降级（`padRuntimeCalls`，`ErbProgramCompiler.kt:2308-2420`）—— 本侧只做其中的
-/// **形状内联**与结构递归那一半。
+/// 惰性求值位的降级（`padRuntimeCalls`，`ErbProgramCompiler.kt:2308-2420`）—— **形状内联 +
+/// 缺省实参补位 + 结构递归**三件事，与基线逐句对齐。
 ///
 /// 三目分支 / `&&`·`||`·`!&`·`!|` 右位 / `\@cond?真#假\@` 两分支在原版里是**惰性求值位**：
 /// `lowerExpr` 对这些位置不发射实参求值与 `_CALL`（`:2224-2231` / `:2261-2266` / `:2252-2258`），
@@ -4429,18 +4473,36 @@ impl Calls {
 /// （判例 `GMF_MOVEMENTS.ERB:109` → `GMF_IN_HOME` / `IN_HOME` / `COM626` / `MESSAGE_COM626` /
 /// `GMF_METHOD_UPDATE`）。
 ///
-/// 缺省实参补位（`padOmittedArgs`）本侧走解析期通道（`LooseTables::call_defaults`），
-/// 不在这里重做 —— 这里只做形状内联与结构递归。
-pub fn fold_lazy(calls: &Calls, e: &Expr) -> Expr {
+/// 缺省实参补位（`padOmittedArgs`，`:2336`）**必须落在这一层**，不能落解析期：
+///
+/// * 基线的解析 AST 是**未补位**的（`padRuntimeCalls` 是降级相位的纯 AST 改写，
+///   `:2307-2420`），而语句池写的是语句自己的 `args` 字段 —— `lowerStatementForPool`
+///   只重建它明确降级的那几个位（`ReturnStmt` 只换 `values`、`args` 原样，`:2757-2763`；
+///   `IfStmt`/`WhileStmt`/`SelectCaseStmt` 整条 `else -> s`，`:2779`）。
+///   解析期补位会把「惰性位的省略实参」写进语句池，与基线**池内 AST** 不等
+///   （eraFL 实测：`STATEMENTS` 段 nodeCount 60462 vs 60453、−198 B，三处 `RETURN`
+///   的 `&&` 右位 + 一处 `RETURNF`）。
+/// * 降级相位这一层拿得到 `Calls`/`DeclTypes`（`pad_omitted_args` 的两张表），
+///   解析期只有宽松 `Resolver`，两边折出的默认值位未必逐位一致。
+///
+/// 递归顺序照基线：**先递归实参**（`:2311-2317`）**再 `padOmittedArgs`**（`:2336`）。
+pub fn fold_lazy(calls: &Calls, decls: &DeclTypes, e: &Expr) -> Expr {
     match e {
         Expr::FuncCall { name, args, ty, line, col } => {
             // `tryInlineShape(fc)?.let { return it }`（`:2309`）：命中即整棵折掉、不留 `FuncCall`。
             if let Some(shape) = calls.inline_lazy(name, args, *ty, *line, *col) {
                 return shape;
             }
+            let recursed: Vec<Option<Expr>> = args
+                .iter()
+                .map(|a| a.as_ref().map(|x| fold_lazy(calls, decls, x)))
+                .collect();
+            // 缺省实参补位（`padOmittedArgs(e.name, args)`，`:2336`）：只补节点上的
+            // `FuncCall.args`，内建/未知名在 `defaults_of` 里没有条目 ⇒ 恒等。
+            let padded = pad_omitted_args(name, &recursed, calls, decls);
             Expr::FuncCall {
                 name: name.clone(),
-                args: args.iter().map(|a| a.as_ref().map(|x| fold_lazy(calls, x))).collect(),
+                args: padded,
                 ty: *ty,
                 line: *line,
                 col: *col,
@@ -4448,34 +4510,34 @@ pub fn fold_lazy(calls: &Calls, e: &Expr) -> Expr {
         }
         Expr::Binary { op, left, right, ty, line, col } => Expr::Binary {
             op: *op,
-            left: Box::new(fold_lazy(calls, left)),
-            right: Box::new(fold_lazy(calls, right)),
+            left: Box::new(fold_lazy(calls, decls, left)),
+            right: Box::new(fold_lazy(calls, decls, right)),
             ty: *ty,
             line: *line,
             col: *col,
         },
         Expr::Ternary { cond, if_true, if_false, ty, line, col } => Expr::Ternary {
-            cond: Box::new(fold_lazy(calls, cond)),
-            if_true: Box::new(fold_lazy(calls, if_true)),
-            if_false: Box::new(fold_lazy(calls, if_false)),
+            cond: Box::new(fold_lazy(calls, decls, cond)),
+            if_true: Box::new(fold_lazy(calls, decls, if_true)),
+            if_false: Box::new(fold_lazy(calls, decls, if_false)),
             ty: *ty,
             line: *line,
             col: *col,
         },
         Expr::Unary { op, operand, line, col } => {
-            Expr::Unary { op: *op, operand: Box::new(fold_lazy(calls, operand)), line: *line, col: *col }
+            Expr::Unary { op: *op, operand: Box::new(fold_lazy(calls, decls, operand)), line: *line, col: *col }
         }
         Expr::UnaryAfter { op, operand } => {
-            Expr::UnaryAfter { op: *op, operand: Box::new(fold_lazy(calls, operand)) }
+            Expr::UnaryAfter { op: *op, operand: Box::new(fold_lazy(calls, decls, operand)) }
         }
         Expr::KeywordIndexArg { expr, var_name, dim } => Expr::KeywordIndexArg {
-            expr: Box::new(fold_lazy(calls, expr)),
+            expr: Box::new(fold_lazy(calls, decls, expr)),
             var_name: var_name.clone(),
             dim: *dim,
         },
         Expr::VarRef { name, indices, is_no_arg, ty, is_const, sub_key } => Expr::VarRef {
             name: name.clone(),
-            indices: indices.iter().map(|i| fold_lazy(calls, i)).collect(),
+            indices: indices.iter().map(|i| fold_lazy(calls, decls, i)).collect(),
             is_no_arg: *is_no_arg,
             ty: *ty,
             is_const: *is_const,
@@ -4487,19 +4549,19 @@ pub fn fold_lazy(calls: &Calls, e: &Expr) -> Expr {
                 .map(|p| match p {
                     FormPart::Text(t) => FormPart::Text(t.clone()),
                     FormPart::Embedded { expr, conv } => FormPart::Embedded {
-                        expr: Box::new(fold_lazy(calls, expr)),
+                        expr: Box::new(fold_lazy(calls, decls, expr)),
                         conv: match conv {
                             FormConv::Curly { width, align_left } => FormConv::Curly {
-                                width: width.as_ref().map(|w| Box::new(fold_lazy(calls, w))),
+                                width: width.as_ref().map(|w| Box::new(fold_lazy(calls, decls, w))),
                                 align_left: *align_left,
                             },
                             FormConv::Percent { width, align_left } => FormConv::Percent {
-                                width: width.as_ref().map(|w| Box::new(fold_lazy(calls, w))),
+                                width: width.as_ref().map(|w| Box::new(fold_lazy(calls, decls, w))),
                                 align_left: *align_left,
                             },
                             FormConv::YenAt { if_true, if_false } => FormConv::YenAt {
-                                if_true: Box::new(fold_lazy(calls, if_true)),
-                                if_false: Box::new(fold_lazy(calls, if_false)),
+                                if_true: Box::new(fold_lazy(calls, decls, if_true)),
+                                if_false: Box::new(fold_lazy(calls, decls, if_false)),
                             },
                         },
                     },
@@ -8240,7 +8302,7 @@ fn lower_expr(e: &Expr, cx: &Ctx, em: &mut Emitter) -> Result<Expr, String> {
             ) {
                 // 短路右位不前移（`:2261-2266`）；形状内联照做（`padRuntimeCalls:2308-2309`）。
                 let l = lower_expr(left, cx, em)?;
-                let r = fold_lazy(cx.calls, right);
+                let r = fold_lazy(cx.calls, cx.decls, right);
                 return Ok(Expr::Binary { op: *op, left: Box::new(l), right: Box::new(r), ty: *ty, line: *line, col: *col });
             }
             let right_first = matches!(op, OperatorCode::Div | OperatorCode::Mod)
@@ -8262,8 +8324,8 @@ fn lower_expr(e: &Expr, cx: &Ctx, em: &mut Emitter) -> Result<Expr, String> {
             let c = lower_expr(cond, cx, em)?;
             Ok(Expr::Ternary {
                 cond: Box::new(c),
-                if_true: Box::new(fold_lazy(cx.calls, if_true)),
-                if_false: Box::new(fold_lazy(cx.calls, if_false)),
+                if_true: Box::new(fold_lazy(cx.calls, cx.decls, if_true)),
+                if_false: Box::new(fold_lazy(cx.calls, cx.decls, if_false)),
                 ty: *ty,
                 line: *line,
                 col: *col,
@@ -8315,8 +8377,8 @@ fn lower_expr(e: &Expr, cx: &Ctx, em: &mut Emitter) -> Result<Expr, String> {
                             },
                             // `\@cond?真#假\@` 两分支是短路位（`:2252-2258`）；形状内联照做。
                             FormConv::YenAt { if_true, if_false } => FormConv::YenAt {
-                                if_true: Box::new(fold_lazy(cx.calls, if_true)),
-                                if_false: Box::new(fold_lazy(cx.calls, if_false)),
+                                if_true: Box::new(fold_lazy(cx.calls, cx.decls, if_true)),
+                                if_false: Box::new(fold_lazy(cx.calls, cx.decls, if_false)),
                             },
                         };
                         FormPart::Embedded { expr: Box::new(x), conv: c }
@@ -10068,10 +10130,16 @@ mod tests {
     }
 
 
-    /// R-4a 软差异·右值：调用点缺省实参补位（`padOmittedArgs`，`ErbProgramCompiler.kt:2123-2140`）
-    /// 是**位置敏感**的（`padRuntimeCalls`，同文件 `:2307-2414`）：只有惰性求值位
-    /// （三目两分支 `:2227-2228`、短路右位 `:2264`、`\@?#\@` 分支 `:2441-2442`）作为根，
-    /// 普通实参位保持源码里写的省略形态。断言的是这三处口径 + 无可注入默认值时不动实参表。
+    /// R-4a 软差异·右值 + **相位**：调用点缺省实参补位（`padOmittedArgs`）既**位置敏感**又
+    /// **相位敏感** —— 基线 `padRuntimeCalls`（`ErbProgramCompiler.kt:2307-2414`）落在**降级相位**，
+    /// 解析出来的 AST 保持源码形态（语句池写的就是这一份：`ReturnStmt` 只换 `values`、`args` 原样，
+    /// `:2757-2763`；`IfStmt`/`WhileStmt`/`SelectCaseStmt` 整条 `else -> s`，`:2779`）。
+    ///
+    /// 本测例钉三件事：
+    /// ① `collect`（解析相位）在四种位置都**不补**（旧实现把补位放在这里，eraFL 的 `STATEMENTS`
+    ///    段因此多出 9 个节点 / −198 B）；
+    /// ② 降级相位（[`fold_lazy`]）对**惰性位载荷**照补 —— 三目分支、短路右位、`\@?#\@` 分支；
+    /// ③ 无可注入默认值时任何相位都不动实参表。
     #[test]
     fn r4a_call_defaults_padded_only_in_lazy_positions() {
         let units = collect_all_named(
@@ -10079,6 +10147,8 @@ mod tests {
             "@F_DEF(A = 1, B = 2)\n#FUNCTION\nRETURN 0\n\n@F_NODEF(A, B)\n#FUNCTION\nRETURN 0\n\n@MAIN\nX = F_DEF()\nY = 1 ? F_DEF() # 0\nZ = (0 && F_DEF())\nW = F_NODEF(7)\n",
         );
         let u = units.iter().find(|u| u.name == "MAIN").expect("应有 MAIN");
+        let calls = Calls::from_units(&units);
+        let decls = DeclTypes::default();
         let set_term = |i: usize| -> Expr {
             match u.stmts[i].body.as_ref().expect("语句应结构化") {
                 SBody::Assign { arg, .. } => match &arg.arg {
@@ -10088,13 +10158,28 @@ mod tests {
                 other => panic!("第 {i} 条应为 Assign，实际 {other:?}"),
             }
         };
-        // ① 普通实参位（`X = F_DEF()`）：**不补**（基线 `padRuntimeCalls` 不从这里进入）。
+        // ① 解析相位：四种位置一律保持源码形态。
         match set_term(0) {
-            Expr::FuncCall { args, .. } => assert!(args.is_empty(), "普通实参位不该补位：{args:?}"),
+            Expr::FuncCall { args, .. } => assert!(args.is_empty(), "解析期不补位：{args:?}"),
             other => panic!("第 0 条应为 FuncCall，实际 {other:?}"),
         }
-        // ② 三目分支（`ErbProgramCompiler.kt:2227-2228`）：补到最后一个可注入默认位（形参 B）。
         match set_term(1) {
+            Expr::Ternary { if_true, .. } => match *if_true {
+                Expr::FuncCall { args, .. } => assert!(args.is_empty(), "三目分支解析期不补位：{args:?}"),
+                other => panic!("三目真分支应为 FuncCall，实际 {other:?}"),
+            },
+            other => panic!("第 1 条应为 Ternary，实际 {other:?}"),
+        }
+        match set_term(2) {
+            Expr::Binary { right, .. } => match *right {
+                Expr::FuncCall { args, .. } => assert!(args.is_empty(), "短路右位解析期不补位：{args:?}"),
+                other => panic!("短路右位应为 FuncCall，实际 {other:?}"),
+            },
+            other => panic!("第 2 条应为 Binary，实际 {other:?}"),
+        }
+        // ② 降级相位：惰性位载荷经 [`fold_lazy`] 补到最后一个可注入默认位（形参 B）。
+        let padded = |e: &Expr| -> Expr { fold_lazy(&calls, &decls, e) };
+        match padded(&set_term(1)) {
             Expr::Ternary { if_true, .. } => match *if_true {
                 Expr::FuncCall { args, .. } => {
                     assert_eq!(args.len(), 2, "三目分支补到形参 B：{args:?}");
@@ -10105,16 +10190,15 @@ mod tests {
             },
             other => panic!("第 1 条应为 Ternary，实际 {other:?}"),
         }
-        // ③ 短路右位（`:2264`）：同样补位。
-        match set_term(2) {
+        match padded(&set_term(2)) {
             Expr::Binary { right, .. } => match *right {
                 Expr::FuncCall { args, .. } => assert_eq!(args.len(), 2, "短路右位补位：{args:?}"),
                 other => panic!("短路右位应为 FuncCall，实际 {other:?}"),
             },
             other => panic!("第 2 条应为 Binary，实际 {other:?}"),
         }
-        // ④ 无可注入默认值（`F_NODEF(A, B)`）：任何位置都不动实参表。
-        match set_term(3) {
+        // ③ 无可注入默认值（`F_NODEF(A, B)`）：补位相位也不动实参表。
+        match padded(&set_term(3)) {
             Expr::FuncCall { args, .. } => assert_eq!(args.len(), 1, "无默认值不补位：{args:?}"),
             other => panic!("第 3 条应为 FuncCall，实际 {other:?}"),
         }

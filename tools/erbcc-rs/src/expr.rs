@@ -1201,10 +1201,7 @@ enum Item {
     Op(OperatorCode),
 }
 
-struct TermStack<'a> {
-    /// 惰性位缺省实参补位要用（[pad_runtime_calls]）：三目分支 / 短路右位在**归约时**
-    /// 才知道自己是惰性位，而补位表挂解析器的 [Resolver] 上。
-    resolver: &'a dyn Resolver,
+struct TermStack {
     /// 最近一次 `add_*` / `reduce_all` 调用时的游标位置（Kotlin `parseErr(cur.line, cur.col)`）。
     pos: (i32, i32),
     state: u8,
@@ -1214,10 +1211,11 @@ struct TermStack<'a> {
     stack: Vec<Item>,
 }
 
-impl<'a> TermStack<'a> {
-    fn new(resolver: &'a dyn Resolver) -> Self {
+impl TermStack {
+    /// 归约器**不持有** `Resolver`：惰性位的缺省实参补位已按基线移到降级相位
+    /// （`family::fold_lazy`，对应 `padRuntimeCalls`），解析期只建原样解析 AST。
+    fn new() -> Self {
         TermStack {
-            resolver,
             pos: (-1, -1),
             state: 0,
             has_before: false,
@@ -1281,19 +1279,15 @@ impl<'a> TermStack<'a> {
             }
             self.stack.pop(); // 丢弃 '#'
             let cond = self.pop_term()?;
-            // 两分支是短路位：不降级，但缺省实参补位要落到节点上（`padRuntimeCalls`，
-            // `ErbProgramCompiler.kt:2227-2228`）。
-            let left = pad_runtime_calls(&left, self.resolver);
-            let right = pad_runtime_calls(&right, self.resolver);
+            // 两分支是短路位：**解析期一律不补位**（`padRuntimeCalls` 是降级相位的
+            // 纯 AST 改写，`ErbProgramCompiler.kt:2227-2228`）。语句池写的是语句自己的
+            // `args` 字段，基线那一份是未补位的原样解析 AST（`lowerStatementForPool`
+            // 只换 `values`），补位落在 `family::fold_lazy`（emit 相位）。
             let e = reduce_ternary_term(cond, left, right)?;
             self.stack.push(Item::Term(e));
         } else {
-            // `&&`/`||`/`!&`/`!|` 右侧同样是短路位（`:2264`）。
-            let right = if is_short_circuit(op) {
-                pad_runtime_calls(&right, self.resolver)
-            } else {
-                right
-            };
+            // `&&`/`||`/`!&`/`!|` 右侧同样是短路位（`:2264`）：解析期同样不补位，
+            // 补位在 `family::fold_lazy`（与 `lowerBinary` 的 `padRuntimeCalls(e.right)` 同相位）。
             let e = reduce_binary_term(op, left, right)?;
             self.stack.push(Item::Term(e));
         }
@@ -1644,8 +1638,7 @@ impl<'a> ExprParser<'a> {
         index_owner: Option<&VarInfo>,
     ) -> Result<Option<Expr>, ExprError> {
         let _ = index_owner;
-        let resolver = self.resolver;
-        let mut stack = TermStack::new(resolver);
+        let mut stack = TermStack::new();
         let mut num = 0i32;
         let mut last_op = OperatorCode::Null;
         loop {
@@ -2433,11 +2426,13 @@ fn form_sub_word(
             // spec `StrForm.cs:241-254`：条件是整数表达式、消费到行尾。
             let cond = reduce_integer_term(cond_tokens, resolver, TERM_EOL)?;
             // spec `:255-256`：左右分支是嵌套 StrFormTerm；缺 `#` 分支时为 `""`。
-            // 两分支是条件位（不降级），但缺省实参补位要落到节点上
-            // （`lowerFormString` 的 YenAt 分支，`ErbProgramCompiler.kt:2441-2442`）。
-            let if_true = pad_runtime_calls(&form_string_term(left, resolver, line, col)?, resolver);
+            // 两分支是条件位（不降级）⇒ 解析期**不补位**：基线把这一遍放在降级相位的
+            // `lowerFormString` 的 YenAt 分支（`ErbProgramCompiler.kt:2441-2442` →
+            // `padRuntimeCalls`），落点是 `family::fold_lazy`（emit 相位）。语句池里的
+            // FORM 串因此保持原样解析 AST，与基线池内字节一致。
+            let if_true = form_string_term(left, resolver, line, col)?;
             let if_false = match right {
-                Some(r) => pad_runtime_calls(&form_string_term(r, resolver, line, col)?, resolver),
+                Some(r) => form_string_term(r, resolver, line, col)?,
                 None => Expr::StrLiteral(String::new(), -1, -1),
             };
             Ok(FormPart::Embedded {

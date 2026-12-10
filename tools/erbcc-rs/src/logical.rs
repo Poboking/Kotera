@@ -17,6 +17,13 @@ pub struct LogicalLine {
     pub filename: String,
     pub line_no: i32,
     pub content: String,
+    /// 逻辑行首字符在**物理行**里的 0 基字符列（= 被剥掉的行首空白个数）。
+    ///
+    /// `content` 是 `text[ws..]`，行首空白丢了 ⇒ 光看 `content` 复原不出模型里的真实列号。
+    /// `#DIM`/形参默认值这类**要带位置折字面量**的消费面（`family::new_unit`）必须靠它：
+    /// Kotlin `LineParser` 拿的是整行 token 位置（实测 `@HAS_PENIS(ARG:0, 貞操保護 = 0)` 的
+    /// 默认值位是 `line=1531, col=25`）。
+    pub col: i32,
 }
 
 /// 文件字节 → 物理行 —— `LogicalLineReader.readAllLines`（`LogicalLineReader.kt:312-337`）。
@@ -469,6 +476,7 @@ impl LogicalLineReader {
                 filename: self.filename.clone(),
                 line_no: self.cur_no,
                 content: text[ws..].to_string(),
+                col: text[..ws].chars().count() as i32,
             }));
         }
     }

@@ -29,8 +29,8 @@ class DemoModuleAssetTest {
         val candidates = listOf(
             File("../app/src/main/assets-samples/mods/rt2"),
             File("../../app/src/main/assets-samples/mods/rt2"),
-            // 子模块布局：app 资产在本仓上一级（<pocket>/app）；单仓检出无资产 ⇒ 计 skipped。
-            File("../../../app/src/main/assets-samples/mods/rt2"),
+            // 公开分仓：app 资产在 pocket 仓（单体布局作回落）；单仓检出（CI）无资产 ⇒ 计 skipped。
+            File("../../../eratw-pocket/app/src/main/assets-samples/mods/rt2"),
         )
         val dir = candidates.firstOrNull { it.isDirectory }
         Assumptions.assumeTrue(
