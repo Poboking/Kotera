@@ -25,6 +25,7 @@
 //! （编译产物错误的统一形态仍走 `ErbccError`）。
 
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 /// 成对变参组（`Builtins.kt:829` 的 `VariadicGroup`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +124,49 @@ impl BuiltinTable {
     pub fn get(&self, name: &str) -> Option<&BuiltinRow> {
         self.index.get(&name.to_ascii_lowercase()).map(|&i| &self.rows[i])
     }
+}
+
+/// 进程内唯一的内建函数表（`tests/data/builtins.tsv`；单源 = Kotlin 的 `Builtins.registry`）。
+///
+/// 为什么要有这层单例：`family.rs` 的 `method_needs_expr_args` 原来是**手抄的 70 名名单**
+/// （清单不全会让 evalRef 内建方法的实参被过度降级 ⇒ 产物多发前导 `_CALL`），而
+/// `engine_report.rs` 早在读同一张表。两份口径并存就是未来的假对账源，这里收成一张。
+///
+/// 装载口径与 `rustcompile` 读 `funcodes.tsv` / `opcodes.tsv` **完全一致**：运行时读盘，
+/// 于是「Kotlin 注册面改了 → 重新 `erbcc dump-builtins` → Rust 腿行为跟着变」成立，
+/// 不需要重编二进制。读不到（或解析失败）才退回编译期内嵌的那一份 —— 内嵌只是
+/// 「表文件丢了也能跑」的兜底，不是第二份口径（两份不同时 `table_fixtures` 会先红）。
+static BUILTIN_TABLE: OnceLock<BuiltinTable> = OnceLock::new();
+
+/// 编译期内嵌的兜底副本（见 [BUILTIN_TABLE]）。
+const BUILTIN_TSV_EMBEDDED: &str = include_str!("../tests/data/builtins.tsv");
+
+/// 随仓内建表的绝对路径（`<crate>/tests/data/builtins.tsv`）。
+pub fn builtin_tsv_path() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("data")
+        .join("builtins.tsv")
+}
+
+/// 取进程内唯一的内建函数表（首次调用装载，之后零成本）。
+pub fn builtin_table() -> &'static BuiltinTable {
+    BUILTIN_TABLE.get_or_init(|| {
+        let text = std::fs::read_to_string(builtin_tsv_path()).unwrap_or_else(|_| BUILTIN_TSV_EMBEDDED.to_string());
+        BuiltinTable::from_tsv(&text)
+            .or_else(|_| BuiltinTable::from_tsv(BUILTIN_TSV_EMBEDDED))
+            .expect("内嵌 builtins.tsv 必须可解析")
+    })
+}
+
+/// 内建函数是否声明了 `evalRef`（`Builtins.kt:982` 的
+/// `needsExprArgs(name) = map[name]?.evalRef != null`）。
+///
+/// 这是**唯一**判据：`EngineSurface.needsExprArgs`（`EngineSurface.kt:120-121`）也是
+/// `builtinLookup(name)?.evalRef != null`，可见性与本表无关（不可见的名字根本不会走到
+/// METHOD 腿）。查表大小写不敏感，与注册面 `CASE_INSENSITIVE_ORDER` 同口径。
+pub fn builtin_needs_expr_args(name: &str) -> bool {
+    builtin_table().get(name).map(|r| r.needs_expr_args).unwrap_or(false)
 }
 
 /// 一个操作码（`Opcode.NAMES` 的一行）。

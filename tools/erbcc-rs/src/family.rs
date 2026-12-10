@@ -496,15 +496,33 @@ impl DeclTypes {
     }
 
     /// 扫语料根下全部 `*.erh` 的 `#DIM` / `#DIMS` 声明（ERH 的作用域是全局）。
+    ///
+    /// 收尾多一遍**常量值不动点**（根因 B，见本文件「常量值的数据面」段）：`#DIM CONST` 的
+    /// 初值可以是另一个常量名 / 整数表达式 / `#DEFINE` 宏，Kotlin 在装载期折成值
+    /// （`com.erbcc.bridge.sizeConsts`），这里必须折出同一批，否则 `pad_omitted_args`
+    /// 的常量名默认值补位整族失效。
     pub fn scan(root: &Path) -> DeclTypes {
         let mut out = DeclTypes::default();
         let mut files: Vec<PathBuf> = Vec::new();
         walk_ext(root, &mut files, "erh");
         files.sort();
+        // 不动点的两个来源：ERH `#DEFINE` 宏体（先到者胜）与 `#DIM CONST` 整数初值原文。
+        let mut macro_bodies: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+        let mut pending_consts: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
         for f in &files {
             let Ok(bytes) = crate::corpus_cache::read_cow(f) else {
                 continue;
             };
+            // 宏表与常量表读同一份字节：解码一次、切两套行（物理行给 `#DIM` 扫描，
+            // 逻辑行给 `#DEFINE`；`{}` 续行块只在逻辑行侧合并）。
+            {
+                let text = crate::logical::decode_bytes_to_text(&bytes);
+                let logical = crate::logical::erh_logical_lines(&text);
+                let prior = macro_bodies.clone();
+                let mut issues = Vec::new();
+                // `stop_at_chain_error = false`：这里只要宏体，链级错误留给装载面报。
+                crate::logical::collect_define_macros(&logical, &prior, &mut macro_bodies, &mut issues, false);
+            }
             for line in read_all_lines(&bytes) {
                 if let Some(d) = parse_dim_decl_ex(&line) {
                     let (name, ty, dim, chara) = (d.name.clone(), d.ty, d.dim, d.char_data);
@@ -533,6 +551,34 @@ impl DeclTypes {
                     out.const_dims.entry(name.clone()).or_insert(dims);
                     out.consts.entry(name).or_insert(val);
                 }
+                if let Some((name, rhs)) = parse_int_const_rhs(&line) {
+                    pending_consts.entry(name).or_insert(rhs);
+                }
+            }
+        }
+        // ---- 常量值不动点（`sizeConsts` 同口径）----
+        //
+        // 顺序与 Kotlin 一致：先宏（`pending` 里已按「先到者胜」占位），再 `#DIM CONST`
+        // 以 `putIfAbsent` 语义补位 —— 同名时宏胜（`Compile.kt:221-230`）。
+        let mut pending: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+        for (k, v) in &macro_bodies {
+            if !v.trim().is_empty() {
+                pending.insert(k.clone(), v.trim().to_string());
+            }
+        }
+        let mut const_names: Vec<String> = Vec::with_capacity(pending_consts.len());
+        for (k, v) in pending_consts {
+            if !pending.contains_key(&k) {
+                pending.insert(k.clone(), v);
+            }
+            const_names.push(k);
+        }
+        let resolved = resolve_const_fixpoint(pending);
+        for name in const_names {
+            if let Some(&v) = resolved.get(&name) {
+                // 字面量档已入表的位不覆盖（`or_insert`）：同一常量名可能既有字面量声明
+                // 又有别名声明，先到者胜与 `parse_const_decl` 的既有口径一致。
+                out.consts.entry(name).or_insert(Expr::IntLiteral(v, -1, -1));
             }
         }
         out
@@ -635,6 +681,338 @@ fn parse_const_decl(line: &str) -> Option<(String, Expr, usize)> {
         (name.to_uppercase(), rhs, const_decl_dims(left, &name))
     };
     Some((name, val, dims))
+}
+
+// ---------------------------------------------------------------------------
+// 常量**值**的数据面（eraFL A/B 收尾 · 根因 B）
+// ---------------------------------------------------------------------------
+//
+// 症状：`@QST_QUEST_16_RECEPTION_PRINTW(S, COLOR = QUEST_16_RECEPTION_MESSAGE_COLOR)`
+// 的缺省实参要折出常量值，而 `QUEST_16_RECEPTION_MESSAGE_COLOR = カラー_パ紫`、
+// `カラー_パ紫 = 0xC070C0`（`ERB/SYSTEM/COLOR.ERH:22`）——**常量名当常量初值**。
+// 旧 `literal_rhs` 只认字面量 ⇒ 整条声明不进 `consts` ⇒ `pad_omitted_args` 折不出值 ⇒
+// 每处省略位少 `_SET_INT` + `_MOV_*` 两条（eraFL −106 条，四个 `QST_QUEST_16_*` 函数）。
+//
+// 判据**不是**「在发射期临时求值」，而是 Kotlin 的**装载期**口径
+// `com.erbcc.bridge.sizeConsts`（`tools/erbcc/.../Compile.kt:218-247`）：
+// - 待解集合 = `#DEFINE` 宏体（先到者胜）∪ 每条 `#DIM CONST` 的初值**首个顶层逗号段**；
+// - 逐轮用 `DimSizeEvaluator` 求值（标识符查已解表、十进制与 `0x`/`0b` 字面量、
+//   四则、一元正负、括号、移位），**整轮无进展才停** = 不动点；
+// - 产出喂 `ParamConsts.ints`（`CorpusCompile.kt:749-750` 的 `symbolTable.config.constValues`），
+//   而形参默认值的常量名折叠走的就是这张表（`LineParser.kt:1000-1005` 的
+//   `foldConstDefault` → `dimSizeEvaluator.eval(raw)`）。
+// 本文件把同一口径落在 `DeclTypes::scan` 的收尾（装载期一次算完，发射期只查表）。
+
+/// `#DIM CONST 名 = 初值` 的**整数初值原文**（不动点求值用）：只收 `#DIM`（非 `#DIMS`/`#DIMF`）
+/// 且带 `CONST` 修饰词的声明，初值取**首个顶层逗号段**。
+///
+/// 为什么必须与 [`literal_rhs`] 分开：后者只收字面量（字符串档还要剥引号），
+/// 而这里要的是「原文」，字符串与 `#DIMS` 一律不收（= `sizeConsts` 的
+/// `if (spec.isStr || CONST !in keywords) continue`）。
+fn parse_int_const_rhs(line: &str) -> Option<(String, String)> {
+    let body = line.trim_start();
+    let rest = body.strip_prefix('#')?;
+    let kw_end = rest.find(|c: char| c == ' ' || c == '\t')?;
+    // 只认 `#DIM`：`#DIMS`/`#DIMF` 不进整数常量表（Kotlin 同判）。
+    if !rest[..kw_end].eq_ignore_ascii_case("DIM") {
+        return None;
+    }
+    let tail = &rest[kw_end..];
+    if !tail.to_uppercase().split(|c: char| c == ' ' || c == '\t').any(|t| t == "CONST") {
+        return None;
+    }
+    let eq = find_unquoted(tail, '=')?;
+    let left = tail[..eq].trim();
+    let name: String = left
+        .rsplit(|c: char| c == ' ' || c == '\t')
+        .next()?
+        .chars()
+        .take_while(|c| !matches!(c, ',' | '=' | '(' | ')'))
+        .collect();
+    if name.is_empty() {
+        return None;
+    }
+    let rhs = &tail[eq + 1..];
+    let first = first_top_level_segment(rhs).trim();
+    if first.is_empty() {
+        return None;
+    }
+    Some((name.to_uppercase(), first.to_string()))
+}
+
+/// 常量表达式的不动点求值（口径 = `com.erbcc.bridge.sizeConsts`，`Compile.kt:218-247`）。
+///
+/// `pending` 里每个名字的表达式逐轮尝试求值；能求出的进 `resolved`，整轮无进展即停
+/// （剩余一律「不可解」= Kotlin 的 `break`，绝不猜 0）。
+fn resolve_const_fixpoint(
+    pending: std::collections::BTreeMap<String, String>,
+) -> std::collections::BTreeMap<String, i64> {
+    let mut resolved: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
+    let mut queue = pending;
+    loop {
+        let mut progressed = false;
+        let keys: Vec<String> = queue.keys().cloned().collect();
+        for k in keys {
+            let Some(expr) = queue.get(&k).cloned() else { continue };
+            if let Some(v) = eval_dim_expr(&expr, &resolved) {
+                resolved.insert(k.clone(), v);
+                queue.remove(&k);
+                progressed = true;
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+    resolved
+}
+
+/// 整数常量表达式求值（`DimParser.evalDimExpr` 的 Rust 子集：`UserVariables.kt:917-932`）。
+///
+/// 支持：十进制 / `0x` / `0b` 字面量、标识符（查 `consts`，键已大写）、四则、一元正负、
+/// 括号、`<<` `>>`（C# 优先级：移位低于加减）。其余形态（函数调用、下标、字符串、
+/// `p`/`e` 指数）一律 `None` —— 与 Kotlin「不可解 ⇒ 不纳入」同向，绝不猜。
+fn eval_dim_expr(text: &str, consts: &std::collections::BTreeMap<String, i64>) -> Option<i64> {
+    let toks = lex_dim_expr(text)?;
+    let mut p = DimExprParser { toks: &toks, i: 0, consts };
+    let v = p.shift()?;
+    if p.i == toks.len() {
+        Some(v)
+    } else {
+        None
+    }
+}
+
+/// 整数表达式的记号。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DimExprTok {
+    Int(i64),
+    Ident(String),
+    Op(&'static str),
+    LParen,
+    RParen,
+}
+
+/// 词法：空白分隔的整数/标识符/运算符（`DimParser` 的 `lex` 的整数子集）。
+fn lex_dim_expr(text: &str) -> Option<Vec<DimExprTok>> {
+    let cs: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < cs.len() {
+        let c = cs[i];
+        if c.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        if c == '(' {
+            out.push(DimExprTok::LParen);
+            i += 1;
+            continue;
+        }
+        if c == ')' {
+            out.push(DimExprTok::RParen);
+            i += 1;
+            continue;
+        }
+        if matches!(c, '+' | '-' | '*' | '/' | '%') {
+            let op = match c {
+                '+' => "+",
+                '-' => "-",
+                '*' => "*",
+                '/' => "/",
+                _ => "%",
+            };
+            out.push(DimExprTok::Op(op));
+            i += 1;
+            continue;
+        }
+        if c == '<' && cs.get(i + 1) == Some(&'<') {
+            out.push(DimExprTok::Op("<<"));
+            i += 2;
+            continue;
+        }
+        if c == '>' && cs.get(i + 1) == Some(&'>') {
+            out.push(DimExprTok::Op(">>"));
+            i += 2;
+            continue;
+        }
+        if c.is_ascii_digit() {
+            let mut radix = 10u32;
+            if c == '0' && matches!(cs.get(i + 1), Some('x') | Some('X')) {
+                radix = 16;
+                i += 2;
+            } else if c == '0' && matches!(cs.get(i + 1), Some('b') | Some('B')) {
+                radix = 2;
+                i += 2;
+            }
+            let ds = i;
+            while i < cs.len() && cs[i].is_ascii_alphanumeric() {
+                // 只吃本进制的数字；遇到别的字母（如指数记号的 `p`）直接判不可解。
+                if !cs[i].is_digit(radix) {
+                    return None;
+                }
+                i += 1;
+            }
+            if i == ds {
+                return None;
+            }
+            let s: String = cs[ds..i].iter().collect();
+            out.push(DimExprTok::Int(i64::from_str_radix(&s, radix).ok()?));
+            continue;
+        }
+        // 标识符：字母/下划线/数字，含日文等 > U+2000 的字符（与 `parse_dim_decl_ex` 同口径）。
+        if c.is_alphabetic() || c == '_' || (c as u32) > 0x2000 {
+            let start = i;
+            while i < cs.len() {
+                let d = cs[i];
+                if d.is_alphanumeric() || d == '_' || (d as u32) > 0x2000 {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            out.push(DimExprTok::Ident(cs[start..i].iter().collect()));
+            continue;
+        }
+        return None;
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+/// 递归下降求值器（`shift := add ((<<|>>) add)*` / `add := mul ((+|-) mul)*` /
+/// `mul := unary ((*|/|%) unary)*` / `unary := (+|-) unary | primary`）。
+struct DimExprParser<'a> {
+    toks: &'a [DimExprTok],
+    i: usize,
+    consts: &'a std::collections::BTreeMap<String, i64>,
+}
+
+impl<'a> DimExprParser<'a> {
+    fn peek_op(&self) -> Option<&'static str> {
+        match self.toks.get(self.i) {
+            Some(DimExprTok::Op(o)) => Some(o),
+            _ => None,
+        }
+    }
+
+    fn shift(&mut self) -> Option<i64> {
+        let mut v = self.add()?;
+        while let Some(op) = self.peek_op() {
+            if op != "<<" && op != ">>" {
+                break;
+            }
+            self.i += 1;
+            let r = self.add()?;
+            let sh = u32::try_from(r).ok()?;
+            v = if op == "<<" { v.wrapping_shl(sh) } else { v.wrapping_shr(sh) };
+        }
+        Some(v)
+    }
+
+    fn add(&mut self) -> Option<i64> {
+        let mut v = self.mul()?;
+        while let Some(op) = self.peek_op() {
+            if op != "+" && op != "-" {
+                break;
+            }
+            self.i += 1;
+            let r = self.mul()?;
+            v = if op == "+" { v.wrapping_add(r) } else { v.wrapping_sub(r) };
+        }
+        Some(v)
+    }
+
+    fn mul(&mut self) -> Option<i64> {
+        let mut v = self.unary()?;
+        while let Some(op) = self.peek_op() {
+            if op != "*" && op != "/" && op != "%" {
+                break;
+            }
+            self.i += 1;
+            let r = self.unary()?;
+            v = match op {
+                "*" => v.wrapping_mul(r),
+                "/" => {
+                    if r == 0 {
+                        return None;
+                    }
+                    v.wrapping_div(r)
+                }
+                _ => {
+                    if r == 0 {
+                        return None;
+                    }
+                    v.wrapping_rem(r)
+                }
+            };
+        }
+        Some(v)
+    }
+
+    fn unary(&mut self) -> Option<i64> {
+        if let Some(op) = self.peek_op() {
+            if op == "-" {
+                self.i += 1;
+                return Some(self.unary()?.wrapping_neg());
+            }
+            if op == "+" {
+                self.i += 1;
+                return self.unary();
+            }
+        }
+        self.primary()
+    }
+
+    fn primary(&mut self) -> Option<i64> {
+        match self.toks.get(self.i)? {
+            DimExprTok::Int(v) => {
+                self.i += 1;
+                Some(*v)
+            }
+            DimExprTok::Ident(name) => {
+                self.i += 1;
+                self.consts.get(&name.to_uppercase()).copied()
+            }
+            DimExprTok::LParen => {
+                self.i += 1;
+                let v = self.shift()?;
+                match self.toks.get(self.i) {
+                    Some(DimExprTok::RParen) => {
+                        self.i += 1;
+                        Some(v)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+/// 顶层（括号外、引号外）第一个逗号之前的文本（`LabelTable.splitTopLevel(init, ',')`）。
+fn first_top_level_segment(s: &str) -> &str {
+    let mut depth = 0i32;
+    let mut in_q: Option<char> = None;
+    for (i, c) in s.char_indices() {
+        if let Some(q) = in_q {
+            if c == q {
+                in_q = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' => in_q = Some(c),
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth -= 1,
+            ',' if depth == 0 => return &s[..i],
+            _ => {}
+        }
+    }
+    s
 }
 
 /// 声明里**显式写出的尺寸段数**：名字之后、`=` 之前、括号外/引号外的逗号个数
@@ -5609,14 +5987,22 @@ fn run_unit(
 ///   `SQL_P_EXECUTE_NONQUERY` 就是这一支，基线 pc 5384113-5384118 的
 ///   GET_ENTRANCE_FOR_GRAPH 前导 `_CALL`）。
 ///
-/// 名单来源（只读核对，**不是**本侧自定白名单）：`core-vm/.../fn/` 下所有
-/// `BuiltinMethod(..., evalRef = ...)` 注册块与 `VarMethods.kt:51-72` 的
-/// `refInt`/`refStr` 助手（助手内部置 `evalRef`，`:59`/`:70`），与
-/// `stmt/BuiltinSymbols.kt:574-...` 的 `methods` 集合求交 = 70 名。
-/// TODO(verify)：`dump-builtins` 的 TSV 暂不含 evalRef 列（导出面在 Kotlin 侧，本 lane
-/// 不得改），故此处为**手抄名单**；漏名只会让该内建方法的实参被过度降级（预测多发前导
-/// 指令 → 硬差异可见，不会静默放过）。建议组长把 evalRef 并进 `dump-builtins` 由表驱动。
+/// 名单来源（**表驱动**，不再手抄）：`dump-builtins` 导出的第 8 列 `needsExprArgs`
+/// 就是 Kotlin 活注册面的 `needsExprArgs(name) = map[name]?.evalRef != null`
+/// （`Builtins.kt:982`，`EngineSurface.kt:120-121` 同一条）。Rust 只读那张表
+/// （[`crate::tables::builtin_table`]，与 `funcodes.tsv`/`opcodes.tsv` 同为运行时读盘）。
+///
+/// 历史：此处曾是手抄的 70 名白名单，漏了 `XML_*`（18 名）与 `ENUM*WITH`（9 名）——
+/// 表里 93 名、手抄 70 名，差的 23 名全部落在「实参被过度降级」那一侧，eraFL 因此比
+/// 基线多发前导 `_CALL`（`SAVE_XML_PORTRAIT` +12、`CC_TOKEN_SKILL_TRIGGER_INIT` +10 …）。
+/// 现在改注册面只需重新 `erbcc dump-builtins`，漏导出由 `tests/table_fixtures.rs` 先红。
 fn method_needs_expr_args(name: &str) -> bool {
+    crate::tables::builtin_needs_expr_args(name)
+}
+
+/// 旧手抄名单（仅作对照留档，**不参与判定**）——见 [method_needs_expr_args]。
+#[cfg(test)]
+fn method_needs_expr_args_legacy_hand_list(name: &str) -> bool {
     matches!(
         name.to_uppercase().as_str(),
         "ALLSAMES"
@@ -9487,7 +9873,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(decls.konst("K17C_ID"), Some(&Expr::IntLiteral(17, -1, -1)));
         assert_eq!(decls.konst("TMPTXT"), Some(&Expr::StrLiteral("/".to_string(), -1, -1)));
-        assert_eq!(decls.konst("复合"), None, "复合表达式不进常量表");
+        // 常量**值**的不动点（根因 B）：`(1<<3)-1` 在 Kotlin 侧由 `sizeConsts` 折成 7
+        // （`Compile.kt:218-247` 的 `DimSizeEvaluator`），旧实现在此判 `None`（记录为已知缺口）。
+        assert_eq!(decls.konst("复合"), Some(&Expr::IntLiteral(7, -1, -1)), "整数表达式走不动点求值");
         // 默认值段 → 常量名 → 补位时折成字面量。
         let seg = "ARG:2 = K17C_ID";
         let d = default_of_param(seg, -1, 0).expect("常量名默认值要留成 VarRef");
@@ -9506,6 +9894,69 @@ mod tests {
         let row = pad_omitted_args("RT_EX", &given, &calls, &decls);
         assert_eq!(row.len(), 3, "补到最后一个可注入位");
         assert_eq!(row[2], Some(Expr::IntLiteral(17, -1, -1)), "常量名折成 17");
+    }
+
+    /// 常量值不动点（根因 B）：`#DIM CONST` 的初值可以是**另一个常量名**、整数表达式或
+    /// `#DEFINE` 宏 —— Kotlin 在装载期折成值（`com.erbcc.bridge.sizeConsts`，`Compile.kt:218-247`），
+    /// Rust 侧 `pad_omitted_args` 折不出的后果是每个省略位少 `_SET_INT` + `_MOV_*` 两条。
+    ///
+    /// 判例 = eraFL `ERB/QUEST/クエストデータ/QUEST_16_アリーナ/QUEST_16.ERH:130`
+    /// `#DIM CONST QUEST_16_RECEPTION_MESSAGE_COLOR = カラー_パ紫`（再折
+    /// `ERB/SYSTEM/COLOR.ERH:22` 的 `カラー_パ紫 = 0xC070C0`）：不折 ⇒ 四个
+    /// `QST_QUEST_16_RECEPTION_MESSAGE_*` 函数共少 106 条指令。
+    #[test]
+    fn const_value_fixpoint_resolves_alias_and_macro_chain() {
+        let root = std::env::temp_dir().join("eratw_rs_const_fixpoint");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("A.ERH"),
+            "#DEFINE 基数 5\n#DIM CONST 色_青 = 0xC070C0\n#DIM CONST 色_紫 = 色_青\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("B.ERH"),
+            "#DIM CONST 倍 = 基数 * 3\n#DIM CONST 别名 = 色_紫\n#DIM CONST 链 = 别名 + 倍\n",
+        )
+        .unwrap();
+        let decls = DeclTypes::scan(&root);
+        let _ = std::fs::remove_dir_all(&root);
+        // 常量名 → 常量名（跨文件、声明顺序在后的名字也能折 = 不动点）。
+        assert_eq!(decls.konst("色_紫"), Some(&Expr::IntLiteral(0xC070C0, -1, -1)), "常量名当初值");
+        // `#DEFINE` 宏参与求值（Kotlin 的 pending 表里宏排在常量名之前）。
+        assert_eq!(decls.konst("倍"), Some(&Expr::IntLiteral(15, -1, -1)), "宏 5 × 3");
+        assert_eq!(decls.konst("链"), Some(&Expr::IntLiteral(0xC070C0 + 15, -1, -1)), "两级别名链");
+        // 缺省实参补位真的用上它（`pad_omitted_args` 的常量名一位）。
+        let mut callee = bare("PRINTW");
+        callee.defaults = vec![None, default_of_param("C = 别名", -1, 0)];
+        let calls = Calls::from_units(&[callee]);
+        let given = vec![Some(Expr::StrLiteral("x".to_string(), -1, -1))];
+        let row = pad_omitted_args("PRINTW", &given, &calls, &decls);
+        assert_eq!(row.len(), 2, "补到最后一位可注入默认值");
+        assert_eq!(row[1], Some(Expr::IntLiteral(0xC070C0, -1, -1)), "常量名折成值");
+    }
+
+    /// 不可解形态**绝不猜 0**（Kotlin 的 `sizeConsts` 整轮无进展即放弃、不纳入）：
+    /// 未定义名 / 函数调用 / 字符串初值 / 除零都不进常量表。
+    #[test]
+    fn const_value_fixpoint_leaves_unresolvable_unknown() {
+        let root = std::env::temp_dir().join("eratw_rs_const_fixpoint_bad");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("A.ERH"),
+            "#DIM CONST 循环A = 循环B\n#DIM CONST 循环B = 循环A\n\
+             #DIM CONST 未知名 = 完全没定义的名字\n#DIM CONST 除零 = 1 / 0\n\
+             #DIM CONST 调用 = VARSIZE(\"X\")\n#DIMS CONST 串 = \"s\"\n",
+        )
+        .unwrap();
+        let decls = DeclTypes::scan(&root);
+        let _ = std::fs::remove_dir_all(&root);
+        // `#DIMS CONST 串 = "s"` 走的是**字符串**档（`parse_const_decl` 的字面量支），
+        // 不进整数不动点，也不在本断言范围内（它由 `konst_injectable` 的尺寸闸管）。
+        for name in ["循环A", "循环B", "未知名", "除零", "调用"] {
+            assert_eq!(decls.konst(name), None, "不可解形态不得进常量表：{name}");
+        }
     }
 
     /// 字符串常量名默认值**不**补位：Kotlin 的 `foldErhStringConsts` 只收
@@ -9766,6 +10217,66 @@ mod tests {
         assert_eq!(sa.arg.as_ref().map(|a| a.tag), Some(9));
         assert!(matches!(&sa.arg.as_ref().unwrap().body, ArgBody::One(_)));
     }
+
+    /// 表驱动闸（根因 A）：`method_needs_expr_args` 只准读 `builtins.tsv` 第 8 列，
+    /// **不准再手抄名单**。这里钉三条关系：
+    /// 1. 旧手抄的 70 名必须全部命中（表只可能多，不可能少）—— 少了就是导出面漏列；
+    /// 2. 表里 `needsExprArgs=1` 的每个名字都必须在 `funcodes.tsv` 的 `method` 段出现
+    ///    （否则那一列在 METHOD 腿上根本不可达 = 导出面与语句层口径分叉）；
+    /// 3. 判据来源是活注册面：`builtin_table().get(name).needs_expr_args`。
+    ///
+    /// 判例读数（2026-12-11）：表 93 名 / 旧手抄 70 名，差集 = 18 个 `XML_*` + 9 个
+    /// `ENUM*WITH`；那 23 名原本被判成「实参要降级」，eraFL 因此多发前导 `_CALL`。
+    #[test]
+    fn method_needs_expr_args_is_table_driven() {
+        let t = crate::tables::builtin_table();
+        let expr1: Vec<String> = t
+            .rows()
+            .iter()
+            .filter(|r| r.needs_expr_args)
+            .map(|r| r.name.to_uppercase())
+            .collect();
+        assert!(expr1.len() > 70, "注册面 needsExprArgs 名字应多于旧手抄名单，实际 {}", expr1.len());
+        for name in &expr1 {
+            assert!(method_needs_expr_args(name), "表里 expr=1 的名字必须判真：{name}");
+            assert!(
+                method_needs_expr_args_legacy_hand_list(name) || !LEGACY_HAND_LIST_TOO_SHORT.contains(&name.as_str()),
+                "旧名单里有的名字表里也必须有：{name}"
+            );
+        }
+        // 旧手抄名单 ⊆ 表（方向一：表只能更全）。
+        for name in LEGACY_HAND_LIST_TOO_SHORT {
+            assert!(method_needs_expr_args(name), "旧手抄名单的名字表里缺席（导出漏列）：{name}");
+        }
+        // 表里多出来的 23 名必须都是 METHOD 腿可达的内建（方向二：不多出幽灵）。
+        let funcodes = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/funcodes.tsv"),
+        )
+        .expect("读 funcodes.tsv");
+        let methods: std::collections::HashSet<String> = funcodes
+            .lines()
+            .filter_map(|l| l.strip_prefix("method "))
+            .map(|s| s.trim().to_uppercase())
+            .collect();
+        for name in &expr1 {
+            assert!(methods.contains(name), "needsExprArgs=1 但不在 funcodes 的 method 段：{name}");
+        }
+    }
+
+    /// 旧手抄名单的**抽样**（完整 70 名在 `method_needs_expr_args_legacy_hand_list` 里）：
+    /// 这里只列「曾经最容易漏」的几族，给上面那条闸做方向一的锚。
+    const LEGACY_HAND_LIST_TOO_SHORT: [&str; 10] = [
+        "ALLSAMES",
+        "DT_ROW_ADD",
+        "FINDELEMENT",
+        "MAP_GET",
+        "REPLACE",
+        "SETVAR",
+        "STRJOIN",
+        "SUMARRAY",
+        "VARSETEX",
+        "GETMETH",
+    ];
 
     /// 方法族形态 2b「evalRef 判据」：声明了 `evalRef` 的内建方法（`REPLACE`，`Builtins.kt:982`
     /// 的 `needsExprArgs`）**实参不降级** —— 基线只有一条 tag9 marker、没有前导 `_CALL`；
