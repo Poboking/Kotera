@@ -13,7 +13,19 @@ use std::collections::HashMap;
 
 use erbcc_rs::expr::{Expr, OperandType};
 use erbcc_rs::lexer::OperatorCode;
-use erbcc_rs::family::{fold_lazy, Calls, SBody, SStmt, Unit};
+use erbcc_rs::family::{fold_lazy, Calls, DeclTypes, SBody, SStmt, Unit};
+
+/// `fold_lazy` 自 2026-12-11 起增加 `decls: &DeclTypes` 形参（惰性位补缺省实参要看声明表）。
+/// 本文件的用例只验 GET_MAPID / CHK_DATENOW 一类折叠，不依赖任何声明 —— 这里给一份**空**声明表：
+/// 指向一个新建的空目录（`DeclTypes::scan` 只扫 `*.erh`，空目录即空表，走的是生产同一个构造函数，
+/// 不另造捷径）。注意不能直接用 `std::env::temp_dir()`：那里有别的目录名，扫目录时会撞
+/// R9-A 的 ja-JP 排序键 fail-closed（`family.rs:2216`）。
+fn decls() -> DeclTypes {
+    let dir = std::env::temp_dir().join(format!("erbcc-decls-empty-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("建空语料目录");
+    DeclTypes::scan(&dir)
+}
+
 
 /// 合成一个只有 `stmts` 的 Unit（其余字段取「无声明、无缺口」的中性值）。
 fn unit(name: &str, is_method: bool, stmts: Vec<SBody>) -> Unit {
@@ -101,7 +113,7 @@ fn bare_unit_get_mapid_folds_to_div_by_100() {
     // **裸标签**（无 `#FUNCTION`）：形状表照样要登记（判据 = 体形状，不是标签种类）。
     let calls = Calls::from_units(&[unit("GET_MAPID", false, get_mapid_body())]);
     let pid = var("PID");
-    let out = fold_lazy(&calls, &call("GET_MAPID", vec![Some(pid.clone())]));
+    let out = fold_lazy(&calls, &decls(), &call("GET_MAPID", vec![Some(pid.clone())]));
     assert_eq!(
         out,
         int_div(pid, 100),
@@ -115,7 +127,7 @@ fn method_get_mapid_folds_the_same_way() {
     // 语料里 GET_MAPID 实际带 `#FUNCTION`；两条通道必须同形。
     let calls = Calls::from_units(&[unit("GET_MAPID", true, get_mapid_body())]);
     let pid = var("PID");
-    assert_eq!(fold_lazy(&calls, &call("GET_MAPID", vec![Some(pid.clone())])), int_div(pid, 100));
+    assert_eq!(fold_lazy(&calls, &decls(), &call("GET_MAPID", vec![Some(pid.clone())])), int_div(pid, 100));
 }
 
 #[test]
@@ -127,7 +139,7 @@ fn same_named_function_with_other_body_is_not_folded() {
         vec![SBody::ReturnF { value: Some(arg_ref()) }],
     )]);
     let pid = var("PID");
-    let out = fold_lazy(&calls, &call("GET_MAPID", vec![Some(pid.clone())]));
+    let out = fold_lazy(&calls, &decls(), &call("GET_MAPID", vec![Some(pid.clone())]));
     assert_eq!(
         out,
         call("GET_MAPID", vec![Some(pid)]),
@@ -141,7 +153,7 @@ fn chk_datenow_shape_still_folds_to_ternary() {
     let calls = Calls::from_units(&[unit("CHK_DATENOW", true, chk_datenow_body())]);
     let pid = var("PID");
     assert_eq!(
-        fold_lazy(&calls, &call("CHK_DATENOW", vec![Some(pid.clone())])),
+        fold_lazy(&calls, &decls(), &call("CHK_DATENOW", vec![Some(pid.clone())])),
         Expr::Ternary {
             cond: Box::new(Expr::Binary {
                 op: OperatorCode::Equal,
@@ -169,7 +181,7 @@ fn lazy_positions_fold_without_emitting() {
         if_false: Box::new(call("GET_MAPID", vec![Some(pid.clone())])),
         ty: OperandType::Int,
      line: -1, col: -1 };
-    let out = fold_lazy(&calls, &ternary);
+    let out = fold_lazy(&calls, &decls(), &ternary);
     let Expr::Ternary { if_false, .. } = out else { panic!("三目节点不得被改写") };
     assert_eq!(*if_false, folded, "三目分支位必须折形状（`padRuntimeCalls:2309`）");
 
@@ -180,7 +192,7 @@ fn lazy_positions_fold_without_emitting() {
         right: Box::new(call("GET_MAPID", vec![Some(pid.clone())])),
         ty: OperandType::Int,
      line: -1, col: -1 };
-    let out = fold_lazy(&calls, &and);
+    let out = fold_lazy(&calls, &decls(), &and);
     let Expr::Binary { right, .. } = out else { panic!("二元节点不得被改写") };
     assert_eq!(*right, folded, "`&&` 右位必须折形状");
 
@@ -194,7 +206,7 @@ fn lazy_positions_fold_without_emitting() {
             },
         }],
      line: -1, col: -1 };
-    let out = fold_lazy(&calls, &form);
+    let out = fold_lazy(&calls, &decls(), &form);
     let Expr::Form { parts , ..} = out else { panic!("FORM 节点不得被改写") };
     let erbcc_rs::expr::FormPart::Embedded { conv, .. } = &parts[0] else { panic!("插值段") };
     let erbcc_rs::expr::FormConv::YenAt { if_false, .. } = conv else { panic!("YenAt") };
@@ -213,14 +225,14 @@ fn non_shape_calls_stay_untouched_in_lazy_positions() {
         if_false: Box::new(nested.clone()),
         ty: OperandType::Int,
      line: -1, col: -1 };
-    let out = fold_lazy(&calls, &ternary);
+    let out = fold_lazy(&calls, &decls(), &ternary);
     let Expr::Ternary { if_false, .. } = out else { panic!("三目节点不得被改写") };
     assert_eq!(*if_false, nested, "实参带嵌套调用时不得内联");
 
     // 非单参：形状前置要求 `args.size == 1`。
     let two_args = call("GET_MAPID", vec![Some(var("PID")), Some(var("PID"))]);
     assert_eq!(
-        fold_lazy(&calls, &two_args),
+        fold_lazy(&calls, &decls(), &two_args),
         two_args,
         "多实参调用不得内联（会丢掉实参求值）"
     );
