@@ -155,7 +155,15 @@ fn flush_ident(cur: &mut String, out: &mut std::collections::HashSet<String>) {
 /// 单文件内部的 `declared` 去重语义不变。
 pub fn scan(root: &Path) -> FormSymbols {
     let mut files: Vec<PathBuf> = Vec::new();
-    walk(root, &mut files);
+    // PERF-13 第三轮（2026-12-08）：目录遍历也免掉。语料缓存建表时已经走过整棵树，
+    // 条目序 = 绝对路径码元序；本函数随后还要 `files.sort()`，故复用条目与自带 walk
+    // 得到的是**同一个序列**（不依赖 read_dir 的返回顺序）。
+    if crate::corpus_cache::root_matches(root) {
+        let base = crate::types::absolutize(root);
+        files.extend(crate::corpus_cache::entries().iter().map(|e| base.join(&e.rel)));
+    } else {
+        walk(root, &mut files);
+    }
     files.sort();
     let per_file = crate::pipeline::map_preserving_order(
         &files,

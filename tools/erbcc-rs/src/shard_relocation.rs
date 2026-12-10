@@ -368,7 +368,13 @@ pub fn shift(r: PoolRef, raw: i32, base: i32) -> Result<i32, String> {
 #[derive(Default, Clone, Debug)]
 pub struct LocalStringPool {
     items: Vec<String>,
-    index: HashMap<String, u32>,
+    /// PERF-13（2026-12-09）：索引键从**整串**降成 `FxHash(值)`。
+    ///
+    /// 原实现每个新值要 `to_string()` 两次（`items` 一份 + 索引键一份），且键走 SipHash；
+    /// 全量 122,288 个 unit 各自建一次池，这部分在发射相位里是纯重复开销。
+    /// 碰撞兜底：哈希命中但值不等（或同哈希换了主人）时**线性扫**本池全表 —— 局部池条目
+    /// 只有几十到几百，碰撞概率近零，代价可忽略；正确性不依赖哈希质量。
+    index: crate::fxhash::FxHashMap<u64, u32>,
 }
 
 impl LocalStringPool {
@@ -378,12 +384,19 @@ impl LocalStringPool {
 
     /// 追加字符串（按值去重），返回**局部**下标（`CodeBuilder::string` 的逐字同口径）。
     pub fn intern(&mut self, value: &str) -> u32 {
-        if let Some(i) = self.index.get(value) {
-            return *i;
+        let h = crate::fxhash::hash_bytes(value.as_bytes());
+        if let Some(&i) = self.index.get(&h) {
+            if self.items[i as usize] == value {
+                return i;
+            }
+            // 碰撞路径：本池内线性确认同值是否已在（可能是另一条同哈希值的条目）。
+            if let Some((j, _)) = self.items.iter().enumerate().find(|(_, s)| s.as_str() == value) {
+                return j as u32;
+            }
         }
         let i = self.items.len() as u32;
         self.items.push(value.to_string());
-        self.index.insert(value.to_string(), i);
+        self.index.insert(h, i);
         i
     }
 
@@ -456,7 +469,8 @@ pub struct StringCommit {
 #[derive(Default, Clone, Debug)]
 pub struct LocalConstPool {
     items: Vec<i64>,
-    index: HashMap<i64, u32>,
+    /// 同 [`LocalStringPool::index`]：`FxHash(值)` 代替整值键（碰撞走线性兜底）。
+    index: crate::fxhash::FxHashMap<u64, u32>,
 }
 
 impl LocalConstPool {
@@ -466,12 +480,18 @@ impl LocalConstPool {
 
     /// 追加常量（按值去重），返回**局部**下标（`CodeBuilder::constant` 的逐字同口径）。
     pub fn intern(&mut self, value: i64) -> u32 {
-        if let Some(i) = self.index.get(&value) {
-            return *i;
+        let h = crate::fxhash::hash_bytes(&value.to_le_bytes());
+        if let Some(&i) = self.index.get(&h) {
+            if self.items[i as usize] == value {
+                return i;
+            }
+            if let Some((j, _)) = self.items.iter().enumerate().find(|(_, v)| **v == value) {
+                return j as u32;
+            }
         }
         let i = self.items.len() as u32;
         self.items.push(value);
-        self.index.insert(value, i);
+        self.index.insert(h, i);
         i
     }
 
@@ -886,11 +906,22 @@ fn relink_arg(a: &mut Arg, maps: &StmtMaps<'_>) -> Result<(), String> {
                 *x = map_slot_node(*x, maps.node, "U32x6")?;
             }
         }
-        A::SortOrder(_) => {}
+        // 38 `SP_SORTCHARA`：排序键是 `ref`（表达式节点槽）。
+        A::SortChara { key, .. } => *key = map_slot_node(*key, maps.node, "SortChara.key")?,
+        // 31 `SP_PRINT_IMG`：三名槽 + `mixedList` 参数列（表达式节点槽；px 位原样）。
+        A::PrintImg { name, nameb, namem, parts } => {
+            *name = map_slot_node(*name, maps.node, "PrintImg.name")?;
+            *nameb = map_slot_node(*nameb, maps.node, "PrintImg.nameb")?;
+            *namem = map_slot_node(*namem, maps.node, "PrintImg.namem")?;
+            if let Some(v) = parts.as_mut() {
+                for (x, _) in v.iter_mut() {
+                    *x = map_slot_node(*x, maps.node, "PrintImg.parts")?;
+                }
+            }
+        }
         A::VarArray { .. }
         | A::Ref { .. }
         | A::Cases(_)
-        | A::PrintImg { .. }
         | A::SaveVar { .. }
         | A::HtmlLineEnd { .. } => {
             return Err(format!("ArgBody 标签 {tag} 只由解码器产出（构建路径不可达），未登记段 3 归并分类"));

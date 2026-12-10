@@ -209,22 +209,132 @@ pub fn install_shared(sigs: Arc<FuncSigs>) -> SigsGuard {
     SigsGuard { prev }
 }
 
+/// PERF-13（2026-12-09）：`#FUNCTION*` 签名表的**单文件条目**（`rel + sha` 内容寻址）。
+///
+/// 这一遍要把 4,300 份 `.erb` 的整段字节做 `from_utf8_lossy` + 逐行扫（SJIS 文件每次
+/// 都要整份转码），实测占 `collect` 的 `setup` 相位 0.4 s。产物只取决于文件字节 ⇒ 按文件
+/// 缓存一份 `(标签, 返回类型)` 列表，命中时按原顺序 `declare` 回去，覆盖语义（同名后者胜）
+/// 与全量重扫逐字一致。
+///
+/// 维护约定：`scan_labels` 的判据（`@标签` / `#FUNCTION*` / 名字字符集）一旦改语义，
+/// 必须把 `format` 字面量从 `form-sigs-v1` 升版 —— 否则旧缓存会被静默复用。
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SigsFileEntry {
+    rel: String,
+    sha: String,
+    labels: Vec<(String, crate::expr::OperandType)>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SigsBlob {
+    format: String,
+    entries: Vec<SigsFileEntry>,
+}
+
+fn sigs_cache_path(dir: &std::path::Path) -> PathBuf {
+    dir.join("form-sigs.bin")
+}
+
+fn load_sigs_cache(dir: &std::path::Path) -> HashMap<String, (String, Vec<(String, crate::expr::OperandType)>)> {
+    let Ok(bytes) = std::fs::read(sigs_cache_path(dir)) else {
+        return HashMap::new();
+    };
+    let Ok(blob) = bincode::deserialize::<SigsBlob>(&bytes) else {
+        return HashMap::new();
+    };
+    if blob.format != "form-sigs-v1" {
+        return HashMap::new();
+    }
+    blob.entries
+        .into_iter()
+        .map(|e| (e.rel, (e.sha, e.labels)))
+        .collect()
+}
+
 /// 按**路径表**扫签名表（PERF-12/13 第 2 轮）。
 ///
 /// 旧版吃 `file_bytes: &HashMap<PathBuf, Vec<u8>>`，逼着 `collect` 把整棵语料（193 MB）
 /// 常驻内存只为供这一次扫描。现在字节统一走进程级 `corpus_cache`（未命中自动回退读盘），
 /// 本函数只吃路径。排序口径与原 `keys().collect(); sort()` 一致（先按 PathBuf 码元序），
 /// 故 `FuncSigs` 的覆盖结果与旧版逐字节相同。
-pub fn scan_paths(files: &[PathBuf]) -> FuncSigs {
+///
+/// PERF-13：按 `rel + sha` 缓存每文件的扫描结果（见 [`SigsFileEntry`]），`root` 用于从
+/// 绝对路径反推相对名。
+pub fn scan_paths(root: &std::path::Path, files: &[PathBuf]) -> FuncSigs {
     let mut paths: Vec<&PathBuf> = files.iter().collect();
     paths.sort();
     let mut sigs = FuncSigs::default();
+    let cache_on = std::env::var("ERBCC_SIGS_CACHE").map_or(true, |v| v != "0");
+    if !cache_on || !crate::corpus_cache::root_matches(root) {
+        for p in paths {
+            if let Ok(bytes) = crate::corpus_cache::read_cow(p) {
+                scan_into(&bytes, &mut sigs);
+            }
+        }
+        return sigs;
+    }
+    let cache_dir = crate::corpus_cache::cache_dir(root);
+    let cache = load_sigs_cache(&cache_dir);
+    let shas: HashMap<&str, &str> = crate::corpus_cache::entries()
+        .iter()
+        .map(|e| (e.rel.as_str(), e.sha256.as_str()))
+        .collect();
+    let mut store: Vec<SigsFileEntry> = Vec::with_capacity(paths.len());
+    let mut misses = 0usize;
     for p in paths {
-        if let Ok(bytes) = crate::corpus_cache::read_cow(p) {
-            scan_into(&bytes, &mut sigs);
+        let rel = rel_of(root, p);
+        let sha = shas.get(rel.as_str()).map(|s| s.to_string()).unwrap_or_default();
+        if !sha.is_empty() {
+            if let Some((s, labels)) = cache.get(&rel) {
+                if *s == sha {
+                    for (label, ty) in labels {
+                        sigs.declare(label, *ty);
+                    }
+                    store.push(SigsFileEntry { rel, sha, labels: labels.clone() });
+                    continue;
+                }
+            }
+        }
+        misses += 1;
+        let labels = match crate::corpus_cache::read_cow(p) {
+            Ok(bytes) => {
+                let labels = scan_labels(&bytes);
+                for (label, ty) in &labels {
+                    sigs.declare(label, *ty);
+                }
+                labels
+            }
+            Err(_) => Vec::new(),
+        };
+        if !sha.is_empty() {
+            store.push(SigsFileEntry { rel, sha, labels });
+        }
+    }
+    if misses > 0 {
+        let blob = SigsBlob {
+            format: "form-sigs-v1".to_string(),
+            entries: store,
+        };
+        if let Ok(bytes) = bincode::serialize(&blob) {
+            if let Some(dir) = sigs_cache_path(&cache_dir).parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let path = sigs_cache_path(&cache_dir);
+            let tmp = path.with_extension("bin.tmp");
+            if std::fs::write(&tmp, &bytes).is_ok() {
+                let _ = std::fs::remove_file(&path);
+                let _ = std::fs::rename(&tmp, &path);
+            }
         }
     }
     sigs
+}
+
+fn rel_of(root: &std::path::Path, p: &std::path::Path) -> String {
+    p.strip_prefix(root)
+        .unwrap_or(p)
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
 /// 扫语料字节缓存并安装（parse_units 的单行接线入口）。

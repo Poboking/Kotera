@@ -127,6 +127,21 @@ impl KeywordTables {
     ///   （`:180` 抛错 → `foldSnapshot` 的 `runCatching` 返回 null）；
     /// - 空关键字不占位（`:178`）、`< 0` 或非整数行跳过（`:150-154`）。
     pub fn load_erd(&mut self, erb_roots: &[PathBuf], csv_dirs: &[PathBuf]) {
+        // PERF-13 第四轮（2026-12-09）：ERD 表内容寻址缓存。
+        //
+        // `load_erd` 每次都要把 `CSV/` 目录重读一遍（本机 0.6–0.8 s，全量启动第三大单点）：
+        // 目录里 `.erd` 是 0 份（直方图已证），命中的全是 `*属性*.csv` 一组一组的
+        // `erd_names_by_index` 行解析。产物只取决于 CSV 目录的**文件集合与内容**
+        //（键 = 文件名的 size+mtime 指纹，与语料 pack 同口径：改一份只需重算一次），
+        // 因此整张 `erd` 表可以按指纹缓存，命中即反序列化（≈10–20 ms）。
+        let stamp = erd_stamp(erb_roots, csv_dirs);
+        let cache_root = erb_roots.first().map(|r| crate::corpus_cache::cache_dir(r));
+        if let Some(dir) = cache_root.as_deref() {
+            if let Some(map) = read_erd_cache(dir, &stamp) {
+                self.erd = map;
+                return;
+            }
+        }
         let mut groups: HashMap<String, Vec<PathBuf>> = HashMap::new();
         for root in erb_roots {
             // 语料缓存已 walk 过同一棵树并记了扩展名直方图：没有 `.erd` 就不必再走一遍
@@ -195,6 +210,9 @@ impl KeywordTables {
                 continue;
             }
             self.erd.insert(name, table);
+        }
+        if let Some(dir) = cache_root.as_deref() {
+            write_erd_cache(dir, &stamp, &self.erd);
         }
     }
 
@@ -338,6 +356,98 @@ fn walk_ext(dir: &Path, out: &mut Vec<PathBuf>, want: &str) {
             out.push(p);
         }
     }
+}
+
+/// CSV/ERD 目录的**内容指纹**：文件名 + size + mtime（纳秒），按文件名字典序拼串后 sha256。
+///
+/// 与语料 pack 的失效判据同口径 —— 文件名/大小/时间三者全等都算「没变」，任何一份 CSV 被
+/// 改写或增删都会换指纹。不做内容 sha 是刻意的：CSV 目录有几百份、总量不大，读一遍内容反而
+/// 比 stat 慢（本机 stat 0.01 ms vs 读 0.2+ ms）。
+fn erd_stamp(erb_roots: &[PathBuf], csv_dirs: &[PathBuf]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    let mut rows: Vec<(String, u64, u128)> = Vec::new();
+    for dir in csv_dirs {
+        let Ok(rd) = std::fs::read_dir(dir) else { continue };
+        for ent in rd.flatten() {
+            let f = ent.path();
+            let Ok(md) = ent.metadata() else { continue };
+            if !md.is_file() {
+                continue;
+            }
+            let name = match f.file_name().and_then(|n| n.to_str()) {
+                Some(n) => n.to_string(),
+                None => continue,
+            };
+            let mtime = md
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            rows.push((name, md.len(), mtime));
+        }
+    }
+    // `.erd` 与 CSV 同基名会进同一组（`ErbLoader` 口径）；语料里通常 0 份，但真有时必须进指纹。
+    for root in erb_roots {
+        if crate::corpus_cache::root_matches(root)
+            && crate::corpus_cache::has_extension("erd") == Some(false)
+        {
+            continue;
+        }
+        let mut files: Vec<PathBuf> = Vec::new();
+        walk_ext(root, &mut files, "erd");
+        for f in files {
+            let Ok(md) = std::fs::metadata(&f) else { continue };
+            let name = f.to_string_lossy().to_string();
+            let mtime = md
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            rows.push((name, md.len(), mtime));
+        }
+    }
+    rows.sort();
+    for (name, len, mtime) in rows {
+        h.update(name.as_bytes());
+        h.update(b"\0");
+        h.update(len.to_le_bytes());
+        h.update(mtime.to_le_bytes());
+    }
+    let digest = h.finalize();
+    let bytes: &[u8] = digest.as_ref();
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!("erd-v1:{hex}")
+}
+
+fn erd_cache_path(dir: &Path) -> PathBuf {
+    dir.join("kw-erd.bin")
+}
+
+type ErdMap = HashMap<String, HashMap<String, i32>>;
+
+/// 读缓存：指纹不一致、文件缺失、解码失败一律 `None`（回落重算，绝不拿旧表凑合）。
+fn read_erd_cache(dir: &Path, stamp: &str) -> Option<ErdMap> {
+    let bytes = std::fs::read(erd_cache_path(dir)).ok()?;
+    let (fp, map): (String, ErdMap) = bincode::deserialize(&bytes).ok()?;
+    if fp != stamp {
+        return None;
+    }
+    Some(map)
+}
+
+/// 落盘（原子换名；失败只影响下次变慢，绝不影响本次结果）。
+fn write_erd_cache(dir: &Path, stamp: &str, map: &ErdMap) {
+    let Ok(bytes) = bincode::serialize(&(stamp.to_string(), map)) else { return };
+    let path = erd_cache_path(dir);
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, &bytes).is_err() {
+        return;
+    }
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::rename(&tmp, &path);
 }
 
 #[cfg(test)]

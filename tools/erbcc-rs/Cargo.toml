@@ -10,6 +10,13 @@ sha2 = "0.11"
 # PERF-12/13 第 3 轮（2026-12-07）：发射段每个 unit 要新分配整套临时槽/池/指令向量
 # （122,289 次），系统堆在这个规模上退化成热点。默认档换 mimalloc，见 main.rs。
 mimalloc = { version = "0.1", default-features = false }
+# PERF-13 W3（2026-12-08）：内容寻址增量缓存的序列化层。准入理由 = 性能至上：
+# 缓存命中路径要「一次解码、零重编」，手写编解码的维护面比两个成熟 crate 更贵。
+serde = { version = "1", features = ["derive"] }
+bincode = "1.3"
+# PERF-13 第 2 砖（2026-12-08）：pack 整份读进内存会与条目表**双份**驻留（193 MB × 2），
+# 本机 16 GB 下会把后续 388 MB 的写盘缓冲挤到分配失败。mmap 让条目直接借用页缓存。
+memmap2 = "0.9"
 
 [lib]
 name = "erbcc_rs"

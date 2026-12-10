@@ -145,9 +145,13 @@ fn encode_with_sha<'a>(m: &BootMetaModel<'a>, sha: Option<&str>) -> String {
     out.push_str("labels");
     put_num(&mut out, m.labels.len());
     eol(&mut out);
-    let mut labels: Vec<&(Cow<'a, str>, Vec<(Cow<'a, str>, i64)>)> = m.labels.iter().collect();
-    labels.sort_by(|a, b| cmp_utf16(a.0.as_ref(), b.0.as_ref()));
-    for (key, table) in labels {
+    let mut labels: Vec<(&(Cow<'a, str>, Vec<(Cow<'a, str>, i64)>), Vec<u16>)> = m
+        .labels
+        .iter()
+        .map(|e| (e, utf16_key(e.0.as_ref())))
+        .collect();
+    labels.sort_by(|a, b| a.1.cmp(&b.1));
+    for ((key, table), _) in labels {
         let mut names: Vec<&(Cow<'a, str>, i64)> = table.iter().collect();
         names.sort_by(|a, b| cmp_utf16(a.0.as_ref(), b.0.as_ref()));
         out.push_str("labelset");
@@ -315,6 +319,16 @@ fn encode_with_sha<'a>(m: &BootMetaModel<'a>, sha: Option<&str>) -> String {
     out
 }
 
+/// 预展开的 UTF-16 排序键（PERF-13，2026-12-09）。
+///
+/// `labels` / `files` 两段各 12 万条键、排序约 200 万次比较，原先每次比较都走
+/// `cmp_utf16`：解码字符 + 逐码元建临时迭代器（两段合计实测 0.65 s）。改成先把键展开成
+/// `Vec<u16>`、随后按 u16 切片比较 —— 比较退化成整数序列比较，语义仍是 Java
+/// `String.compareTo`（展开用的就是 [`crate::utf16_order::utf16_units`]）。
+fn utf16_key(s: &str) -> Vec<u16> {
+    crate::utf16_order::utf16_units(s).collect()
+}
+
 fn sorted_pairs<'a, A: AsRef<str> + 'a, B: AsRef<str> + 'a>(
     pairs: &'a [(A, B)],
 ) -> Vec<&'a (A, B)> {
@@ -322,9 +336,9 @@ fn sorted_pairs<'a, A: AsRef<str> + 'a, B: AsRef<str> + 'a>(
 }
 
 fn sorted_by_key<'a, T, F: Fn(&T) -> &str>(items: &'a [T], key: F) -> Vec<&'a T> {
-    let mut out: Vec<&T> = items.iter().collect();
-    out.sort_by(|a, b| cmp_utf16(key(a), key(b)));
-    out
+    let mut out: Vec<(&'a T, Vec<u16>)> = items.iter().map(|t| (t, utf16_key(key(t)))).collect();
+    out.sort_by(|a, b| a.1.cmp(&b.1));
+    out.into_iter().map(|(t, _)| t).collect()
 }
 
 /// 表达式规范原子行：前缀（关键字 + 数值/引号键）与原子之间恰一个空格，原子内部

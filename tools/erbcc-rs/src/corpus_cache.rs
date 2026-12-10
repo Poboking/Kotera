@@ -43,7 +43,10 @@ use crate::types::sha256_hex;
 pub struct CorpusEntry {
     /// 相对 root 的路径（正斜杠，保持原始大小写）——给 manifest 之类的「展示用相对路径」。
     pub rel: String,
-    pub bytes: Vec<u8>,
+    /// 字节**借用**自进程级 blobs（pack 的 mmap / 回退读盘的泄漏缓冲），不复制、不重复驻留：
+    /// 全量 193 MB 语料若按条目各拷一份，会与 pack 本体构成双份（本机 16 GB 实测把后续
+    /// 388 MB 写盘缓冲挤到分配失败）。生命周期 = 进程（`&'static`）。
+    pub bytes: &'static [u8],
     /// 小写十六进制（与 `digest::sha256_file` 同口径）。
     pub sha256: String,
 }
@@ -107,15 +110,109 @@ pub fn init(root: &Path, jobs: usize) -> usize {
 
 fn load(root: &Path, jobs: usize) -> Cache {
     let abs_root = crate::types::absolutize(root);
-    let mut files: Vec<PathBuf> = Vec::new();
+    let root_key = norm(&abs_root);
     let mut ext_hist: HashMap<String, usize> = HashMap::new();
-    let mut stack: Vec<PathBuf> = vec![abs_root.clone()];
+    let scan = scan_tree(&abs_root, &mut ext_hist);
+    // ---- 打包读法（PERF-13 第 1 砖）----
+    // 未改动文件不逐份 `open`：整棵语料从**一个追加式 pack 文件**一次读入（本机逐份 open
+    // 实测 17.2 s / 4,517 份，整份顺序读 ≈0.5–1.5 s）。失效判据 = `(size, mtime)`；
+    // 任一命中变化就只读那份、追加到 pack 尾部并重写索引 —— 单文件改动的读盘成本从
+    // 「全树」降到「一份」。任何一步失败（锁占用、pack 损坏、切片越界）一律 `None`
+    // ⇒ 回退下面的逐份读盘，产物不变。
+    if !pack_disabled() {
+        let dir = cache_dir_for(&root_key);
+        if let Some(entries) = pack_load_or_build(&dir, &scan) {
+            return build_cache(root_key, entries, ext_hist);
+        }
+    }
+    // ---- 回退：并行逐份读盘 ----
+    let files: Vec<PathBuf> = scan.iter().map(|s| s.path.clone()).collect();
+    let read_one = |_: usize, p: &PathBuf| -> Result<Option<CorpusEntry>, String> {
+        let Ok(bytes) = std::fs::read(p) else {
+            return Ok(None);
+        };
+        let rel = p
+            .strip_prefix(&abs_root)
+            .map(|r| r.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| p.to_string_lossy().replace('\\', "/"));
+        let sha256 = sha256_hex(&bytes);
+        Ok(Some(CorpusEntry { rel, bytes: Box::leak(bytes.into_boxed_slice()), sha256 }))
+    };
+    let per_file = crate::pipeline::map_preserving_order(&files, jobs, |_| (), read_one)
+        .unwrap_or_else(|_| Vec::new());
+
+    let mut entries: Vec<CorpusEntry> = Vec::with_capacity(per_file.len());
+    for item in per_file.into_iter().flatten() {
+        entries.push(item);
+    }
+    build_cache(root_key, entries, ext_hist)
+}
+
+fn build_cache(root_key: String, entries: Vec<CorpusEntry>, ext_hist: HashMap<String, usize>) -> Cache {
+    let mut by_key: HashMap<String, u32> = HashMap::with_capacity(entries.len());
+    for (i, e) in entries.iter().enumerate() {
+        by_key.insert(join_key(&root_key, &e.rel), i as u32);
+    }
+    Cache {
+        root_key,
+        entries,
+        by_key,
+        ext_hist,
+    }
+}
+
+/// 条目键 = 归一后的绝对路径（root + rel，两边都按 `norm` 的口径拼）。
+fn join_key(root_key: &str, rel: &str) -> String {
+    let joined = format!("{root_key}/{}", rel.replace('\\', "/"));
+    norm(Path::new(&joined))
+}
+
+// ---------------------------------------------------------------------------
+// 语料打包（append-only pack + 索引）
+// ---------------------------------------------------------------------------
+
+/// 一次 walk 的产物：相对路径 / 绝对路径 / 失效判据用的 `(size, mtime)`。
+struct ScanFile {
+    rel: String,
+    path: PathBuf,
+    size: u64,
+    mtime: u64,
+}
+
+fn pack_disabled() -> bool {
+    std::env::var("ERBCC_NO_CORPUS_PACK").map(|v| v == "1").unwrap_or(false)
+}
+
+fn mtime_nanos(md: &std::fs::Metadata) -> u64 {
+    md.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
+}
+
+/// 递归扫语料树（只收 `.erb` / `.erh`，顺手记全树扩展名直方图），按绝对路径码元序。
+fn scan_tree(abs_root: &Path, ext_hist: &mut HashMap<String, usize>) -> Vec<ScanFile> {
+    let mut out: Vec<ScanFile> = Vec::new();
+    let mut stack: Vec<PathBuf> = vec![abs_root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for entry in entries.flatten() {
             let path = entry.path();
             let Ok(ft) = entry.file_type() else { continue };
-            if ft.is_dir() {
+            // Kotera 独有语义（锚 `EraPorter/Kotera` b2d7d79「走查跟随目录链接」，
+            // 与 `load_order::walk_*` 的 junction 处理同款）：Windows 目录 junction /
+            // 符号链接的 `file_type()` 只报「重解析点」，既不是 dir 也不是 file ⇒
+            // 子目录会被整棵跳过。EraPorter 的 staging 用 junction 挂语料子目录，
+            // 不跟随时这棵 walk 只剩根层 1 个文件，manifest / form_brace /
+            // meta_build 这些吃 `entries()` 的相位就会静默少收语料。
+            // 只对链接项补一次跟随 stat，实体目录路径的行为与耗时不变。
+            let is_dir = if ft.is_symlink() {
+                std::fs::metadata(&path).map(|m| m.is_dir()).unwrap_or(false)
+            } else {
+                ft.is_dir()
+            };
+            if is_dir {
                 stack.push(path);
                 continue;
             }
@@ -126,41 +223,257 @@ fn load(root: &Path, jobs: usize) -> Cache {
             if let Some((_, ext)) = name.rsplit_once('.') {
                 *ext_hist.entry(ext.to_lowercase()).or_insert(0) += 1;
             }
-            if is_corpus_name(&name) {
-                files.push(path);
+            if !is_corpus_name(&name) {
+                continue;
+            }
+            // `DirEntry::metadata()` 在 Windows 上走目录项自带的 find data，不额外 syscall。
+            let Ok(md) = entry.metadata() else { continue };
+            let rel = path
+                .strip_prefix(abs_root)
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| path.to_string_lossy().replace('\\', "/"));
+            out.push(ScanFile {
+                rel,
+                path,
+                size: md.len(),
+                mtime: mtime_nanos(&md),
+            });
+        }
+    }
+    out.sort_by(|a, b| a.rel.cmp(&b.rel));
+    out
+}
+
+struct IdxEntry {
+    rel: String,
+    offset: u64,
+    len: u64,
+    sha: String,
+    size: u64,
+    mtime: u64,
+}
+
+const PACK_MAGIC: &[u8] = b"ERBCCPACK2\n";
+
+fn cache_dir_for(root_key: &str) -> PathBuf {
+    if let Ok(d) = std::env::var("ERBCC_CACHE_DIR") {
+        if !d.trim().is_empty() {
+            return PathBuf::from(d);
+        }
+    }
+    let h = sha256_hex(root_key.as_bytes());
+    std::env::temp_dir()
+        .join("erbcc-corpus-cache")
+        .join(&h[..16])
+}
+
+/// 该语料根对应的缓存目录（pack 与 parse 缓存共用）。`ERBCC_CACHE_DIR` 可整段改指。
+pub fn cache_dir(root: &Path) -> PathBuf {
+    cache_dir_for(&norm(&crate::types::absolutize(root)))
+}
+
+fn rd_u32(b: &[u8], o: &mut usize) -> Option<u32> {
+    let s = b.get(*o..*o + 4)?;
+    *o += 4;
+    Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+fn rd_u64(b: &[u8], o: &mut usize) -> Option<u64> {
+    let s = b.get(*o..*o + 8)?;
+    *o += 8;
+    let mut a = [0u8; 8];
+    a.copy_from_slice(s);
+    Some(u64::from_le_bytes(a))
+}
+
+fn read_index(p: &Path) -> Option<Vec<IdxEntry>> {
+    let b = std::fs::read(p).ok()?;
+    if b.len() < 16 || b.get(..PACK_MAGIC.len())? != PACK_MAGIC {
+        return None;
+    }
+    let mut o = PACK_MAGIC.len();
+    let n = rd_u32(&b, &mut o)? as usize;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let rel_len = rd_u32(&b, &mut o)? as usize;
+        let rel = String::from_utf8(b.get(o..o + rel_len)?.to_vec()).ok()?;
+        o += rel_len;
+        let offset = rd_u64(&b, &mut o)?;
+        let len = rd_u64(&b, &mut o)?;
+        let size = rd_u64(&b, &mut o)?;
+        let mtime = rd_u64(&b, &mut o)?;
+        let sha = String::from_utf8(b.get(o..o + 64)?.to_vec()).ok()?;
+        o += 64;
+        out.push(IdxEntry { rel, offset, len, sha, size, mtime });
+    }
+    Some(out)
+}
+
+fn write_index(p: &Path, entries: &[IdxEntry]) -> Option<()> {
+    let mut b: Vec<u8> = Vec::with_capacity(16 + entries.len() * 120);
+    b.extend_from_slice(PACK_MAGIC);
+    b.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    for e in entries {
+        b.extend_from_slice(&(e.rel.len() as u32).to_le_bytes());
+        b.extend_from_slice(e.rel.as_bytes());
+        b.extend_from_slice(&e.offset.to_le_bytes());
+        b.extend_from_slice(&e.len.to_le_bytes());
+        b.extend_from_slice(&e.size.to_le_bytes());
+        b.extend_from_slice(&e.mtime.to_le_bytes());
+        debug_assert_eq!(e.sha.len(), 64);
+        b.extend_from_slice(e.sha.as_bytes());
+    }
+    let tmp = p.with_extension("tmp");
+    std::fs::write(&tmp, &b).ok()?;
+    // Windows 的 `rename` 拒绝覆盖已存在的目标：先删旧索引再改名（持有 pack 锁，无并发写）。
+    let _ = std::fs::remove_file(p);
+    if std::fs::rename(&tmp, p).is_err() {
+        std::fs::write(p, &b).ok()?;
+    }
+    Some(())
+}
+
+/// 占有 pack 锁（进程级互斥：两个 erbcc 同时追加会写坏索引）。等不到就 `None` ⇒ 回退读盘。
+///
+/// 锁靠 `create_new` 原子建文件；`LockGuard` 的 `Drop` 删锁，进程 panic/被杀留下的
+/// 陈旧锁按「mtime 超过 60 s」判死回收（编译器一次追加远小于这个量级）。
+fn pack_lock(dir: &Path) -> Option<LockGuard> {
+    let lock = dir.join("pack.lock");
+    for _ in 0..40 {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock) {
+            Ok(f) => {
+                drop(f);
+                return Some(LockGuard(lock));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if let Ok(md) = std::fs::metadata(&lock) {
+                    if let Ok(t) = md.modified() {
+                        if t.elapsed().map(|d| d.as_secs() > 60).unwrap_or(false) {
+                            let _ = std::fs::remove_file(&lock);
+                            continue;
+                        }
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+struct LockGuard(PathBuf);
+
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn pack_load_or_build(dir: &Path, scan: &[ScanFile]) -> Option<Vec<CorpusEntry>> {
+    std::fs::create_dir_all(dir).ok()?;
+    let pack = dir.join("corpus.pack");
+    let index = dir.join("index.bin");
+
+    let mut idx = read_index(&index).unwrap_or_default();
+    let by_rel: HashMap<&str, &IdxEntry> = idx.iter().map(|e| (e.rel.as_str(), e)).collect();
+
+    // 命中判据 = 同 rel 集 + `(size, mtime)` 全等。多一份 / 少一份都算不命中。
+    let mut changed: Vec<usize> = Vec::new();
+    let mut exact = idx.len() == scan.len();
+    for (i, s) in scan.iter().enumerate() {
+        match by_rel.get(s.rel.as_str()) {
+            Some(e) if e.size == s.size && e.mtime == s.mtime => {}
+            _ => {
+                exact = false;
+                changed.push(i);
             }
         }
     }
-    // 读盘顺序不影响语义（建表后按路径查），但固定成码元序让读数可复现。
-    files.sort();
+    if !exact && changed.is_empty() {
+        // rel 集不同但逐条都命中（有文件被删）：只删索引，不重读任何字节。
+        idx.retain(|e| scan.iter().any(|s| s.rel == e.rel));
+    }
 
-    let read_one = |_: usize, p: &PathBuf| -> Result<Option<CorpusEntry>, String> {
-        let Ok(bytes) = std::fs::read(p) else {
-            return Ok(None);
-        };
-        let rel = p
-            .strip_prefix(&abs_root)
-            .map(|r| r.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_else(|_| p.to_string_lossy().replace('\\', "/"));
-        let sha256 = sha256_hex(&bytes);
-        Ok(Some(CorpusEntry { rel, bytes, sha256 }))
+    let final_idx: Vec<IdxEntry> = if !changed.is_empty() {
+        let _guard = pack_lock(&dir)?;
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&pack).ok()?;
+        let mut off = f.metadata().ok()?.len();
+        let old: HashMap<String, IdxEntry> = idx.drain(..).map(|e| (e.rel.clone(), e)).collect();
+        let mut idx_new: Vec<IdxEntry> = Vec::with_capacity(scan.len());
+        for (i, s) in scan.iter().enumerate() {
+            if !changed.contains(&i) {
+                if let Some(e) = old.get(&s.rel) {
+                    idx_new.push(IdxEntry {
+                        rel: s.rel.clone(),
+                        offset: e.offset,
+                        len: e.len,
+                        sha: e.sha.clone(),
+                        size: s.size,
+                        mtime: s.mtime,
+                    });
+                    continue;
+                }
+            }
+            let bytes = std::fs::read(&s.path).ok()?;
+            f.write_all(&bytes).ok()?;
+            let len = bytes.len() as u64;
+            let sha = sha256_hex(&bytes);
+            idx_new.push(IdxEntry {
+                rel: s.rel.clone(),
+                offset: off,
+                len,
+                sha,
+                size: s.size,
+                mtime: s.mtime,
+            });
+            off += len;
+        }
+        if let Err(e) = f.flush() {
+            eprintln!("corpus-pack: flush 失败 {e}");
+            return None;
+        }
+        if write_index(&index, &idx_new).is_none() {
+            eprintln!("corpus-pack: 写索引失败 {} 条", idx_new.len());
+            return None;
+        }
+        idx_new
+    } else if !exact {
+        write_index(&index, &idx)?;
+        idx
+    } else {
+        idx
     };
-    let per_file = crate::pipeline::map_preserving_order(&files, jobs, |_| (), read_one)
-        .unwrap_or_else(|_| Vec::new());
+    materialize(final_idx, &pack)
+}
 
-    let mut entries: Vec<CorpusEntry> = Vec::with_capacity(per_file.len());
-    let mut by_key: HashMap<String, u32> = HashMap::with_capacity(per_file.len());
-    for (p, item) in files.iter().zip(per_file) {
-        let Some(e) = item else { continue };
-        by_key.insert(norm(p), entries.len() as u32);
-        entries.push(e);
+/// 索引 → 条目表：pack mmap 一次映射，条目**借用**页缓存（不复制、不双份驻留）。
+fn materialize(idx: Vec<IdxEntry>, pack: &Path) -> Option<Vec<CorpusEntry>> {
+    let bytes = mmap_static(pack)?;
+    let mut out: Vec<CorpusEntry> = Vec::with_capacity(idx.len());
+    for e in idx {
+        let s = e.offset as usize;
+        let l = e.len as usize;
+        let slice = bytes.get(s..s.checked_add(l)?)?;
+        out.push(CorpusEntry { rel: e.rel, bytes: slice, sha256: e.sha });
     }
-    Cache {
-        root_key: norm(&abs_root),
-        entries,
-        by_key,
-        ext_hist,
+    Some(out)
+}
+
+/// 把文件映射成 `&'static [u8]`。映射体**故意泄漏**（进程级缓存本就活到进程结束）：
+/// 这样条目可以直接持有切片，省掉 193 MB 的逐条目拷贝。
+fn mmap_static(path: &Path) -> Option<&'static [u8]> {
+    let file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len() as usize;
+    if len == 0 {
+        return Some(&[]);
     }
+    // SAFETY：映射体随进程泄漏、永不 `munmap`；调用方只在 pack 文件被整体替换后才会重新
+    // `init`（进程级 OnceLock 保证单次装载），不存在「写同一文件的同时读映射」的别名问题。
+    let map = unsafe { memmap2::MmapOptions::new().map(&file) }.ok()?;
+    let leaked: &'static memmap2::Mmap = Box::leak(Box::new(map));
+    Some(leaked.as_ref())
 }
 
 fn cache() -> Option<&'static Cache> {
@@ -182,12 +495,12 @@ fn lookup(p: &Path) -> Option<&'static CorpusEntry> {
 
 /// 取语料字节。未 `init`、或该路径不在缓存里 ⇒ `None`（调用方必须回退读盘，不得跳过）。
 pub fn get(p: &Path) -> Option<&'static [u8]> {
-    lookup(p).map(|e| e.bytes.as_slice())
+    lookup(p).map(|e| e.bytes)
 }
 
 /// 取语料字节 + 读入期算好的 sha256（manifest 用，免二次读盘）。
 pub fn bytes_and_sha(p: &Path) -> Option<(&'static [u8], &'static str)> {
-    lookup(p).map(|e| (e.bytes.as_slice(), e.sha256.as_str()))
+    lookup(p).map(|e| (e.bytes, e.sha256.as_str()))
 }
 
 /// 按需读：命中缓存走内存，未命中回退 `fs::read`。**永不因缓存缺失而丢失内容。**
@@ -213,6 +526,30 @@ pub fn read_cow(p: &Path) -> std::io::Result<std::borrow::Cow<'static, [u8]>> {
 /// 只在 `root_matches(root)` 为真时才有意义 —— 别的树不能拿这棵树的直方图当判据。
 pub fn has_extension(ext: &str) -> Option<bool> {
     cache().map(|c| c.ext_hist.get(&ext.to_lowercase()).copied().unwrap_or(0) > 0)
+}
+
+/// 该扩展名的**绝对路径表**（按 `PathBuf` 自身序升序），给「本来要 walk 一遍才能列出
+/// `*.erh` / `*.erd`」的相位复用。`None` = 缓存未开，调用方回退自己的 walk。
+///
+/// 与 `has_extension` 同一条前提：只在 `root_matches` 的那棵树上用（这里不校验 root，
+/// 由调用方先问 `root_matches` —— 返回的路径都带本缓存自己的根前缀）。
+pub fn paths_with_extension(ext: &str) -> Option<Vec<PathBuf>> {
+    let c = cache()?;
+    let want = ext.to_lowercase();
+    let mut out: Vec<PathBuf> = c
+        .entries
+        .iter()
+        .filter(|e| {
+            Path::new(&e.rel)
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.eq_ignore_ascii_case(&want))
+                .unwrap_or(false)
+        })
+        .map(|e| Path::new(&c.root_key).join(&e.rel))
+        .collect();
+    out.sort();
+    Some(out)
 }
 
 /// `root` 是否就是本缓存装载的那棵语料树（`source_entries` 之类要复用条目表时先问一句）。
@@ -256,5 +593,61 @@ mod tests {
         assert!(is_corpus_name("b.Erh"));
         assert!(!is_corpus_name("c.txt"));
         assert!(!is_corpus_name("d.erbc"));
+    }
+
+    /// pack 的四条路径：首建 → 全命中 → 单文件改动只追加 → 删文件只删索引。
+    ///
+    /// 断言只看「取回的字节 / sha 与磁盘一致」，不看偏移 —— 偏移是缓存内部实现，
+    /// 允许随压缩策略变，语义只有一条：**同一份字节 ⇒ 同一份产物**。
+    #[test]
+    fn pack_build_hit_append_and_remove() {
+        let tmp = std::env::temp_dir().join(format!("erbcc-pack-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let root = tmp.join("ERB");
+        std::fs::create_dir_all(root.join("SUB")).unwrap();
+        std::fs::write(root.join("A.ERB"), "A0\n").unwrap();
+        std::fs::write(root.join("B.ERB"), "B0\n").unwrap();
+        std::fs::write(root.join("SUB/C.ERH"), "#DIM X, 1\n").unwrap();
+        let dir = tmp.join("cache");
+
+        let mut hist = std::collections::HashMap::new();
+        let scan = scan_tree(&root, &mut hist);
+        assert_eq!(scan.len(), 3, "只收 .erb/.erh");
+        assert_eq!(hist.get("erb"), Some(&2));
+        assert_eq!(hist.get("erh"), Some(&1));
+
+        // ① 首建
+        let e1 = pack_load_or_build(&dir, &scan).expect("首建");
+        assert_eq!(e1.len(), 3);
+        let get = |es: &Vec<CorpusEntry>, rel: &str| -> String {
+            String::from_utf8(es.iter().find(|e| e.rel == rel).unwrap().bytes.to_vec()).unwrap()
+        };
+        assert_eq!(get(&e1, "A.ERB"), "A0\n");
+        assert_eq!(get(&e1, "SUB/C.ERH"), "#DIM X, 1\n");
+        assert!(e1.iter().all(|e| e.sha256.len() == 64));
+
+        // ② 全命中（同 scan 再来一次）
+        let e2 = pack_load_or_build(&dir, &scan).expect("全命中");
+        assert_eq!(e2.len(), 3);
+        assert_eq!(get(&e2, "B.ERB"), "B0\n");
+
+        // ③ 单文件改动：只有 B 变（长度也变），A/C 原样复用旧段
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(root.join("B.ERB"), "B0-changed-longer\n").unwrap();
+        let scan2 = scan_tree(&root, &mut hist);
+        let e3 = pack_load_or_build(&dir, &scan2).expect("追加");
+        assert_eq!(get(&e3, "B.ERB"), "B0-changed-longer\n");
+        assert_eq!(get(&e3, "A.ERB"), "A0\n", "未改文件内容必须原样");
+        assert_eq!(get(&e3, "SUB/C.ERH"), "#DIM X, 1\n");
+
+        // ④ 删文件：索引跟着 scan 走，不多回放已删条目
+        std::fs::remove_file(root.join("SUB/C.ERH")).unwrap();
+        let scan3 = scan_tree(&root, &mut hist);
+        assert_eq!(scan3.len(), 2);
+        let e4 = pack_load_or_build(&dir, &scan3).expect("删除");
+        assert_eq!(e4.len(), 2);
+        assert!(e4.iter().all(|e| e.rel != "SUB/C.ERH"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

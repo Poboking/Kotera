@@ -23,7 +23,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::args::{self, AssignInfo, SBuild, SBuilt, SArg};
+use crate::args::{
+    self, ArraySortArg, AssignInfo, ColorArg, DtColumnArg, HtmlSplitArg, SBuild, SBuilt, SArg, SplitArg, SpInputsArg, SpTInputsArg, VarSetArg,
+};
 use crate::expr::{self, CaseExpr, CaseKind, Expr, FormConv, FormPart, LooseTables, OperandType, Resolver};
 use crate::instr_args;
 use crate::instr_noarg;
@@ -42,7 +44,7 @@ use crate::stmt::{FunctionTables, PrintSpec, StmtParser};
 use crate::tables::OpcodeTable;
 
 /// 一条源语句（本批族：PRINT / ASSIGN / RETURN / RETURNF / IF 族 / SELECTCASE 族）。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum SBody {
     Print { spec: PrintSpec, arg: SBuilt },
     Assign { op: String, arg: SBuilt },
@@ -139,6 +141,12 @@ pub enum SBody {
     /// `TRYGOTO` 缺失 = 整行不发射；`TRYCGOTO` 缺失 = 只开块、不发射（原版常量支
     /// `JumpTo == null → return` 早退**先于** catch 判定，`FunctionIdentifier.cs:3685-3693`）。
     Goto { code: String, label: String },
+    /// `GOTOFORM` / `TRYGOTOFORM` / `TRYCGOTOFORM` 的**动态** `$标签`
+    /// （`compileJumpLike:3218-3241` 的 `label == null && code in LABEL_CODES` 支）：
+    /// 名字表达式求值进临时槽 → `_JUMP_BY_NAME`(199)（`b` bit31 = try 位；命中跳标签、
+    /// 未命中 TRY 系 pc++、GOTOFORM 抛 CodeEE）。TRYC 再顺序落一条 `_JUMP → catch 体首`
+    /// （missing 跳转，`FunctionIdentifier.cs:3699-3709`），命中已在 `_JUMP_BY_NAME` 内跳走。
+    GotoForm { code: String, name: Expr },
     /// `CATCH`（`compileCatch:1496-1505`）：块内唯一一条**跳越 catch 体**的 `_JUMP`
     /// （try 体尾无条件跳 ENDCATCH 之后）；TRYC 的 miss 跳转回填到**本条指令之后**。
     Catch,
@@ -167,7 +175,7 @@ pub enum SBody {
 }
 
 /// 调用/跳转语句的名字项：静态名（裸标识符或 `TRY*FORM` 折出的常量）或 FORM 动态名。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum CallName {
     /// 静态名（`compileJumpLike:3279-3365`）：大写化后对函数表，`_CALL` 一条。
     Static(String),
@@ -223,6 +231,7 @@ impl SBody {
       SBody::Quit => "QUIT",
       SBody::GotoLabel { .. } => "$LABEL",
       SBody::Goto { code, .. } => code,
+      SBody::GotoForm { code, .. } => code,
       SBody::Catch => "CATCH",
       SBody::EndCatch => "ENDCATCH",
       SBody::JumpCall { code, .. } => code,
@@ -263,6 +272,10 @@ impl SBody {
   /// REND/NEXT/WEND/LOOP）⇒ `role = NONE` ⇒ `SIF cond / BREAK` 合法（Kotlin
   /// `s.role != BlockRole.NONE` 判据不命中）。
   pub fn is_block(&self) -> bool {
+    // `TRYCGOTOFORM` 与 TRYC 族同 role=OPEN（`FunctionCode.kt` 的 parentOf 配对 CATCH）。
+    if let SBody::GotoForm { code, .. } = self {
+      return is_tryc(code);
+    }
     if let SBody::JumpCall { code, .. } = self {
       // 只有 TRYC 系开块语句是 OPEN；`CALLFORM` / `TRYCCALL` 之外的普通调用 role=NONE。
       return is_tryc(code);
@@ -298,7 +311,7 @@ impl SBody {
   }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SStmt {
     pub line: i32,
     /// 逻辑行原文（= 段 3 `Stmt.raw` 指向的串；合成收尾 `RESULT = 0` 由后端自己造）。
@@ -307,7 +320,7 @@ pub struct SStmt {
 }
 
 /// 一个源函数（标签 → 语句序列）。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Unit {
     /// 大写键（`Symbols` 的查找口径）。
     pub name: String,
@@ -417,7 +430,40 @@ pub fn scan_decl_types_cached(root: &Path) -> std::sync::Arc<DeclTypes> {
     v
 }
 
+/// 最近一次解析用的环境摘要（PERF-13：probe 缓存键的组成部分）。
+static LAST_PARSE_DIGEST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// 取最近一次 [`collect_impl`] 的解析环境摘要（未跑过解析时为 `None`）。
+pub fn last_parse_digest() -> Option<&'static str> {
+    LAST_PARSE_DIGEST.get().map(|s| s.as_str())
+}
+
 impl DeclTypes {
+    /// 声明表的**表面摘要**（PERF-13 probe 缓存用）：名字 → 类型/维数/角色位/常量值/尺寸段数。
+    ///
+    /// probe 的 temp 峰值受类型影响（INT/STR/FLOAT 的暂存槽与 `_MOV_*` 不同），故摘要要覆盖
+    /// 整张表；排序后拼串，迭代顺序不影响结果。
+    pub fn surface_digest(&self) -> String {
+        use crate::fxhash::OrderedDigest;
+        let mut d = OrderedDigest::new("decls-surface-v1");
+        for (k, ty) in &self.vars {
+            d.add_item(&[k.as_bytes(), ty.tag().to_string().as_bytes()]);
+        }
+        for (k, n) in &self.dims {
+            d.add_item(&[k.as_bytes(), n.to_string().as_bytes()]);
+        }
+        for (k, c) in &self.chars {
+            d.add_item(&[k.as_bytes(), if *c { b"1" } else { b"0" }]);
+        }
+        for (k, e) in &self.consts {
+            d.add_item(&[k.as_bytes(), e.describe().as_bytes()]);
+        }
+        for (k, n) in &self.const_dims {
+            d.add_item(&[k.as_bytes(), n.to_string().as_bytes()]);
+        }
+        d.finish_hex()
+    }
+
     /// 扫语料根下全部 `*.erh` 的 `#DIM` / `#DIMS` 声明（ERH 的作用域是全局）。
     pub fn scan(root: &Path) -> DeclTypes {
         let mut out = DeclTypes::default();
@@ -953,7 +999,7 @@ fn collect_impl(
         // 老代码路径：逐文件串行预扫（与并行化前逐字节一致）。
         for f in &files {
             let Ok(bytes) = crate::corpus_cache::read_cow(f) else { continue };
-            let local = prescan_one_file(&bytes, enable_user_methods);
+            let local = prescan_one_file(&bytes, enable_user_methods, cfg);
             merge_prescan_local(&mut user_methods, &mut user_funcs, &mut prescan_defaults, &local);
         }
     } else {
@@ -970,7 +1016,7 @@ fn collect_impl(
             |_, f| {
                 Ok(crate::corpus_cache::read_cow(f)
                     .ok()
-                    .map(|bytes| prescan_one_file(&bytes, enable_user_methods)))
+                    .map(|bytes| prescan_one_file(&bytes, enable_user_methods, cfg)))
             },
         )?;
         for item in per_file.into_iter().flatten() {
@@ -990,6 +1036,75 @@ fn collect_impl(
     prescan_defaults.retain(|k, _| !matches!(user_funcs.get(k), Some(OperandType::Float)));
     tm.lap("prescan");
 
+    // ---- PERF-13：解析缓存的环境摘要（在任何全局表被 move 进 `loose` 之前算）----
+    //
+    // 解析是「本文件字节 + 以下全局表」的纯函数（`parse_one_file` 的纯函数纪律）：词法器
+    // 配置 / 改名表 / 用户函数返回型 / 缺省实参补位表 / 用户方法表 / 全局 `#DIM` 声明，
+    // 加上随仓函数码表与指令表（`include_str!` 编译期嵌入 ⇒ 换了表就等于换了二进制）。
+    // 任一项变 ⇒ 摘要变 ⇒ 整张缓存作废、全量重解析；因此不会出现「符号层改了却复用旧解析」。
+    let rename = load_rename_dic(root);
+    let parse_digest = {
+        let mut g = String::with_capacity(1 << 20);
+        // v5：语句族补齐（BAR / BARL / CALLTRAIN / ADDSPCHARA / ASSERT / STRLEN /
+        // PRINT_PALAM / ONEINPUT(S)）改了 InstructionStmt 的分派面 —— `Unit::stmts[].body`
+        // 的形状随本仓代码变，故缓存版本必须跟着前进（本棒实测踩过：只改分派不升版本，
+        // 旧缓存会把「已支持」的语句继续当 unsupported 复用）。
+        g.push_str("erbcc-parse-v5\0");
+        // 更进一步：分派面源码本身进摘要。语句族/参数构造集中在下面这几份文件里，
+        // 任何一处改动都必须让整张缓存作废 —— 靠人工升版本号迟早再踩一次。
+        //
+        // **新增分派面源码必须加进这份哈希**：凡是要改 `Unit::stmts[].body`（语句 → 参数体/发射体）
+        // 或 `Unit::defaults` / `arity`、影响 `Expr` 解析结果的模块，都要在这里登记一行
+        // `include_str!("xxx.rs")`；漏登记 ⇒ 改了分派而摘要不变 ⇒ 旧缓存继续复用旧解析结果，
+        // 表现为「代码明明改了、产物一字节没变」（本轮 BAR / ASSERT / ONEINPUT(S) 连续踩三次）。
+        // 已登记：语句层/发射层（family）、参数构造（args/instr_args/instr_noarg）、语句分派表（stmt）。
+        for src in [
+            include_str!("family.rs"),
+            include_str!("args.rs"),
+            include_str!("instr_args.rs"),
+            include_str!("instr_noarg.rs"),
+            include_str!("stmt.rs"),
+        ] {
+            g.push_str(src);
+            g.push('\0');
+        }
+        g.push_str(&format!(
+            "cfg={cfg:?}\0rename={rename:?}\0emit_methods={emit_methods}\0enable_methods={enable_user_methods}\0"
+        ));
+        for (k, ty) in &user_funcs {
+            g.push_str(k);
+            g.push('\0');
+            g.push(ty.tag());
+            g.push('\0');
+        }
+        for (k, row) in &prescan_defaults {
+            g.push_str(k);
+            g.push('\0');
+            for d in row {
+                match d {
+                    Some(e) => g.push_str(&e.describe()),
+                    None => g.push('-'),
+                }
+                g.push('|');
+            }
+            g.push('\0');
+        }
+        for k in &user_methods {
+            g.push_str(k);
+            g.push('\0');
+        }
+        let mut decls = gdecls.decls();
+        decls.sort_by(|a, b| a.0.cmp(&b.0));
+        for (k, ty, dim, ch_data, konst) in &decls {
+            g.push_str(&format!("{k}:{ty:?}:{dim}:{ch_data}:{konst}\0"));
+        }
+        g.push_str(include_str!("../tests/data/funcodes.tsv"));
+        g.push('\0');
+        g.push_str(include_str!("../tests/data/opcodes.tsv"));
+        crate::types::sha256_hex(g.as_bytes())
+    };
+    // 供下游内容寻址缓存（probe 的 maxArgc）拼环境键：解析摘要本身不含发射表，另行拼接。
+    let _ = LAST_PARSE_DIGEST.set(parse_digest.clone());
     // 全局 `#DIM/#DIMS/#DIMF`（ERH 作用域）注入语句层符号器：宽松档原本只有内建变量表，
     // 未知变量一律折成 1 维 INT（`expr.rs` 的 `resolve_variable` 兜底），于是 `X:i:j` 被判
     // 「变量 X 的下标过多」、`#DIMS` 变量被当 INT 参与算术而报「数值型 + 字符串型」。
@@ -1024,7 +1139,7 @@ fn collect_impl(
     // PERF-08：表体一次性建成 `Arc<FuncSigs>` —— 主线程装一份，`jobs > 1` 时每个 worker
     // 起手用 `install_shared` 装**同源**一份（thread_local 对新线程不可见，不装则用户函数
     // 返回型整表失效、CALL 族成片折 INT）。
-    let sigs_arc = std::sync::Arc::new(crate::form_call::scan_paths(&files));
+    let sigs_arc = std::sync::Arc::new(crate::form_call::scan_paths(root, &files));
     let _sigs = crate::form_call::install_shared(std::sync::Arc::clone(&sigs_arc));
     // IF 条件族历史上与默认符号器分叉（只带全局声明的另一份表）；统一成一张表后这里只是别名。
     let loose_g = loose.clone();
@@ -1038,28 +1153,47 @@ fn collect_impl(
             .with_lexer_config(cfg.clone())
             .with_head_extras(&user_func_names)
     };
-    // 改名表（`CSV/_Rename.csv`）：替换在**读行层**（原版 `EraStreamReader.cs:106-119` 的
-    // `useRename`；口径 = `RenameDictionary.kt:42-54`），词法器永远看不到 `[[`。
-    let rename = load_rename_dic(root);
     tm.lap("setup");
-    let mut all: Vec<Unit> = Vec::new();
-    if jobs <= 1 {
-        // 老代码路径（--jobs 1 / 单测）：逐文件串行，与并行化前逐字节一致（回退开关）。
-        for f in &files {
-            let bytes = crate::corpus_cache::read_cow(f)
-                .map_err(|e| format!("读 {} 失败: {e}", rel_of(root, f)))?;
-            match parse_one_file(root, f, &bytes, &rename, &parser, &loose, &loose_g, funcs, ops, cfg, emit_methods) {
-                Ok(us) => all.extend(us),
-                Err(e) => return Err(e),
-            }
-        }
+    // ---- PERF-13：内容寻址 parse 缓存（命中 = 该文件 sha 与全局摘要都对上）----
+    // 缺省**开**（2026-12-08 内存砖之后）：`SArg` / `SStmt` 收窄把 units 常驻从 2.0 GB 压到
+    // 1.2 GB 一带，缓存装载 + 32 片写回的额外占用不再顶到系统提交墙；命中档实测
+    // 全量墙钟 20.3 s vs 无缓存 23.0 s（同机同负载），峰值工作集两者都在 6.3–7.1 GB
+    // （大头是 pack 映射与 400 MB 产物写盘的页缓存，不是 units）。
+    // 仍保留 `ERBCC_PARSE_CACHE=0` 逃生门：内存更紧的机器或对拍取证时可显式关掉。
+    // 开了 `--engine-report` 的收集（`engine_report::armed()`）时**强制关缓存**：缓存命中
+    // 的文件不再进 `parse_one_file`，行首门控的命中就收集不到 —— 报告会静默少报
+    // `unknownCommands`（假报告比没有更糟）。代价是命中档那 ~12% 墙钟（20.3 s vs 23.0 s，
+    // 见下），只在真写报告时付。
+    let cache_on = std::env::var("ERBCC_PARSE_CACHE").map_or(true, |v| v != "0")
+        && !crate::engine_report::armed();
+    let cache_dir = crate::corpus_cache::cache_dir(root);
+    let mut pcache = if cache_on {
+        Some(crate::parse_cache::ParseCache::load(&cache_dir, &parse_digest, jobs))
     } else {
-        // PERF-08：固定线程池按文件并行 parse+lower（调度在 pipeline，单文件解析是纯函数，
-        // 只依赖「本文件 + 只读表」——审计 §2-③）；主线程按 relpath 装载序合并。
-        // worker 起手装同源签名表（thread_local 对 worker 不可见，见 install_shared）。
-        // bytes 直接借 file_bytes（只读共享），不逐文件 clone——产物不受影响。
-        let all_per_file = crate::pipeline::map_preserving_order(
-            &files,
+        None
+    };
+    let rels: Vec<String> = files.iter().map(|f| rel_of(root, f)).collect();
+    // 文件 sha 直接用语料缓存的读入期结果（未开缓存/未命中才为空 ⇒ 该文件按未命中处理）。
+    let shas: Vec<String> = files
+        .iter()
+        .map(|f| crate::corpus_cache::bytes_and_sha(f).map(|(_, s)| s.to_string()).unwrap_or_default())
+        .collect();
+    let mut slots: Vec<Option<Vec<Unit>>> = Vec::with_capacity(files.len());
+    let mut hits = 0usize;
+    for (i, rel) in rels.iter().enumerate() {
+        let got = pcache.as_mut().and_then(|c| c.take(rel, &shas[i]));
+        if got.is_some() {
+            hits += 1;
+        }
+        slots.push(got);
+    }
+    tm.lap("parse-cache");
+    let miss_idx: Vec<usize> = (0..files.len()).filter(|&i| slots[i].is_none()).collect();
+    if !miss_idx.is_empty() {
+        let miss_files: Vec<&PathBuf> = miss_idx.iter().map(|&i| &files[i]).collect();
+        // 只解析未命中的文件；调度/装载序回放与旧版同源（`pipeline` 按传入下标序）。
+        let parsed = crate::pipeline::map_preserving_order(
+            &miss_files,
             jobs,
             {
                 let sigs = std::sync::Arc::clone(&sigs_arc);
@@ -1071,10 +1205,37 @@ fn collect_impl(
                 parse_one_file(root, f, &bytes, &rename, &parser, &loose, &loose_g, funcs, ops, cfg, emit_methods)
             },
         )?;
-        // 装载序合并已完成（pipeline 按文件下标序回放）；这里摊平成 unit 流。
-        all.extend(all_per_file.into_iter().flatten());
+        for (k, us) in parsed.into_iter().enumerate() {
+            slots[miss_idx[k]] = Some(us);
+        }
     }
     tm.lap("parse+lower");
+    // 落盘：仅在**有未命中**时重写（全命中不产生一次 200 MB 级序列化）；借用式序列化，
+    // 不为写缓存深拷贝 3.3 M 条语句。
+    if cache_on && !miss_idx.is_empty() {
+        let entries: Vec<(&str, &str, &[Unit])> = rels
+            .iter()
+            .enumerate()
+            .filter_map(|(i, rel)| {
+                let units = slots[i].as_ref()?;
+                if shas[i].is_empty() {
+                    return None;
+                }
+                Some((rel.as_str(), shas[i].as_str(), units.as_slice()))
+            })
+            .collect();
+        // 只重写被改到的分片：单文件改动的缓存写回 ≈ 20 MB，不是 644 MB。
+        let mut dirty: Vec<usize> = miss_idx.iter().map(|&i| crate::parse_cache::chunk_of(i)).collect();
+        dirty.sort_unstable();
+        dirty.dedup();
+        crate::parse_cache::store(&cache_dir, &parse_digest, &entries, &dirty);
+        tm.lap("parse-cache-store");
+        if std::env::var("ERBCC_TIMING").map(|v| v == "1").unwrap_or(false) {
+            eprintln!("[erbcc-timing] parse-cache hits={hits}/{} dirty_shards={}", files.len(), dirty.len());
+        }
+    }
+    let mut all: Vec<Unit> = Vec::new();
+    all.extend(slots.into_iter().flatten().flatten());
     if tm.is_on() {
         tm.report();
         // 规模读数与耗时同批打，避免「耗时对不上规模」的对账来回。
@@ -1105,7 +1266,7 @@ struct PrescanLocal {
 ///
 /// 纯函数纪律：无任何全局/线程局部状态依赖（`default_of_param` 是纯文本处理——串行版
 /// 预扫时 SIGS 也尚未安装，行为同源）；worker 可安全并发。
-fn prescan_one_file(bytes: &[u8], enable_user_methods: bool) -> PrescanLocal {
+fn prescan_one_file(bytes: &[u8], enable_user_methods: bool, cfg: &LexerConfig) -> PrescanLocal {
     let mut out = PrescanLocal {
         user_funcs: BTreeMap::new(),
         defaults: BTreeMap::new(),
@@ -1156,6 +1317,25 @@ fn prescan_one_file(bytes: &[u8], enable_user_methods: bool) -> PrescanLocal {
                             .collect()
                     })
                     .unwrap_or_default();
+                // 缺省实参表按**标签头**收，不看有没有 `#FUNCTION` 声明：
+                // Kotlin `CorpusCompile.kt:1098-1104` 的 `CallDefaultsCollector` 遍历**全部**
+                // unit（`callDefaults.add(u.def.key, s.paramDefaults)`），而本侧原先只在
+                // `#FUNCTION*` 分支里落表 ⇒ 裸标签（如 eratohoymaem `@acquire_nickname(chara,
+                // index, type = nickname_type_normal)`，无 `#FUNCTION`）的缺省位不补，
+                // `CALL acquire_nickname(TARGET, 0)` 少垫一位实参（实测 19 个函数共 -126 条指令）。
+                if !pending_defaults.is_empty() {
+                    // 同一条宏展开规则也要落在**解析期**缺省表上（FORM 子词里的 `has_nickname(TARGET)`
+                    // 补位发生在解析期，不只发射期）。
+                    expand_default_row(&mut pending_defaults, line_no as i32, cfg);
+                    let key = name.to_uppercase();
+                    let better = match out.defaults.get(&key) {
+                        Some(old) => pending_defaults.len() > old.len(),
+                        None => true,
+                    };
+                    if better {
+                        out.defaults.insert(key, pending_defaults.clone());
+                    }
+                }
                 cur_label = if name.len() >= 2 && !name.chars().next().unwrap().is_ascii_digit() {
                     Some(name)
                 } else {
@@ -1254,6 +1434,9 @@ fn parse_one_file(
     emit_methods: bool,
 ) -> Result<Vec<Unit>, String> {
     let rel = rel_of(root, f);
+    // `--engine-report` 的行首门控收点要「当前文件」维度（判决位在 `parse_code_line` 深处，
+    // 那里只有逻辑行号）；进来设一次、退出由守卫恢复。未开启收集时是两次空写，可忽略。
+    let _file_scope = crate::engine_report::enter_file(&rel);
     let mut all: Vec<Unit> = Vec::new();
     let mut lines = read_all_lines(bytes);
     if !rename.is_empty() {
@@ -1289,7 +1472,10 @@ fn parse_one_file(
                 if let Some(u) = cur.take() {
                     all.push(u);
                 }
-                cur = Some(new_unit(&line.content, line.line_no).with_file(&rel));
+                let mut nu = new_unit(&line.content, line.line_no).with_file(&rel);
+                // `#DEFINE` 默认值在词法层已展开口径下折成字面量（见 `expand_unit_defaults`）。
+                expand_unit_defaults(&mut nu, cfg);
+                cur = Some(nu);
                 sharp_attach = true;
                 local_decls.clear();
                 loose_cur = None;
@@ -1506,11 +1692,39 @@ fn new_unit(content: &str, line: i32) -> Unit {
     }
 }
 
+/// 截断行内注释：首个**引号外**的 `;` 之后全部丢弃（`LogicalLineParser` 的注释口径）。
+///
+/// 只在形参表这一处用：其余语句面的注释由词法层吃，只有这份「原始文本扫描」绕过了词法器。
+fn truncate_at_line_comment(s: &str) -> std::borrow::Cow<'_, str> {
+    let mut quote: Option<char> = None;
+    let mut prev = '\0';
+    for (i, c) in s.char_indices() {
+        if let Some(q) = quote {
+            if c == q && prev != '\\' {
+                quote = None;
+            }
+            prev = c;
+            continue;
+        }
+        match c {
+            '"' | '\'' => quote = Some(c),
+            ';' => return std::borrow::Cow::Borrowed(&s[..i]),
+            _ => {}
+        }
+        prev = c;
+    }
+    std::borrow::Cow::Borrowed(s)
+}
 /// 标签行 → 形参表**正文**（不含括号）。两种声明形态都接：
 /// `@F(A, B)` 的括号式，与 `@F,A,B` 的**逗号式**（`顔絵表示.ERB:78` 的
 /// `@SPTALK,CID,表情="",…` 就没有括号）。
 fn param_body(after: &str) -> Option<String> {
-    let t = after.trim_start();
+    // `;` 起行内注释（词法层在 `;` 处截断整行）：形参表必须同样先截断，否则逗号式标签
+    // `@F,A,B;注释` 会把注释文本当成第 N 个形参。判例（eratohoymaem staging，2 个函数）：
+    // Rust 的 `program.meta` 形参名写成 `ARG:1;エピソード表示`，Kotlin 是 `ARG:1`（段 8 PARAM_NAMES
+    // −31 B）。截断只看引号外（默认值 `"x;y"` 不受影响）。
+    let after = truncate_at_line_comment(after.trim_start());
+    let t: &str = after.as_ref();
     if let Some(rest) = t.strip_prefix('(') {
         let chars: Vec<char> = rest.chars().collect();
         let mut depth = 0i32;
@@ -1627,6 +1841,71 @@ fn split_top_level_segments(body: &str) -> Vec<String> {
     out
 }
 
+/// 缺省实参里的 `#DEFINE` 宏名 → 字面量。
+///
+/// 语料判例（eratohoymaem `MAIN/nickname.ERB:7`）：
+/// `@acquire_nickname(chara, index, type = nickname_type_normal)`，默认值是
+/// `nickname.ERH:7` 的 `#DEFINE nickname_type_normal 0`。Kotlin 侧宏在**词法层**就展开了
+/// （`LexicalAnalyzer.kt:724-765 expandMacros`），于是 `LineParser.parseLabelDefault`
+/// 拿到的 token 正文已是 `0`，`foldConstDefault` 折成 `IntLiteral(0)` ⇒ `padOmittedArgs`
+/// 的补位边界落在第 3 位。本侧 `default_of_param` 工作在**原始文本**上，宏名被折成
+/// `VarRef{is_const}` 后 `injectable_default` 只认字面量与 `#DIM CONST` ⇒ 该位不参与补位，
+/// 调用点 `CALL acquire_nickname(TARGET, 0)` 少垫一位实参（实测 yma staging 19 个函数共 -126 条指令）。
+///
+/// 只展开**整数字面量**形态：其余（串 / 表达式）留给既有判据自然失败，不在这里放宽。
+fn expand_unit_defaults(u: &mut Unit, cfg: &LexerConfig) {
+    let line = u.line;
+    expand_default_row(&mut u.defaults, line, cfg);
+}
+
+/// 行级形态（标签头与预扫两条路共用）：宏默认值折成 `IntLiteral`，位置 = **标签行**（行号 0 基、
+/// 列 0）—— Kotlin `foldConstDefault` 折出的字面量不带默认值 token 的位置（实测基线表达式节点
+/// `IntLiteral(0)` 记 `line=43, col=0`，43 即 `@has_nickname` 的 0 基行号）。
+fn expand_default_row(row: &mut Vec<Option<Expr>>, line: i32, cfg: &LexerConfig) {
+    if row.is_empty() || cfg.macros.is_empty() {
+        return;
+    }
+    let lookup = |name: &str| -> Option<String> {
+        if let Some(v) = cfg.macros.get(name) {
+            return Some(v.clone());
+        }
+        if cfg.macro_ignore_case {
+            if let Some(a) = &cfg.macro_lookup {
+                if let Some(v) = a.get(&name.to_uppercase()) {
+                    return Some(v.clone());
+                }
+            }
+            if let Some(v) = cfg.macros.get(&name.to_uppercase()) {
+                return Some(v.clone());
+            }
+        }
+        None
+    };
+    let mut repl: Vec<(usize, Expr)> = Vec::new();
+    for (i, slot) in row.iter().enumerate() {
+        let Some(Expr::VarRef { name, is_const: true, indices, .. }) = slot else {
+            continue;
+        };
+        if !indices.is_empty() {
+            continue;
+        }
+        let Some(body) = lookup(name) else {
+            continue;
+        };
+        let body = body.trim();
+        if let Ok(v) = body.parse::<i64>() {
+            repl.push((i, Expr::IntLiteral(v, line, 0)));
+            continue;
+        }
+        // 十六进制 / 一元负号等形态交给同一套字面量判据（`= <body>` 拼成默认值段）。
+        if let Some(e) = default_of_param(&format!("={body}"), -1, 0) {
+            repl.push((i, e));
+        }
+    }
+    for (i, e) in repl {
+        row[i] = Some(e);
+    }
+}
 /// 形参默认值（`@F(A, B = 0, C$ = "x")`）→ 按形参位的 `Option<Expr>`。
 ///
 /// 只认**可注入字面量**：整数字面量 → `IntLiteral`，引号串 → `StrLiteral`，**常量名**（裸
@@ -2103,6 +2382,21 @@ fn push_stmt(
                         body: Some(SBody::Goto { code, label }),
                     });
                     return;
+                }
+            }
+            "GOTOFORM" | "TRYGOTOFORM" | "TRYCGOTOFORM" => {
+                // 动态 `$标签`（`compileJumpLike:3218-3241` 的 `label == null` 支）：名字项与
+                // CALLFORM 族同读法（引号名按 FORM 串、不折常量，GOTOFORM 族不在
+                // `foldTryConstFormName` 的 TRY*FORM 名单里）。
+                if let Ok(fc) = args::form_call_args_ast(&code, &rec.arg_text, line_no, loose, cfg) {
+                    if let Some(name) = fc.term {
+                        u.stmts.push(SStmt {
+                            line: line_no,
+                            raw,
+                            body: Some(SBody::GotoForm { code, name }),
+                        });
+                        return;
+                    }
                 }
             }
             "JUMP" | "TRYJUMP" | "TRYCJUMP" => {
@@ -2685,7 +2979,8 @@ fn build_arg(cb: &mut CodeBuilder, line: i32, b: &SBuilt, use_pos: bool) -> Resu
         // `VoidArgument`（`ErbcWriter.kt:894`）。
         SArg::Void => (1u8, ArgBody::Void),
         // `SpColorArgument`：写侧次序 `r/g/b/rgb`（`ErbcWriter.kt:989-994`），两组互斥。
-        SArg::Color { rgb, r, g, b } => {
+        SArg::Color(v) => {
+            let ColorArg { rgb, r, g, b } = &**v;
             let mut idx = [NONE_REF; 4];
             for (k, e) in [r, g, b, rgb].iter().enumerate() {
                 if let Some(x) = e {
@@ -2697,7 +2992,8 @@ fn build_arg(cb: &mut CodeBuilder, line: i32, b: &SBuilt, use_pos: bool) -> Resu
         // `SpTimesArgument`：目标 `ref` + `f64` 位型（写侧 `it.f64`，Rust 侧按位模式存 i64）。
         SArg::Times { dest, bits } => (43u8, ArgBody::Times { dest: lower_node(cb, dest, line, use_pos)?, value: *bits as i64 }),
         // `SpVarSetArgument`：目标 `ref` + 项 / 起 / 止三个 `internOpt`。
-        SArg::VarSet { dest, term, start, end } => {
+        SArg::VarSet(v) => {
+            let VarSetArg { dest, term, start, end } = &**v;
             let d = lower_node(cb, dest, line, use_pos)?;
             let mut idx = [NONE_REF; 3];
             for (k, e) in [term, start, end].iter().enumerate() {
@@ -2727,6 +3023,39 @@ fn build_arg(cb: &mut CodeBuilder, line: i32, b: &SBuilt, use_pos: bool) -> Resu
             }
             (7u8, ArgBody::Bit { dest, exprs })
         }
+        // `SpSortcharaArgument`（`ArgTag.SP_SORTCHARA`=38）：排序键 `ref` + `u8` 方向
+        // （`ErbcWriter.kt:1127-1130`）。
+        SArg::SortChara { key, order } => {
+            (38u8, ArgBody::SortChara { key: lower_node(cb, key, line, use_pos)?, order: *order })
+        }
+        // `SpPrintImgArgument`（`ArgTag.SP_PRINT_IMG`=31）：`internOpt ×3` + `NONE_REF | mixedList`
+        // （`ErbcWriter.kt:1085-1091`）。
+        SArg::PrintImg { name, nameb, namem, params } => {
+            let n = lower_node(cb, name, line, use_pos)?;
+            let nb = match nameb {
+                Some(t) => lower_node(cb, t, line, use_pos)?,
+                None => NONE_REF,
+            };
+            let nm = match namem {
+                Some(t) => lower_node(cb, t, line, use_pos)?,
+                None => NONE_REF,
+            };
+            let parts = match params {
+                None => None,
+                Some(v) => {
+                    let mut out = Vec::with_capacity(v.len());
+                    for (t, px) in v {
+                        let x = match t {
+                            Some(x) => lower_node(cb, x, line, use_pos)?,
+                            None => NONE_REF,
+                        };
+                        out.push((x, u8::from(*px)));
+                    }
+                    Some(out)
+                }
+            };
+            (31u8, ArgBody::PrintImg { name: n, nameb: nb, namem: nm, parts })
+        }
         // 连续 internOpt 槽：tag 决定槽数与落盘形状（ErbcWriter.kt:889-1142）。
         SArg::Opts { tag, items } => {
             let mut idx = Vec::with_capacity(items.len());
@@ -2738,6 +3067,8 @@ fn build_arg(cb: &mut CodeBuilder, line: i32, b: &SBuilt, use_pos: bool) -> Resu
             }
             let body = match (tag, idx.len()) {
                 (13, 3) => ArgBody::U32x3([idx[0], idx[1], idx[2]]),
+                // 16 = `ArgTag.SP_BAR`（`ErbcWriter.kt:1003-1007` 三个 `internOpt`）⇒ BAR 三槽。
+                (16, 3) => ArgBody::U32x3([idx[0], idx[1], idx[2]]),
                 (14, 5) => ArgBody::U32x5([idx[0], idx[1], idx[2], idx[3], idx[4]]),
                 // 34 = `ArgTag.SP_SAVE_DATA`（`ErbcWriter.kt:1056-1059` 两个 `internOpt`），
                 // 与 17/23/27/40/41 同形（`ir.rs` 的 `ArgBody::U32x2` 注释已列它）。
@@ -2752,7 +3083,8 @@ fn build_arg(cb: &mut CodeBuilder, line: i32, b: &SBuilt, use_pos: bool) -> Resu
             (*tag, body)
         }
         // SpSplitArgument（39）：目标 / 分隔 / 目标名（str，不是 ref）/ 序号（ErbcWriter.kt:1108-1115）。
-        SArg::Split { target, split, dest_name, num } => {
+        SArg::Split(v) => {
+            let SplitArg { target, split, dest_name, num } = &**v;
             let t = match target { Some(e) => lower_node(cb, e, line, use_pos)?, None => NONE_REF };
             let sp = match split { Some(e) => lower_node(cb, e, line, use_pos)?, None => NONE_REF };
             let name = cb.seed_stmt_string(dest_name);
@@ -2760,14 +3092,16 @@ fn build_arg(cb: &mut CodeBuilder, line: i32, b: &SBuilt, use_pos: bool) -> Resu
             (39u8, ArgBody::U32x4([t, sp, name, n]))
         }
         // SpHtmlSplitArgument（28）：目标 / 目标名 / 序号（ErbcWriter.kt:1098-1102）。
-        SArg::HtmlSplit { target, dest_name, num } => {
+        SArg::HtmlSplit(v) => {
+            let HtmlSplitArg { target, dest_name, num } = &**v;
             let t = match target { Some(e) => lower_node(cb, e, line, use_pos)?, None => NONE_REF };
             let name = cb.seed_stmt_string(dest_name);
             let n = match num { Some(e) => lower_node(cb, e, line, use_pos)?, None => NONE_REF };
             (28u8, ArgBody::U32x3([t, name, n]))
         }
         // SpArraySortArgument（15）：目标 / u8 sort / 两个序号（ErbcWriter.kt:912-916）。
-        SArg::ArraySort { dest, sort, num1, num2 } => {
+        SArg::ArraySort(v) => {
+            let ArraySortArg { dest, sort, num1, num2 } = &**v;
             let d = lower_node(cb, dest, line, use_pos)?;
             let a = match num1 { Some(e) => lower_node(cb, e, line, use_pos)?, None => NONE_REF };
             let b = match num2 { Some(e) => lower_node(cb, e, line, use_pos)?, None => NONE_REF };
@@ -2785,7 +3119,8 @@ fn build_arg(cb: &mut CodeBuilder, line: i32, b: &SBuilt, use_pos: bool) -> Resu
         // SpVarsizeArgument（45）：单变量名串（ErbcWriter.kt:1140）。
         SArg::Varsize(name) => (45u8, ArgBody::One(cb.seed_stmt_string(name))),
         // `SpInputsArgument`（`ArgTag.SP_INPUTS`=29）：三个 `internOpt`（`ErbcWriter.kt:1034-1038`）。
-        SArg::SpInputs { def, mouse, can_skip } => {
+        SArg::SpInputs(v) => {
+            let SpInputsArg { def, mouse, can_skip } = &**v;
             let mut idx = [NONE_REF; 3];
             for (k, e) in [def, mouse, can_skip].iter().enumerate() {
                 if let Some(x) = e {
@@ -2795,7 +3130,8 @@ fn build_arg(cb: &mut CodeBuilder, line: i32, b: &SBuilt, use_pos: bool) -> Resu
             (29u8, ArgBody::U32x3(idx))
         }
         // `SpTInputsArgument`（`ArgTag.SP_TINPUTS`=42）：六个 `internOpt`（`ErbcWriter.kt:1110-1117`）。
-        SArg::SpTInputs { time, def, disp, timeout, mouse, can_skip } => {
+        SArg::SpTInputs(v) => {
+            let SpTInputsArg { time, def, disp, timeout, mouse, can_skip } = &**v;
             let mut idx = [NONE_REF; 6];
             for (k, e) in [time, def, disp, timeout, mouse, can_skip].iter().enumerate() {
                 if let Some(x) = e {
@@ -2854,7 +3190,8 @@ fn build_arg(cb: &mut CodeBuilder, line: i32, b: &SBuilt, use_pos: bool) -> Resu
         }
         // `SpDtColumnOptions`（`ArgTag.SP_DT_COLUMN_OPTIONS`=24）：dt / column 两个 `internOpt`、
         // `u32 选项数` + 选项 `u8` 列、值列 `internOpt`（`ErbcWriter.kt:1001-1013`）。
-        SArg::DtColumn { dt, column, cols, exprs } => {
+        SArg::DtColumn(v) => {
+            let DtColumnArg { dt, column, cols, exprs } = &**v;
             let d = match dt {
                 Some(x) => lower_node(cb, x, line, use_pos)?,
                 None => NONE_REF,
@@ -3064,6 +3401,7 @@ pub fn build_stmt(
         // CATCH/ENDCATCH 各零/一条跳转指令（`compileCatch:1496-1513`）；调用/跳转族全指令化。
         | SBody::GotoLabel { .. }
         | SBody::Goto { .. }
+        | SBody::GotoForm { .. }
         | SBody::Catch
         | SBody::EndCatch
         | SBody::JumpCall { .. }
@@ -3169,6 +3507,43 @@ enum InlineShape {
 }
 
 impl Calls {
+    /// 发射环境的**表面摘要**（PERF-13 probe 缓存用）。
+    ///
+    /// `probe_max_argc` 只读这几张表：`known`（静态调用目标是否存在）、`arity`（要不要
+    /// `stageArgs` 补位）、`defaults`（补位值）、`inline`（形状内联是否吃掉整个调用 ⇒ 少几个
+    /// 暂存槽）。任何一项变了，同一份 unit 的 temp 峰值都可能变 ⇒ 摘要必须覆盖全部四项。
+    /// 集合按名字排序后拼串再 sha，进程内迭代顺序不影响结果。
+    pub fn surface_digest(&self) -> String {
+        use crate::fxhash::OrderedDigest;
+        // 集合内容指纹：不排序（12 万条字符串排序 ~0.1 s），靠顺序无关摘要合成。
+        let mut d = OrderedDigest::new("calls-surface-v1");
+        for k in &self.known {
+            d.add_bytes(k.as_bytes());
+        }
+        for (k, n) in &self.arity {
+            d.add_item(&[k.as_bytes(), n.to_string().as_bytes()]);
+        }
+        for (k, row) in &self.defaults {
+            let mut g = String::new();
+            for x in row {
+                match x {
+                    Some(e) => g.push_str(&e.describe()),
+                    None => g.push('-'),
+                }
+                g.push('|');
+            }
+            d.add_item(&[k.as_bytes(), g.as_bytes()]);
+        }
+        for (k, shape) in &self.inline {
+            let s = match shape {
+                InlineShape::DivArg(n) => format!("div:{n}"),
+                InlineShape::ChkDatenow(e) => format!("chk:{}", e.describe()),
+            };
+            d.add_item(&[k.as_bytes(), s.as_bytes()]);
+        }
+        d.finish_hex()
+    }
+
     pub fn from_units(units: &[Unit]) -> Calls {
         let mut c = Calls::default();
         for u in units {
@@ -3514,14 +3889,16 @@ fn body_exprs<'a>(b: &'a SBody, out: &mut Vec<&'a Expr>) {
             }
             SArg::ExprArray(terms) => out.extend(terms.iter().flatten()),
             SArg::Void => {}
-            SArg::Color { rgb, r, g, b } => {
+            SArg::Color(v) => {
+                let ColorArg { rgb, r, g, b } = &**v;
                 out.extend(rgb.iter());
                 out.extend(r.iter());
                 out.extend(g.iter());
                 out.extend(b.iter());
             }
             SArg::Times { dest, .. } => out.push(dest),
-            SArg::VarSet { dest, term, start, end } => {
+            SArg::VarSet(v) => {
+                let VarSetArg { dest, term, start, end } = &**v;
                 out.push(dest);
                 out.extend(term.iter());
                 out.extend(start.iter());
@@ -3534,28 +3911,42 @@ fn body_exprs<'a>(b: &'a SBody, out: &mut Vec<&'a Expr>) {
                 out.extend(bits.iter());
             }
             SArg::Opts { items, .. } => out.extend(items.iter().flatten()),
-            SArg::Split { target, split, num, .. } => {
+            SArg::SortChara { key, .. } => out.push(key),
+            SArg::PrintImg { name, nameb, namem, params } => {
+                out.push(name);
+                out.extend(nameb.iter());
+                out.extend(namem.iter());
+                if let Some(v) = params {
+                    out.extend(v.iter().filter_map(|(t, _)| t.as_ref()));
+                }
+            }
+            SArg::Split(v) => {
+                let SplitArg { target, split, num, .. } = &**v;
                 out.extend(target.iter());
                 out.extend(split.iter());
                 out.extend(num.iter());
             }
-            SArg::HtmlSplit { target, num, .. } => {
+            SArg::HtmlSplit(v) => {
+                let HtmlSplitArg { target, num, .. } = &**v;
                 out.extend(target.iter());
                 out.extend(num.iter());
             }
-            SArg::ArraySort { dest, num1, num2, .. } => {
+            SArg::ArraySort(v) => {
+                let ArraySortArg { dest, num1, num2, .. } = &**v;
                 out.push(dest);
                 out.extend(num1.iter());
                 out.extend(num2.iter());
             }
             SArg::PrintShape(params) => out.extend(params.iter().filter_map(|(e, _)| e.as_ref())),
             SArg::Varsize(_) => {}
-            SArg::SpInputs { def, mouse, can_skip } => {
+            SArg::SpInputs(v) => {
+                let SpInputsArg { def, mouse, can_skip } = &**v;
                 out.extend(def.iter());
                 out.extend(mouse.iter());
                 out.extend(can_skip.iter());
             }
-            SArg::SpTInputs { time, def, disp, timeout, mouse, can_skip } => {
+            SArg::SpTInputs(v) => {
+                let SpTInputsArg { time, def, disp, timeout, mouse, can_skip } = &**v;
                 out.extend(time.iter());
                 out.extend(def.iter());
                 out.extend(disp.iter());
@@ -3621,6 +4012,8 @@ fn body_exprs<'a>(b: &'a SBody, out: &mut Vec<&'a Expr>) {
         SBody::Restart | SBody::Quit => {}
         // d-8b-1：GOTO 目标是常量名快照（非表达式）；`$标签` 行无表达式。
         SBody::GotoLabel { .. } | SBody::Goto { .. } => {}
+        // 动态 `$标签`：名字项是表达式（其求值进临时槽后交给 `_JUMP_BY_NAME`）。
+        SBody::GotoForm { name, .. } => out.push(name),
         // d-8b-2：CATCH/ENDCATCH 无表达式；调用/跳转族的名字（动态时）与实参都是表达式。
         SBody::Catch | SBody::EndCatch => {}
         SBody::JumpCall { name, args, .. } => {
@@ -3815,6 +4208,8 @@ struct Ops {
     call_by_name: i32,
     /// 运行期整串调用（`CALLSTR` 族，`Opcode._CALL_STR`=245）。
     call_str: i32,
+    /// 运行期按名跳标签（`GOTOFORM` 族，`Opcode._JUMP_BY_NAME`=199）。
+    jump_by_name: i32,
     mov_int: i32,
     mov_str: i32,
 }
@@ -3847,6 +4242,7 @@ fn resolve_ops(ops: &OpcodeTable) -> Result<Ops, String> {
         call: need("_CALL")?,
         call_by_name: need("_CALL_BY_NAME")?,
         call_str: need("_CALL_STR")?,
+        jump_by_name: need("_JUMP_BY_NAME")?,
         mov_int: need("_MOV_INT")?,
         mov_str: need("_MOV_STR")?,
     })
@@ -4484,7 +4880,10 @@ fn allocate_unit_pools(
     // 这样既有 seg2 路径（seed_expr_strings / lower_node_into / expr_root）一行不改，
     // 归并期由 `LocalExprPool::commit` 按 先串→再节点→再根 重放进全局池。
     let global_arena = cb.swap_expr_arena(ExprArena::default());
-    let global_roots = cb.swap_expr_roots((Vec::new(), std::collections::HashMap::new()));
+    let global_roots = cb.swap_expr_roots((
+        Vec::new(),
+        crate::fxhash::FxHashMap::default(),
+    ));
     for (pc, e) in em.expr_src.drain(..) {
         seed_expr_strings(cb, &e);
         let node_idx = lower_node_into(cb, &e, -1, true, true)?;
@@ -5146,7 +5545,12 @@ fn emit_one(
         SBody::Case { terms } => emit_case(s, terms, cx, em, scopes),
         SBody::CaseElse => emit_case_else(s, cx, em, scopes),
         SBody::EndSelect => emit_end_select(s, cx, em, scopes),
-        SBody::Call { name, args, .. } => emit_call(s, name, args, cx, em),
+        // 语句位静态 CALL / CALLF：与 compileJumpLike 同一条静态名路径（Kotlin 的 CallStmt
+        // 也走那里），因此**先过 known 闸**：目标不存在 ⇒ THROW 哨兵（emitStaticTargetNotFound）。
+        SBody::Call { name, args, callf } => {
+            let code = if *callf { "CALLF" } else { "CALL" };
+            emit_call(s, code, name, args, cx, ops, cb, em)
+        }
         // ---- 循环族（d-8a）-------------------------------------------------
         SBody::For { cnt, start, end, step } => {
             emit_for(s, cnt, start, end, step, cx, ops, cb, em, scopes)
@@ -5234,6 +5638,20 @@ fn emit_one(
                 Ok(())
             }
         }
+        SBody::GotoForm { code, name } => {
+            // 动态 `$标签`（`compileJumpLike:3218-3241`）：名字求值进临时槽 → `_JUMP_BY_NAME`
+            // （`b` bit31 = try 位；命中在指令内直接跳走）。TRYCGOTOFORM 再顺序落一条
+            // `_JUMP` 并登记为 miss 跳转（miss 时 pc++ 落到它，跳到 catch 体首）。
+            let name_t = eval_temp(name, cx, em)?;
+            let b = if is_try(code) { TRY_BIT } else { 0 };
+            em.emit(cx.o.jump_by_name, name_t as i32, b, NONE);
+            em.free(name_t);
+            if is_tryc(code) {
+                let miss = em.emit(cx.o.jump, 0, 0, 0);
+                bind_tryc_miss(scopes, code, s.line, Some(Fixup { pc: miss, operand: 1 }))?;
+            }
+            Ok(())
+        }
         SBody::Catch => emit_catch(em, cx.o.jump, scopes, s.line),
         SBody::EndCatch => emit_end_catch(em, scopes, s.line),
         SBody::JumpCall { code, is_jump, name, args } => {
@@ -5299,7 +5717,7 @@ fn emit_one(
                     // 非 FuncCall 项（仅手写 AST 可达）：Kotlin 旧行为 `emitCall(name,0,line)`，
                     // 不写 RESULT（`compileMethod:3547-3550`）。
                     _ => {
-                        return emit_call(s, name, &[], cx, em);
+                        return emit_call(s, "CALL", name, &[], cx, ops, cb, em);
                     }
                 };
                 let row = pad_omitted_args(name, &args, cx.calls, cx.decls);
@@ -6324,12 +6742,26 @@ fn emit_call_str(
 /// `b`=argc、`c`=NONE）。桶号与临时槽共用同一槽空间，故函数级临时起点必须 ≥ `maxArgc`。
 fn emit_call(
     s: &SStmt,
+    code: &str,
     name: &str,
     args: &[Option<Expr>],
     cx: &Ctx,
+    ops: &OpcodeTable,
+    cb: &mut CodeBuilder,
     em: &mut Emitter,
 ) -> Result<(), String> {
-    let _ = s;
+    // 静态目标缺失（compileJumpLike:3319-3364 的 known 判据）：CALL/CALLF 与 JUMP 同源，
+    // 非 TRY 一律编 THROW 哨兵复刻原版的**行级错误**时序（装载照常完成、执行到该行才抛）——
+    // 原版判据 CALL_Instruction.SetJumpTo（spec: FunctionIdentifier.cs:3532-3535）与
+    // CALLF_Instruction.SetJumpTo（:1133-1143）→ line.IsError = true；
+    // 文案 = Lang.NotDefinedFunc（lang.emuera-zhs.xml:520）。
+    // 语料判例（eraQueenA+）：CALL SET_SLAVE_AFTERWARDS / CALL FREE_MISSION_CHECK /
+    // CALL FREE_MISSION_CONFIRM 三处目标在语料里根本不存在（唯一命中是被注释掉的那行）。
+    let up = name.to_uppercase();
+    if !cx.calls.knows(&up) {
+        let msg = format!("没有找到指定的函数\"@{name}\"");
+        return emit_static_target_not_found(s, code, msg, ops, cb, em);
+    }
     let row = pad_omitted_args(name, args, cx.calls, cx.decls);
     let call_meta = stage_args_into(&row, Some(name), cx, em)?;
     let pc = em.emit(cx.o.call, 0, row.len() as i32, NONE);
@@ -6762,8 +7194,10 @@ fn lower_arg(a: &SArg, cx: &Ctx, em: &mut Emitter) -> Result<SArg, String> {
         // Kotlin `lowerArgument`（`ErbProgramCompiler.kt:2841-3024`）**没有**这些形态的降级臂
         // ⇒ 参数里的表达式位调用不发射前导 `_CALL`（判据：`SETCOLOR CALC_ALPHA_COLOR(...)`
         // 基线整函数只有一条 marker，见 `SBody::Plain` 的发射注释）。故整支原样返回。
-        SArg::Color { .. } | SArg::Times { .. } | SArg::Varsize(_) => Ok(a.clone()),
-        SArg::VarSet { dest, term, start, end } => {
+        // `SpSortcharaArgument` 在 Kotlin `lowerArgument` 里**没有**降级臂（排序键是 `VarRef`）⇒ 原样。
+        SArg::Color(_) | SArg::Times { .. } | SArg::Varsize(_) | SArg::SortChara { .. } => Ok(a.clone()),
+        SArg::VarSet(v) => {
+            let VarSetArg { dest, term, start, end } = &**v;
             let d = lower_expr(dest, cx, em)?;
             let mut out = [None, None, None];
             for (k, e) in [term, start, end].iter().enumerate() {
@@ -6772,12 +7206,13 @@ fn lower_arg(a: &SArg, cx: &Ctx, em: &mut Emitter) -> Result<SArg, String> {
                 }
             }
             let [term, start, end] = out;
-            Ok(SArg::VarSet { dest: d, term, start, end })
+            Ok(SArg::VarSet(Box::new(VarSetArg { dest: d, term, start, end })))
         }
         // 输入族：`SpInputsArgument` / `SpTInputsArgument` 在 `lowerArgument` 里**有降级臂**
         // （`ErbProgramCompiler.kt` 的 `is SpInputsArgument` / `is SpTInputsArgument`，与
         // `SETCOLOR` 的 `SpColorArgument` 相反），逐槽位递归降级。
-        SArg::SpInputs { def, mouse, can_skip } => {
+        SArg::SpInputs(v) => {
+            let SpInputsArg { def, mouse, can_skip } = &**v;
             let mut out = [None, None, None];
             for (k, e) in [def, mouse, can_skip].iter().enumerate() {
                 if let Some(x) = e {
@@ -6785,9 +7220,10 @@ fn lower_arg(a: &SArg, cx: &Ctx, em: &mut Emitter) -> Result<SArg, String> {
                 }
             }
             let [def, mouse, can_skip] = out;
-            Ok(SArg::SpInputs { def, mouse, can_skip })
+            Ok(SArg::SpInputs(Box::new(SpInputsArg { def, mouse, can_skip })))
         }
-        SArg::SpTInputs { time, def, disp, timeout, mouse, can_skip } => {
+        SArg::SpTInputs(v) => {
+            let SpTInputsArg { time, def, disp, timeout, mouse, can_skip } = &**v;
             let mut out = [None, None, None, None, None, None];
             for (k, e) in [time, def, disp, timeout, mouse, can_skip].iter().enumerate() {
                 if let Some(x) = e {
@@ -6795,7 +7231,7 @@ fn lower_arg(a: &SArg, cx: &Ctx, em: &mut Emitter) -> Result<SArg, String> {
                 }
             }
             let [time, def, disp, timeout, mouse, can_skip] = out;
-            Ok(SArg::SpTInputs { time, def, disp, timeout, mouse, can_skip })
+            Ok(SArg::SpTInputs(Box::new(SpTInputsArg { time, def, disp, timeout, mouse, can_skip })))
         }
         // `SpSwapCharaArgument` 同样在 `lowerArgument` 里有降级臂
         // （`ErbProgramCompiler.kt:2971` `is SpSwapCharaArgument ->`），两槽逐项降级。
@@ -6849,25 +7285,62 @@ fn lower_arg(a: &SArg, cx: &Ctx, em: &mut Emitter) -> Result<SArg, String> {
             Ok(SArg::Opts { tag: *tag, items: out })
         }
         // `SpSplitArgument`（`:2957-2961`）：只降 `targetStr`/`split`；`num` 是 `VarRef` 位，不降。
-        SArg::Split { target, split, dest_name, num } => Ok(SArg::Split {
-            target: match target { Some(e) => Some(lower_expr(e, cx, em)?), None => None },
-            split: match split { Some(e) => Some(lower_expr(e, cx, em)?), None => None },
-            dest_name: dest_name.clone(),
-            num: num.clone(),
-        }),
+        SArg::Split(v) => {
+            let SplitArg { target, split, dest_name, num } = &**v;
+            Ok(SArg::Split(Box::new(SplitArg {
+                target: match target { Some(e) => Some(lower_expr(e, cx, em)?), None => None },
+                split: match split { Some(e) => Some(lower_expr(e, cx, em)?), None => None },
+                dest_name: dest_name.clone(),
+                num: num.clone(),
+            })))
+        }
         // `SpHtmlSplitArgument`（`:2962-2965`）：只降 `targetStr`。
-        SArg::HtmlSplit { target, dest_name, num } => Ok(SArg::HtmlSplit {
-            target: match target { Some(e) => Some(lower_expr(e, cx, em)?), None => None },
-            dest_name: dest_name.clone(),
-            num: num.clone(),
-        }),
+        SArg::HtmlSplit(v) => {
+            let HtmlSplitArg { target, dest_name, num } = &**v;
+            Ok(SArg::HtmlSplit(Box::new(HtmlSplitArg {
+                target: match target { Some(e) => Some(lower_expr(e, cx, em)?), None => None },
+                dest_name: dest_name.clone(),
+                num: num.clone(),
+            })))
+        }
         // `SpArraySortArgument`（`:2952-2956`）：目标不降，只降两个序号。
-        SArg::ArraySort { dest, sort, num1, num2 } => Ok(SArg::ArraySort {
-            dest: dest.clone(),
-            sort: *sort,
-            num1: match num1 { Some(e) => Some(lower_expr(e, cx, em)?), None => None },
-            num2: match num2 { Some(e) => Some(lower_expr(e, cx, em)?), None => None },
-        }),
+        SArg::ArraySort(v) => {
+            let ArraySortArg { dest, sort, num1, num2 } = &**v;
+            Ok(SArg::ArraySort(Box::new(ArraySortArg {
+                dest: dest.clone(),
+                sort: *sort,
+                num1: match num1 { Some(e) => Some(lower_expr(e, cx, em)?), None => None },
+                num2: match num2 { Some(e) => Some(lower_expr(e, cx, em)?), None => None },
+            })))
+        }
+        // `SpPrintImgArgument`（`ErbProgramCompiler.kt:2976-2984`）：name / nameb / namem /
+        // 参数列逐项降级（px 位保真）。
+        SArg::PrintImg { name, nameb, namem, params } => {
+            let n = lower_expr(name, cx, em)?;
+            let lower_opt = |e: &Option<Expr>, cx: &Ctx, em: &mut Emitter| -> Result<Option<Expr>, String> {
+                match e {
+                    Some(x) => Ok(Some(lower_expr(x, cx, em)?)),
+                    None => Ok(None),
+                }
+            };
+            let nb = lower_opt(nameb, cx, em)?;
+            let nm = lower_opt(namem, cx, em)?;
+            let parts = match params {
+                None => None,
+                Some(v) => {
+                    let mut out = Vec::with_capacity(v.len());
+                    for (t, px) in v {
+                        let x = match t {
+                            Some(x) => Some(lower_expr(x, cx, em)?),
+                            None => None,
+                        };
+                        out.push((x, *px));
+                    }
+                    Some(out)
+                }
+            };
+            Ok(SArg::PrintImg { name: n, nameb: nb, namem: nm, params: parts })
+        }
         // `SpPrintShapeArgument`（`:2984-2987`）：逐槽降（含 px 位保真）。
         SArg::PrintShape(params) => {
             let mut out = Vec::with_capacity(params.len());
@@ -6892,7 +7365,8 @@ fn lower_arg(a: &SArg, cx: &Ctx, em: &mut Emitter) -> Result<SArg, String> {
         }
         // `SpDtColumnOptions`（`ErbProgramCompiler.kt:2993-2998`）：降 `dt` / `column` /
         // `values` 三处表达式位，`options`（线值 `DT_DEFAULT`）原样。
-        SArg::DtColumn { dt, column, cols, exprs } => {
+        SArg::DtColumn(v) => {
+            let DtColumnArg { dt, column, cols, exprs } = &**v;
             let d = match dt {
                 Some(e) => Some(lower_expr(e, cx, em)?),
                 None => None,
@@ -6908,7 +7382,7 @@ fn lower_arg(a: &SArg, cx: &Ctx, em: &mut Emitter) -> Result<SArg, String> {
                     None => None,
                 });
             }
-            Ok(SArg::DtColumn { dt: d, column: c, cols: cols.clone(), exprs: ev })
+            Ok(SArg::DtColumn(Box::new(DtColumnArg { dt: d, column: c, cols: cols.clone(), exprs: ev })))
         }
     }
 }
@@ -8373,7 +8847,7 @@ mod tests {
                     is_const: false,
                     const_str: String::new(),
                     const_int: 0,
-                    arg: SArg::Color {
+                    arg: SArg::Color(Box::new(ColorArg {
                         rgb: None,
                         r: Some(Expr::FuncCall {
                             name: "CALC_ALPHA_COLOR".to_string(),
@@ -8382,7 +8856,7 @@ mod tests {
                          line: -1, col: -1 }),
                         g: Some(Expr::IntLiteral(2, -1, -1)),
                         b: Some(Expr::IntLiteral(3, -1, -1)),
-                    },
+                    })),
                 },
             }),
         }];
@@ -9167,6 +9641,29 @@ mod tests {
         assert_eq!(cb2.stmt_string(pool2.stmts[0].code), Some("THROW"));
     }
 
+    /// 语句族补齐（v5 波）：未定义的**静态** CALL / CALLF 编 THROW 哨兵（`emitStaticTargetNotFound`，
+    /// `ErbProgramCompiler.kt:1986-1988`），池 raw = 语句码名、code = "THROW"。
+    /// 原版判据：`CALL_Instruction.SetJumpTo`（spec: FunctionIdentifier.cs:3532-3535）→ `line.IsError`，
+    /// 执行到该行才抛 CodeEE（`Process.cs:1017-1019`）。语料判例：eraQueenA+ 三处（
+    /// `CALL SET_SLAVE_AFTERWARDS` 等目标只出现在注释里）。
+    #[test]
+    fn undefined_static_call_emits_throw_sentinel() {
+        let u = collect_one_named("undefcall", "@F\nCALL NO_SUCH_FUNC\nRETURN\n");
+        assert_eq!(u.unsupported, 0, "CALL 不判未覆盖");
+        // 不能用 `emit_ok`（它喂 `Calls::from_units(&[])`，空表走「旧装置特权」= 一律按已知），
+        // 本判据要的是**非空** known 表：只登记本单元的函数名。
+        let calls = Calls::from_units(std::slice::from_ref(&u));
+        let mut cb = CodeBuilder::new();
+        let (p, _) = emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut cb).unwrap();
+        assert!(
+            p.iter().any(|x| x.inst.op == 196),
+            "未定义静态 CALL ⇒ THROW marker（op=196），实际流 {:?}",
+            p.iter().map(|x| x.inst.op).collect::<Vec<_>>()
+        );
+        let pool = cb.stmt_pool_snapshot();
+        assert_eq!(cb.stmt_string(pool.stmts[0].raw), Some("CALL"), "池 raw = 触发语句码名");
+        assert_eq!(cb.stmt_string(pool.stmts[0].code), Some("THROW"));
+    }
     /// `SIF cond / BREAK` 合法（BREAK 不在 BlockTable ⇒ role=NONE，不判块）。
     #[test]
     fn sif_then_break_is_legal() {

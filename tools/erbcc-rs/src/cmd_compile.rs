@@ -90,6 +90,11 @@ pub struct CompileArgs {
     /// `--engine-profile <profile_id>`（Kotlin B6 ENGC-3b 的同名开关；三档见
     /// [`crate::engine_profile::all`]）。`None` = 零过滤，行为与产物和不带时逐字节一致（I7）。
     pub engine_profile: Option<&'static crate::engine_profile::Profile>,
+    /// `--engine-report <json 路径>`（Kotlin 同名开关；pack 的 D11 交接面）。
+    ///
+    /// 必须与 `--engine-profile` 同用（Kotlin `engineReportArgError` 同判决）；报告由
+    /// [`crate::engine_report`] 从**本腿本次**编译面装配，不读任何旧产物。
+    pub engine_report: Option<PathBuf>,
 }
 
 /// R9-F 路由裁决：返回 `Some(true)` = 走无 java Rust 链，`Some(false)` = 走 JVM kernel。
@@ -112,6 +117,19 @@ fn use_rust_chain(parsed: &CompileArgs) -> bool {
 }
 
 pub fn execute(args: &[String]) -> Outcome<i32> {
+    execute_with_exit(args, true)
+}
+
+/// 进程内档（集成测试用）：成功路径**不 `exit`**，正常析构后返回 0。
+///
+/// 旧实现靠 `rustcompile::run_rust_only` 里的 `cfg!(test)` 判定拦 exit，但集成测试
+/// 链接的是非 test 档库、判据恒假 ⇒ 对拍测试在比较段之前就被成功路径带走（GATE-BASELINE-1）。
+/// 显式参数把「是否杀进程」从编译档形态里解耦。
+pub fn execute_in_process(args: &[String]) -> Outcome<i32> {
+    execute_with_exit(args, false)
+}
+
+fn execute_with_exit(args: &[String], exit_on_success: bool) -> Outcome<i32> {
     let repo_root = find_repo_root(&current_dir())
         .ok_or_else(|| ErbccError::Io(format!(
             "找不到仓库根（从 {:?} 往上没有 core-vm 编译器源码标记）：\
@@ -119,7 +137,7 @@ pub fn execute(args: &[String]) -> Outcome<i32> {
             current_dir()
         )))?;
     let env: &kernel::EnvFn = &kernel::os_env;
-    orchestrate(&repo_root, args, env, &PRODUCTION)
+    orchestrate_with_exit(&repo_root, args, env, &PRODUCTION, exit_on_success)
 }
 
 /// [execute] 的可注入版本（仓库根 + 环境 + 依赖函数），让编排逻辑与闸在
@@ -129,6 +147,16 @@ pub fn orchestrate(
     args: &[String],
     env: &kernel::EnvFn,
     deps: &Deps,
+) -> Outcome<i32> {
+    orchestrate_with_exit(repo_root, args, env, deps, true)
+}
+
+fn orchestrate_with_exit(
+    repo_root: &Path,
+    args: &[String],
+    env: &kernel::EnvFn,
+    deps: &Deps,
+    exit_on_success: bool,
 ) -> Outcome<i32> {
     let parsed = parse_args(args)?;
     // R9-F：**缺省链 = 无 java Rust 装配**（R9-H-E1 已把四件套做到与 Kotlin 腿逐字节等）；
@@ -151,7 +179,9 @@ pub fn orchestrate(
             &parsed.corpus_root,
             &parsed.out_dir,
             parsed.jobs,
+            exit_on_success,
             parsed.engine_profile,
+            parsed.engine_report.as_deref(),
         );
     }
     if parsed.limit.is_some() && !parsed.kotlin && !parsed.native {
@@ -386,6 +416,7 @@ pub fn parse_args(args: &[String]) -> Outcome<CompileArgs> {
     let mut kotlin = false;
     let mut jobs = crate::pipeline::default_jobs();
     let mut engine_profile: Option<&'static crate::engine_profile::Profile> = None;
+    let mut engine_report: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -436,6 +467,13 @@ pub fn parse_args(args: &[String]) -> Outcome<CompileArgs> {
                 })? .max(1);
                 i += 1;
             }
+            "--engine-report" => {
+                let v = args.get(i + 1).cloned().ok_or_else(|| {
+                    ErbccError::Usage("--engine-report 需要参数".into())
+                })?;
+                engine_report = Some(PathBuf::from(v));
+                i += 1;
+            }
             "--engine-profile" => {
                 let v = args.get(i + 1).cloned().ok_or_else(|| {
                     ErbccError::Usage("--engine-profile 需要参数".into())
@@ -452,6 +490,13 @@ pub fn parse_args(args: &[String]) -> Outcome<CompileArgs> {
             }
         }
         i += 1;
+    }
+    // Kotlin `engineReportArgError`：报告只在带档位时合法（报告描述的是某一目标档的缺口）。
+    if engine_report.is_some() && engine_profile.is_none() {
+        return Err(ErbccError::Usage(
+            "--engine-report / --engine-report-md 需要配合 --engine-profile 使用             （报告描述的是某一目标档的缺口；不带档位时请去掉报告参数）"
+                .into(),
+        ));
     }
     let corpus_raw = corpus_raw.ok_or_else(|| ErbccError::Usage("缺少 --corpus 参数".into()))?;
     let corpus_dir = absolutize(Path::new(&corpus_raw));
@@ -473,6 +518,7 @@ pub fn parse_args(args: &[String]) -> Outcome<CompileArgs> {
         kotlin,
         jobs,
         engine_profile,
+        engine_report,
     })
 }
 

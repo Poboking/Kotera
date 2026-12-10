@@ -208,7 +208,7 @@ impl StmtError {
 }
 
 /// `PrintSpec.parse` 的可观测投影（Kotlin `PrintSpec`）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PrintSpec {
     pub code: String,
     pub arg_type: String,
@@ -546,7 +546,15 @@ impl<'a> StmtParser<'a> {
             }
         }
         // 4. 赋值两段式
-        self.parse_assignment_line(content, line_no)
+        let rec = self.parse_assignment_line(content, line_no);
+        // `--engine-report` 的数据面收点（Kotlin `CorpusCompile.kt:898-911` 同一判决位）：
+        // 行首名不在目标档合法集内、且这行读不出赋值运算符 ⇒ 既不是命令也不是赋值，
+        // 就是「目标档不认这个行首命令」。纯副作用，**不参与成败判定**（下面的 Err 照旧
+        // 毒化切片），关闭态（未带 `--engine-report`）零开销。
+        if rec.is_err() && !head_allowed {
+            crate::engine_report::note_gated_command(&upper, line_no);
+        }
+        rec
     }
 
     fn parse_increment_line(&self, content: &str, line_no: i32) -> Result<StmtRecord, StmtError> {

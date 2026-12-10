@@ -12,6 +12,8 @@ import com.eratw.port.core.config.ConfigStore
 import com.eratw.port.core.config.ConfigValue
 import com.eratw.port.core.config.EffectiveConfig
 import com.eratw.port.core.config.JsonSetting
+import com.eratw.port.core.config.ScopedVariableCorpusProbe
+import com.eratw.port.core.config.ScopedVariableSwitch
 import com.eratw.port.core.config.parseBoolLiteral
 import com.eratw.port.core.data.csv.CharaCsvLoader
 import com.eratw.port.core.data.csv.GameData
@@ -954,6 +956,32 @@ class GameSession(
     private val sharpWarnBuffer = ArrayList<String>()
 
     /**
+     * VARI/VARS 开关的**取值来源**（`ScopedVariableSwitch.SOURCE_*`）。
+     *
+     * 取值面见 [com.eratw.port.core.config.ScopedVariableSwitch] 的裁决表：
+     * `setting.json` 有该键 ⇒ 按文件值；缺键而产物含 VARI/VARS ⇒ 按语料代填；
+     * 两者都没有 ⇒ 原版缺省 false（值不可观测）。
+     *
+     * 这是取证读数（同 [erdWarnings] 的形状）：回答「这个值到底从哪来的」，
+     * 而不是让玩家看一个来路不明的开关。
+     */
+    var scopedVarSource: String = ScopedVariableSwitch.SOURCE_DEFAULT
+        private set
+
+    /**
+     * 「已按语料启用 UseScopedVariableInstruction」的装载期留痕（2026-12-10 eraFL 阻断处置）。
+     *
+     * 触发条件 = `<gameRoot>/setting.json` 缺该键（Android 出包链不随包该文件），
+     * 而产物里存在 VARI/VARS 指令。文案带命中条数与首见行号，供取证/诊断页直接读，
+     * 不必再扫一遍语句池（形态对齐原版 `ParserMediator` 的 warningList：装载期记、
+     * 装载完一起交出、之后不重发）。不触发时恒空。
+     */
+    val scopedVariableNotices: List<String> get() = scopedVarNoticeBuffer
+
+    /** [scopedVariableNotices] 的后备缓冲（装配第 7d 步写入）。 */
+    private val scopedVarNoticeBuffer = ArrayList<String>()
+
+    /**
      * 随包角色模板装配期的告警清单（ERA-W1）。目前唯一来源 = [modLinkOrderIds] 声明非法
      * （含重复 ID）触发整体降级目录名序时的 WARN（fail-closed，不抛）；模板 CSV 解析告警
      * 沿用 A2 的忽略口径（`ignoredWarnings` 落地即弃，不进本清单）。
@@ -1666,6 +1694,23 @@ class GameSession(
             stageMark?.invoke("session.compatAudit")
         }
 
+        // 7d) UseScopedVariableInstruction 的取值裁决（2026-12-10 eraFL 首事件阻断）：
+        //     `setting.json` 是语料自带数据（eraFL 明文 true），原版 PC 上就靠它打开；
+        //     Android 出包链当前不随包该文件 ⇒ 包里读到的是「缺键」，若照缺键＝false 处理，
+        //     eraFL 的 UPDATE.ERB:42 `VARI CSV_NO` 就会在首次执行时中止回合。
+        //     判据是**产物里的指令表**（不是语料源码文本），所以降级切片编不进产物、
+        //     不会翻面；显式 false 一律尊重。裁决表与两条纪律见 ScopedVariableSwitch 类注释。
+        //     扫一趟语句记录头（不物化语句），只在「缺键」时才走 —— 有该键的游戏零扫描。
+        val jsonSetting = JsonSetting.loadGameDir(gameRoot)
+        val scopedVarUsage = if (jsonSetting.useScopedVariableInstructionDeclared) {
+            null
+        } else {
+            ScopedVariableCorpusProbe.scan(effectiveProgram)
+        }
+        val scopedVar = ScopedVariableSwitch.resolve(jsonSetting, scopedVarUsage)
+        scopedVarSource = scopedVar.source
+        scopedVar.notice?.let { scopedVarNoticeBuffer.add(it) }
+
         // 8) 运行期。存档/系统语句宿主缺省 = 真存档层：落盘走 `<gameRoot>`（原版 Program.ExeDir，
         //    Program.cs:207 的同一根），路径由 SaveConfig 产出（Config.cs:467-481）。
         //    R7-C4：VM 吃 overlay Program（无补丁时 === program）；FunctionTable 尾段追加
@@ -1723,11 +1768,9 @@ class GameSession(
                 // `JSONConfig.Data.UseScopedVariableInstruction` 决定 VARI/VARS 能否执行
                 // （FunctionIdentifier.cs:4123-4127 + IdentifierDictionary.cs:624）。旧实现
                 // 把本作 4.980 的 false 写死进缺省，eraFL 这类 setting.json=true 的游戏
-                // 会在首次执行 VARI 时抛 CanNotUseVAR —— 现按**游戏目录自己的**文件取值。
-                .copy(
-                    useScopedVariableInstruction =
-                        JsonSetting.loadGameDir(gameRoot).useScopedVariableInstruction,
-                )
+                // 会在首次执行 VARI 时抛 CanNotUseVAR —— 现按**游戏目录自己的**文件取值；
+                // 文件缺该键（出包链不随包 setting.json）时按第 7d 步的裁决代填/回落。
+                .copy(useScopedVariableInstruction = scopedVar.enabled)
                 .copy(
                     moneyLabel = rooted.moneyLabel,
                     moneyFirst = rooted.moneyLabelFirst,

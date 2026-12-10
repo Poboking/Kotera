@@ -4,8 +4,18 @@
 #   sub<TAB><lhs><TAB><rhs>  Rust 把这一整行改打印成 rhs（rhs 必须是 Rust USAGE 里的整行原文）
 # 每条 lhs 在 kotlin-usage.txt 主体里必须恰好出现一次；sub 的 rhs 在 cli::USAGE 里必须恰好出现一次。
 # 遗漏理由只写在 src/cli.rs 的文件头 KDoc 里，不写进本文件（避免把说明混进判据）。
-sub	  erbcc compile --corpus <ERB目录> --out <产物目录> [--limit <N>] [--mode strict|compat] [--allow-parse-failures <容错清单>]	  erbcc compile --corpus <ERB目录> --out <产物目录> [--limit <N>]
+sub	  erbcc compile --corpus <ERB目录> --out <产物目录> [--limit <N>] [--mode strict|compat] [--allow-parse-failures <容错清单>] [--require-fold] [--foreign-corpus] [--native-plugins <id[,id...]>]	  erbcc compile --corpus <ERB目录> --out <产物目录> [--limit <N>] [--engine-profile <profile_id>] [--engine-report <json 路径>]
+sub	--engine-profile <profile_id>（scan/compile/check/audit 通用，目标引擎档位过滤）:	--engine-profile <profile_id>（compile 通用，目标引擎档位过滤）:
 sub	  退出码        0 = 审计完成且（--strict 时）无硬差异；1 = 编译失败或 --strict 下有硬差异、或可达性读数与基线有漂移；2 = 参数错误（含 `--allow` 白名单不是合法 UTF-8 的拒绝档，以及两个基线开关缺 --reachability 或互斥同给）	  退出码        0 = 审计完成且（--strict 时）无硬差异；1 = 编译失败或 --strict 下有硬差异；2 = 参数错误（含 `--allow` 白名单不是合法 UTF-8 的拒绝档）
+drop	  erbcc dump-builtins [--out <tsv>]     # 内建函数语义表（Rust 腿读表，替代手抄）
+drop	  erbcc dump-opcodes [--out <tsv>]      # 指令/语句表：opcode 编号 + 别名 + kind 段
+drop	  erbcc dump-fold [--out <tsv>]         # 常量折叠探针（输入 → 折叠结果，非「可折名单」）
+drop	  erbcc dump-tokens <语料根> [--limit N] [--out <tsv>]  # 词法面夹具：逻辑行 + 逐行 token（P2-1 对拍面）
+drop	  erbcc dump-funcodes [--out <tsv>]      # FunctionCode 全枚举 + BY_NAME（语句名→语句码真源）
+drop	  erbcc dump-stmt <语料根> [--limit N] [--out <tsv>]  # 语句分派夹具：类名/语句码/参数形态（P2-2a 对拍面）
+drop	  erbcc dump-expr <语料根> [--limit N] [--out <tsv>]  # 表达式层夹具：参数原文→表达式列表（P2-2b/c 对拍面）
+drop	  erbcc dump-args <语料根> [--limit N] [--out <tsv>]  # 参数层夹具 B1：单表达式/常量族的形态与常量身份
+drop	  check 无过滤面（新鲜度检查不消费档位），仅做参数校验与解析。
 drop	  --mode        strict | compat（缺省 strict）
 drop	                strict：任何解析失败都拒落盘（出包默认，防编译器回归被吞）。
 drop	                compat：配合 --allow-parse-failures 使用，清单内失败切片降级为 THROW 空体桩
@@ -14,6 +24,36 @@ drop	                「该函数不可用」，而不是静默返回默认值�
 drop	  --allow-parse-failures <清单>
 drop	                容错档清单（每行 `相对路径:行号`，`#` 开头为注释）。仅 --mode compat 接受。
 drop	                清单外的任何失败、或清单项未命中（源已修好/行号漂移）一律退出码 1。
+drop	  --require-fold  正式产物口径：要求常量关键字解析期折叠的数据面完整（CSV/系统名表/ERD 表）。
+drop	                数据面缺失时折叠会静默归零、产物退回运行期按名查表，故这里直接退出码 1。
+drop	                gradle :tools:erbcc:compileCorpus 恒带此开关，手工调试可不带。
+drop	  --foreign-corpus
+drop	                声明本语料根是第三方游戏（= gradle `-PeratwForeignCorpus=1` 同一身份）。
+drop	                ERD 一项随之按官方口径放宽：没有用户 ERD 表不是错误（ErhLoader.cs:274-283），
+drop	                只对 eraTW 语料保留「ERD 表必须非空」的打包判据。
+drop	  --native-plugins <id[,id...]>
+drop	                本次启用的 NativePlugin id 逗号表（账本 = specs/native-plugins.input.yaml 的 enabled）。
+drop	                缺省 = 账本 `enabled: true` 集合（NativePluginData.ENABLED_IDS，与 app / 出包脚本
+drop	                同一个单源）；显式 none/off/0/false = 不启用任何插件（仅回归对拍）；未知 id 退出码 2。
+drop	                启用插件的 constOverrides 在两处常量折叠面生效（中和语料里烧死的 API key 等
+drop	                敏感字面值，不改磁盘字节），宿主按同一集合注册适配器。
+drop	  --erb-disable <清单>
+drop	                **待适配档**追加规则（行式，`/` 结尾 = 目录前缀，# 注释）：现在不编译、
+drop	                将来可能重新适配的**非插件**补丁（specs/erb-disable.list）。插件的禁载
+drop	                不在这里写：账本里 `enabled: false` 的插件，其 erbPathPrefixes 由生成器派生进
+drop	                NativePluginData.DERIVED_ERB_DISABLE_RULES，恒生效、不可被本参数覆盖或绕过；
+drop	                清单规则若命中已启用插件拥有的路径，退出码 2（防「启用却被另一处禁掉」）。
+drop	  --erb-disable-permanent <清单>
+drop	                **永久档**规则（specs/erb-disable-permanent.list）：以后都不打算适配的脚本。
+drop	                与 --erb-disable 语法、判定、留痕完全相同，区别只在来源语义；构建期
+drop	                gradle compileCorpus 与出包链默认强制传入，无需也不能靠运行期开关绕过。
+drop	                两档规则 ∪ 账本派生表合并成 ErbDisablePlan 后一次判定，不复制判定逻辑。
+drop	                命中规则的 `.ERB` 脚本整体排除（.ERH 与标签保留，见 core ErbPatchPolicy KDoc），
+drop	                manifest 落 disabled-erb 段留痕。
+drop	  --engine-report-md <md 路径>
+drop	                把同一份报告渲染成 Markdown（人类可读；段与取值口径见扩展段契约）。
+drop	                必须与 --engine-profile 同用；可与 --engine-report 同给或单独给，
+drop	                缺省不落盘（旧命令行行为零变化）。
 drop	  --reachability 追加可达性/可移植性报告（缺省关；审计的 stdout/退出码/TSV 与不带本开关时逐字节相同）：根 = 事件名（IdentifierDictionary.cs:72-89）∪ 系统名（:91-135），BFS 给可达集与深度；静态不可判定的调用落成 dynamic-call 行（报告是下界）；可达函数上的 CLIENTWIDTH/CLIENTHEIGHT/GETFONT/GGETFONT*/GDRAWTEXT 按 persist/display/unknown 分级
 drop	  --reach-out    可达性报告 TSV（缺省 = --out 同目录的 reachability.tsv；仅 --reachability 时生效）
 drop	  --reach-expect 可达性读数对拍基线（仅 --reachability 时生效，与 --reach-write-expect 互斥）：基线是纯 ASCII key=value（version=1 + roots/reachable/dynamicCalls/portability/persist 五项计数 + 全表 TSV 的 tsvSha256）；六项全等 ⇒ 追加一行「reachability 基线一致」；任一漂移 ⇒ stderr 逐字段一行「reachability 基线不一致：<field> 期望 <a> 实际 <b>」并退出码 1；基线文件坏（非文件/缺字段/未知或重复字段/version 不认识/tsvSha256 不是 64 位小写十六进制）⇒ 退出码 2

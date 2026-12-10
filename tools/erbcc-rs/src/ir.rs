@@ -639,8 +639,9 @@ pub enum ArgBody {
         ints: Option<Vec<i64>>,
         strs: Option<Vec<u32>>,
     },
-    /// 38 `SP_SORTCHARA` 的 `u8 sortOrder`（排序键走 `One`）。
-    SortOrder(u8),
+    /// 38 `SP_SORTCHARA`：排序键（`ref`）+ `u8 sortOrder`（`ErbcWriter.kt:1127-1130`：
+    /// `u32 ref(sortKey)` 后接 `u8 sortWire(sortOrder)`）。
+    SortChara { key: u32, order: u8 },
     /// 43 `SP_TIMES` / 46 `STR_DOUBLE`：目标槽 + `f64`（按 `i64` 位模式存，与写侧 `f64` 同字节）。
     Times { dest: u32, value: i64 },
     /// 47 `HTML_PRINT_LINE_END`：项 / 行尾模式。
@@ -1140,24 +1141,27 @@ pub struct CodeBuilder {
     code: Vec<Inst>,
     lines: Vec<i32>,
     strings: Vec<String>,
-    string_index: HashMap<String, u32>,
+    /// PERF-13（2026-12-09）：全局四池的去重索引换 FxHash（段 0 串池 2.1 M 项、
+    /// 常量 / 根 / 调用点同量级；SipHash 在这些短键上是纯开销）。哈希只定桶位，
+    /// 池序由按身份追加的 `Vec` 决定 ⇒ 产物字节不受影响。
+    string_index: crate::fxhash::FxHashMap<String, u32>,
     constants: Vec<i64>,
-    constant_index: HashMap<i64, u32>,
+    constant_index: crate::fxhash::FxHashMap<i64, u32>,
     /// 构建器内部保持 owned（`'static`）：`build` 产出的模型名字全持 `Cow::Owned`，
     /// 对任意 `'a` 协变成立；借用侧（`decode` 产物）要进构建器时在入口处深拷贝。
     /// 这样 `CodeBuilder` 不带生命周期参数，前端（family.rs）签名零波及。
     functions: Vec<FuncInfo<'static>>,
-    name_to_index: HashMap<String, usize>,
+    name_to_index: crate::fxhash::FxHashMap<String, usize>,
     call_args: Vec<CallSite<'static>>,
     /// `pc → call_args` 下标（PERF-06）：同 pc 覆盖语义不变，免去 15 万调用点的线性
     /// `find`（全量语料上是 O(n²)，实测占装配「build」相位的大头）。
-    call_site_index: HashMap<u32, usize>,
+    call_site_index: crate::fxhash::FxHashMap<u32, usize>,
     global_slots: i32,
     /// 表达式节点 arena（结构相等即共享，`ExprArena`）。
     expr_arena: ExprArena,
     /// 表达式根表（每项是节点下标）；`expr_root_index` 负责「结构相等复用同一条目」。
     expr_roots: Vec<u32>,
-    expr_root_index: HashMap<u32, u32>,
+    expr_root_index: crate::fxhash::FxHashMap<u32, u32>,
     /// 段 3 的**另一片**节点 arena 与串池（段内局部，不与段 2 共享下标）。
     stmt_arena: ExprArena,
     /// 段 3 语句池：**按身份追加**，不做任何去重（`Program.addStatement:818`）。
@@ -1178,7 +1182,7 @@ impl CodeBuilder {
             lines: Vec::with_capacity(code_count),
             functions: Vec::with_capacity(function_count),
             call_args: Vec::with_capacity(call_site_count),
-            call_site_index: HashMap::with_capacity(call_site_count),
+            call_site_index: crate::fxhash::fx_map_with_capacity(call_site_count),
             ..Default::default()
         }
     }
@@ -1379,8 +1383,8 @@ impl CodeBuilder {
     /// 取走表达式根表（`(roots, roots_index)`），与 [`Self::swap_expr_arena`] 配套。
     pub fn swap_expr_roots(
         &mut self,
-        incoming: (Vec<u32>, HashMap<u32, u32>),
-    ) -> (Vec<u32>, HashMap<u32, u32>) {
+        incoming: (Vec<u32>, crate::fxhash::FxHashMap<u32, u32>),
+    ) -> (Vec<u32>, crate::fxhash::FxHashMap<u32, u32>) {
         let old = (
             std::mem::replace(&mut self.expr_roots, incoming.0),
             std::mem::replace(&mut self.expr_root_index, incoming.1),
@@ -1690,14 +1694,17 @@ impl LocalPool {
 /// 唯一决定，故写出的字节与 owned 版逐字节相同。
 struct PoolIndex<'a> {
     items: Vec<&'a str>,
-    index: HashMap<&'a str, u32>,
+    /// PERF-13 候选 4：池去重表用 FxHash。段 3 池 2.13 M 项、段 2 池同量级，SipHash13
+    /// 在这些短串上是纯开销（实测 preseed 0.38–0.65 s、nodes 0.44 s）；哈希只定桶位，
+    /// 池序由 `items` 插入序决定 ⇒ 产物字节不受影响。
+    index: crate::fxhash::FxHashMap<&'a str, u32>,
 }
 
 impl<'a> PoolIndex<'a> {
     fn new() -> Self {
         Self {
             items: Vec::new(),
-            index: HashMap::new(),
+            index: crate::fxhash::FxHashMap::default(),
         }
     }
 
@@ -1706,7 +1713,7 @@ impl<'a> PoolIndex<'a> {
     fn with_capacity(n: usize) -> Self {
         Self {
             items: Vec::with_capacity(n),
-            index: HashMap::with_capacity(n),
+            index: crate::fxhash::fx_map_with_capacity(n),
         }
     }
 
@@ -2436,7 +2443,10 @@ fn write_arg(o: &mut Out, a: &Arg) -> Result<(), String> {
                 }
             }
         }
-        ArgBody::SortOrder(x) => o.u8(*x),
+        ArgBody::SortChara { key, order } => {
+            o.u32(*key);
+            o.u8(*order);
+        }
         ArgBody::Times { dest, value } => {
             o.u32(*dest);
             o.i64(*value);
@@ -2747,7 +2757,7 @@ fn read_arg(c: &mut Cur, idx: usize) -> Result<Arg, String> {
                 strs,
             }
         }
-        38 => ArgBody::SortOrder(c.u8()?),
+        38 => ArgBody::SortChara { key: c.u32()?, order: c.u8()? },
         43 | 46 => ArgBody::Times {
             dest: c.u32()?,
             value: c.i64()?,
@@ -3563,7 +3573,7 @@ mod tests {
                 37,
                 ArgBody::SetArray { dest: 1, exprs: vec![], ints: None, strs: Some(vec![5]) },
             ),
-            mk(18, 14, StmtBody::NoFields, 38, ArgBody::SortOrder(2)),
+            mk(18, 14, StmtBody::NoFields, 38, ArgBody::SortChara { key: 5, order: 2 }),
             mk(19, 17, StmtBody::NoFields, 43, ArgBody::Times { dest: 1, value: 0x3ff0_0000_0000_0000 }),
             mk(20, 18, StmtBody::NoFields, 46, ArgBody::Times { dest: 1, value: 0 }),
             mk(21, 19, StmtBody::NoFields, 47, ArgBody::HtmlLineEnd { term: 1, line_end: 2 }),

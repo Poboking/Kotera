@@ -24,8 +24,8 @@ use crate::types::{
 /// 1. `compile --mode` + `--allow-parse-failures`（R7-PATCH-MOD 的 compat 容错档）：
 ///    Rust `compile` 只走 strict「任何解析失败都拒落盘」这一条路（`cmd_compile`），
 ///    compat 的 THROW 空体桩、`degraded-slices` manifest 段与容错清单校验一行都没移植
-///    ⇒ 用法行用 `sub` 回落成 `[--limit <N>]` 收尾，说明 8 行（`--mode` 起 5 行 +
-///    `--allow-parse-failures` 3 行）整行 `drop`。
+///    ⇒ 用法行用 `sub` 回落成 `[--limit <N>] [--engine-profile …] [--engine-report …]` 收尾，
+///    说明 8 行（`--mode` 起 5 行 + `--allow-parse-failures` 3 行）整行 `drop`。
 /// 2. `audit --reachability` / `--reach-out`（R6 的可达性/可移植性报告）：Rust `audit` 只做
 ///    「解析期使用点 × 运行期真实命名空间」的未绑定符号审计，不产可达集、不产
 ///    reachability.tsv ⇒ 2 行 `drop`。
@@ -42,17 +42,46 @@ use crate::types::{
 /// `err()` 恒退 2；缺档提示见 `Main.kt:887-890`，打一行后返回 `AllowList.EMPTY`、不占退出码）。
 /// **这两行刻意不增减行数**：`Main.kt` 的 `USAGE` 区间（`:53-123`）与 `:123` 之后的行号在全仓
 /// 各处被点名引用，USAGE 里多一行会把它们整体错位。
+///
+/// ## 2026-12-10 基准重出 + 新增的两条「打印而不 drop」
+///
+/// 旧基准停在 2026-11-01（6749 字节）之后 Kotlin 连加 `--require-fold` / `--foreign-corpus` /
+/// `--native-plugins` / `--erb-disable(-permanent)` / `--engine-profile` / `--engine-report(-md)`
+/// 与 8 个 `dump-*` 子命令，而 Rust 侧一行没跟 ⇒ 应用式对拍虽然绿，闸对这批开关其实是**瞎的**
+/// （判别力 2 只能看见基准里有的名字）。本次按本文件头的重出命令重出基准（11543 字节，
+/// sha256 `bdb4369ac842c0290208fdefd5c0dd5eb082725c4ae6758079a216d50d6c188f`），并做两件事：
+///
+/// 5. **打印**（不再 drop）：`--engine-profile` 与 `--engine-report` 两族。Rust 全量链自
+///    `engine_profile` / `engine_report` 两个模块起真的接了这个开关（`cmd_compile` 的参数面、
+///    `rustcompile` 的档位门控与缺口报告），报告文案与 Kotlin 同源（含「必须与
+///    `--engine-profile` 同用」「strict 失败也要完整落盘」两句，逐行不 sub）。
+///    与 Kotlin 的差异只有 `--engine-profile` 段头一行：Kotlin 写「scan/compile/check/audit 通用」，
+///    Rust 只有 `compile` 消费档位 ⇒ 段头用 `sub` 改成「compile 通用」，并把
+///    「check 无过滤面」那一行整行 `drop`（Rust 的 `check` 根本不解析该开关）。
+/// 6. 其余仍是 `drop`，理由逐条：
+///    - 8 行 `dump-*` 子命令：本 crate 没有 `dump-*` 的 bin（导出面只在 Kotlin 腿，
+///      见 `tables.rs` 的文件头：Rust 只**读**导出的 TSV）；
+///    - `--require-fold`（3 行）/ `--foreign-corpus`（4 行）/ `--native-plugins`（6 行）/
+///      `--erb-disable`（6 行）/ `--erb-disable-permanent`（7 行）：Rust 全量链不接这些 CLI 开关，
+///      折叠数据面、第三方语料身份与插件账本都按缺省口径**内部**定（`rustcompile` 从
+///      `native_plugins::load` 取账本、从 `CSV/` 直读折叠数据），开成 CLI 面就是广告不存在的档；
+///    - `--engine-report-md`（4 行）：Markdown 渲染器在 Kotlin 侧 `EngineReportMarkdown`，
+///      Rust 只出 JSON（pack 的 `--engine-config` 通道吃 JSON，md 是给人读的旁路）。
 pub const USAGE: &str = r#"erbcc - EraBasic 编译器 (eratw-android)
 
 用法:
   erbcc scan --corpus <ERB目录> [--use-index <lazyloadingfiles.dat>] [--rename <_Rename.csv>] [--out <报告目录>]
   erbcc symbols --corpus <ERB目录> [--json <输出文件>]
-  erbcc compile --corpus <ERB目录> --out <产物目录> [--limit <N>]
+  erbcc compile --corpus <ERB目录> --out <产物目录> [--limit <N>] [--engine-profile <profile_id>] [--engine-report <json 路径>]
   erbcc check --corpus <ERB目录> [--out <产物目录>]
   erbcc audit --corpus <ERB目录> [--game-root <游戏根>] [--out <TSV文件>] [--limit <N>] [--strict] [--allow <白名单>]
   erbcc audit --corpus <ERB目录> [--game-root <游戏根>] --roundtrip [--artifact-dir <产物目录>] [--limit <N>]
   erbcc --help
   erbcc --version
+
+--engine-profile <profile_id>（compile 通用，目标引擎档位过滤）:
+  profile_id ∈ EngineProfiles.TARGETS（snake_4981 / em_ee_1824_v22 / v24_1824）；
+  未知 id 退出码 2 并列出支持表。不带此 flag = 零过滤：行为与产物和不带时逐字节一致。
 
 symbols 选项（@标签符号表，规约见 specs/loader.md 附录 D）:
   --corpus          游戏数据根（ERB 语料所在目录）
@@ -64,6 +93,12 @@ compile 选项（全量语料 → .erbc 产物 + 确定性 manifest，规约见 
   --corpus      游戏数据根（ERB 语料所在目录）
   --out         产物输出目录（默认 tools/erbcc/erbc-out/；落成 <out>/erbc.v1/{program.erbc,program.meta,manifest.txt}）
   --limit       只编译前 N 个文件（调试用；manifest 会注明，正式产物必须全量）
+  --engine-report <json 路径>
+                输出目标档缺口报告（形状契约见 ENGCOMPAT §8.0.3；必须与 --engine-profile
+                同用，否则退出码 2）。即使 compile 按 strict 模式解析失败退出非零，
+                报告也完整写出已收集的全部 unknown 命中（先写报告、后取退出码）。
+                报告 v1.1 起追加 unsupported（构造/命令/函数缺口）与 nativeFunctions
+                （缺失/宿主/可用）两段，旧字段名与顺序不变。
   退出码        0 = 成功并落盘；1 = 编译/构建失败（stderr 逐条给 文件:行号，不落盘）；2 = 参数错误
   侧车          program.meta 是装载期元数据（函数元数据 / #DIM / 标签 / 数据节 / 宏表），
                 与 program.erbc 成对分发；装载侧用 ProgramLoader + BootMetadata.read 一起读。

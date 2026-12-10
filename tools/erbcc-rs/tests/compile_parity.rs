@@ -157,8 +157,12 @@ fn run_kotlin_leg(corpus: &Path, out: &Path, tag: &str) -> (i32, String, String)
 }
 
 /// 腿 B：Rust 编排（真 kernel 桥 + 真清单函数）。
+///
+/// 走 `execute_in_process`（不 `exit`）：CLI 档的成功路径会 `process::exit(0)` 省 11 s
+/// 析构，而集成测试链接的是非 test 档库，`cfg!(test)` 拦不住 ⇒ 比较段永远跑不到
+/// （GATE-BASELINE-1 的「对拍没结论」真因）。
 fn run_rust_leg(corpus: &Path, out: &Path) -> Outcome<i32> {
-    cmd_compile::execute(&[
+    cmd_compile::execute_in_process(&[
         "--corpus".to_string(),
         corpus.to_string_lossy().into_owned(),
         "--out".to_string(),

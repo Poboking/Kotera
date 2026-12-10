@@ -43,13 +43,32 @@ fn report_skip(notes: &mut Vec<String>, skipped: &mut usize, name: &str, file: &
     *skipped += 1;
 }
 
+
+/// 语料缓存装载的并发度：与 CPU 侧 `jobs` 分开可调（缓存是纯 open 型 I/O，与解析/发射的
+/// 内存带宽模型不同；本机实测放大到 `jobs×4` 更快、缩到 `jobs` 更慢）。`ERBCC_CACHE_JOBS`
+/// 可在不改命令行的前提下实测调参，缺省 = `jobs×4`（上限 32）。
+fn cache_jobs_for(jobs: usize) -> usize {
+    if let Some(n) = std::env::var("ERBCC_CACHE_JOBS").ok().and_then(|s| s.parse::<usize>().ok()) {
+        return n.max(1);
+    }
+    (jobs * 4).clamp(8, 32)
+}
+
+
 pub fn run_rust_only(
     repo_root: &Path,
     corpus_root: &str,
     out_dir: &Path,
     jobs: usize,
+    // 上游 PERF 波：CLI 档成功时 `process::exit(0)` 省析构；进程内档（集成测试）走正常返回。
+    exit_on_success: bool,
+    // Kotera 独有：`--engine-profile` 三档门控（见 `engine_profile` 模块 KDoc）。
     profile: Option<&'static crate::engine_profile::Profile>,
-) -> Outcome<i32> {    let corpus = PathBuf::from(corpus_root);
+    // `--engine-report <json 路径>`：目标档缺口报告（见 `engine_report` 模块 KDoc）。
+    // `None` = 不写报告，收集层不开（零开销、产物与行为逐字节不变）。
+    report_path: Option<&Path>,
+) -> Outcome<i32> {
+    let corpus = PathBuf::from(corpus_root);
     if !corpus.is_dir() {
         return Err(ErbccError::Usage(format!("corpus 不是目录: {corpus_root}")));
     }
@@ -89,20 +108,22 @@ pub fn run_rust_only(
         std::thread::spawn(move || crate::digest::compiler_digest(&root))
     };
 
-    // ---- 语料字节缓存（PERF-12/13 第 2 轮）----
+    // ---- 语料字节缓存（PERF-12/13 第 2 轮；第 5 轮改为**同步先装载**）----
     //
     // 六个相位原本各自把整棵语料树重读一遍（193 MB × 6）。这里一次读入 + 一次 sha256，
     // 后续 `form_brace` / `collect` / `param-names` / `scan_corpus` / `manifest` 全部查表。
     // 查不到一律回退读盘（见 `corpus_cache` 的契约），故最坏情况只是没加速，不会改产物。
     //
-    // **后台线程装载**：这 5.4 s 是 4,517 次 `open` 的纯 I/O（线程加到 32 也不变，说明卡在
-    // 逐文件开销而非带宽），而紧随其后的宏表 / 关键字表装载只读 CSV 与 ERH、与语料缓存
-    // 毫无依赖 —— 两者重叠，等于是把这 5.4 s 藏进那 3.4 s 里。
-    let cache_root = erb_root.clone();
-    // 实测把并发提到 32 反而更慢：193 MB 的读盘与紧随其后的 CSV/ERH 装载抢盘，
-    // `boot-macros`+`boot-keywords` 从 3.4 s 涨到 7.1 s，净收益被吃掉。维持 cpu 侧同口径 8。
-    let cache_jobs = jobs;
-    let cache_handle = std::thread::spawn(move || crate::corpus_cache::init(&cache_root, cache_jobs));
+    // **为什么从后台线程改成同步先装（第 5 轮实测）**：旧版让它与宏表 / 关键字表重叠，
+    // 但宏表装载（217 份 ERH）与关键字 `.erd` 直方图判据都**依赖它已完成**——
+    // `.erd` 那一步的 `has_extension` 在缓存未就绪时返回 `None`，于是照旧 walk 整棵
+    // 4,517 文件 / 193 MB 的树去找 0 个 `.erd`（本机 14.4 s），同时与缓存线程抢盘；
+    // ERH 装载也在同一窗口里逐份 `open`（本机 6.6 s）。先装缓存后两条都变成查表。
+    //
+    // 实测代价：缓存装载自身 4.5–6 s（4,517 次 open），收益：kw-erd 14.4 s + ERH 6.6 s
+    // 归零、去掉「缓存未就绪」这一竞态分支。净收益 ≈ 13–16 s。
+    let cached = crate::corpus_cache::init(&erb_root, cache_jobs_for(jobs));
+    tm.lap("boot-cache");
 
     // ---- 随仓排序表（与 family-cmp 同一单源）----
     let data = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data");
@@ -127,6 +148,20 @@ pub fn run_rust_only(
             p.functions.len(),
             p.commands.len()
         );
+    }
+    // `--engine-report`：开启缺口收集（只在本轮真要写报告时开；关闭态热路径只读一次原子量）。
+    // 语料文件表同时提前算出来 —— 报告的 `files` 与「按装载序排行」都要它，而清单相位
+    // 本来也要同一份（最后那段 `source_entries` 直接复用，不重复走树）。
+    let mut report_sources: Option<Vec<crate::types::HashEntry>> = None;
+    if report_path.is_some() {
+        if profile.is_none() {
+            // 参数面已经挡过（Kotlin `engineReportArgError` 同判决），这里只是防御性兜底。
+            return Err(ErbccError::Usage(
+                "--engine-report 需要配合 --engine-profile 使用".into(),
+            ));
+        }
+        crate::engine_report::arm();
+        report_sources = Some(crate::manifest::source_entries(&erb_root)?);
     }
     let ops = OpcodeTable::from_tsv(&std::fs::read_to_string(data.join("opcodes.tsv")).map_err(
         |e| ErbccError::Io(format!("读 opcodes.tsv 失败: {e}")),
@@ -176,11 +211,8 @@ pub fn run_rust_only(
     }
     tm.lap("boot-keywords");
 
-    // 回收后台装载（此处才开始真正等待差值）。`join` 失败只可能来自装载线程 panic
-    // —— 那种情况下缓存为空、全链路回退读盘，产物仍然正确（只是慢）。
-    let cached = cache_handle.join().unwrap_or(0);
+    // 语料缓存已在入口同步装载（见上）；这里只把读数打出来。
     let (_, cached_bytes) = crate::corpus_cache::stats();
-    tm.lap("boot-cache-join");
     eprintln!(
         "corpus-cache: {cached} 份 / {:.1} MB（sha256 随读入一次算完）",
         cached_bytes as f64 / (1024.0 * 1024.0)
@@ -190,6 +222,49 @@ pub fn run_rust_only(
     let units = family::collect_jobs(&erb_root, &funcs, &ops, &cfg, jobs)
         .map_err(|e| ErbccError::Io(format!("语料前端失败: {e}")))?;
     eprintln!("source-units: {}", units.len());
+    // ---- 未支持 / 未测量语句 fail-closed（GOTOFORM-FAMILY-1 收口面）----
+    //
+    // 旧口径：`note_unsupported`（`family.rs` 的 `u.unsupported`）与 `form_skips` 的语句
+    // 在 `run_unit` 里被 `body` 缺席 / 形态跳过，**语句静默消失、退出码仍 0**。GATE-BASELINE-1
+    // 的 `TRYCGOTOFORM` 就是这样把整个 unit 拖红却没人拦。这里在发射前拦截：只要语料里有
+    // 一条未接族的语句，就拒绝出包并列出分布（补实现 / 语料侧登记二者之一）。
+    //
+    // 判据只认**将要发射的 unit**（`units` 已是装载序、已排除禁载文件），不存在
+    // "被禁载文件里的未支持语句也拦人"的误红。
+    // 顺序（本次归并裁决）：解析失败的 strict 判决先于覆盖率闸，见
+    // [`strict_parse_fail_precheck`] 的 KDoc —— 两类都拦（都 exit 1、都不落产物），
+    // 但先报的那一面必须是 `文件:行号` 的精确面。
+    // 报告上下文（`--engine-report`）：文件数/装载序都取自上面提前算好的语料文件表。
+    let report_ctx = match (&report_path, profile, &report_sources) {
+        (Some(p), Some(prof), Some(sources)) => {
+            let mut file_rank = std::collections::HashMap::with_capacity(sources.len());
+            for (i, e) in sources.iter().enumerate() {
+                file_rank.insert(e.rel_path.clone(), i);
+                file_rank.insert(e.rel_path.replace('/', "\\"), i);
+            }
+            Some(ReportCtx {
+                path: p.to_path_buf(),
+                corpus_root: corpus_root.to_string(),
+                profile: prof,
+                files: sources.len(),
+                file_rank,
+            })
+        }
+        _ => None,
+    };
+    if let Err(e) = strict_parse_fail_precheck(&units) {
+        // Kotlin `Main.kt:644-688`：先写报告、后取退出码（strict 拒落盘也要完整落盘命中）。
+        if let Some(ctx) = &report_ctx {
+            write_engine_report(ctx, &units, 0)?;
+        }
+        return Err(e);
+    }
+    if let Err(e) = fail_closed_on_uncovered(&units) {
+        if let Some(ctx) = &report_ctx {
+            write_engine_report(ctx, &units, 0)?;
+        }
+        return Err(e);
+    }
     // 本 lap 含 `form_brace::init`（在 `collect_jobs` 内部、其自带计时之前）—— 这就是
     // 旧版打点表里那 30 s 黑箱的落点。
     tm.lap("collect-total");
@@ -204,6 +279,7 @@ pub fn run_rust_only(
     let all_param_names = precompute_param_names(&erb_root, &units);
     tm.lap("param-names");
     let calls = Calls::from_units(&units);
+    tm.lap("calls");
     // 记忆版：`collect_impl` 已扫过同一根，这里直接拿 `Arc`（省一次 1.0–1.6 s 的 ERH 全扫）。
     let decls = family::scan_decl_types_cached(&erb_root);
     tm.lap("decl-scan");
@@ -250,14 +326,99 @@ pub fn run_rust_only(
     // 串行 122,289 次 ⇒ 实测 33.3 s（全量墙钟最大单点）。probe 遍除 `maxArgc` 外全部丢弃，
     // 且用的是自己的 `CodeBuilder::new()`，**从不触碰全局四池** —— 因此可以整段并行前置。
     // 正式遍仍严格按装载序串行（它写全局段 3 节点 arena 与串池，顺序即产物）。
-    let probes: Vec<Result<usize, String>> = crate::pipeline::map_preserving_order(
-        &units,
-        jobs,
-        |_| (),
-        |_i, u| Ok(family::probe_max_argc(u, &ops, &calls, &decls)),
-    )
-    .map_err(ErbccError::Io)?;
+    // PERF-13 候选 1（2026-12-09）：probe 遍结果内容寻址缓存。
+    //
+    // probe 只量 `maxArgc`，是「unit AST + 三张环境表」的纯函数；全量 122,288 次实测
+    // 1.16–1.28 s。环境表摘要（`Calls` / `DeclTypes` 表面 + 解析摘要）拼成一个键，条目按
+    // `rel + sha` 存 ⇒ 单文件改动只作废该文件的条目。键或 sha 对不上就退回原并行 probe。
+    // `Err` 文案一并缓存（缺族 unit 的 stderr 必须逐字复刻）。
+    let probe_cache_on = std::env::var("ERBCC_PROBE_CACHE").map_or(true, |v| v != "0");
+    let cache_dir = crate::corpus_cache::cache_dir(&erb_root);
+    let probe_cache = if probe_cache_on && crate::corpus_cache::root_matches(&erb_root) {
+        let key = crate::probe_cache::ProbeCache::key(
+            family::last_parse_digest(),
+            &calls.surface_digest(),
+            &decls.surface_digest(),
+        );
+        crate::probe_cache::ProbeCache::load(&cache_dir, &key)
+            .unwrap_or_else(|| crate::probe_cache::empty(&cache_dir, &key))
+    } else {
+        crate::probe_cache::empty(&cache_dir, "off")
+    };
+    tm.lap("probe-cache");
+
+    // 文件 sha（条目校验）+ 每文件内的 unit 序（= 装载序下的第几个 unit）。
+    let shas: HashMap<&str, &str> = crate::corpus_cache::entries()
+        .iter()
+        .map(|e| (e.rel.as_str(), e.sha256.as_str()))
+        .collect();
+    // 先按「文件 → 命中/未命中」分流；未命中的 unit 下标 + 文件内格位留给并行 probe 补齐。
+    let mut probes: Vec<Result<usize, String>> = Vec::with_capacity(units.len());
+    // `(uidx, res_per_file 槽, 文件内序)`：只对未命中的 unit 记录。
+    let mut misses: Vec<(usize, usize, usize)> = Vec::new();
+    let mut res_per_file: Vec<(String, String, Vec<crate::probe_cache::ProbeRes>)> = Vec::new();
+    let mut file_slot: HashMap<&str, usize> = HashMap::new();
+    for (uidx, u) in units.iter().enumerate() {
+        let slot = *file_slot.entry(u.file.as_str()).or_insert_with(|| {
+            res_per_file.push((
+                u.file.clone(),
+                shas.get(u.file.as_str()).copied().unwrap_or("").to_string(),
+                Vec::new(),
+            ));
+            res_per_file.len() - 1
+        });
+        let pos = res_per_file[slot].2.len();
+        let hit = match shas.get(u.file.as_str()) {
+            Some(sha) => probe_cache.get(&u.file, sha, pos),
+            None => None,
+        };
+        match hit {
+            Some(crate::probe_cache::ProbeRes::Ok(t)) => {
+                res_per_file[slot].2.push(crate::probe_cache::ProbeRes::Ok(*t));
+                probes.push(Ok(*t as usize));
+            }
+            Some(crate::probe_cache::ProbeRes::Err(e)) => {
+                res_per_file[slot].2.push(crate::probe_cache::ProbeRes::Err(e.clone()));
+                probes.push(Err(e.clone()));
+            }
+            None => {
+                res_per_file[slot].2.push(crate::probe_cache::ProbeRes::Ok(0));
+                misses.push((uidx, slot, pos));
+                probes.push(Err(String::new()));
+            }
+        }
+    }
+    tm.lap("probe-lookup");
+    // 未命中部分照旧整段并行（probe 不碰全局四池，纯局部 builder）。
+    if !misses.is_empty() {
+        let computed: Vec<((usize, usize, usize), Result<usize, String>)> =
+            crate::pipeline::map_preserving_order(
+                &misses,
+                jobs,
+                |_| (),
+                |_i, cell| {
+                    Ok((
+                        *cell,
+                        family::probe_max_argc(&units[cell.0], &ops, &calls, &decls),
+                    ))
+                },
+            )
+            .map_err(ErbccError::Io)?;
+        for ((uidx, slot, pos), res) in computed {
+            probes[uidx] = res.clone();
+            res_per_file[slot].2[pos] = match res {
+                Ok(t) => crate::probe_cache::ProbeRes::Ok(t as u32),
+                Err(e) => crate::probe_cache::ProbeRes::Err(e),
+            };
+        }
+    }
     tm.lap("probe-parallel");
+    // 整份写回（只有 sha 齐全时才写：缺 sha 的条目下次也校验不了，写进去只会让整份作废）。
+    if probe_cache_on && crate::corpus_cache::root_matches(&erb_root) && !res_per_file.iter().any(|f| f.1.is_empty()) {
+        probe_cache.store(res_per_file);
+        tm.lap("probe-store");
+    }
+
 
     // ---- 阶段 B：并行正式发射（W1-1c 段 3 分片之后才可能）----
     //
@@ -407,6 +568,11 @@ pub fn run_rust_only(
             }
         }
         // 归并期容量预置：局部池总量就是全局池的上界（按值去重只会更少）。
+        if std::env::var("ERBCC_TIMING").is_ok() {
+            eprintln!(
+                "[emit-pools] strs={strs} consts={consts} s_strs={s_strs} s_nodes={s_nodes} stmts={stmts} e_strs={e_strs} e_nodes={e_nodes} e_roots={e_roots}"
+            );
+        }
         cb.reserve_for_merge(
             strs, consts, s_strs, s_nodes, stmts, 0, 0, 0,
         );
@@ -682,11 +848,11 @@ pub fn run_rust_only(
     if skipped > 0 {
         let allow = std::env::var("ERBCC_RS_ALLOW_SKIP").map(|v| v == "1").unwrap_or(false);
         if !allow {
-            return Err(ErbccError::Io(format!(
-                "严格档拒落盘：{skipped} 个切片解析失败（Kotlin strict 同判决，不落任何产物）。逐条 ↓\n{}\n\
-                 （仅为对拍/探针可设 ERBCC_RS_ALLOW_SKIP=1 临时放行）",
-                skip_notes.join("\n")
-            )));
+            // 同上：发射期才暴露的跳过也先把报告落盘，再取退出码。
+            if let Some(ctx) = &report_ctx {
+                write_engine_report(ctx, &units, emitted)?;
+            }
+            return Err(strict_refusal(skipped, &skip_notes));
         }
         eprintln!("警告：ERBCC_RS_ALLOW_SKIP=1，{skipped} 个失败切片按跳过处理（产物不完整，勿用作出包）");
     }
@@ -832,7 +998,10 @@ pub fn run_rust_only(
     // （erbc → meta → stmt.idx 固定序；meta 由元数据棒写出，缺席时如实不登记）。
     // 清单**最后**落：它是「这一版产物齐了」的提交记录。
     // 源清单先算：它只读语料树（~1.3 s），正好与写盘线程（403 MB）重叠。
-    let sources = crate::manifest::source_entries(&erb_root)?;
+    let sources = match report_sources.take() {
+        Some(s) => s, // `--engine-report` 档：本段与报告共用同一份语料文件表（不重复走树）。
+        None => crate::manifest::source_entries(&erb_root)?,
+    };
     tm.lap("manifest-src");
     // 写盘线程收工（`container_version_of` 要回读落盘的容器头，故必须在此 join）。
     write_handle
@@ -906,6 +1075,10 @@ pub fn run_rust_only(
         crate::types::sha256_hex(manifest.as_bytes())
     );
     tm.lap("manifest");
+    // 收尾（成功路径）：报告最后落 —— 此时 `emitted` 与语料文件表都已是终值。
+    if let Some(ctx) = &report_ctx {
+        write_engine_report(ctx, &units, emitted)?;
+    }
     tm.report();
 
     // PERF-12/13 极端优化（2026-12-07）：**跳过 9 GB 中间结构的析构**。
@@ -914,8 +1087,10 @@ pub fn run_rust_only(
     // 这 11 s 全部花在 drop `Vec<Unit>` / `Program` / 四池 / 各种 `HashMap` 上，
     // 而进程马上退出、OS 会整段回收页表 —— 析构是纯浪费。
     // 只保证两条流已 flush（`process::exit` 不跑 Rust 的 stdio 析构）。
-    // 测试构建不 exit：`cargo test` 会调本函数，杀进程会连测试一起带走。
-    if !cfg!(test) {
+    // **进程内档**（`exit_on_success=false`，集成测试用）：照常析构并返回 —— 旧实现用
+    // `cfg!(test)` 判定，但集成测试链接的是**非 test 档的库**，判据恒假 ⇒ 对拍测试被
+    // 成功路径的 `exit(0)` 当场带走，比较段一行都跑不到（GATE-BASELINE-1 真因，2026-12-08）。
+    if exit_on_success {
         use std::io::Write as _;
         let _ = std::io::stdout().flush();
         let _ = std::io::stderr().flush();
@@ -931,7 +1106,175 @@ pub fn run_rust_only(
 /// 整文件切行；122,289 unit / 4,300 文件 ⇒ 同一文件被读切约 28 次。口径不变：仍走
 /// 「按逻辑行号取行（含 BOM 剥离）→ ±10 行窗口回退 → `parse_label_param_names`」，
 /// 只把「读盘 + 切行」从 per-unit 降到 per-file。
-fn precompute_param_names(erb_root: &Path, units: &[Unit]) -> Vec<Vec<String>> {
+/// 严格档拒落盘的**唯一文案**（前置判决与收尾判决共用，避免两套失败口径）。
+///
+/// 锚：`Kotera` 6fffe0e「解析失败不再静默吞掉」—— Kotlin `--mode strict` 的同判决是
+/// 「有切片解析不了 ⇒ 整包拒落盘」，`ERBCC_RS_ALLOW_SKIP=1` 只为对拍/探针放行。
+fn strict_refusal(failed: usize, notes: &[String]) -> ErbccError {
+    ErbccError::Io(format!(
+        "严格档拒落盘：{failed} 个切片解析失败（Kotlin strict 同判决，不落任何产物）。逐条 ↓\n{}\n\
+         （仅为对拍/探针可设 ERBCC_RS_ALLOW_SKIP=1 临时放行）",
+        notes.join("\n")
+    ))
+}
+
+/// 解析失败的 strict 前置判决（**先于**上游的 [`fail_closed_on_uncovered`]）。
+///
+/// 归并冲突面（上游 × 本仓）：
+///
+/// - 上游 PERF 波在 `collect_jobs` 之后立刻拦「未接族语句」（`u.unsupported > 0`）；
+/// - 本仓 `family::note_parse_failure` 为了让覆盖率读数口径不变，**也**把解析失败
+///   计进 `u.unsupported`（`classes` 里记 `解析失败/-`）。
+///
+/// 两条叠起来的效果：`--engine-profile` 挡下的行被上游那道闸报成「覆盖率缺口分布」，
+/// 用户拿到的是聚合条数，看不到真正要修的那几行（eratohoymaem v24 档实测：应报 3 行
+/// `IMAGE.ERB:262/287`、`TITLE.ERB:185`，实际被吞进 29 条的分布里）。
+///
+/// 裁决：解析失败更硬（Kotlin strict 的判据就是它），失败面必须精确到 `文件:行号`，
+/// 故提前到覆盖率闸之前；退出码与「不落产物」不变，覆盖率闸仍是第二道。收尾处
+/// `skipped > 0` 的判决保留，负责 emit 期才暴露的跳过（probe / 正式发射失败）。
+/// `--engine-report` 的落盘上下文（一次编译只建一份；数据面见 [`crate::engine_report`]）。
+struct ReportCtx {
+    path: PathBuf,
+    /// Kotlin `root` 的口径（绝对化 + 归一的语料路径原文，报告 `corpus` 字段）。
+    corpus_root: String,
+    profile: &'static crate::engine_profile::Profile,
+    /// 语料文件数（= Kotlin `listCorpusFiles` 口径；与清单 `source-files` 同一份）。
+    files: usize,
+    /// 相对路径 → 装载序下标（命令缺口行按它排序，复刻 Kotlin 的「文件序 × 行号」）。
+    file_rank: std::collections::HashMap<String, usize>,
+}
+
+/// 装配并落盘 `--engine-report`，然后打一行 Kotlin 同形的回执。
+///
+/// 调用点只能有一次（收集层是 `take` 语义，drain 之后第二次就空了）：收尾的成功路径与
+/// 三个失败早退点各自互斥。顺序照 `Main.kt:644-688`：**先写报告、后取退出码**
+/// （strict 拒落盘时报告也要完整落盘已收集的命中）。
+fn write_engine_report(ctx: &ReportCtx, units: &[family::Unit], compiled: usize) -> Result<(), ErbccError> {
+    let mut failures: Vec<crate::engine_report::FailureRow> = Vec::new();
+    let mut parse_failures = 0usize;
+    for u in units {
+        for (line0, msg) in &u.parse_fails {
+            parse_failures += 1;
+            failures.push(crate::engine_report::FailureRow {
+                message: msg.clone(),
+                file: u.file.clone(),
+                line: *line0 as i64 + 1,
+                // Kotlin `FailLineSource.PARSE_EXCEPTION` 的正文（本腿的失败都源自语句/表达式
+                // 解析抛错，同一个标注）。
+                line_source: "解析异常.line(0基)",
+            });
+        }
+    }
+    let unknown_commands = crate::engine_report::take_commands(&ctx.file_rank);
+    let unknown_functions = crate::engine_report::take_functions();
+    let report = crate::engine_report::build(crate::engine_report::Inputs {
+        profile_id: &ctx.profile.target.profile_id,
+        engine: &ctx.profile.target.engine,
+        version: &ctx.profile.target.version,
+        corpus_root: &ctx.corpus_root,
+        files: ctx.files,
+        compiled,
+        parse_failures,
+        unknown_commands,
+        unknown_functions,
+        failures,
+    })
+    .map_err(ErbccError::Io)?;
+    report.write_json(&ctx.path).map_err(ErbccError::Io)?;
+    eprintln!(
+        "[engine-profile] 报告已写出: {}（unknownCommands {} 条 / unknownFunctions {} 条 / unsupported {} 条 / nativeFunctions {} 条）",
+        crate::types::kotlin_path_string(&crate::types::absolutize(&ctx.path)),
+        report.unknown_commands.len(),
+        report.unknown_functions.len(),
+        report.unsupported.len(),
+        report.native_functions.len(),
+    );
+    Ok(())
+}
+
+fn strict_parse_fail_precheck(units: &[family::Unit]) -> Result<(), ErbccError> {
+    let mut notes: Vec<String> = Vec::new();
+    let mut failed = 0usize;
+    for u in units {
+        if let Some((line_no, msg)) = u.parse_fails.first() {
+            report_skip(
+                &mut notes,
+                &mut failed,
+                &u.name,
+                &u.file,
+                &format!(
+                    "解析失败 {} 条，首条 {}:{}: {msg}",
+                    u.parse_fails.len(),
+                    u.file,
+                    line_no + 1
+                ),
+            );
+        }
+    }
+    if failed == 0 {
+        return Ok(());
+    }
+    if std::env::var("ERBCC_RS_ALLOW_SKIP").map(|v| v == "1").unwrap_or(false) {
+        eprintln!("警告：ERBCC_RS_ALLOW_SKIP=1，{failed} 个解析失败切片按跳过处理（产物不完整，勿用作出包）");
+        return Ok(());
+    }
+    Err(strict_refusal(failed, &notes))
+}
+
+fn fail_closed_on_uncovered(units: &[family::Unit]) -> Result<(), ErbccError> {
+    // 开发/对拍逃生门：`compile_parity` 的 13 份金标语料**故意**含本版尚未纳族的语句
+    // （FUNC…ENDFUNC 块、RETURNFORM 等），它们正是闸要比对的对象。正式链（gradle / 出包）
+    // 绝不设这个变量 ⇒ 静默丢语句仍然拦人。
+    if std::env::var("ERBCC_ALLOW_UNCOVERED").map(|v| v == "1").unwrap_or(false) {
+        return Ok(());
+    }
+    let uncovered: Vec<&family::Unit> = units
+        .iter()
+        .filter(|u| u.unsupported > 0 || u.form_skips > 0)
+        .collect();
+    if uncovered.is_empty() {
+        return Ok(());
+    }
+    let unsupported: usize = uncovered.iter().map(|u| u.unsupported).sum();
+    let skipped: usize = uncovered.iter().map(|u| u.form_skips).sum();
+    let mut classes: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for u in &uncovered {
+        for (k, v) in &u.classes {
+            *classes.entry(k.as_str()).or_insert(0) += v;
+        }
+    }
+    let dist = classes
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sample_cap: usize = std::env::var("ERBCC_UNCOVERED_SAMPLES")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(5);
+    let mut samples = String::new();
+    for u in uncovered.iter().take(sample_cap) {
+        let first = u
+            .stmts
+            .iter()
+            .find(|s| s.body.is_none())
+            .map(|s| format!("行 {}：{}", s.line, s.raw.trim()))
+            .or_else(|| u.stmts.first().map(|s| format!("行 {}：{}", s.line, s.raw.trim())))
+            .unwrap_or_default();
+        samples.push_str(&format!("\n  - {} ({}): {first}", u.name, u.file));
+    }
+    Err(ErbccError::Io(format!(
+        "fail-closed：语料含 {unsupported} 条未支持语句 / {skipped} 条未测量参数形态，\
+         涉及 {} 个 unit，拒绝出包（静默丢语句 = 产物与语义不符的残包）。\n\
+         语句类分布：{dist}\
+         \n样例：{samples}",
+        uncovered.len()
+    )))
+}
+
+fn precompute_param_names(
+    erb_root: &Path, units: &[Unit]) -> Vec<Vec<String>> {
     let mut by_file: HashMap<&str, Vec<usize>> = HashMap::new();
     for (i, u) in units.iter().enumerate() {
         by_file.entry(u.file.as_str()).or_default().push(i);
@@ -1173,6 +1516,17 @@ fn split_top_level_commas(body: &str) -> Vec<String> {
 /// 规范十进制（Kotlin `LineParser.extractLabelParamRefs` → `FuncLabelStmt.paramRefs`
 /// → `FuncSig.paramNames`，段 8 落盘的就是它；`LineParser:793` 的 `paramNames` 才剥下标）。
 fn param_name_token(seg: &str) -> String {
+    // 逗号式标签里的 **REF 形参**写作 `@F, (ARG:0)`：括号是 REF 标记，名字仍是 `ARG:0`
+    // （Kotlin `extractLabelParamRefs` 取 identifier token + `:n` 下标；括号由 `isRef` 位表达）。
+    // 判例 eraMaouEx `侵略/GROUP_BATTLE.ERB:4` 的 `@GROUP_BATTLE, (ARG:0)`：此前 `(` 是词法
+    // 终止符 ⇒ 名字整段为空 ⇒ 段 8 漏一位形参、`function` 行的 argInt/argStr 也少一。
+    let seg = seg.trim();
+    let seg = seg.strip_prefix('(').unwrap_or(seg);
+    let seg = seg.strip_suffix(')').unwrap_or(seg);
+    // `;` 起行内注释：形参名/下标不可能含它（Kotlin 在词法层就此截断整行）。
+    // 判例（eratohoymaem staging 2 个函数）：`@X,ARG,ARG:1;注释` 本侧曾把注释文本并进下标
+    // 解析成 `ARG:1;エピソード表示`，Kotlin 是 `ARG:1`（段 8 PARAM_NAMES −31 B）。
+    let seg = seg.split_once(';').map(|(a, _)| a).unwrap_or(seg);
     let before_eq = seg.split_once('=').map(|(n, _)| n).unwrap_or(seg);
     let t = before_eq.trim();
     // 形参名 token = 词法器**同一张终止符表**（见 `lexer.rs` 的 `is_identifier_terminator`）。

@@ -148,6 +148,29 @@ data class DimParseConfig(
      * （AGENTS 铁律 4）。
      */
     val functionFolder: DimFunctionFolder? = null,
+    /**
+     * 装载期 `Config` 的**静态颜色面**：`GETDEFCOLOR` / `GETDEFBGCOLOR` /
+     * `GETFOCUSCOLOR` 三个「装载期可折叠」取色函数的折叠值（0xRRGGBB）。
+     *
+     * 原版依据（三处同一条机制）：`FunctionMethodTerm.cs:35-56` 在 `Restructure` 阶段对
+     * `CanRestructure` 的函数方法折成 `SingleTerm`，而这三个函数的构造器把该位置真：
+     * - `GETDEFCOLOR`：注册 `FunctionMethodCreator.cs:9068` `new GetColorMethod(isDef: true)`，
+     *   构造器 :3656 `base.CanRestructure = isDef`；取值 :3660-3663
+     *   `(defaultColor ? Config.ForeColor : StringStyle.Color).ToArgb() & 0xFFFFFF`；
+     * - `GETDEFBGCOLOR`：注册 :9071（isDef: true）、构造器 :3689、取值 :3693-3696
+     *   `Config.BackColor`；
+     * - `GETFOCUSCOLOR`：注册 :9069、构造器 :3672 `CanRestructure = true`、取值 :3675-3678
+     *   `Config.FocusColor`。
+     *
+     * 反证（**不许**顺手折）：`GETCOLOR`（:9067）与 `GETBGCOLOR`（:9070）传 `isDef: false`
+     * ⇒ `CanRestructure = false`，它们是**控制台当前态**、不是装载期常量，原版在 `#DIM`
+     * 初值位上直接 `InitialValueOnlyConst` 失败（`UserDefinedVariableData.cs:406-408`）。
+     *
+     * null = 未注入（回调缺席）⇒ 三个函数保持「不可折」的失败方向（原版无 `Config` 时
+     * 无法求值的同向表达，spec: FunctionMethodTerm.cs:54 的 `method.CanRestructure && flag`
+     * 不成立即返回 `this`）。**不许**用出厂常量顶替：那会让「没接线」与「折对了」不可区分。
+     */
+    val configColors: ConfigColors? = null,
 )
 
 /** 装载期函数折叠的实参形态（已折成 `SingleTerm` 的字面段）。 */
@@ -181,6 +204,43 @@ interface DimFunctionFolder {
     fun foldStr(name: String, args: List<DimFoldArg>): String?
 }
 
+/**
+ * 装载期 `Config` 的静态颜色面（[DimParseConfig.configColors]）—— 三个可折叠取色函数的
+ * 折叠值，单位 0xRRGGBB（原版 `Color.ToArgb() & 0xFFFFFF`，spec:
+ * `FunctionMethodCreator.cs:3662` / `:3695` / `:3677`）。
+ *
+ * 取值源固定是**配置链**（`ConfigData.cs:479-510` 的 `_default.config` →
+ * `emuera.config` → `_fixed.config`，出厂默认 `ConfigData.cs:68-70` =
+ * 文字色 192,192,192 / 背景色 0,0,0 / 選択中文字色 255,255,0）。
+ * **不读运行期 SETCOLOR 后的控制台态**：那三位是 `GETCOLOR`/`GETBGCOLOR` 的口径，
+ * 与装载期折叠无关（见 [DimParseConfig.configColors] 的反证段）。
+ */
+data class ConfigColors(
+    /** `Config.ForeColor`（GETDEFCOLOR）。 */
+    val defFore: Long,
+    /** `Config.BackColor`（GETDEFBGCOLOR）。 */
+    val defBack: Long,
+    /** `Config.FocusColor`（GETFOCUSCOLOR）。 */
+    val focus: Long,
+) {
+    companion object {
+        /** 单通道掩码（`& 0xFF`：只留低 8 位，与原版 `Color` 的 byte 通道同口径）。 */
+        private const val CHANNEL_MASK = 0xFFL
+
+        /** R 通道在 0xRRGGBB 里的位偏移。 */
+        private const val SHIFT_R = 16
+
+        /** G 通道在 0xRRGGBB 里的位偏移。 */
+        private const val SHIFT_G = 8
+
+        /** 0xRRGGBB 组装（= `Color.ToArgb() & 0xFFFFFF`，spec: FunctionMethodCreator.cs:3662）。 */
+        fun rgbLong(r: Int, g: Int, b: Int): Long =
+            ((r.toLong() and CHANNEL_MASK) shl SHIFT_R) or
+                ((g.toLong() and CHANNEL_MASK) shl SHIFT_G) or
+                (b.toLong() and CHANNEL_MASK)
+    }
+}
+
 /** 折叠回调的构造入口（组长在 boot / erbcc 侧车注入用）。 */
 object DimFunctionFolders {
 
@@ -198,9 +258,14 @@ object DimFunctionFolders {
         keywordTables: Map<String, Map<String, Int>> = emptyMap(),
         /** `GETLINESTR` 的填充宽度（`LineBufferConsoleSink.clientWidth` 口径；缺省 1800）。 */
         consoleWidth: Int = 1800,
+        /** 装载期静态颜色面（GETDEFCOLOR/GETDEFBGCOLOR/GETFOCUSCOLOR）；null = 不折。 */
+        configColors: ConfigColors? = null,
     ): DimFunctionFolder =
-        PureStaticDimFunctionFolder(varSizes, keywordTables, consoleWidth)
+        PureStaticDimFunctionFolder(varSizes, keywordTables, consoleWidth, configColors)
 }
+
+/** `0xRRGGBB` 的低 24 位掩码：三个取色函数的折叠值都要 `and 0xFFFFFF`（`Color.ToArgb()` 去 alpha）。 */
+private const val RGB_MASK = 0xFFFFFFL
 
 /**
  * [DimFunctionFolders.pureStatic] 的实现。逐条依据：
@@ -222,6 +287,7 @@ private class PureStaticDimFunctionFolder(
     private val varSizes: Map<String, LongArray>,
     private val keywordTables: Map<String, Map<String, Int>> = emptyMap(),
     private val consoleWidth: Int = 1800,
+    private val configColors: ConfigColors? = null,
 ) : DimFunctionFolder {
 
     override fun foldInt(name: String, args: List<DimFoldArg>): Long? = when (name) {
@@ -230,7 +296,25 @@ private class PureStaticDimFunctionFolder(
         "COLOR_FROMNAME" -> colorFromName(args)
         "GETNUM" -> getnum(args)
         "STRLENSU" -> strlenu(args)
+        "GETDEFCOLOR" -> configColor(args) { it.defFore }
+        "GETDEFBGCOLOR" -> configColor(args) { it.defBack }
+        "GETFOCUSCOLOR" -> configColor(args) { it.focus }
         else -> null
+    }
+
+    /**
+     * 三个**装载期可折叠**的取色函数（`FunctionMethodCreator.cs:9068-9071` 里
+     * `CanRestructure = isDef` 的那三条；`GETCOLOR`/`GETBGCOLOR` 不在此列）。
+     *
+     * 实参必须是空表：原版这三个方法的 `argumentTypeArray = Array.Empty<Type>()`
+     * （`:3655` / `:3688` / `:3671`），多给一个实参在装载期就是
+     * `TooManyArguments`；本层因此返回 null（保持失败方向）而不是忽略实参。
+     * [configColors] 缺席同样返回 null —— 「没接线」不许折成 0 或出厂常量。
+     */
+    private inline fun configColor(args: List<DimFoldArg>, pick: (ConfigColors) -> Long): Long? {
+        // 实参非空 ⇒ 不折（原版 TooManyArguments 方向）；未接线 ⇒ 也不折（不折成 0 或出厂常量）。
+        val colors = if (args.isEmpty()) configColors else null
+        return colors?.let { pick(it) and RGB_MASK }
     }
 
     override fun foldStr(name: String, args: List<DimFoldArg>): String? = when (name) {
@@ -374,7 +458,11 @@ fun DimParseConfig.withPureStaticDimFolders(
     varSizes: Map<String, LongArray> = emptyMap(),
     keywordTables: Map<String, Map<String, Int>> = emptyMap(),
     consoleWidth: Int = 1800,
-): DimParseConfig = copy(functionFolder = DimFunctionFolders.pureStatic(varSizes, keywordTables, consoleWidth))
+    configColors: ConfigColors? = null,
+): DimParseConfig = copy(
+    functionFolder = DimFunctionFolders.pureStatic(varSizes, keywordTables, consoleWidth, configColors),
+    configColors = configColors,
+)
 
 /**
  * 装载期 `#DIM` 折叠面的**一次快照** —— 三处消费点共用同一个实例：
@@ -396,10 +484,19 @@ class DimFoldSnapshot(
     val keywordTables: Map<String, Map<String, Int>> = emptyMap(),
     /** GETLINESTR 的填充宽度（半角格）；PC 基准 = [PC_CONSOLE_WIDTH_CELLS]。 */
     val consoleWidth: Int = PC_CONSOLE_WIDTH_CELLS,
+    /**
+     * 装载期静态颜色面（GETDEFCOLOR / GETDEFBGCOLOR / GETFOCUSCOLOR 的折叠值）。
+     *
+     * **必须同样进快照**：eraFGOK 的 `SYSTEM/_FUNCTION_DESIGN.ERB:467`
+     * `#DIM 指定カラー = GETDEFCOLOR()` 就靠这一位折出初值；缺席时该条私有声明按
+     * `InitialValueOnlyConst` 方向被丢，运行到用点即「未定义的变量 指定カラー」。
+     * 与 varSizes/keywordTables/consoleWidth 同一条纪律：只喂一部分会让侧车与装置分叉。
+     */
+    val configColors: ConfigColors? = null,
 ) {
     /** 把本快照的折叠面挂到 [cfg]；三处消费点只走这一个入口。 */
     fun apply(cfg: DimParseConfig): DimParseConfig =
-        cfg.withPureStaticDimFolders(varSizes, keywordTables, consoleWidth)
+        cfg.withPureStaticDimFolders(varSizes, keywordTables, consoleWidth, configColors)
 
     companion object {
         /**
@@ -419,8 +516,9 @@ class DimFoldSnapshot(
             csvDir: Path?,
             keywordTables: Map<String, Map<String, Int>> = emptyMap(),
             consoleWidth: Int = PC_CONSOLE_WIDTH_CELLS,
+            configColors: ConfigColors? = null,
         ): DimFoldSnapshot =
-            DimFoldSnapshot(DimVarSizes.systemSnapshot(csvDir), keywordTables, consoleWidth)
+            DimFoldSnapshot(DimVarSizes.systemSnapshot(csvDir), keywordTables, consoleWidth, configColors)
     }
 }
 

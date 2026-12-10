@@ -295,6 +295,13 @@ impl ErhMacroTable {
 
 /// 递归列出语料里的 `.erh`（后缀大小写不敏感），按路径排序保证可复现。
 fn list_erh_files(root: &Path) -> Vec<PathBuf> {
+    // 语料缓存已 walk 过同一棵树：命中即零盘遍历（全量语料 217 份，旧 walk 在本机 ≈2 s，
+    // 且与缓存线程抢同一批目录项）。
+    if crate::corpus_cache::root_matches(root) {
+        if let Some(list) = crate::corpus_cache::paths_with_extension("erh") {
+            return list;
+        }
+    }
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -333,7 +340,7 @@ pub fn load_erh_macros(corpus_root: &Path) -> ErhMacroTable {
     let files = list_erh_files(corpus_root);
     table.files = files.len();
     for path in files {
-        let bytes = match std::fs::read(&path) {
+        let bytes = match crate::corpus_cache::read_cow(&path) {
             Ok(b) => b,
             Err(e) => {
                 table.issues.push(crate::logical::ErhIssue {

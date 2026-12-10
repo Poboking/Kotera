@@ -28,7 +28,7 @@
 //! 不在本 lane 的形态（`SP_BUTTON` / `BIT_ARG` / `SP_SPLIT` / `SP_HTML_PRINT` 等）
 //! 需要各自的 `SArg` 变体，归带参族 lane；本模块对它们一律 [`SBuild::Fail`]，
 //! 由 `family` 照原样记「未接族」，不静默丢弃。
-use crate::args::{self, ArgBuild, SArg, SBuild, SBuilt};
+use crate::args::{self, ArgBuild, ColorArg, SArg, SBuild, SBuilt};
 use crate::expr::LooseTables;
 use crate::lexer::LexerConfig;
 
@@ -123,6 +123,10 @@ pub const INPUT_CODES: &[&str] = &[
     "BINPUT",
     "INPUT",
     "INPUTS",
+    // ONEINPUT / ONEINPUTS：SP_INPUT / SP_INPUTS 的「一行输入」变体
+    // （FunctionCode.kt 的 ArgType 与 INPUT 族同形，ArgBuilders.kt:76-77 同两个构造器）。
+    "ONEINPUT",
+    "ONEINPUTS",
     "TINPUT",
     "TINPUTNF",
     "TINPUTS",
@@ -356,7 +360,8 @@ mod tests {
         // （`Argument.kt:239` 的三参构造器，写侧四个 `internOpt`）。
         match build("SETBGCOLOR", "SP_COLOR", "1,2,3", 5, &l, &cfg()) {
             SBuild::Ok(b) => match b.arg {
-                SArg::Color { rgb, r, g, b } => {
+                SArg::Color(v) => {
+                    let ColorArg { rgb, r, g, b } = *v;
                     assert!(rgb.is_none(), "分量形态不应占用整值位");
                     assert!(r.is_some() && g.is_some() && b.is_some(), "三分量应各就位");
                 }
@@ -368,7 +373,8 @@ mod tests {
         // 运行期由内建 `RGB` 求值；编译期不得替它拆成三分量。
         match build("SETBGCOLOR", "SP_COLOR", "RGB(1,2,3)", 5, &l, &cfg()) {
             SBuild::Ok(b) => match b.arg {
-                SArg::Color { rgb, r, g, b } => {
+                SArg::Color(v) => {
+                    let ColorArg { rgb, r, g, b } = *v;
                     assert!(rgb.is_some(), "整值形态应占整值位");
                     assert!(r.is_none() && g.is_none() && b.is_none(), "整值形态三分量位应为空");
                 }

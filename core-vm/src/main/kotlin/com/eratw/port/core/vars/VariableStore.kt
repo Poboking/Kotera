@@ -2709,6 +2709,34 @@ class VariableStore(
      * 重名标签：**只给胜者定义注册**（装载期被覆盖的定义不会被 CALL 到）；
      * 同一 key 下同名再声明会抛"重复定义"，不要灌入被遮蔽定义的 #DIM。
      *
+     * ## 函数内声明压过**系统禁用**（IsForbid）的系统变量
+     *
+     * 与系统变量重名一律拒绝 —— **唯一例外**是「该同名系统变量本身已被禁用」时声明的
+     * **私有**变量：那是原版允许的**遮蔽**，不是冲突。
+     *
+     * 语义链（emuera 1.824，reference/emuera-cs）：
+     * - 解析期先查当前函数的私有表，命中即返回，**不看**全局表：
+     *   `IdentifierDictionary.GetVariableToken` 的 `allowPrivate` 段在
+     *   `IdentifierDictionary.cs:432-447`，优先于 :448（LOCAL 族）与 :474（系统/全局）；
+     * - 全局那条 IsForbid 抛错只发生在**走到全局分支**之后（`:476-483`），被私有表遮蔽时
+     *   根本不会执行；私有 token 的 IsForbid 由**它自己的**字节数决定
+     *   （`UserDefinedVariableToken.cs:29-34`：`totalSize == 0`，而 `VARI I` 的默认
+     *   尺寸是 `[1]`，`LogicalLineParser.cs:440-446`）⇒ 遮蔽后 isForbid=false；
+     * - 登记侧没有任何「与全局重名」检查：`FunctionLabelLine.AddPrivateVariable`
+     *   （`FunctionLabelLine.cs:98-111`）只查**同一函数内**重复（`privateVar.ContainsKey`），
+     *   全局表 `varTokenDic` 完全不参与（`VariableData.cs:3292-3345` 也不查）。
+     *
+     * 四条声明形态（私有 `#DIM` / `#DIMS` / `VARI` / `VARS`）**同形**：原版都走
+     * `FunctionLabelLine.AddPrivateVariable`（`LogicalLineParser.cs:279-287` 与
+     * `:463-471` / `:500-508`）进同一张 `privateVar`，本侧也都落成
+     * `BootMetadata.privateDims` 的一条 `DimSpec(isPrivate = true)` 再进本方法 ⇒ 一处放行
+     * 即四形态同时可用。
+     *
+     * **不放宽全局禁令**：本方法不碰 `registry`，被遮蔽的系统变量仍是 0 长
+     * （`VarDef.isForbid`），函数**外**访问它照旧抛「尺寸为 0（IsForbid）」。放行的只是
+     * 「该名字在本函数里解析到私有实例」这一条（`bindOf` = `lookupUserVar` →
+     * `registry.def`，`VariableStore.kt:1111-1126`）。
+     *
      * ## 调用时机：必须在 VM 执行前完成（执行期冻结）
      *
      * 本方法（经 `GameSession` / `SystemVariableBootstrap` / `BootMetadata`）只发生在启动
@@ -2720,7 +2748,13 @@ class VariableStore(
      */
     fun declareUserVar(spec: DimSpec, functionKey: String? = null): UserVar {
         val key = spec.name.uppercase()
-        if (registry.def(key) != null) throw CodeEE("变量名 ${spec.name} 与系统变量重名")
+        // 与系统变量重名 ⇒ 拒绝；但「私有声明 + 该同名系统变量已被禁用（IsForbid）」是原版
+        // 允许的**遮蔽**（见类内 KDoc「函数内声明压过系统禁用」段），放行且不动 registry：
+        // 全局那一份仍是 0 长，函数外解析到它照旧报 IsForbid。
+        val systemDef = registry.def(key)
+        if (systemDef != null && !(spec.isPrivate && systemDef.isForbid)) {
+            throw CodeEE("变量名 ${spec.name} 与系统变量重名")
+        }
         checkUserVarShape(spec)
         if (spec.isRef && !spec.isPrivate) {
             // 原版对非私有 REF #DIM 的可观测行为是装载失败：ERH 装载对任何 Reference 声明

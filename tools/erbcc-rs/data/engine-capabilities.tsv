@@ -1,0 +1,33 @@
+#format erbcc-engine-capabilities 1
+# 目标档能力面（Rust 腿的 `--engine-report` 数据源）。列以单个 TAB 分隔：
+#   engine<TAB>axis<TAB>name<TAB>status<TAB>anchor
+# axis = command | syntax | variable | native（对应 Kotlin EngineCapabilities 的四轴）。
+# status = Kotlin `CapabilityStatus` 的枚举名原样（SUPPORTED/MISSING/TODO/RESERVED/FREE/HOST）。
+# 这份表是 Kotlin 生成物 `core-vm/.../compat/EngineProfileData.kt:CAPABILITIES` 的**投影**，
+# 不是第二真源：tests/engine_report.rs 的 `capability_table_matches_kotlin_generated_source`
+# 直接解析那份 .kt 逐个 engine/axis/name 比对 status 与 anchor 原文，一有漂移即红。
+# 生成物改了而本表没跟上 ⇒ 红；本表手改而生成物没动 ⇒ 也红。
+snake	command	PLAYBGM	SUPPORTED	reference/emuera-skia-4.981/Emuera/Runtime/Script/Statements/FunctionIdentifier.cs:429
+snake	command	STOPBGM	SUPPORTED	reference/emuera-skia-4.981/Emuera/Runtime/Script/Statements/FunctionIdentifier.cs:430
+snake	syntax	ARG_SUBSCRIPT_ONLY_CONST	SUPPORTED	reference/emuera-skia-4.981/Emuera/Runtime/Script/Loader/ErbLoader.cs:690
+snake	syntax	DIMS_VARS	SUPPORTED	reference/emuera-skia-4.981/Emuera/Runtime/Script/Statements/FunctionIdentifier.cs:456-460
+snake	syntax	LOCALFSIZE	SUPPORTED	reference/emuera-skia-4.981/Emuera/Runtime/Script/Parser/LogicalLineParser.cs:204
+snake	variable	ARGF	RESERVED	reference/emuera-skia-4.981/Emuera/Runtime/Script/VariableDescriptor.cs:155
+snake	variable	LOCALF	RESERVED	reference/emuera-skia-4.981/Emuera/Runtime/Script/VariableDescriptor.cs:154
+snake	variable	RESULTF	RESERVED	reference/emuera-skia-4.981/Emuera/Runtime/Script/VariableDescriptor.cs:108
+em_ee	command	PLAYBGM	SUPPORTED	reference/emuera-em/Emuera/Runtime/Script/Statements/FunctionIdentifier.cs:410
+em_ee	command	STOPBGM	SUPPORTED	reference/emuera-em/Emuera/Runtime/Script/Statements/FunctionIdentifier.cs:411
+em_ee	syntax	ARG_SUBSCRIPT_ONLY_CONST	SUPPORTED	reference/emuera-em/Emuera/Runtime/Script/Loader/ErbLoader.cs:617
+em_ee	syntax	DIMS_VARS	SUPPORTED	reference/emuera-em/Emuera/Runtime/Script/Statements/FunctionIdentifier.cs:437-441
+em_ee	syntax	LOCALFSIZE	MISSING	reference/emuera-em/Emuera（全谱 LOCALFSIZE 零命中）
+em_ee	variable	ARGF	FREE	reference/emuera-em/Emuera（全谱 ARGF 零命中）
+em_ee	variable	LOCALF	FREE	reference/emuera-em/Emuera（全谱 LOCALF 零命中）
+em_ee	variable	RESULTF	FREE	reference/emuera-em/Emuera（全谱 RESULTF 零命中）
+v24	command	PLAYBGM	MISSING	reference/Emuera1824+v24/src1824/Emuera/GameProc/Function/FunctionIdentifier.cs（全文件零命中）
+v24	command	STOPBGM	MISSING	reference/Emuera1824+v24/src1824/Emuera/GameProc/Function/FunctionIdentifier.cs（全文件零命中）
+v24	syntax	ARG_SUBSCRIPT_ONLY_CONST	MISSING	reference/Emuera1824+v24/src1824/Emuera（全谱 ArgSubscriptOnlyConst 零命中）
+v24	syntax	DIMS_VARS	MISSING	reference/Emuera1824+v24/src1824/Emuera/GameProc/Function/FunctionIdentifier.cs（无 UseScopedVariableInstruction 分支）
+v24	syntax	LOCALFSIZE	MISSING	reference/Emuera1824+v24/src1824/Emuera（全谱 LOCALFSIZE 零命中）
+v24	variable	ARGF	FREE	reference/Emuera1824+v24/src1824/Emuera（全谱 ARGF 零命中）
+v24	variable	LOCALF	FREE	reference/Emuera1824+v24/src1824/Emuera（全谱 LOCALF 零命中）
+v24	variable	RESULTF	FREE	reference/Emuera1824+v24/src1824/Emuera（全谱 RESULTF 零命中）

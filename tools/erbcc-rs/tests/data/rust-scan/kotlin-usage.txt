@@ -3,12 +3,25 @@ erbcc - EraBasic 编译器 (eratw-android)
 用法:
   erbcc scan --corpus <ERB目录> [--use-index <lazyloadingfiles.dat>] [--rename <_Rename.csv>] [--out <报告目录>]
   erbcc symbols --corpus <ERB目录> [--json <输出文件>]
-  erbcc compile --corpus <ERB目录> --out <产物目录> [--limit <N>] [--mode strict|compat] [--allow-parse-failures <容错清单>]
+  erbcc compile --corpus <ERB目录> --out <产物目录> [--limit <N>] [--mode strict|compat] [--allow-parse-failures <容错清单>] [--require-fold] [--foreign-corpus] [--native-plugins <id[,id...]>]
   erbcc check --corpus <ERB目录> [--out <产物目录>]
   erbcc audit --corpus <ERB目录> [--game-root <游戏根>] [--out <TSV文件>] [--limit <N>] [--strict] [--allow <白名单>]
   erbcc audit --corpus <ERB目录> [--game-root <游戏根>] --roundtrip [--artifact-dir <产物目录>] [--limit <N>]
+  erbcc dump-builtins [--out <tsv>]     # 内建函数语义表（Rust 腿读表，替代手抄）
+  erbcc dump-opcodes [--out <tsv>]      # 指令/语句表：opcode 编号 + 别名 + kind 段
+  erbcc dump-fold [--out <tsv>]         # 常量折叠探针（输入 → 折叠结果，非「可折名单」）
+  erbcc dump-tokens <语料根> [--limit N] [--out <tsv>]  # 词法面夹具：逻辑行 + 逐行 token（P2-1 对拍面）
+  erbcc dump-funcodes [--out <tsv>]      # FunctionCode 全枚举 + BY_NAME（语句名→语句码真源）
+  erbcc dump-stmt <语料根> [--limit N] [--out <tsv>]  # 语句分派夹具：类名/语句码/参数形态（P2-2a 对拍面）
+  erbcc dump-expr <语料根> [--limit N] [--out <tsv>]  # 表达式层夹具：参数原文→表达式列表（P2-2b/c 对拍面）
+  erbcc dump-args <语料根> [--limit N] [--out <tsv>]  # 参数层夹具 B1：单表达式/常量族的形态与常量身份
   erbcc --help
   erbcc --version
+
+--engine-profile <profile_id>（scan/compile/check/audit 通用，目标引擎档位过滤）:
+  profile_id ∈ EngineProfiles.TARGETS（snake_4981 / em_ee_1824_v22 / v24_1824）；
+  未知 id 退出码 2 并列出支持表。不带此 flag = 零过滤：行为与产物和不带时逐字节一致。
+  check 无过滤面（新鲜度检查不消费档位），仅做参数校验与解析。
 
 symbols 选项（@标签符号表，规约见 specs/loader.md 附录 D）:
   --corpus          游戏数据根（ERB 语料所在目录）
@@ -28,6 +41,42 @@ compile 选项（全量语料 → .erbc 产物 + 确定性 manifest，规约见 
   --allow-parse-failures <清单>
                 容错档清单（每行 `相对路径:行号`，`#` 开头为注释）。仅 --mode compat 接受。
                 清单外的任何失败、或清单项未命中（源已修好/行号漂移）一律退出码 1。
+  --require-fold  正式产物口径：要求常量关键字解析期折叠的数据面完整（CSV/系统名表/ERD 表）。
+                数据面缺失时折叠会静默归零、产物退回运行期按名查表，故这里直接退出码 1。
+                gradle :tools:erbcc:compileCorpus 恒带此开关，手工调试可不带。
+  --foreign-corpus
+                声明本语料根是第三方游戏（= gradle `-PeratwForeignCorpus=1` 同一身份）。
+                ERD 一项随之按官方口径放宽：没有用户 ERD 表不是错误（ErhLoader.cs:274-283），
+                只对 eraTW 语料保留「ERD 表必须非空」的打包判据。
+  --native-plugins <id[,id...]>
+                本次启用的 NativePlugin id 逗号表（账本 = specs/native-plugins.input.yaml 的 enabled）。
+                缺省 = 账本 `enabled: true` 集合（NativePluginData.ENABLED_IDS，与 app / 出包脚本
+                同一个单源）；显式 none/off/0/false = 不启用任何插件（仅回归对拍）；未知 id 退出码 2。
+                启用插件的 constOverrides 在两处常量折叠面生效（中和语料里烧死的 API key 等
+                敏感字面值，不改磁盘字节），宿主按同一集合注册适配器。
+  --erb-disable <清单>
+                **待适配档**追加规则（行式，`/` 结尾 = 目录前缀，# 注释）：现在不编译、
+                将来可能重新适配的**非插件**补丁（specs/erb-disable.list）。插件的禁载
+                不在这里写：账本里 `enabled: false` 的插件，其 erbPathPrefixes 由生成器派生进
+                NativePluginData.DERIVED_ERB_DISABLE_RULES，恒生效、不可被本参数覆盖或绕过；
+                清单规则若命中已启用插件拥有的路径，退出码 2（防「启用却被另一处禁掉」）。
+  --erb-disable-permanent <清单>
+                **永久档**规则（specs/erb-disable-permanent.list）：以后都不打算适配的脚本。
+                与 --erb-disable 语法、判定、留痕完全相同，区别只在来源语义；构建期
+                gradle compileCorpus 与出包链默认强制传入，无需也不能靠运行期开关绕过。
+                两档规则 ∪ 账本派生表合并成 ErbDisablePlan 后一次判定，不复制判定逻辑。
+                命中规则的 `.ERB` 脚本整体排除（.ERH 与标签保留，见 core ErbPatchPolicy KDoc），
+                manifest 落 disabled-erb 段留痕。
+  --engine-report <json 路径>
+                输出目标档缺口报告（形状契约见 ENGCOMPAT §8.0.3；必须与 --engine-profile
+                同用，否则退出码 2）。即使 compile 按 strict 模式解析失败退出非零，
+                报告也完整写出已收集的全部 unknown 命中（先写报告、后取退出码）。
+                报告 v1.1 起追加 unsupported（构造/命令/函数缺口）与 nativeFunctions
+                （缺失/宿主/可用）两段，旧字段名与顺序不变。
+  --engine-report-md <md 路径>
+                把同一份报告渲染成 Markdown（人类可读；段与取值口径见扩展段契约）。
+                必须与 --engine-profile 同用；可与 --engine-report 同给或单独给，
+                缺省不落盘（旧命令行行为零变化）。
   退出码        0 = 成功并落盘；1 = 编译/构建失败（stderr 逐条给 文件:行号，不落盘）；2 = 参数错误
   侧车          program.meta 是装载期元数据（函数元数据 / #DIM / 标签 / 数据节 / 宏表），
                 与 program.erbc 成对分发；装载侧用 ProgramLoader + BootMetadata.read 一起读。

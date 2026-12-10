@@ -16,7 +16,7 @@
 //! - C# reference/emuera-cs/MinorShift.Emuera.GameProc.Function/ArgumentParser.cs 的
 //!   *_ArgumentBuilder（逐族锚见 args.rs 各 *_ast 的 KDoc）。
 
-use crate::args::{self, SBuild};
+use crate::args::{self, ArraySortArg, SArg, SBuild, SplitArg};
 use crate::expr::LooseTables;
 use crate::lexer::LexerConfig;
 
@@ -25,12 +25,26 @@ use crate::lexer::LexerConfig;
 pub(crate) const PLAIN_INSTR_ARGS: &[(&str, &str)] = &[
     ("ADDCHARA", "INT_ANY"),
     ("ADDCOPYCHARA", "INT_ANY"),
+    // ADDSPCHARA：与 ADDCHARA 同一个 ExpressionArrayArgument（ArgBuilders.kt:415-435，
+    // FunctionCode.kt:175 的 INT_ANY）；语句池里的 code 串保留 ADDSPCHARA 原文，
+    // 运行期据此还原 FunctionCode.ADDSPCHARA（OpcodeTable.kt:1195 的别名只折行情号 101）。
+    ("ADDSPCHARA", "INT_ANY"),
     ("ALIGNMENT", "STR"),
+    // ASSERT: 单整型表达式（FunctionCode.kt:182 的 INT_EXPRESSION）。
+    ("ASSERT", "INT_EXPRESSION"),
     ("ARRAYCOPY", "SP_COPY_ARRAY"),
     ("ARRAYREMOVE", "SP_CONTROL_ARRAY"),
     ("ARRAYSHIFT", "SP_SHIFT_ARRAY"),
     ("ARRAYSORT", "SP_SORTARRAY"),
+    // BAR：ArgBuilders.kt:682-688 三槽（值 / 最大 / 长度），写侧 ErbcWriter.kt:1003-1007
+    // 三个 internOpt ⇒ ArgTag.SP_BAR=16。
+    ("BAR", "SP_BAR"),
+    // BARL 与 BAR 同参数形态（FunctionCode.kt:184-185；别名表 alias BARL 55 1 BAR 只折行情号）。
+    ("BARL", "SP_BAR"),
     ("BEGIN", "STR"),
+    // CALLTRAIN：单整型表达式（FunctionCode.kt:196 的 INT_EXPRESSION，
+    // ArgBuilders.kt:361-412；写侧 ErbcWriter.kt:895 的 ArgTag.EXPRESSION）。
+    ("CALLTRAIN", "INT_EXPRESSION"),
     ("CLEARBIT", "BIT_ARG"),
     ("CLEARTEXTBOX", "VOID"),
     ("COPYCHARA", "SP_SWAP"),
@@ -54,6 +68,8 @@ pub(crate) const PLAIN_INSTR_ARGS: &[(&str, &str)] = &[
     ("HTML_PRINTLC", "SP_HTML_PRINT"),
     ("HTML_TAGSPLIT", "SP_HTMLSPLIT"),
     ("INITRAND", "VOID"),
+    // INPUTMOUSEKEY: EXPRESSIONS 项表（FunctionCode.kt:? 的 EXPRESSIONS；ArgBuilders.kt:64）。
+    ("INPUTMOUSEKEY", "EXPRESSIONS"),
     ("INVERTBIT", "BIT_ARG"),
     ("LOADCHARA", "STR_EXPRESSION"),
     ("LOADDATA", "INT_EXPRESSION"),
@@ -62,6 +78,10 @@ pub(crate) const PLAIN_INSTR_ARGS: &[(&str, &str)] = &[
     ("PLAYBGM", "STR_EXPRESSION"),
     ("PLAYSOUND", "SP_HTML_PRINT"),
     ("POWER", "SP_POWER"),
+    // PRINT_IMG: 三名槽 + 参数列（FunctionCode.kt:373 的 SP_PRINT_IMG）。
+    ("PRINT_IMG", "SP_PRINT_IMG"),
+    // PRINT_PALAM: 单整型表达式（FunctionCode.kt:376 的 INT_EXPRESSION）。
+    ("PRINT_PALAM", "INT_EXPRESSION"),
     ("PRINTBUTTON", "SP_BUTTON"),
     ("PRINTBUTTONC", "SP_BUTTON"),
     ("PRINTBUTTONLC", "SP_BUTTON"),
@@ -87,10 +107,14 @@ pub(crate) const PLAIN_INSTR_ARGS: &[(&str, &str)] = &[
     // R-6（l06-instr）：8 槽 `ExpressionsArgument`（`ArgBuilders.kt:486-510`）。
     ("SETIMAGELAYERL", "SP_SETIMAGELAYERL"),
     ("SETSOUNDVOLUME", "INT_EXPRESSION"),
+    // SORTCHARA: 排序键 + 方向（FunctionCode.kt:420 的 SP_SORTCHARA）。
+    ("SORTCHARA", "SP_SORTCHARA"),
     ("SKIPDISP", "INT_EXPRESSION"),
     ("SPLIT", "SP_SPLIT"),
     ("STOPBGM", "VOID"),
     ("STOPSOUND", "VOID"),
+    // STRLEN: 单串表达式（FunctionCode.kt:426 的 STR_NULLABLE）。
+    ("STRLEN", "STR_NULLABLE"),
     ("STRLENFORM", "FORM_STR_NULLABLE"),
     ("SWAP", "SP_SWAPVAR"),
     ("TEXT_BGC_OFF", "VOID"),
@@ -132,7 +156,7 @@ pub fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::args::{build_ast, SArg};
+    use crate::args::{build_ast, SArg, SBuilt};
     use crate::expr::Expr;
     use crate::stmt::FunctionTables;
 
@@ -154,7 +178,98 @@ mod tests {
         assert!(!supported_code("INPUT"));
         // 计数随表扩张：72 是 SETBIT 一族的初值；l06 补入 SAVECHARA / SAVEDATA /
         // SETIMAGELAYERL / DT_COLUMN_OPTIONS 四码后为 76（每码一行，自校验用）。
-        assert_eq!(PLAIN_INSTR_ARGS.len(), 76);
+        // 语句族补齐（BAR / CALLTRAIN / ADDSPCHARA）后为 79。
+        assert_eq!(PLAIN_INSTR_ARGS.len(), 86);
+    }
+
+
+    /// 语句族补齐（v5 波）：BAR / BARL / SORTCHARA / PRINT_IMG / ASSERT / STRLEN /
+    /// PRINT_PALAM / INPUTMOUSEKEY 逐码认领，且四支结构化构造器落对 `SArg` 形状。
+    /// 语义锚：`ArgBuilders.kt:682-688`（BAR）/ `:794-824`（SORTCHARA）/ `:1547-1581`（PRINT_IMG）/
+    /// `:361-412`（INT_EXPRESSION）；写侧 `ErbcWriter.kt:1003-1007` / `:1127-1130` / `:1085-1091`。
+    #[test]
+    fn supplemented_statement_families_build() {
+        let t = tables();
+        let cfg = LexerConfig::default();
+        for (code, ty) in [
+            ("BAR", "SP_BAR"),
+            ("BARL", "SP_BAR"),
+            ("SORTCHARA", "SP_SORTCHARA"),
+            ("PRINT_IMG", "SP_PRINT_IMG"),
+            ("ASSERT", "INT_EXPRESSION"),
+            ("STRLEN", "STR_NULLABLE"),
+            ("PRINT_PALAM", "INT_EXPRESSION"),
+            ("INPUTMOUSEKEY", "EXPRESSIONS"),
+            ("CALLTRAIN", "INT_EXPRESSION"),
+            ("ADDSPCHARA", "INT_ANY"),
+        ] {
+            assert!(supported_code(code), "{code} 应在带参族表里");
+            assert!(supported(code, ty), "{code}/{ty} 类型双校验应命中");
+        }
+        // BAR：三槽，ArgTag 16。
+        match build("BAR", "SP_BAR", "A, MAXBASE:1, 32", 1, &t, &cfg) {
+            SBuild::Ok(b) => match b.arg {
+                SArg::Opts { tag: 16, ref items } => assert_eq!(items.len(), 3),
+                other => panic!("BAR 应落 Opts{{16}}，实际 {other:?}"),
+            },
+            other => panic!("BAR 应构造成功，实际 {other:?}"),
+        }
+        assert!(matches!(build("BAR", "SP_BAR", "A, 1", 1, &t, &cfg), SBuild::Fail), "BAR 少于三槽失败");
+        // BARL 与 BAR 同形。
+        assert!(matches!(
+            build("BARL", "SP_BAR", "A, 1, 32", 1, &t, &cfg),
+            SBuild::Ok(SBuilt { arg: SArg::Opts { tag: 16, .. }, .. })
+        ));
+        // SORTCHARA：缺省键 NO:0 + 升序 1；BACK 2。
+        match build("SORTCHARA", "SP_SORTCHARA", "", 1, &t, &cfg) {
+            SBuild::Ok(b) => match b.arg {
+                SArg::SortChara { order, .. } => assert_eq!(order, 1),
+                other => panic!("SORTCHARA 应落 SortChara，实际 {other:?}"),
+            },
+            other => panic!("SORTCHARA 裸写应成功，实际 {other:?}"),
+        }
+        match build("SORTCHARA", "SP_SORTCHARA", "BASE, BACK", 1, &t, &cfg) {
+            SBuild::Ok(b) => match b.arg {
+                SArg::SortChara { order, .. } => assert_eq!(order, 2, "BACK = 降序 2"),
+                other => panic!("SORTCHARA 应落 SortChara，实际 {other:?}"),
+            },
+            other => panic!("SORTCHARA BASE, BACK 应成功，实际 {other:?}"),
+        }
+        // PRINT_IMG：名 + 参数列（STR 位上 nameb）。
+        match build("PRINT_IMG", "SP_PRINT_IMG", "\"chip\"", 1, &t, &cfg) {
+            SBuild::Ok(b) => match b.arg {
+                SArg::PrintImg { params, nameb, .. } => {
+                    assert!(params.is_none(), "单名无参数列 ⇒ NONE_REF");
+                    assert!(nameb.is_none());
+                }
+                other => panic!("PRINT_IMG 应落 PrintImg，实际 {other:?}"),
+            },
+            other => panic!("PRINT_IMG 单名应成功，实际 {other:?}"),
+        }
+        match build("PRINT_IMG", "SP_PRINT_IMG", "\"a\", \"b\", 10, 20", 1, &t, &cfg) {
+            SBuild::Ok(b) => match b.arg {
+                SArg::PrintImg { nameb, params, .. } => {
+                    assert!(nameb.is_some(), "第 2 槽 STR ⇒ nameb");
+                    assert_eq!(params.map(|v| v.len()), Some(2), "10/20 落参数列");
+                }
+                other => panic!("PRINT_IMG 应落 PrintImg，实际 {other:?}"),
+            },
+            other => panic!("PRINT_IMG 多名+参数应成功，实际 {other:?}"),
+        }
+        // CALLTRAIN：单表达式；ADDSPCHARA：项表。
+        assert!(matches!(
+            build("CALLTRAIN", "INT_EXPRESSION", "FLAG:1550", 1, &t, &cfg),
+            SBuild::Ok(SBuilt { arg: SArg::Expr(Some(_)), .. })
+        ));
+        assert!(matches!(
+            build("ADDSPCHARA", "INT_ANY", "NO:RESULT", 1, &t, &cfg),
+            SBuild::Ok(SBuilt { arg: SArg::ExprArray(ref v), .. }) if v.len() == 1
+        ));
+        // INPUTMOUSEKEY：裸写 = 空项表（types=[INT] 不进盘）。
+        assert!(matches!(
+            build("INPUTMOUSEKEY", "EXPRESSIONS", "", 1, &t, &cfg),
+            SBuild::Ok(SBuilt { arg: SArg::Expressions(ref v), .. }) if v.is_empty()
+        ));
     }
 
     /// SETBIT：双实参 → 目标 + 位号列（ArgTag.BIT=7，ErbcWriter.kt:899-902）。
@@ -219,7 +334,8 @@ mod tests {
         let cfg = LexerConfig::default();
         match build_ast("SPLIT", "SP_SPLIT", "\"a,b\", \",\", RESULTS", None, 1, &t, &cfg) {
             SBuild::Ok(b) => match b.arg {
-                SArg::Split { ref dest_name, ref num, .. } => {
+                SArg::Split(v) => {
+                    let SplitArg { dest_name, num, .. } = *v;
                     assert_eq!(dest_name, "RESULTS");
                     assert!(matches!(num, Some(Expr::VarRef { name, .. }) if name == "RESULT"));
                 }
@@ -229,7 +345,7 @@ mod tests {
         }
         match build_ast("HTML_TAGSPLIT", "SP_HTMLSPLIT", "\"<a>\", RESULTS", None, 1, &t, &cfg) {
             SBuild::Ok(b) => match b.arg {
-                SArg::HtmlSplit { ref dest_name, .. } => assert_eq!(dest_name, "RESULTS"),
+                SArg::HtmlSplit(v) => assert_eq!(v.dest_name, "RESULTS"),
                 other => panic!("HTML_TAGSPLIT 应落 HtmlSplit 参数体，实际 {other:?}"),
             },
             other => panic!("HTML_TAGSPLIT 应构造成功，实际 {other:?}"),
@@ -244,7 +360,8 @@ mod tests {
         let cfg = LexerConfig::default();
         match build_ast("ARRAYSORT", "SP_SORTARRAY", "ARR", None, 1, &t, &cfg) {
             SBuild::Ok(b) => match b.arg {
-                SArg::ArraySort { sort, ref num1, ref num2, .. } => {
+                SArg::ArraySort(v) => {
+                    let ArraySortArg { sort, num1, num2, .. } = *v;
                     assert_eq!(sort, 1);
                     assert!(matches!(num1, Some(Expr::IntLiteral(0, ..))));
                     assert!(num2.is_none());

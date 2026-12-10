@@ -165,13 +165,15 @@ fn set_image_layer_l_requires_two() {
 fn dt_column_options_one_default() {
     let a = arg_of(ast("DT_COLUMN_OPTIONS", "SP_DT_COLUMN_OPTIONS", "0, 1, default, 5"));
     match a {
-        SArg::DtColumn { dt, column, cols, exprs } => {
-            assert!(dt.is_some(), "dt 槽是表达式位（ArgBuilders.kt:1684）");
-            assert!(column.is_some(), "column 槽是表达式位（ArgBuilders.kt:1685）");
+        // PERF-13 内存砖（2026-12-08）：宽载荷变体改存 `Box<DtColumnArg>`（见 `SArg` 的 KDoc）；
+        // 判据面不变，只是从结构体模式改成解引用载荷再逐字段断言。
+        SArg::DtColumn(b) => {
+            assert!(b.dt.is_some(), "dt 槽是表达式位（ArgBuilders.kt:1684）");
+            assert!(b.column.is_some(), "column 槽是表达式位（ArgBuilders.kt:1685）");
             // WireEnum.DT_DEFAULT = 0（ErbcFormat.kt），ErbcWriter.kt:1007-1009 逐选项写一字节。
-            assert_eq!(cols, vec![0u8]);
-            assert_eq!(exprs.len(), 1);
-            assert!(exprs[0].is_some(), "default 选项必须带一个值表达式");
+            assert_eq!(b.cols, vec![0u8]);
+            assert_eq!(b.exprs.len(), 1);
+            assert!(b.exprs[0].is_some(), "default 选项必须带一个值表达式");
         }
         other => panic!("DT_COLUMN_OPTIONS 应为 DtColumn，实际 {:?}", other),
     }
@@ -186,9 +188,9 @@ fn dt_column_options_two_defaults() {
         "2, 3, default, 7, default, 8",
     ));
     match a {
-        SArg::DtColumn { cols, exprs, .. } => {
-            assert_eq!(cols, vec![0u8, 0u8]);
-            assert_eq!(exprs.len(), 2);
+        SArg::DtColumn(b) => {
+            assert_eq!(b.cols, vec![0u8, 0u8]);
+            assert_eq!(b.exprs.len(), 2);
         }
         other => panic!("DT_COLUMN_OPTIONS 应为 DtColumn，实际 {:?}", other),
     }

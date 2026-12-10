@@ -72,6 +72,35 @@ class InputStatementsTest {
         assertEquals(env.input.requests.single(), note)
     }
 
+    /**
+     * 缺参的 `INPUT` / `INPUTS` **不带鼠标**（`InputRequest.mouseInput == false`）。
+     *
+     * 病灶（2026-12-10 eraKanColle 姓名屏「点不动」）：旧写法是 Kotlin 可空比较
+     * `mouseTerm?.getIntValue(...) != 0L`，缺参时左边是 `null`，而 `null != 0L` 恒真
+     * ⇒ 每一条无参 `INPUT`/`INPUTS` 都被标成「带鼠标」。原版口径是
+     * `MouseInput = mouse != null && mouse.GetIntValue() != 0`（spec: FunctionIdentifier.cs:827-1001），
+     * 缺参必假。壳层的 `InputAutoOpen.needsTyping` 正是靠这一位分辨「键盘取值」与「点击取值」，
+     * 误真的那一位会让输入条在**必须打字**的页面上永远不浮出来（eraKanColle 姓名输入：
+     * `SYSTEM_NEWGAME.ERB:75` 的 `CALL INPUTS_SELECT, 16` → `InPut_Select.ERB:27` 的裸 `INPUTS`）。
+     */
+    @Test
+    fun `缺参的 INPUT 与 INPUTS 都不带鼠标`() {
+        for (code in listOf(FunctionCode.INPUT, FunctionCode.INPUTS)) {
+            val env = SemTestEnv()
+            env.run(instr(code, inputsArg()))
+            assertFalse("$code 缺 mouse 参 ⇒ 不带鼠标", env.input.requests.single().mouseInput)
+        }
+    }
+
+    /** 显式给出第 2 参时按值透传：0 = 不带，非 0 = 带（原版 `!= 0`，不是 `== 1`）。 */
+    @Test
+    fun `INPUT 的 mouse 参按值透传`() {
+        for ((value, expected) in listOf(0L to false, 1L to true, 2L to true)) {
+            val env = SemTestEnv()
+            env.run(instr(FunctionCode.INPUT, inputsArg(mouse = value)))
+            assertEquals(expected, env.input.requests.single().mouseInput, "mouse=$value")
+        }
+    }
     // ---------------- TWAIT ----------------
 
     /**

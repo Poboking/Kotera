@@ -2042,7 +2042,17 @@ class StatementExecutor {
             hasDef = def != null,
             defInt = def?.getIntValue(ctx.eval) ?: 0L,
             defStr = if (isStr) def?.getStrValue(ctx.eval) ?: "" else "",
-            mouseInput = mouseTerm?.getIntValue(ctx.eval) != 0L,
+            // 缺参 ⇒ 0 ⇒ **不带鼠标**。旧写法 `mouseTerm?.getIntValue(...) != 0L` 是 Kotlin
+            // 可空的坑：缺参时左边是 `null`，`null != 0L` 恒真 ⇒ **每一条无参 INPUT/INPUTS
+            // 都被标成「带鼠标」**。后果有两层：① `QueueInputSink.applyMouseSlots` 对这类
+            // 等待也会补 RESULT:1/RESULTS:1、`interpretMappedColor` 也接受取色（原版
+            // `IsWaintingInputWithMouse` 要求 `inputReq.MouseInput`，无参时必假）；② 壳层的
+            // 「取值等待自动浮出输入条」判据（`InputAutoOpen.needsTyping` 读
+            // `InputBarState.pointerWait`）把这类等待误判成点击驱动 ⇒ eraKanColle 姓名输入
+            // （`SYSTEM_NEWGAME.ERB:75` → `InPut_Select.ERB:27` 的裸 `INPUTS`）整屏点不动。
+            // 口径与同函数上方 `mouse ?: 0L`（:2033）和 spec `MouseInput = mouse != null && ...`
+            // 一致。
+            mouseInput = (mouseTerm?.getIntValue(ctx.eval) ?: 0L) != 0L,
         )
         val o = waitInput(ctx, req)
         updateIsTimeout(ctx, req, o)
@@ -2132,7 +2142,8 @@ class StatementExecutor {
             hasDef = def != null,
             defInt = def?.getIntValue(ctx.eval) ?: 0L,
             defStr = if (isStr) def?.getStrValue(ctx.eval) ?: "" else "",
-            mouseInput = mouseTerm?.getIntValue(ctx.eval) != 0L,
+            // 缺参 ⇒ 不带鼠标（同 [execInputsFlat] 的 `null != 0L` 可空坑说明）。
+            mouseInput = (mouseTerm?.getIntValue(ctx.eval) ?: 0L) != 0L,
         )
         val o = waitInput(ctx, req)
         updateIsTimeout(ctx, req, o)
@@ -4416,7 +4427,9 @@ class StatementExecutor {
             hasDef = arg.def != null,
             defInt = arg.def?.getIntValue(ctx.eval) ?: 0L,
             defStr = if (isStr) arg.def?.getStrValue(ctx.eval) ?: "" else "",
-            mouseInput = arg.mouse?.getIntValue(ctx.eval) != 0L,
+            // 缺参 ⇒ 不带鼠标（同 [execInputsFlat] 的 `null != 0L` 可空坑说明；
+            // 对象树通道与扁平通道必须同值，见 DualPathParityTest）。
+            mouseInput = (arg.mouse?.getIntValue(ctx.eval) ?: 0L) != 0L,
         )
         val o = waitInput(ctx, req)
         updateIsTimeout(ctx, req, o)
@@ -4496,7 +4509,9 @@ class StatementExecutor {
             hasDef = arg.def != null,
             defInt = arg.def?.getIntValue(ctx.eval) ?: 0L,
             defStr = if (isStr) arg.def?.getStrValue(ctx.eval) ?: "" else "",
-            mouseInput = arg.mouse?.getIntValue(ctx.eval) != 0L,
+            // 缺参 ⇒ 不带鼠标（同 [execInputsFlat] 的 `null != 0L` 可空坑说明；
+            // 对象树通道与扁平通道必须同值，见 DualPathParityTest）。
+            mouseInput = (arg.mouse?.getIntValue(ctx.eval) ?: 0L) != 0L,
         )
         val o = waitInput(ctx, req)
         updateIsTimeout(ctx, req, o)

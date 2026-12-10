@@ -1663,6 +1663,86 @@ pub fn compare_built_arg(
             }
             cmp_u32_slots(cb, pool, &[*ba, *bb], &[*aa, *ab])
         }
+        // `SP_SORTCHARA`（ArgTag 38）：排序键（左值，软）+ `u8` 方向（构造结果，硬）。
+        (
+            ArgBody::SortChara { key: bk, order: bo },
+            ArgBody::SortChara { key: ak, order: ao },
+        ) => {
+            if bo != ao {
+                return Some(Diff {
+                    hard: true,
+                    kind: "排序方向",
+                    what: format!("SP_SORTCHARA sortOrder 基线 {ao} vs 构造 {bo}"),
+                });
+            }
+            cmp_nodes(cb.stmt_nodes(), &pool.nodes, *bk, *ak, "左值")
+        }
+        // `SP_PRINT_IMG`（ArgTag 31）：三名槽 + `mixedList`；`NONE_REF` 与 px 位是构造结果（硬），
+        // 槽内表达式归符号层（软）。
+        (
+            ArgBody::PrintImg { name: bn, nameb: bnb, namem: bnm, parts: bp },
+            ArgBody::PrintImg { name: an, nameb: anb, namem: anm, parts: ap },
+        ) => {
+            for (x, y, what) in [(*bn, *an, "名"), (*(bnb), *(anb), "名b"), (*(bnm), *(anm), "名m")] {
+                if x == NONE_U32 || y == NONE_U32 {
+                    if x != y {
+                        return Some(Diff {
+                            hard: true,
+                            kind: "操作数槽",
+                            what: format!("{what} 基线 {} vs 构造 {}", node_desc(&pool.nodes, y), node_desc(cb.stmt_nodes(), x)),
+                        });
+                    }
+                    continue;
+                }
+                if let Some(d) = cmp_nodes(cb.stmt_nodes(), &pool.nodes, x, y, "右值") {
+                    return Some(Diff { kind: d.kind, hard: d.hard, what: format!("{what}：{}", d.what) });
+                }
+            }
+            match (bp, ap) {
+                (None, None) => None,
+                (Some(bv), Some(av)) => {
+                    if bv.len() != av.len() {
+                        return Some(Diff {
+                            hard: true,
+                            kind: "形态",
+                            what: format!("SP_PRINT_IMG 槽数 基线 {} vs 构造 {}", av.len(), bv.len()),
+                        });
+                    }
+                    for (n, ((x, px_b), (y, px_a))) in bv.iter().zip(av.iter()).enumerate() {
+                        if px_b != px_a {
+                            return Some(Diff {
+                                hard: true,
+                                kind: "px 标记",
+                                what: format!("第 {n} 槽 isPx 基线 {px_a} vs 构造 {px_b}"),
+                            });
+                        }
+                        if *x == NONE_U32 || *y == NONE_U32 {
+                            if *x != *y {
+                                return Some(Diff {
+                                    hard: true,
+                                    kind: "操作数槽",
+                                    what: format!("第 {n} 槽 基线 {} vs 构造 {}", node_desc(&pool.nodes, *y), node_desc(cb.stmt_nodes(), *x)),
+                                });
+                            }
+                            continue;
+                        }
+                        if let Some(d) = cmp_nodes(cb.stmt_nodes(), &pool.nodes, *x, *y, "右值") {
+                            return Some(Diff {
+                                kind: d.kind,
+                                hard: d.hard,
+                                what: format!("第 {n} 槽：{}", d.what),
+                            });
+                        }
+                    }
+                    None
+                }
+                _ => Some(Diff {
+                    hard: true,
+                    kind: "形态",
+                    what: "SP_PRINT_IMG 参数列 一侧 None 一侧 Some".to_string(),
+                }),
+            }
+        }
         // `SP_PRINT_SHAPE`：`mixedList`；槽数（1/4）与 `isPx` 是构造结果（硬），槽内表达式归符号层（软）。
         (ArgBody::Shape(b), ArgBody::Shape(a)) => {
             if b.len() != a.len() {

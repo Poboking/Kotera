@@ -35,7 +35,7 @@ pub fn keyword_tables() -> Option<&'static Arc<KeywordTables>> {
 // 类型 / 节点
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum OperandType {
     Int,
     Str,
@@ -73,6 +73,13 @@ pub struct VarInfo {
 pub trait Resolver {
     fn resolve_variable(&self, name: &str, sub_key: Option<&str>) -> Option<VarInfo>;
     fn resolve_function(&self, name: &str) -> Option<OperandType>;
+    /// 该名字是否**真的**登记过（区别于 [`Self::resolve_function`] 的「未知名折 INT」兜底）。
+    ///
+    /// 唯一消费点：`% %` 子词的返回型判定（`brace_or_percent`）—— 未登记名字按 STR 兜底，
+    /// 见那里的注释。默认实现退回 `resolve_function` 的 Some 判定（手搭 resolver 的兼容路径）。
+    fn is_known_function(&self, name: &str) -> bool {
+        self.resolve_function(name).is_some()
+    }
     fn can_return_float(&self, _name: &str) -> bool {
         false
     }
@@ -100,6 +107,13 @@ pub trait Resolver {
     fn is_declared_var(&self, _name: &str) -> bool {
         true
     }
+    /// 这个名字**本来是内建**、但目标档的函数面不声明它（`--engine-profile` 门控命中）。
+    ///
+    /// 唯一消费点 = `--engine-report` 的 `unknownFunctions` 收点（Kotlin 侧同一判据在
+    /// `ArgSignatureCheck.checkBuiltinCalls` 的 `builtinUnknownSink`）。默认 false = 不做门控。
+    fn profile_blocked(&self, _name: &str) -> bool {
+        false
+    }
     /// 下标位常量名的折叠（ConstantKeywordResolver.resolve：系统 CSV 表 / ERD 表）。
     ///
     /// pos = 该下标在变量引用里的 0 基位置（CDFLAG 用它选 CDFLAG1/CDFLAG2）。
@@ -123,7 +137,7 @@ pub trait Resolver {
 
 /// 位置字段语义与 Kotlin `Expr` 一致（`Expr.kt:66-70`）：解析产生的节点带源位置，
 /// 合成节点一律 `(-1,-1)`。位置参与 `PartialEq`，因此影响表达式池的去重结果。
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Expr {
     IntLiteral(i64, i32, i32),
     StrLiteral(String, i32, i32),
@@ -184,14 +198,14 @@ pub enum Expr {
 }
 
 /// `FormPart`（`FormStringTerm.kt:17-25`）：文本段，或带转换形态的插值段。
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FormPart {
     Text(String),
     Embedded { expr: Box<Expr>, conv: FormConv },
 }
 
 /// `FormConversion`（`FormStringTerm.kt:30-53`）：`{}` / `%%` / `?…#…` 三种。
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FormConv {
     Curly { width: Option<Box<Expr>>, align_left: bool },
     Percent { width: Option<Box<Expr>>, align_left: bool },
@@ -734,8 +748,8 @@ impl LooseTables {
     /// （实测 6 个 unit vs Kotlin 的 3 行），失败集合对不上。目前的做法：
     /// **行首命令面硬门控**（[`crate::stmt::StmtParser::parse_code_line`]），
     /// **函数面先不硬拒**（保持宽松档既有兜底，等 0 参空体桩那条腿补齐后再按档位收口）。
-    /// 本函数保留下来是因为桩腿接线时要的正是这个判据，删了就得再写一遍。
-    #[allow(dead_code)]
+    /// 判据自 2026-12-10 起有两个消费点：桩腿接线（仍未做）与 `--engine-report` 的
+    /// `unknownFunctions` 收点（`Resolver::profile_blocked` → `engine_report::note_gated_function`）。
     #[inline]
     fn blocked_by_profile(&self, name: &str) -> bool {
         let Some(profile) = crate::engine_profile::active() else {
@@ -1104,6 +1118,14 @@ impl Resolver for LooseTables {
         })
     }
 
+    fn is_known_function(&self, name: &str) -> bool {
+        Self::map_get(&self.user_funcs, name).is_some() || self.builtin_func(name).is_some()
+    }
+
+    fn profile_blocked(&self, name: &str) -> bool {
+        self.blocked_by_profile(name)
+    }
+
     fn resolve_function(&self, name: &str) -> Option<OperandType> {
         // 用户 `#FUNCTION[S|F]` 声明的返回型优先于「未知 → INT」兜底（Kotlin `CorpusScan.kt:445`：
         // `scan.funcTypes[name] ?: scan.global.resolveFunction(name)`，顺序正好相反 —— 内建符号表
@@ -1370,7 +1392,7 @@ impl<'a> TermStack<'a> {
 }
 
 /// `CaseExpression.CaseType`（`CaseExpressionType.cs:5-9`）：`NORMAL` / `TO` / `IS`。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CaseKind {
     Normal,
     To,
@@ -1378,7 +1400,7 @@ pub enum CaseKind {
 }
 
 /// 单个 CASE 分支（`CaseExpression.cs:5-78`）：`IS` 带运算符、`TO` 带两端、`NORMAL` 只带左端。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CaseExpr {
     pub kind: CaseKind,
     pub op: Option<OperatorCode>,
@@ -1835,6 +1857,10 @@ impl<'a> ExprParser<'a> {
             }
             // 裸名调用 = 0 实参调用，**不在这里补位**：Kotlin 的补位是位置敏感的
             // （只在惰性求值位做，见 [pad_runtime_calls]），普通实参位一律保持源码形态。
+            // 零参裸引用同样是 FuncCall ⇒ 与 [Self::function_call] 同一报告收点。
+            if self.resolver.profile_blocked(id_str) {
+                crate::engine_report::note_gated_function(id_str, ident.0);
+            }
             return Ok(Expr::FuncCall { name: id_str.to_string(), args: Vec::new(), ty, line: ident.0, col: ident.1 });
         }
         Err(self.err(format!("未定义的标识符 '{id_str}'")))
@@ -1860,6 +1886,11 @@ impl<'a> ExprParser<'a> {
                 return Err(ExprError::parse(line, col, format!("未定义的标识符 '{name}'")));
             }
         };
+        // `--engine-report` 的 unknownFunctions 收点：目标档裁掉的内建名（纯副作用，
+        // 不改类型判定、不新增文案；关闭态零开销）。
+        if self.resolver.profile_blocked(name) {
+            crate::engine_report::note_gated_function(name, line);
+        }
         let ty = if ty == OperandType::Int
             && self.resolver.can_return_float(name)
             && args.iter().any(|a| a.as_ref().map(|e| e.operand_type()) == Some(OperandType::Float))
@@ -2475,6 +2506,13 @@ fn brace_or_percent(
             conv: FormConv::Curly { width, align_left },
         })
     } else {
+        // `% %` 要求 STR（`FormStringTerm.kt:239-244`，spec `StrForm.cs:330-335`）。
+        //
+        // **未收口（v6 侦察结论，见 `args::tests::form_percent_unknown_func_is_typed_int_gap`）**：
+        // 语料判例 `%TR_NAME(ABL,"奉仕精神")%` 在本位到达类型判据时**不是** `Expr::FuncCall`
+        // （手工放行 `FuncCall + !is_known_function ⇒ STR` 的改写对本例不生效，测试实证仍判 Err），
+        // 说明 `reduce_term(TERM_COMMA)` 在该位产出的是别的节点形态 —— 下一轮先用 `expr-dump`
+        // 打节点形状再改判据，避免按猜测放宽（会静默改变已对齐语料的字节）。
         if main.operand_type() != OperandType::Str {
             return Err(ExprError::parse(line, col, "% % 内的表达式不是字符串型"));
         }

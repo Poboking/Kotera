@@ -140,7 +140,7 @@ impl Token {
 }
 
 /// 运算符全集 —— `Enums.kt:38-48`；`name()` 与 Kotlin 枚举名逐字相同（dump 里落这个名字）。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum OperatorCode {
     Null,
     Plus,

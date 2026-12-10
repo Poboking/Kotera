@@ -76,9 +76,37 @@ struct GlobalCtx<'a> {
 #[derive(Default)]
 struct UnitMetaRows {
     function_rows: Vec<FuncRowSeed>,
-    private_dim_rows: Vec<Cow<'static, str>>,
+    private_dim_rows: Vec<PrivateDimSeed>,
     param_default_rows: Vec<(Cow<'static, str>, Cow<'static, str>)>,
     signature_rows: Vec<(String, String)>,
+}
+
+/// 逐 unit 收的私有 `#DIM` 种子（**尚未**编码成 `private-dims` 行）。
+///
+/// 为什么不能就地编码成字符串：同名事件的第 2..N 条定义要按「维数逐维取最大、其余标志取
+/// 首定义」折进**首定义**那一行（Kotlin `CorpusCompile.collectPrivateDims/absorbPrivateDim/
+/// mergePrivateSpec`，锚 `LabelDictionary.cs:87-119`），折并需要结构化的 spec；
+/// 同时要留一条把这次折损写明的 load-warning。行与告警的产出点因此推迟到
+/// [`assemble`]（那里才有装载序全景）。
+struct PrivateDimSeed {
+    /// `LabelDef.key`（family 已大写、不带 `#defIndex` 后缀）—— 合并键的前半。
+    key: String,
+    /// 变量名大写（合并键的后半；同一函数内 `#DIM`/`VARI` 同名是病态声明，取先登记者）。
+    name_upper: String,
+    spec: PrivateDim,
+    /// 本条定义所在的 `@` 行（告警里「本条定义在 X 的 N 行」）。
+    file: String,
+    line1: i64,
+}
+
+/// 一个 `(函数键, 变量名)` 的私有声明累积器（Kotlin `PrivateDimAcc`）。
+struct PrivateDimAcc {
+    key: String,
+    spec: PrivateDim,
+    /// 首条（基准）声明所属定义的位置与装载序下标（`unit` 用于挡「同一条定义内部」的重名）。
+    owner_file: String,
+    owner_line: i64,
+    unit: usize,
 }
 
 /// `function` 行的载荷（不含 `index` / `def_index`，见 [`UnitMetaRows`] 的硬约束）。
@@ -99,10 +127,16 @@ pub fn build(inp: &MetaInputs<'_>) -> Result<Vec<u8>, String> {
     let mut tm = crate::timing::Timing::from_env("meta-build");
     let ctx = build_global_ctx(inp)?;
     tm.lap("global-ctx");
-    let mut unit_rows: Vec<UnitMetaRows> = Vec::with_capacity(ctx.units.len());
-    for uidx in 0..ctx.units.len() {
-        unit_rows.push(build_unit_rows(uidx, &ctx));
-    }
+    // PERF-13（2026-12-09）：逐 unit 行块是**纯读** `ctx`、彼此独立 ⇒ 并行后按 uidx 保序回来。
+    // 全量 122,288 个 unit 串行实测 0.33–0.53 s，并行（本机 8 核）后 ~0.1 s。
+    let idxs: Vec<usize> = (0..ctx.units.len()).collect();
+    let unit_rows: Vec<UnitMetaRows> = crate::pipeline::map_preserving_order(
+        &idxs,
+        crate::pipeline::default_jobs(),
+        |_| (),
+        |_i, &uidx| Ok(build_unit_rows(uidx, &ctx)),
+    )
+    .map_err(|e| e)?;
     tm.lap("unit-rows");
     let out = assemble(&ctx, unit_rows, inp.program)?;
     tm.lap("assemble");
@@ -115,19 +149,25 @@ pub fn build(inp: &MetaInputs<'_>) -> Result<Vec<u8>, String> {
 /// `#DIM` 快照（`build_dim_ctx`）只依赖 `game_root` / `scan` / `consts`，与 unit
 /// 无关，原在 private-dims 段前现算，这里提到全局段供逐 unit 的 private-dim 行复用。
 fn build_global_ctx<'a>(inp: &'a MetaInputs<'_>) -> Result<GlobalCtx<'a>, String> {
+    let mut tm = crate::timing::Timing::from_env("meta-ctx");
     let version = crate::types::erbcc_version(inp.repo_root)
         .map_err(|e| format!("读引擎版本失败: {e:?}"))?;
     let ledger = crate::native_plugins::load(inp.repo_root)
         .map_err(|e| format!("读 NativePlugin 账本失败: {e:?}"))?;
+    tm.lap("head");
 
     let scan = scan_corpus(inp.erb_root, inp.units, inp.sig_keys, inp.game_root, inp.macros)?;
+    tm.lap("scan");
 
     let consts = size_consts(inp.macros, &scan.dim_decls);
     let str_consts = fold_str_consts(&scan.dim_decls, &consts, &ledger.const_overrides);
+    tm.lap("consts");
 
     let save_in_binary = save_in_binary(inp.game_root);
 
     let dim_ctx = build_dim_ctx(inp.game_root, &scan, &consts);
+    tm.lap("dim-ctx");
+    tm.report();
 
     Ok(GlobalCtx {
         units: inp.units,
@@ -262,8 +302,13 @@ fn build_unit_rows(uidx: usize, ctx: &GlobalCtx<'_>) -> UnitMetaRows {
                         if !seen.insert(spec.name.to_uppercase()) {
                             continue;
                         }
-                        rows.private_dim_rows
-                            .push(Cow::Owned(encode_private_dim(&u.name, &spec)));
+                        rows.private_dim_rows.push(PrivateDimSeed {
+                            key: u.name.clone(),
+                            name_upper: spec.name.to_uppercase(),
+                            spec,
+                            file: u.file.clone(),
+                            line1: u.line as i64 + 1,
+                        });
                     }
                 }
             }
@@ -273,7 +318,15 @@ fn build_unit_rows(uidx: usize, ctx: &GlobalCtx<'_>) -> UnitMetaRows {
     // ---- param-default 行 ----
     if ctx.fn_by_uidx.get(uidx).copied().flatten().is_some()
         && !u.defaults.is_empty()
-        && u.defaults.iter().any(|d| d.is_some())
+        // 清单只收「至少一位折得出值」的行：Kotlin `CallDefaultsCollector` 的 `ParamDefault(expr=null)`
+        // （裸常量名/表达式折不出的位）**不入清单**，整行全 null 时该函数整行缺席
+        // （yma staging 实测 279 vs 273：`K2008F_CAN_EJAC` 等 6 个函数本侧曾多出 `(-)` 空行）。
+        && {
+            let lm0 = ctx.scan.labels.get(&uidx);
+            (0..u.defaults.len()).any(|i| {
+                default_value(u, i, lm0, &ctx.consts, ctx.macros, u.line).is_some()
+            })
+        }
     {
         if let Some(sig_key) = ctx.sig_keys.get(uidx).and_then(|k| k.as_ref()) {
             if sig_key == &u.name {
@@ -282,7 +335,7 @@ fn build_unit_rows(uidx: usize, ctx: &GlobalCtx<'_>) -> UnitMetaRows {
                     .defaults
                     .iter()
                     .enumerate()
-                    .map(|(i, d)| default_atom(u, i, d, lm, &ctx.consts, u.line))
+                    .map(|(i, d)| default_atom(u, i, d, lm, &ctx.consts, ctx.macros, u.line))
                     .collect();
                 let atom = format!("({})", items.join(" "));
                 rows.param_default_rows
@@ -303,7 +356,7 @@ fn build_unit_rows(uidx: usize, ctx: &GlobalCtx<'_>) -> UnitMetaRows {
                 // **裸标识符** = 非字面量 → `N<b64(原文)>`（语料实况
                 // `@DT_SEARCH_MAPID(…, ARG_COLUMN = DT_COL_MAPID)`、`@QOL_CRAFTINGDENY(…, Type_Item)`）；
                 // 其余表达式 = `-`。
-                let def = match default_kotlin(u, i, lm, &ctx.consts, u.line) {
+                let def = match default_kotlin(u, i, lm, &ctx.consts, ctx.macros, u.line) {
                     Some(txt) => format!("L{}", b64_url(txt.as_bytes())),
                     None => match lm
                         .and_then(|l| l.default_tokens.get(i))
@@ -359,6 +412,7 @@ fn assemble(
     unit_rows: Vec<UnitMetaRows>,
     program: &Program<'_>,
 ) -> Result<Vec<u8>, String> {
+    let mut tm = crate::timing::Timing::from_env("meta-assemble");
     // ---- labels / files ----
     let mut labels: Vec<(Cow<'static, str>, Vec<(Cow<'static, str>, i64)>)> =
         Vec::with_capacity(program.functions.len());
@@ -370,9 +424,11 @@ fn assemble(
             .collect();
         labels.push((Cow::Owned(f.name.to_string()), table));
     }
+    tm.lap("labels");
 
     let mut files: Vec<(Cow<'static, str>, Cow<'static, str>)> = Vec::new();
-    let mut seen_file_keys: HashSet<String> = HashSet::new();
+    let mut seen_file_keys: crate::fxhash::FxHashSet<String> =
+        crate::fxhash::FxHashSet::default();
     for (uidx, u) in ctx.units.iter().enumerate() {
         if ctx.fn_by_uidx.get(uidx).copied().flatten().is_none() {
             continue;
@@ -391,12 +447,17 @@ fn assemble(
             files.push((Cow::Owned(k), Cow::Owned(EVENT_ENTRY_POSITION.to_string())));
         }
     }
+    tm.lap("files");
 
     // ---- functions：逐 unit 行（现赋 index/def_index）+ 事件入口行 ----
     // 硬约束 1：`index` = `fn_by_uidx[uidx]`（declare 序），`def_index` = `uidx + 1`
     // （装载序位置）。二者只在此处按 uidx 现赋，绝不进 per-unit 行块。
     let mut functions: Vec<FuncRow<'static>> = Vec::with_capacity(ctx.units.len());
-    let mut private_dims: Vec<Cow<'static, str>> = Vec::new();
+    // 私有 #DIM：先按 (函数键, 变量名) 累积（插入序 = 首定义序 = Kotlin LinkedHashMap 口径），
+    // 全部 unit 走完才编码成 `private-dims` 行 —— 折并要看得见后面的定义。
+    let mut merged_dims: Vec<PrivateDimAcc> = Vec::new();
+    let mut pd_index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut fold_warnings: Vec<(String, i64, String)> = Vec::new();
     let mut param_defaults: Vec<(Cow<'static, str>, Cow<'static, str>)> = Vec::new();
     let mut signatures: Vec<(String, String)> = Vec::new();
     for (uidx, rows) in unit_rows.into_iter().enumerate() {
@@ -412,11 +473,65 @@ fn assemble(
                 });
             }
         }
-        private_dims.extend(rows.private_dim_rows);
+        // 私有 `#DIM` 折并（Kotlin `absorbPrivateDim`/`mergePrivateSpec`）：键 =
+        // (函数键大写, 变量名大写)，插入序 = 首次出现（= 首定义 = 原版 `list[0]`）；
+        // 同名事件的第 2..N 条定义折进基准并留一条 load-warning。
+        for seed in rows.private_dim_rows {
+            let k = format!("{}\u{0}{}", seed.key.to_uppercase(), seed.name_upper);
+            match pd_index.get(&k).copied() {
+                None => {
+                    pd_index.insert(k, merged_dims.len());
+                    merged_dims.push(PrivateDimAcc {
+                        key: seed.key,
+                        spec: seed.spec,
+                        owner_file: seed.file,
+                        owner_line: seed.line1,
+                        unit: uidx,
+                    });
+                }
+                Some(i) => {
+                    // 同一条定义内部的重名已被 `seen` 挡住（两条重名的留痕通道不同，不混）；
+                    // 这里只处理跨定义，与 Kotlin `if (base.ownerUnit == unitIndex) return` 同判决。
+                    if merged_dims[i].unit == uidx {
+                        continue;
+                    }
+                    let diff = describe_private_spec_diff(&merged_dims[i].spec, &seed.spec);
+                    let merged_spec = merge_private_spec(&merged_dims[i].spec, &seed.spec);
+                    let (base_key, base_file, base_line) = (
+                        merged_dims[i].key.clone(),
+                        merged_dims[i].owner_file.clone(),
+                        merged_dims[i].owner_line,
+                    );
+                    merged_dims[i].spec = merged_spec;
+                    // 文案逐字照 Kotlin `absorbPrivateDim`（折叠本身是语义折损，必须留痕）。
+                    let mut msg = format!(
+                        "函数\"@{base_key}\"已经被定义过({base_file}的{base_line}行)，\
+                         私有变量\"{}\"的重复声明已折成一条\
+                         （同名事件的多条定义共用一份私有变量表：维数逐维取最大、\
+                         其余标志取首定义，spec: LabelDictionary.cs:87-119）；\
+                         本条定义在 {}的{}行",
+                        seed.spec.name, seed.file, seed.line1
+                    );
+                    if diff.is_empty() {
+                        msg.push_str("，声明与首定义相同");
+                    } else {
+                        msg.push_str("，差异: ");
+                        msg.push_str(&diff);
+                    }
+                    fold_warnings.push((seed.file, seed.line1, msg));
+                }
+            }
+        }
         param_defaults.extend(rows.param_default_rows);
         signatures.extend(rows.signature_rows);
     }
+    // 折并完成 → 按插入序编码（行位置 = 首定义出现的 defIndex 位置，与 Kotlin 同序）。
+    let private_dims: Vec<Cow<'static, str>> = merged_dims
+        .into_iter()
+        .map(|a| Cow::Owned(encode_private_dim(&a.key, &a.spec)))
+        .collect();
     let max_def = ctx.units.len() as i64;
+    tm.lap("functions");
     for (seq, (fidx, ev)) in ctx.events.iter().enumerate() {
         functions.push(FuncRow {
             index: *fidx as i64,
@@ -474,6 +589,7 @@ fn assemble(
     }
 
     let tail_after_end = signature_section(&signatures);
+    tm.lap("signatures");
 
     let model = BootMetaModel {
         format_version: 3,
@@ -507,24 +623,33 @@ fn assemble(
             .map(|(k, v)| (Cow::Owned(k.clone()), Cow::Owned(v.clone())))
             .collect(),
         warnings: Some(
+            // 私有序 = 语料扫描告警（逐文件 + 重复定义）→ 本次私有 #DIM 折并告警（Kotlin 在
+            // `collectPrivateDims` 里 append 到同一个 list 的尾部，同序）。
             ctx.scan
                 .warnings
                 .iter()
                 .map(|(f, l, m)| (Cow::Owned(f.clone()), *l, Cow::Owned(m.clone())))
+                .chain(
+                    fold_warnings
+                        .iter()
+                        .map(|(f, l, m)| (Cow::Owned(f.clone()), *l, Cow::Owned(m.clone()))),
+                )
                 .collect(),
         ),
         param_defaults,
         method_types,
         tail_after_end: Cow::Owned(tail_after_end),
     };
-    crate::meta_gen::generate(&model, Some(ctx.program_sha256))
+    let out = crate::meta_gen::generate(&model, Some(ctx.program_sha256))?;
+    tm.lap("gen");
+    tm.report();
+    Ok(out)
 }
-
 // ---------------------------------------------------------------------------
 // 语料扫描（global-dims / load-warnings / 标签行 / ERH 常量声明）
 // ---------------------------------------------------------------------------
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize, Debug)]
 struct LabelMeta {
     name: String,
     /// 标签行原文（逻辑行内容，已剥 BOM/行首空白）。
@@ -541,6 +666,7 @@ struct LabelMeta {
     single: bool,
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 struct DimDecl {
     name: String,
     is_str: bool,
@@ -563,6 +689,90 @@ struct CorpusFile {
     is_erh: bool,
 }
 
+/// PERF-13 候选 2（2026-12-09）：`scan_corpus` 的**单文件产物**。
+///
+/// 这一遍是第四遍全量语料（重解析每个文件的逻辑行，只取 `#DIM` 声明 / 标签元数据 /
+/// 警告），全量实测 1.14–1.39 s（负载高时到 4.0 s）。产物完全由「文件字节 + 词法器配置 +
+/// 宏表 + 重命名表」决定 ⇒ 按 `rel + sha` 做内容寻址缓存，环境三表进了键，单文件改动只作废
+/// 该文件。`labels` 存**文件内 unit 序**（不是全局 uidx），合并期再换算，这样文件之间的
+/// 装载序变化（新增/删除别的文件）也不会让本文件的条目失效。
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone)]
+struct FilePart {
+    global_dims: Vec<(String, i64, String)>,
+    warnings: Vec<(String, i64, String)>,
+    /// `(文件内 unit 序, 标签元数据)`；合并期用 `by_rel[rel][pos]` 换算回 uidx。
+    labels: Vec<(usize, LabelMeta)>,
+    dim_decls: Vec<DimDecl>,
+    /// 本文件**全部 `@标签` 定义**（原文名 / 行号 1 基 / 是否事件），按文件内出现序。
+    ///
+    /// 只服务「同名非事件函数重复定义」装载告警（`Symbols.kt:714-732` 的
+    /// `duplicateFunctionWarnings`）：判据要跨文件，故在合并期按装载序统一裁决。
+    #[serde(default)]
+    label_defs: Vec<(String, i64, bool)>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ScanBlob {
+    format: String,
+    entries: Vec<(String, String, FilePart)>,
+}
+
+/// 写盘用的借用版（避免为落盘把整份条目克隆一遍）。
+#[derive(serde::Serialize)]
+struct ScanBlobRef<'a> {
+    format: &'a str,
+    entries: &'a [(String, String, FilePart)],
+}
+
+/// `meta-scan-v1` 缓存：`rel → (sha, FilePart)`。
+struct ScanCache {
+    path: PathBuf,
+    map: HashMap<String, (String, FilePart)>,
+}
+
+impl ScanCache {
+    fn load(dir: &Path, key: &str) -> Option<ScanCache> {
+        let path = dir.join("meta-scan").join(format!("{key}.bin"));
+        let bytes = std::fs::read(&path).ok()?;
+        let blob: ScanBlob = bincode::deserialize(&bytes).ok()?;
+        if blob.format != "meta-scan-v1" {
+            return None;
+        }
+        let mut map = HashMap::with_capacity(blob.entries.len());
+        for (rel, sha, part) in blob.entries {
+            map.insert(rel, (sha, part));
+        }
+        Some(ScanCache { path, map })
+    }
+
+    fn get(&self, rel: &str, sha: &str) -> Option<&FilePart> {
+        let (s, part) = self.map.get(rel)?;
+        if s != sha {
+            return None;
+        }
+        Some(part)
+    }
+
+    fn store(&self, entries: &[(String, String, FilePart)]) {
+        let blob = ScanBlobRef {
+            format: "meta-scan-v1",
+            entries,
+        };
+        let Ok(bytes) = bincode::serialize(&blob) else {
+            return;
+        };
+        if let Some(dir) = self.path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let tmp = self.path.with_extension("bin.tmp");
+        if std::fs::write(&tmp, &bytes).is_err() {
+            return;
+        }
+        let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::rename(&tmp, &self.path);
+    }
+}
+
 fn scan_corpus(
     erb_root: &Path,
     units: &[Unit],
@@ -570,6 +780,7 @@ fn scan_corpus(
     game_root: &Path,
     macros: &BTreeMap<String, String>,
 ) -> Result<Scan, String> {
+    let mut tm = crate::timing::Timing::from_env("meta-scan");
     let files = list_corpus_files(erb_root)?;
     let mut by_rel: HashMap<&str, Vec<usize>> = HashMap::new();
     for (uidx, u) in units.iter().enumerate() {
@@ -585,6 +796,44 @@ fn scan_corpus(
     // （基线是替换后再折叠的 `52,61,…`）。
     let rename = crate::family::load_rename_dic(erb_root);
 
+    // PERF-13 候选 2：本遍产物的内容寻址缓存（键 = 词法器配置 + 宏表 + 重命名表，
+    // 条目按 `rel + sha`）。键或 sha 对不上就退回原逻辑重扫该文件。
+    let scan_cache = {
+        let cache_on = std::env::var("ERBCC_META_SCAN_CACHE").map_or(true, |v| v != "0");
+        let root = absolutize(erb_root);
+        if cache_on && crate::corpus_cache::root_matches(&root) {
+            let mut g = String::with_capacity(1 << 16);
+            g.push_str("meta-scan-key-v2\0"); // v2：FilePart 增 label_defs（重复定义告警）
+            g.push_str(&format!("{cfg:?}\0"));
+            for n in &macro_names {
+                g.push_str(n);
+                g.push('\0');
+            }
+            for (k, v) in &rename {
+                g.push_str(k);
+                g.push('=');
+                g.push_str(v);
+                g.push('\0');
+            }
+            let key = crate::types::sha256_hex(g.as_bytes());
+            let dir = crate::corpus_cache::cache_dir(&root);
+            ScanCache::load(&dir, &key).unwrap_or(ScanCache {
+                path: dir.join("meta-scan").join(format!("{key}.bin")),
+                map: HashMap::new(),
+            })
+        } else {
+            ScanCache {
+                path: PathBuf::new(),
+                map: HashMap::new(),
+            }
+        }
+    };
+    let shas: HashMap<&str, &str> = crate::corpus_cache::entries()
+        .iter()
+        .map(|e| (e.rel.as_str(), e.sha256.as_str()))
+        .collect();
+    tm.lap("scan-cache-load");
+
     // PERF-12/13 极端优化（2026-12-07）：第 4 遍全量扫改为**按文件并行**。
     //
     // 旧实现串行对全部 `.erb`/`.erh` 做 `std::fs::read` + `read_all_lines` +
@@ -592,24 +841,30 @@ fn scan_corpus(
     // 每文件产物是四个**只追加**容器（global_dims / warnings / dim_decls 追加，
     // labels 按 uidx 唯一插入）且互不依赖 ⇒ 按 `files` 下标并行、主线程按同序
     // extend 合并，结果与串行逐字节等价（`files` 已按绝对路径 String 序排好）。
+    // 未命中计数：全命中时不重写 20 MB blob（写盘 0.3–0.4 s 白白浪费）。
+    let scan_misses = std::sync::atomic::AtomicUsize::new(0);
     let per_file = {
         let by_rel = &by_rel;
         let cfg = &cfg;
         let macro_names = &macro_names;
         let rename = &rename;
+        let scan_cache = &scan_cache;
+        let shas = &shas;
+        let misses = &scan_misses;
         crate::pipeline::map_preserving_order(
             &files,
             crate::pipeline::default_jobs(),
             |_| (),
-            move |_i, file| -> Result<Scan, String> {
-                let mut scan = Scan {
-                    global_dims: Vec::new(),
-                    warnings: Vec::new(),
-                    labels: HashMap::new(),
-                    dim_decls: Vec::new(),
-                };
+            move |_i, file| -> Result<FilePart, String> {
+                if let Some(sha) = shas.get(file.rel.as_str()) {
+                    if let Some(part) = scan_cache.get(&file.rel, sha) {
+                        return Ok(part.clone());
+                    }
+                }
+                misses.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let mut part = FilePart::default();
                 let Some(bytes) = crate::corpus_cache::read_cow(&file.path).ok() else {
-                    return Ok(scan);
+                    return Ok(part);
                 };
                 let physical = crate::logical::read_all_lines(&bytes);
                 let mut reader = crate::logical::LogicalLineReader::with_config(
@@ -633,6 +888,20 @@ fn scan_corpus(
             match ll.kind {
                 crate::lexer::LineKind::FunctionLabel => {
                     first_label = true;
+                    // 同名重复定义裁决的原料（`@标签` 原文名 + 1 基行号 + 事件位）。
+                    {
+                        let t = content.trim_start_matches('\u{feff}').trim_start();
+                        if let Some(rest) = t.strip_prefix('@') {
+                            let nm: String = rest
+                                .chars()
+                                .take_while(|c| !is_label_sep(*c))
+                                .collect();
+                            if !nm.is_empty() {
+                                let ev = crate::symbols_native::is_event_label_name(&nm.to_uppercase());
+                                part.label_defs.push((nm, i + 1, ev));
+                            }
+                        }
+                    }
                     labels_in_file.push(PendingLabel {
                         line_no: ll.line_no,
                         content,
@@ -645,7 +914,7 @@ fn scan_corpus(
                         let kw = sharp_keyword(&content);
                         if is_dim_keyword(&kw) {
                             if file.is_erh {
-                                scan.global_dims
+                                part.global_dims
                                     .push((file.rel.clone(), i, content.trim().to_string()));
                             } else {
                                 let raw_trim = content.trim();
@@ -653,7 +922,7 @@ fn scan_corpus(
                                     "{ERB_FUNCTION_DIM_REASON}：{raw_trim}（{}:{i}）",
                                     file.rel
                                 );
-                                scan.warnings.push((file.rel.clone(), i, msg));
+                                part.warnings.push((file.rel.clone(), i, msg));
                             }
                         }
                     } else if in_header {
@@ -663,7 +932,7 @@ fn scan_corpus(
                     }
                     if file.is_erh {
                         if let Some(d) = parse_dim_decl(&content) {
-                            scan.dim_decls.push(d);
+                            part.dim_decls.push(d);
                         }
                     }
                 }
@@ -674,16 +943,17 @@ fn scan_corpus(
         }
 
         if let Some(uids) = by_rel.get(file.rel.as_str()) {
-            for &uidx in uids {
+            for (pos, &uidx) in uids.iter().enumerate() {
                 if let Some(lm) = find_label_meta(&labels_in_file, &units[uidx]) {
-                    scan.labels.insert(uidx, lm);
+                    part.labels.push((pos, lm));
                 }
             }
         }
-                Ok(scan)
+                Ok(part)
             },
         )?
     };
+    tm.lap("scan-parse");
 
     let mut scan = Scan {
         global_dims: Vec::new(),
@@ -691,12 +961,62 @@ fn scan_corpus(
         labels: HashMap::new(),
         dim_decls: Vec::new(),
     };
-    for part in per_file {
-        scan.global_dims.extend(part.global_dims);
-        scan.warnings.extend(part.warnings);
-        scan.dim_decls.extend(part.dim_decls);
-        scan.labels.extend(part.labels);
+    let mut store: Vec<(String, String, FilePart)> = Vec::with_capacity(files.len());
+    for (part, file) in per_file.into_iter().zip(files.iter()) {
+        let sha = shas
+            .get(file.rel.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        store.push((file.rel.clone(), sha, part));
     }
+    // 先落盘（`store` 只序列化借用，之后条目仍可消费）；缺 sha 的条目不写（下次也校验不了）。
+    if scan_misses.load(std::sync::atomic::Ordering::Relaxed) > 0
+        && !scan_cache.path.as_os_str().is_empty()
+        && !store.iter().any(|e| e.1.is_empty())
+    {
+        scan_cache.store(&store);
+    }
+    tm.lap("scan-store");
+    // 同名非事件函数重复定义（`Symbols.kt:714-732` 的 `duplicateFunctionWarnings`）：
+    // 判据 = 按装载序逐条 `@标签` 登记，同键（大写）第二次起、且**非事件**才告警；
+    // 文案 `函数"@{名}"已经被定义过({首定义文件}的{首定义行}行)`（Lang.cs:2434 /
+    // `emuera-zhs.xml:563`），行号 1 基；参照**首定义**（不是上一条定义）。
+    // 顺序 = 各「被遮蔽定义」的装载序（`defIndex` 升序）。
+    let mut first_def: std::collections::HashMap<String, (String, i64)> = std::collections::HashMap::new();
+    let mut dup_warnings: Vec<(String, i64, String)> = Vec::new();
+    for (rel, _, mut part) in store {
+        for (name, line1, is_event) in std::mem::take(&mut part.label_defs) {
+            let key = name.to_uppercase();
+            match first_def.get(&key) {
+                Some((frel, fline)) => {
+                    if !is_event {
+                        dup_warnings.push((
+                            rel.clone(),
+                            line1,
+                            format!("函数\"@{name}\"已经被定义过({frel}的{fline}行)"),
+                        ));
+                    }
+                }
+                None => {
+                    first_def.insert(key, (rel.clone(), line1));
+                }
+            }
+        }
+        scan.global_dims.extend(std::mem::take(&mut part.global_dims));
+        scan.warnings.extend(std::mem::take(&mut part.warnings));
+        scan.dim_decls.extend(std::mem::take(&mut part.dim_decls));
+        // `labels` 从文件内序换算回 uidx（`by_rel` 按装载序建表）。
+        if let Some(uids) = by_rel.get(rel.as_str()) {
+            for (pos, lm) in std::mem::take(&mut part.labels) {
+                if let Some(&uidx) = uids.get(pos) {
+                    scan.labels.insert(uidx, lm);
+                }
+            }
+        }
+    }
+    scan.warnings.extend(dup_warnings);
+    tm.lap("scan-merge");
+    tm.report();
     Ok(scan)
 }
 
@@ -708,6 +1028,25 @@ struct PendingLabel {
 
 fn list_corpus_files(erb_root: &Path) -> Result<Vec<CorpusFile>, String> {
     let root = absolutize(erb_root);
+    // PERF-13 第三轮（2026-12-08）：语料缓存已覆盖该根时，条目表就是「整棵树的
+    // `.erb`/`.erh` 清单」（建表期走过多一遍目录、按绝对路径码元序排好）；
+    // 这里再免掉一遍 `read_dir` + 逐条 `file_type`（本机实测量级 0.2–0.5 s）。
+    // 缓存未命中/根不匹配时仍走原遍历，行为不变。
+    if crate::corpus_cache::root_matches(&root) {
+        let mut out: Vec<CorpusFile> = crate::corpus_cache::entries()
+            .iter()
+            .map(|e| {
+                let lower = e.rel.to_ascii_lowercase();
+                CorpusFile {
+                    path: root.join(&e.rel),
+                    rel: e.rel.clone(),
+                    is_erh: lower.ends_with(".erh"),
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| a.path.to_string_lossy().cmp(&b.path.to_string_lossy()));
+        return Ok(out);
+    }
     let mut out: Vec<CorpusFile> = Vec::new();
     let mut stack = vec![root.clone()];
     while let Some(dir) = stack.pop() {
@@ -1047,12 +1386,30 @@ enum DefVal {
     Float(f64),
 }
 
+/// 裸标识符（`IDENT_TERMINATORS` 之外无任何字符）。
+fn is_bare_ident(t: &str) -> bool {
+    !t.is_empty()
+        && (t.chars().next().map(|c| c.is_alphabetic() || c == '_').unwrap_or(false))
+        && t.chars().all(|c| c.is_alphanumeric() || c == '_' || c as u32 > 0x2000)
+}
+
+/// 宏表查找（先原文，再大小写不敏感；`#DEFINE` 的键按书写原样存）。
+fn lookup_macro(macros: &BTreeMap<String, String>, name: &str) -> Option<String> {
+    if let Some(v) = macros.get(name) {
+        return Some(v.clone());
+    }
+    macros
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.clone())
+}
 /// 解析一位形参缺省值：字面量/标识符常量（Kotlin `ParamDefault` 的 LITERAL 口径）。
 fn default_value(
     u: &Unit,
     i: usize,
     lm: Option<&LabelMeta>,
     consts: &BTreeMap<String, i64>,
+    macros: &BTreeMap<String, String>,
     _line: i32,
 ) -> Option<DefVal> {
     if let Some(lm) = lm {
@@ -1061,12 +1418,30 @@ fn default_value(
             if let Some((text, _)) = quoted_literal(t) {
                 return Some(DefVal::Str(text, lm.default_cols.get(i).copied().flatten()));
             }
+            // `#DEFINE` 宏名**先于** `consts` 折叠：`size_consts` 把宏也并进了 consts 表
+            // （`meta_build.rs:134`），照旧走 `eval_int` 会拿到 `(int v -1 -1)`，而 Kotlin 在
+            // 词法层展开成 `Tok.Num`（位置 = 标签行、列 0）⇒ `(int v <line> 0)`。
+            if is_bare_ident(t) {
+                if let Some(body) = lookup_macro(macros, t) {
+                    let b = body.trim();
+                    if is_plain_num(b) {
+                        if let Some(v) = eval_int(b, &BTreeMap::new()) {
+                            return Some(DefVal::Int(v, Some(0)));
+                        }
+                    }
+                    if let Some((text, _)) = quoted_literal(b) {
+                        return Some(DefVal::Str(text, Some(0)));
+                    }
+                }
+            }
+            // `#DEFINE` 宏之外的常量名 / 表达式：按原判据折。
             if let Some(v) = eval_int(t, consts) {
                 if is_plain_num(t) {
                     return Some(DefVal::Int(v, lm.default_cols.get(i).copied().flatten()));
                 }
                 return Some(DefVal::Int(v, None));
             }
+
             let key = t.to_uppercase();
             if let Some(v) = consts.get(&key) {
                 return Some(DefVal::Int(*v, None));
@@ -1094,9 +1469,10 @@ fn default_atom(
     _d: &Option<Expr>,
     lm: Option<&LabelMeta>,
     consts: &BTreeMap<String, i64>,
+    macros: &BTreeMap<String, String>,
     line: i32,
 ) -> String {
-    match default_value(u, i, lm, consts, line) {
+    match default_value(u, i, lm, consts, macros, line) {
         None => "-".to_string(),
         Some(DefVal::Int(v, Some(c))) => format!("(int {v} {line} {c})"),
         Some(DefVal::Int(v, None)) => format!("(int {v} -1 -1)"),
@@ -1118,9 +1494,10 @@ fn default_kotlin(
     i: usize,
     lm: Option<&LabelMeta>,
     consts: &BTreeMap<String, i64>,
+    macros: &BTreeMap<String, String>,
     line: i32,
 ) -> Option<String> {
-    match default_value(u, i, lm, consts, line)? {
+    match default_value(u, i, lm, consts, macros, line)? {
         DefVal::Int(v, Some(c)) => Some(format!("IntLiteral(value={v}, line={line}, col={c})")),
         DefVal::Int(v, None) => Some(format!("IntLiteral(value={v}, line=-1, col=-1)")),
         DefVal::Str(s, Some(c)) => Some(format!("StrLiteral(value={s}, line={line}, col={c})")),
@@ -1377,6 +1754,7 @@ fn parse_dim_decl(raw: &str) -> Option<DimDecl> {
     })
 }
 
+#[derive(Clone)]
 struct PrivateDim {
     name: String,
     is_str: bool,
@@ -1396,12 +1774,119 @@ struct PrivateDim {
 /// 变量尺寸快照（`DimVarSizes.systemSnapshot` + 用户全局 `#DIM` 并入，
 /// `mergeGlobalUserDimSizes` `CorpusCompile.kt:1142-1150`）与 CSV/ALS 关键字表。
 /// 只喂装载期可折函数（`POWER` / `VARSIZE` / `GETNUM`）。
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct DimCtx {
     var_sizes: BTreeMap<String, Vec<i64>>,
     keywords: BTreeMap<String, BTreeMap<String, i64>>,
 }
 
-fn build_dim_ctx(
+/// `dim-ctx` 缓存的外壳（PERF-13 候选 2b）：键 = CSV/ALS 文件指纹 + 用户全局 `#DIM` 原文 +
+/// 宏表，值 = 上面两表。
+#[derive(serde::Serialize, serde::Deserialize)]
+struct DimCtxBlob {
+    format: String,
+    key: String,
+    var_sizes: BTreeMap<String, Vec<i64>>,
+    keywords: BTreeMap<String, BTreeMap<String, i64>>,
+}
+
+/// `CSV` 目录探测（`CSV` 优先，退 `csv`）。
+fn dim_csv_dir(game_root: &Path) -> PathBuf {
+    [game_root.join("CSV"), game_root.join("csv")]
+        .into_iter()
+        .find(|d| d.is_dir())
+        .unwrap_or_else(|| game_root.join("CSV"))
+}
+
+/// PERF-13 候选 2b：`build_dim_ctx`（CSV/ALS 名字表 + 变量尺寸快照）的内容寻址缓存。
+///
+/// 这一遍要把 `CSV` 目录下全部 `.csv`/`.als` 重读一遍（本机实测 0.45–0.6 s），而它的输出
+/// 只取决于「这些文件的 (路径, 大小, mtime) + 用户全局 `#DIM` 原文 + 宏表」。三者拼成键，
+/// 命中即直接反序列化两张表（≤20 ms）。mtime 参与键：语料只读，但换机/换包时文件内容
+/// 变了 mtime 必变，宁可多失效一次也不给旧尺寸。
+fn build_dim_ctx(game_root: &Path, scan: &Scan, consts: &BTreeMap<String, i64>) -> DimCtx {
+    let mut tm = crate::timing::Timing::from_env("dim-ctx");
+    let cache_on = std::env::var("ERBCC_DIM_CTX_CACHE").map_or(true, |v| v != "0");
+    if !cache_on {
+        return build_dim_ctx_uncached(game_root, scan, consts);
+    }
+    let csv_dir = dim_csv_dir(game_root);
+    let mut keyg = String::from("dim-ctx-v1\0");
+    if let Ok(entries) = std::fs::read_dir(&csv_dir) {
+        // 用 `DirEntry::metadata()`（Windows 上取的是目录扫描已带回的元数据，不再逐条
+        // 开句柄 stat）。2026-12-09 实测：`fs::metadata(&path)` 在本机 69 个文件要 0.36–0.45 s，
+        // 换成 `entry.metadata()` 后毫秒级 —— 差别全在每条路径的独立 stat 上。
+        let mut v: Vec<(String, u64, u128)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                let ext = p.extension()?.to_string_lossy().to_lowercase();
+                if ext != "csv" && ext != "als" {
+                    return None;
+                }
+                let md = e.metadata().ok()?;
+                let m = md
+                    .modified()
+                    .ok()?
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()?
+                    .as_nanos();
+                Some((p.to_string_lossy().replace('\\', "/"), md.len(), m))
+            })
+            .collect();
+        v.sort();
+        for (p, l, m) in v {
+            keyg.push_str(&format!("{p}:{l}:{m}\0"));
+        }
+    }
+    for (rel, _, raw) in &scan.global_dims {
+        keyg.push_str(rel);
+        keyg.push_str(raw);
+        keyg.push('\0');
+    }
+    for (k, v) in consts {
+        keyg.push_str(k);
+        keyg.push('=');
+        keyg.push_str(&v.to_string());
+        keyg.push('\0');
+    }
+    let key = crate::types::sha256_hex(keyg.as_bytes());
+    tm.lap("key");
+    let path = crate::corpus_cache::cache_dir(&absolutize(game_root)).join("dim-ctx.bin");
+    if let Ok(bytes) = std::fs::read(&path) {
+        if let Ok(b) = bincode::deserialize::<DimCtxBlob>(&bytes) {
+            if b.format == "dim-ctx-v1" && b.key == key {
+                tm.lap("hit");
+                tm.report();
+                return DimCtx {
+                    var_sizes: b.var_sizes,
+                    keywords: b.keywords,
+                };
+            }
+        }
+    }
+    tm.lap("miss-read");
+    let ctx = build_dim_ctx_uncached(game_root, scan, consts);
+    let blob = DimCtxBlob {
+        format: "dim-ctx-v1".to_string(),
+        key,
+        var_sizes: ctx.var_sizes.clone(),
+        keywords: ctx.keywords.clone(),
+    };
+    if let Ok(bytes) = bincode::serialize(&blob) {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let tmp = path.with_extension("bin.tmp");
+        if std::fs::write(&tmp, &bytes).is_ok() {
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+    ctx
+}
+
+fn build_dim_ctx_uncached(
     game_root: &Path,
     scan: &Scan,
     consts: &BTreeMap<String, i64>,
@@ -1716,6 +2201,123 @@ fn parse_private_dim(
         defaults_int,
         defaults_str,
     })
+}
+
+/// 同组（同名事件的多条定义）两条私有声明的合并：**维数逐维取最大** + 其余标志取 `base`。
+///
+/// 原版依据 `LabelDictionary.cs:87-119`：同组各定义先把 `LocalLength`/`LocalsLength`
+/// 统一放大到组内最大值再分回每条 —— 取小的会把宽定义的量程砍掉，取大的最坏只是多留几格。
+/// 初值取元素较多的那份（原版初值只填前缀，多出来的格子仍是 0）。
+/// Kotlin 同源实现 = `CorpusCompile.mergePrivateSpec`。
+fn merge_private_spec(base: &PrivateDim, other: &PrivateDim) -> PrivateDim {
+    let mut dims = if base.dims.len() >= other.dims.len() {
+        base.dims.clone()
+    } else {
+        other.dims.clone()
+    };
+    for i in 0..base.dims.len().min(other.dims.len()) {
+        dims[i] = dims[i].max(other.dims[i]);
+    }
+    let wider_of_int = |a: &Option<Vec<i64>>, b: &Option<Vec<i64>>| -> Option<Vec<i64>> {
+        match (a, b) {
+            (None, _) => b.clone(),
+            (_, None) => a.clone(),
+            (Some(x), Some(y)) if y.len() > x.len() => Some(y.clone()),
+            (Some(x), _) => Some(x.clone()),
+        }
+    };
+    let wider_of_str = |a: &Option<Vec<String>>, b: &Option<Vec<String>>| -> Option<Vec<String>> {
+        match (a, b) {
+            (None, _) => b.clone(),
+            (_, None) => a.clone(),
+            (Some(x), Some(y)) if y.len() > x.len() => Some(y.clone()),
+            (Some(x), _) => Some(x.clone()),
+        }
+    };
+    PrivateDim {
+        name: base.name.clone(),
+        is_str: base.is_str,
+        is_const: base.is_const,
+        is_ref: base.is_ref,
+        is_global: base.is_global,
+        is_savedata: base.is_savedata,
+        is_chara: base.is_chara,
+        is_static: base.is_static,
+        is_float: base.is_float,
+        dims,
+        defaults_int: wider_of_int(&base.defaults_int, &other.defaults_int),
+        defaults_str: wider_of_str(&base.defaults_str, &other.defaults_str),
+    }
+}
+
+/// 两条私有声明的逐字段差异（只用于合并告警文案；完全一致返回空串）。
+///
+/// 文案逐字照 Kotlin `CorpusCompile.describePrivateSpecDiff`：字段序、`是/否`、`无`、
+/// 列表的 `[a, b]` 形态、分隔符 `、` 全部一致 —— 这条告警是「同一函数名只有一份私有
+/// 变量表」这层折损的唯一可见面，措辞分叉就等于两条腿的留痕对不上。
+fn describe_private_spec_diff(base: &PrivateDim, other: &PrivateDim) -> String {
+    fn bit(b: bool) -> &'static str {
+        if b {
+            "是"
+        } else {
+            "否"
+        }
+    }
+    let mut d: Vec<String> = Vec::new();
+    if base.is_str != other.is_str {
+        d.push(format!("isStr {}≠{}", bit(base.is_str), bit(other.is_str)));
+    }
+    if base.is_float != other.is_float {
+        d.push(format!("isFloat {}≠{}", bit(base.is_float), bit(other.is_float)));
+    }
+    if base.is_static != other.is_static {
+        d.push(format!("isStatic {}≠{}", bit(base.is_static), bit(other.is_static)));
+    }
+    if base.is_const != other.is_const {
+        d.push(format!("isConst {}≠{}", bit(base.is_const), bit(other.is_const)));
+    }
+    if base.is_ref != other.is_ref {
+        d.push(format!("isRef {}≠{}", bit(base.is_ref), bit(other.is_ref)));
+    }
+    if base.is_global != other.is_global {
+        d.push(format!("isGlobal {}≠{}", bit(base.is_global), bit(other.is_global)));
+    }
+    if base.is_savedata != other.is_savedata {
+        d.push(format!("isSavedata {}≠{}", bit(base.is_savedata), bit(other.is_savedata)));
+    }
+    if base.is_chara != other.is_chara {
+        d.push(format!("isCharaData {}≠{}", bit(base.is_chara), bit(other.is_chara)));
+    }
+    // `isPrivate` 两侧恒真（Rust 侧没有该字段）⇒ Kotlin 那一格永远不进差异。
+    if base.defaults_int != other.defaults_int {
+        let show = |v: &Option<Vec<i64>>| match v {
+            None => "无".to_string(),
+            Some(list) => format!("{list:?}"),
+        };
+        d.push(format!(
+            "初值(整数) {}≠{}",
+            show(&base.defaults_int),
+            show(&other.defaults_int)
+        ));
+    }
+    if base.defaults_str != other.defaults_str {
+        let show = |v: &Option<Vec<String>>| match v {
+            None => "无".to_string(),
+            Some(list) => format!("{list:?}"),
+        };
+        d.push(format!(
+            "初值(字符串) {}≠{}",
+            show(&base.defaults_str),
+            show(&other.defaults_str)
+        ));
+    }
+    if base.dims != other.dims {
+        let join = |v: &Vec<i64>| {
+            v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",")
+        };
+        d.push(format!("dims {}≠{}", join(&base.dims), join(&other.dims)));
+    }
+    d.join("、")
 }
 
 fn encode_private_dim(key: &str, s: &PrivateDim) -> String {
@@ -2733,13 +3335,16 @@ fn signature_section(sigs: &[(String, String)]) -> String {
     if sigs.is_empty() {
         return String::new();
     }
-    let mut sorted: Vec<&(String, String)> = sigs.iter().collect();
-    sorted.sort_by(|a, b| cmp_utf16(&a.0, &b.0));
+    let mut sorted: Vec<(&(String, String), Vec<u16>)> = sigs
+        .iter()
+        .map(|s| (s, crate::utf16_order::utf16_units(&s.0).collect()))
+        .collect();
+    sorted.sort_by(|a, b| a.1.cmp(&b.1));
     let mut out = String::new();
     out.push_str("signatures ");
     out.push_str(&sorted.len().to_string());
     out.push('\n');
-    for (k, v) in sorted {
+    for ((k, v), _) in sorted {
         out.push_str("signature ");
         out.push_str(k);
         out.push(' ');
@@ -2754,21 +3359,38 @@ fn signature_section(sigs: &[(String, String)]) -> String {
 // ---------------------------------------------------------------------------
 
 fn save_in_binary(game_root: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(game_root.join("emuera.config")) else {
-        return false;
-    };
-    for line in text.lines() {
-        let Some((k, v)) = line.split_once(':') else {
-            continue;
-        };
-        let key = k.trim().to_uppercase();
-        if key == "USE THE BINARY FORMAT FOR SAVING DATA"
-            || key == "セーブデータをバイナリ形式で保存する"
-        {
-            return parse_bool(v.trim()).unwrap_or(false);
+    // 原版 `ConfigData.LoadConfig` 的**三层链**（spec: `ConfigData.cs:479-510`，Kotlin 同位
+    // `RootedBuiltinHost.configOverrides` / `EmueraConfigParser.loadChainFromDisk`）：
+    //   CSV/_default.config（缺则 CSV/default.config）→ ExeDir/emuera.config → CSV/_fixed.config（缺则 fixed.config）
+    // 后层覆盖前层。此前只看 `emuera.config` 一层 ⇒ 语料把该值写在 CSV 配置里时全部漏读
+    // （实测 eraMaouEx `CSV/_fixed.config` = YES、eratohoymaem staging `_default`/`_fixed` = YES，
+    // 而 queen `_default` = NO；meta 的 `dim-config` 位因此三款分别是 1/1/0，本侧恒 0）。
+    let csv = game_root.join("CSV");
+    let candidates = [
+        [csv.join("_default.config"), csv.join("default.config")],
+        [game_root.join("emuera.config"), game_root.join("emuera.config")],
+        [csv.join("_fixed.config"), csv.join("fixed.config")],
+    ];
+    let mut value = false;
+    for pair in candidates {
+        let text = std::fs::read_to_string(&pair[0])
+            .or_else(|_| std::fs::read_to_string(&pair[1]));
+        let Ok(text) = text else { continue };
+        for line in text.lines() {
+            let Some((k, v)) = line.split_once(':') else {
+                continue;
+            };
+            let key = k.trim().to_uppercase();
+            if key == "USE THE BINARY FORMAT FOR SAVING DATA"
+                || key == "セーブデータをバイナリ形式で保存する"
+            {
+                if let Some(b) = parse_bool(v.trim()) {
+                    value = b;
+                }
+            }
         }
     }
-    false
+    value
 }
 
 fn parse_bool(raw: &str) -> Option<bool> {
@@ -2786,6 +3408,52 @@ fn parse_bool(raw: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 同名事件多定义的私有声明折并（Kotlin `mergePrivateSpec`，锚 `LabelDictionary.cs:87-119`）：
+    /// 维数逐维取最大、其余标志取首定义、初值取元素较多的一份。
+    #[test]
+    fn merge_private_spec_takes_per_dim_max_and_keeps_base_flags() {
+        let base = PrivateDim {
+            name: "LCOUNT".into(),
+            is_str: false,
+            is_const: false,
+            is_ref: false,
+            is_global: false,
+            is_savedata: false,
+            is_chara: false,
+            is_static: true,
+            is_float: false,
+            dims: vec![3],
+            defaults_int: Some(vec![1, 2]),
+            defaults_str: None,
+        };
+        let other = PrivateDim {
+            name: "LCOUNT".into(),
+            is_str: false,
+            is_const: false,
+            is_ref: false,
+            is_global: false,
+            is_savedata: false,
+            is_chara: false,
+            is_static: false, // 差异位：合并后应取首定义（true）
+            is_float: false,
+            dims: vec![5],
+            defaults_int: Some(vec![7]),
+            defaults_str: Some(vec!["x".into()]),
+        };
+        let m = merge_private_spec(&base, &other);
+        assert_eq!(m.dims, vec![5], "维数逐维取最大");
+        assert!(m.is_static, "其余标志取首定义");
+        assert_eq!(m.defaults_int, Some(vec![1, 2]), "初值取元素较多的那份（同长取首定义）");
+        assert_eq!(m.defaults_str, Some(vec!["x".into()]), "首定义没有的初值取另一份");
+        // 差异文案逐字对齐 Kotlin `describePrivateSpecDiff`（字段序 + 、分隔 + 是/否）。
+        assert_eq!(
+            describe_private_spec_diff(&base, &other),
+            "isStatic 是≠否、初值(整数) [1, 2]≠[7]、初值(字符串) 无≠[\"x\"]、dims 3≠5"
+        );
+        // 完全一致 ⇒ 空串（告警文案走「，声明与首定义相同」那一支）。
+        assert!(describe_private_spec_diff(&base, &base).is_empty());
+    }
 
     #[test]
     fn int_eval_handles_arith_and_hex() {
