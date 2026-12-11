@@ -1477,7 +1477,7 @@ object ManifestCodec {
             if (!hasMetadata && magic != MAGIC) {
                 err(
                     "首行必须为 $MAGIC、$MAGIC_META、$MAGIC_SETTINGS、$MAGIC_MINAPI、" +
-                        "$MAGIC_POSITION、$MAGIC_GRANTS、$MAGIC_SCREENS 或 $MAGIC_HOOK_TARGETS，" +
+                        "$MAGIC_POSITION、$MAGIC_GRANTS、$MAGIC_SCREENS、$MAGIC_HOOK_TARGETS 或 $MAGIC_SCOPED_WRITES，" +
                         "实际「$magic」",
                 )
             }

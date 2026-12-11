@@ -683,6 +683,9 @@ class ManifestCodecTest {
             val bogus = versionsInRejectionList(m) - accepted
             assertTrue(bogus.isEmpty(), "$legacy 的拒载文案列了 magic 闸不收的版本 $bogus（实收=$accepted）")
         }
+        // 两边必须逐名相等：探针实测的「过了 magic 闸」与提示列的「闸接受哪些首行」是同一件事的
+        // 两个读数。ABI 35 时这里的红抓到的正是真缺陷 —— 闸认 `/11` 而 `err(...)` 的提示只列到
+        // `/10`，已在 ManifestCodec 补上 `MAGIC_SCOPED_WRITES`（本笔的产品侧修复）。
         assertEquals(
             accepted,
             versionsInUnknownMagicHint(),
