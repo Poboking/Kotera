@@ -627,7 +627,7 @@ class ManifestCodecTest {
         val ex = assertFailsWith<ManifestFormatException> { ManifestCodec.decode(legacyV1Bytes()) }
         val m = ex.message!!
         assertTrue(m.contains("RT2MANIFEST/1 已拒载"))
-        assertTrue(m.contains("请用 /3 至 /9 的编码器重出 Manifest"))
+        assertTrue(m.contains("请用 /3 至 /11 的编码器重出 Manifest"))
         assertTrue(m.contains("phase-jobs") && m.contains("B2"))
         assertTrue(m.contains("RT2MANIFEST/3"))
 
@@ -636,7 +636,7 @@ class ManifestCodecTest {
         v2[0] = "RT2MANIFEST/2"
         val ex2 = assertFailsWith<ManifestFormatException> { ManifestCodec.decode(toBytes(v2)) }
         assertTrue(ex2.message!!.contains("RT2MANIFEST/2 已拒载"))
-        assertTrue(ex2.message!!.contains("请用 /3 至 /9 的编码器重出 Manifest"))
+        assertTrue(ex2.message!!.contains("请用 /3 至 /11 的编码器重出 Manifest"))
         // 列全实收版本的判据不写在这里（会随版本落后而变烂），见 [legacyRejectionCopyListsEveryVersionTheDecoderAccepts]。
 
         val unknown = encodeLines(base())

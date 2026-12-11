@@ -109,6 +109,7 @@ class MemoryBudgetCapsTest {
         assertEquals(caps.nativeCacheBytes, limits.nativeCaches)
         assertEquals(caps.scratchBytes, limits.scratch)
         assertEquals(caps.reserveBytes, limits.reserve)
-        assertEquals(caps.pixelsBytes + 12L * mib + caps.nativeCacheBytes, limits.evictableTotal)
+        assertEquals(caps.pixelsBytes + 12L * mib + caps.nativeCacheBytes + caps.nativePixelsBytes,
+                limits.evictableTotal,)
     }
 }

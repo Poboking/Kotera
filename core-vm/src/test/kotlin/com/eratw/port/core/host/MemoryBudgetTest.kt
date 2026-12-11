@@ -145,7 +145,7 @@ class MemoryBudgetTest {
         val line = MemoryBudget.describe(limits(), MemoryBudget.Reading())
         assertTrue(line.contains("heap ?/?"), line)
         assertTrue(line.contains("pss ?/?"), line)
-        assertTrue(line.contains("cap px128 code67 nat384 scr128 rsv32"), line)
+        assertTrue(line.contains("cap px128 code67 nat384 natpx0 scr128 rsv32"), line)
     }
 
     /** 有读数时，诊断行给百分比与档位，且**额度与读数分列**（不许拿额度冒充占用）。 */

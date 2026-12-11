@@ -1,0 +1,198 @@
+Configuration on demand is an incubating feature.
+> Task :buildSrc:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :buildSrc:compileKotlin UP-TO-DATE
+> Task :buildSrc:compileJava NO-SOURCE
+> Task :buildSrc:compileGroovy NO-SOURCE
+> Task :buildSrc:processResources UP-TO-DATE
+> Task :buildSrc:classes UP-TO-DATE
+> Task :buildSrc:jar UP-TO-DATE
+[saveSamples] δ��������浵����Ŀ¼ ? ������ ERATW_SAVE_SAMPLES����浵�������к졣��ѡ������
+  - C:\DSH\eratw-?????????\eraTW4.981-261111-EAGLOV3\sav [ȱĿ¼��C:\DSH\eratw-?????????\eraTW4.981-261111-EAGLOV3\sav �����ڻ���Ŀ¼��] ���� ��5 ������Ϸ�� ERATW_GAMEDIR=C:\DSH\eratw-?????????\eraTW4.981-261111-EAGLOV3 �µ� sav��ʵ������Ȩ����
+  - C:\DSH\docs\agent\sample-backup\sav-20261018-110513 [ȱĿ¼��C:\DSH\docs\agent\sample-backup\sav-20261018-110513 �����ڻ���Ŀ¼��] ���� ����ֻ������ rootDir.parentFile/docs/agent/sample-backup/sav-20261018-110513
+> Task :core-vm:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :himera-api:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :render-api:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :render-api:compileKotlin UP-TO-DATE
+> Task :render-api:compileJava NO-SOURCE
+> Task :render-api:processResources NO-SOURCE
+> Task :render-api:classes UP-TO-DATE
+> Task :render-api:jar UP-TO-DATE
+> Task :himera-api:compileKotlin UP-TO-DATE
+> Task :himera-api:compileJava NO-SOURCE
+> Task :himera-api:processResources NO-SOURCE
+> Task :himera-api:classes UP-TO-DATE
+> Task :himera-api:jar UP-TO-DATE
+> Task :core-vm:compileKotlin UP-TO-DATE
+> Task :core-vm:compileJava NO-SOURCE
+> Task :core-vm:processResources NO-SOURCE
+> Task :core-vm:classes UP-TO-DATE
+> Task :core-vm:jar UP-TO-DATE
+> Task :tools:erbcc:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :tools:erbcc:compileKotlin UP-TO-DATE
+> Task :tools:erbcc:compileJava NO-SOURCE
+> Task :tools:erbcc:processResources NO-SOURCE
+> Task :tools:erbcc:classes UP-TO-DATE
+> Task :tools:erbcc:jar UP-TO-DATE
+> Task :core-vm:compileTestFixturesKotlin UP-TO-DATE
+> Task :core-vm:compileTestFixturesJava NO-SOURCE
+> Task :core-vm:processTestFixturesResources NO-SOURCE
+> Task :core-vm:testFixturesClasses UP-TO-DATE
+> Task :core-vm:testFixturesJar UP-TO-DATE
+> Task :himera-testing:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :himera-testing:compileKotlin UP-TO-DATE
+> Task :himera-testing:compileJava NO-SOURCE
+> Task :himera-testing:processResources NO-SOURCE
+> Task :himera-testing:classes UP-TO-DATE
+> Task :himera-testing:jar UP-TO-DATE
+> Task :core-vm:compileTestKotlin UP-TO-DATE
+> Task :core-vm:compileTestJava NO-SOURCE
+> Task :core-vm:processTestResources UP-TO-DATE
+> Task :core-vm:testClasses UP-TO-DATE
+
+> Task :core-vm:test
+
+LockWatchMountPinTest > ��ʱ�¹��ص㲻ȡʱ�Ӳ������������������״����() FAILED
+    org.opentest4j.AssertionFailedError: src/main/kotlin/com/eratw/port/core/loader/ErbcStream.kt �� System.nanoTime() ����Ӧ = ���� 2 + ���� 2 + ��¼ 2 + ����֡ע���� 0 = 6��ʵ�� 7 ���� �������һ���Ⱥ���������̽�루̽���������ʽ����ʱ��ȡʱ�ӣ����Ϸ��Ĺ�����������ע�Ͳ����˱� ==> expected: <6> but was: <7>
+        at app//org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+        at app//org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+        at app//org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+        at app//org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
+        at app//org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1156)
+        at app//kotlin.test.junit5.JUnit5Asserter.assertEquals(JUnitSupport.kt:32)
+        at app//kotlin.test.AssertionsKt__AssertionsKt.assertEquals(Assertions.kt:63)
+        at app//kotlin.test.AssertionsKt.assertEquals(Unknown Source)
+        at app//com.eratw.port.core.diag.LockWatchMountPinTest.��ʱ�¹��ص㲻ȡʱ�Ӳ������������������״����(LockWatchMountPinTest.kt:179)
+
+MemoryBudgetCapsTest > caps����Limits��������ֵ����() FAILED
+    org.opentest4j.AssertionFailedError: expected: <348127232> but was: <616562688>
+        at app//org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+        at app//org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+        at app//org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+        at app//org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
+        at app//org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1156)
+        at app//kotlin.test.junit5.JUnit5Asserter.assertEquals(JUnitSupport.kt:32)
+        at app//kotlin.test.AssertionsKt__AssertionsKt.assertEquals(Assertions.kt:63)
+        at app//kotlin.test.AssertionsKt.assertEquals(Unknown Source)
+        at app//kotlin.test.AssertionsKt__AssertionsKt.assertEquals$default(Assertions.kt:62)
+        at app//kotlin.test.AssertionsKt.assertEquals$default(Unknown Source)
+        at app//com.eratw.port.core.host.MemoryBudgetCapsTest.caps����Limits��������ֵ����(MemoryBudgetCapsTest.kt:112)
+
+MemoryBudgetTest > ����в���ȱʧ����д����() FAILED
+    org.opentest4j.AssertionFailedError: heap ?/? �� pss ?/? �� ok �� cap px128 code67 nat384 natpx0 scr128 rsv32 �� nat-live -
+        at app//org.junit.jupiter.api.AssertionUtils.fail(AssertionUtils.java:38)
+        at app//org.junit.jupiter.api.Assertions.fail(Assertions.java:138)
+        at app//kotlin.test.junit5.JUnit5Asserter.fail(JUnitSupport.kt:56)
+        at app//kotlin.test.Asserter$DefaultImpls.assertTrue(Assertions.kt:694)
+        at app//kotlin.test.junit5.JUnit5Asserter.assertTrue(JUnitSupport.kt:30)
+        at app//kotlin.test.Asserter$DefaultImpls.assertTrue(Assertions.kt:704)
+        at app//kotlin.test.junit5.JUnit5Asserter.assertTrue(JUnitSupport.kt:30)
+        at app//kotlin.test.AssertionsKt__AssertionsKt.assertTrue(Assertions.kt:44)
+        at app//kotlin.test.AssertionsKt.assertTrue(Unknown Source)
+        at app//com.eratw.port.core.host.MemoryBudgetTest.����в���ȱʧ����д����(MemoryBudgetTest.kt:148)
+
+SpriteEvictScratchTest > �ϳ�ͼ�������벻����ȼ��һ���һ��() FAILED
+    org.opentest4j.AssertionFailedError: ͬһ�� GID ���������� ? ��������һ����ʧ���ɶ������䣩 ==> expected: <2> but was: <0>
+        at app//org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+        at app//org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+        at app//org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+        at app//org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
+        at app//org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1156)
+        at app//kotlin.test.junit5.JUnit5Asserter.assertEquals(JUnitSupport.kt:32)
+        at app//kotlin.test.AssertionsKt__AssertionsKt.assertEquals(Assertions.kt:63)
+        at app//kotlin.test.AssertionsKt.assertEquals(Unknown Source)
+        at app//com.eratw.port.core.host.SpriteEvictScratchTest.�ϳ�ͼ�������벻����ȼ��һ���һ��(SpriteEvictScratchTest.kt:229)
+
+SpriteEvictSiteScratchTest > �ϳ�ͼ��������״�²������ִ�������������̬�����() FAILED
+    org.opentest4j.AssertionFailedError: ����ۣ�n ������ȫժ��Ԥ�� 0 ? ��ѡ���ͣ�� ==> expected: <10000> but was: <0>
+        at app//org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+        at app//org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+        at app//org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+        at app//org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
+        at app//org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1156)
+        at app//kotlin.test.junit5.JUnit5Asserter.assertEquals(JUnitSupport.kt:32)
+        at app//kotlin.test.AssertionsKt__AssertionsKt.assertEquals(Assertions.kt:63)
+        at app//kotlin.test.AssertionsKt.assertEquals(Unknown Source)
+        at app//com.eratw.port.core.host.SpriteEvictSiteScratchTest.�ϳ�ͼ��������״�²������ִ�������������̬�����(SpriteEvictSiteScratchTest.kt:142)
+
+SpriteEvictSiteScratchTest > �ϳ�ͼ������ʱ CBG ������Ľ��˻�����() FAILED
+    org.opentest4j.AssertionFailedError: exclude ������Ų��������ɿھ����ֲ��䣩 ==> expected: <1> but was: <0>
+        at app//org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+        at app//org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+        at app//org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+        at app//org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
+        at app//org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1156)
+        at app//kotlin.test.junit5.JUnit5Asserter.assertEquals(JUnitSupport.kt:32)
+        at app//kotlin.test.AssertionsKt__AssertionsKt.assertEquals(Assertions.kt:63)
+        at app//kotlin.test.AssertionsKt.assertEquals(Unknown Source)
+        at app//com.eratw.port.core.host.SpriteEvictSiteScratchTest.�ϳ�ͼ������ʱ CBG ������Ľ��˻�����(SpriteEvictSiteScratchTest.kt:175)
+
+JobTemplateManifestTest > Manifest1 �� Manifest2 ��ʾ���ز���Ǩ����ʾ() FAILED
+    org.opentest4j.AssertionFailedError: Expected value to be true.
+        at app//org.junit.jupiter.api.AssertionUtils.fail(AssertionUtils.java:38)
+        at app//org.junit.jupiter.api.Assertions.fail(Assertions.java:138)
+        at app//kotlin.test.junit5.JUnit5Asserter.fail(JUnitSupport.kt:56)
+        at app//kotlin.test.Asserter$DefaultImpls.assertTrue(Assertions.kt:694)
+        at app//kotlin.test.junit5.JUnit5Asserter.assertTrue(JUnitSupport.kt:30)
+        at app//kotlin.test.Asserter$DefaultImpls.assertTrue(Assertions.kt:704)
+        at app//kotlin.test.junit5.JUnit5Asserter.assertTrue(JUnitSupport.kt:30)
+        at app//kotlin.test.AssertionsKt__AssertionsKt.assertTrue(Assertions.kt:44)
+        at app//kotlin.test.AssertionsKt.assertTrue(Unknown Source)
+        at app//kotlin.test.AssertionsKt__AssertionsKt.assertTrue$default(Assertions.kt:42)
+        at app//kotlin.test.AssertionsKt.assertTrue$default(Unknown Source)
+        at app//com.eratw.port.core.patch.JobTemplateManifestTest.Manifest1 �� Manifest2 ��ʾ���ز���Ǩ����ʾ(JobTemplateManifestTest.kt:138)
+
+ManifestCodecHookSelectorTest > �汾�����İ����� 10 ��������·��() FAILED
+    org.opentest4j.AssertionFailedError: �� 1 �У�RT2MANIFEST/1 �Ѿ��أ���������ֻ���� RT2MANIFEST/3��RT2MANIFEST/4��RT2MANIFEST/5��RT2MANIFEST/6��RT2MANIFEST/7��RT2MANIFEST/8��RT2MANIFEST/9��RT2MANIFEST/10 �� RT2MANIFEST/11������ /3 �� /11 �ı������س� Manifest��/10 ��ɺ� hook-targets �Σ�/11 �ɺ� character-write-grants / array-write-grants �Σ���phase-jobs �οɺ� B2 �����ͣ�JobTemplate����/5 �ɺ� settings �Σ�/6 �ɺ� min-api �Σ�/7 �ɺ� declaration-positions �Σ�/8 �ɺ� write-grants �Σ�/9 �ɺ� screens �Σ��ɰ治��Ĭ���ݡ�����ȱ�Ρ������ɶα���������
+        at app//org.junit.jupiter.api.AssertionUtils.fail(AssertionUtils.java:38)
+        at app//org.junit.jupiter.api.Assertions.fail(Assertions.java:138)
+        at app//kotlin.test.junit5.JUnit5Asserter.fail(JUnitSupport.kt:56)
+        at app//kotlin.test.Asserter$DefaultImpls.assertTrue(Assertions.kt:694)
+        at app//kotlin.test.junit5.JUnit5Asserter.assertTrue(JUnitSupport.kt:30)
+        at app//kotlin.test.Asserter$DefaultImpls.assertTrue(Assertions.kt:704)
+        at app//kotlin.test.junit5.JUnit5Asserter.assertTrue(JUnitSupport.kt:30)
+        at app//kotlin.test.AssertionsKt__AssertionsKt.assertTrue(Assertions.kt:44)
+        at app//kotlin.test.AssertionsKt.assertTrue(Unknown Source)
+        at app//com.eratw.port.core.patch.ManifestCodecHookSelectorTest.�汾�����İ����� 10 ��������·��(ManifestCodecHookSelectorTest.kt:353)
+
+ManifestCodecTest > legacyRejectionCopyListsEveryVersionTheDecoderAccepts() FAILED
+    org.opentest4j.AssertionFailedError: �����б���Ϊ����ʾ�� magic բʵ�ղ������ӻ�ɾ�˰汾������ûͬ����ʵ�ռ���������Ϊ̽�룩 ==> expected: <[RT2MANIFEST/3, RT2MANIFEST/4, RT2MANIFEST/5, RT2MANIFEST/6, RT2MANIFEST/7, RT2MANIFEST/8, RT2MANIFEST/9, RT2MANIFEST/10, RT2MANIFEST/11]> but was: <[RT2MANIFEST/3, RT2MANIFEST/4, RT2MANIFEST/5, RT2MANIFEST/6, RT2MANIFEST/7, RT2MANIFEST/8, RT2MANIFEST/9, RT2MANIFEST/10]>
+        at app//org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+        at app//org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+        at app//org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+        at app//org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
+        at app//org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1156)
+        at app//kotlin.test.junit5.JUnit5Asserter.assertEquals(JUnitSupport.kt:32)
+        at app//kotlin.test.AssertionsKt__AssertionsKt.assertEquals(Assertions.kt:63)
+        at app//kotlin.test.AssertionsKt.assertEquals(Unknown Source)
+        at app//com.eratw.port.core.patch.ManifestCodecTest.legacyRejectionCopyListsEveryVersionTheDecoderAccepts(ManifestCodecTest.kt:686)
+
+ManifestCodecTest > legacyVersionOneIsRejectedWithMigrationHint() FAILED
+    org.opentest4j.AssertionFailedError: Expected value to be true.
+        at app//org.junit.jupiter.api.AssertionUtils.fail(AssertionUtils.java:38)
+        at app//org.junit.jupiter.api.Assertions.fail(Assertions.java:138)
+        at app//kotlin.test.junit5.JUnit5Asserter.fail(JUnitSupport.kt:56)
+        at app//kotlin.test.Asserter$DefaultImpls.assertTrue(Assertions.kt:694)
+        at app//kotlin.test.junit5.JUnit5Asserter.assertTrue(JUnitSupport.kt:30)
+        at app//kotlin.test.Asserter$DefaultImpls.assertTrue(Assertions.kt:704)
+        at app//kotlin.test.junit5.JUnit5Asserter.assertTrue(JUnitSupport.kt:30)
+        at app//kotlin.test.AssertionsKt__AssertionsKt.assertTrue(Assertions.kt:44)
+        at app//kotlin.test.AssertionsKt.assertTrue(Unknown Source)
+        at app//kotlin.test.AssertionsKt__AssertionsKt.assertTrue$default(Assertions.kt:42)
+        at app//kotlin.test.AssertionsKt.assertTrue$default(Unknown Source)
+        at app//com.eratw.port.core.patch.ManifestCodecTest.legacyVersionOneIsRejectedWithMigrationHint(ManifestCodecTest.kt:630)
+
+
+113 tests completed, 10 failed
+> Task :core-vm:test FAILED
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':core-vm:test'.
+> There were failing tests. See the report at: file:///C:/DSH/eratw-wt-kotera/core-vm/build/reports/tests/test/index.html
+
+* Try:
+> Run with --scan to get full insights.
+
+BUILD FAILED in 19s
+18 actionable tasks: 1 executed, 17 up-to-date
