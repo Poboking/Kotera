@@ -183,7 +183,9 @@ private val AUTHOR_FACE_ORDER: List<String> = listOf(
     "packageId", "logger", "runtime", "entities", "relationships", "roster", "events", "hooks",
     "kojoRoute", "lexicon", "milestones", "phases", "jobs", "interactions", "actions", "query",
     "functions", "storage",
-    "gameState", "rng", "timing", "settings", "services", "resources", "strings", "audio",
+    // ABI 35（2026-12-11）新增四个作者面：读 / 调用 / 写 / 数组写；顺序按 FunctionApi 声明序。
+    "gameState", "characterRead", "eraCall", "characterWrite", "arrayWrite",
+    "rng", "timing", "settings", "services", "resources", "strings", "audio",
     "render", "sceneSignal", "ui",
 )
 
