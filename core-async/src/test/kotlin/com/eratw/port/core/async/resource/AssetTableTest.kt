@@ -74,7 +74,7 @@ class AssetTableTest {
             return true
         }
 
-        override fun unmount(key: AssetKey, generation: Long): Boolean {
+        override fun unmount(key: AssetKey, generation: Long, expected: Any?): Boolean {
             unmounted += key.keyId
             mounted.remove(key.keyId)
             return true
@@ -362,7 +362,7 @@ class AssetTableTest {
                 mounted[key.keyId] = value
                 return true
             }
-            override fun unmount(key: AssetKey, generation: Long): Boolean =
+            override fun unmount(key: AssetKey, generation: Long, expected: Any?): Boolean =
                 mounted.remove(key.keyId) != null
         }
         val table = AssetTable(scope, VmMailbox(), FakeSource(), FakeStaging(), mount) { 0L }
