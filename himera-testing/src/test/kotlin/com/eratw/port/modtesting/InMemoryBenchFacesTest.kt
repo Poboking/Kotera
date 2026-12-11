@@ -141,7 +141,7 @@ class InMemoryBenchFacesTest {
     fun `functions register 撤销后名字不再可用且幂等`() {
         val functions = InMemoryFunctions()
         val seen = mutableListOf<Long>()
-        val registration = functions.register("Wash", modFunction(seen, 1L))
+        val registration = functions.registerTracked("Wash", modFunction(seen, 1L))
         assertTrue(functions.has("wash"))
         registration.unregister()
         assertFalse(functions.has("wash"), "register 撤销摘掉自己装的那一份")
@@ -157,7 +157,7 @@ class InMemoryBenchFacesTest {
         val functions = InMemoryFunctions()
         val seen = mutableListOf<Long>()
         functions.register("Wash", modFunction(seen, 1L))
-        val registration = functions.override("Wash", modFunction(seen, 2L))
+        val registration = functions.overrideTracked("Wash", modFunction(seen, 2L))
         functions.invoke("Wash")
         registration.unregister()
         functions.invoke("Wash")
@@ -172,8 +172,8 @@ class InMemoryBenchFacesTest {
     fun `functions 撤销只摘自己装的那一份并可链式回滚`() {
         val functions = InMemoryFunctions()
         val seen = mutableListOf<Long>()
-        val first = functions.register("Wash", modFunction(seen, 1L))
-        val second = functions.override("Wash", modFunction(seen, 2L))
+        val first = functions.registerTracked("Wash", modFunction(seen, 1L))
+        val second = functions.overrideTracked("Wash", modFunction(seen, 2L))
         first.unregister()
         functions.invoke("Wash")
         assertEquals(listOf(2L), seen, "先注册者的撤销不许删掉覆盖它的实现")
