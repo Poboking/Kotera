@@ -100,6 +100,7 @@ import com.eratw.port.core.lexer.LexError
 import com.eratw.port.core.lexer.LexEndWith
 import com.eratw.port.core.lexer.LexerConfig
 import com.eratw.port.core.lexer.StrEndWith
+import com.eratw.port.core.mod.DispatchDepthGuard
 import com.eratw.port.core.mod.FunctionHookWiring
 import com.eratw.port.core.mod.ModEventTriggerTarget
 import com.eratw.port.core.mod.ModEventTriggerWiring
@@ -1946,6 +1947,17 @@ class ProcessRuntime(
     fun currentFunctionIndex(): Int = activeVm.currentFunctionIndex
 
     /**
+     * 函数下标 → 源码书写名的公开读口（崩溃报告 / 调试面取名用）：取不到 = null。
+     *
+     * 走运行期 [FunctionTable] 数组读（`byFunctionIndex`），不碰 `.erbc` 惰性函数表；
+     * 单下标读失败也只返回 null、不抛。帧名解析器只许走这条口，不许反射私有 `table`
+     * （它已是 `view.functionTable` 的属性表达式、无 backing field，反射必然落空）。
+     */
+    fun functionNameAt(index: Int): String? = runCatching {
+        table.byFunctionIndex(index)?.name
+    }.getOrNull()
+
+    /**
      * 当前**等待页**的来源函数键（BEGIN 状态机最近一次真正跑过的脚本函数）：无登记时 null。
      *
      * 为什么不能只用 [currentFunctionKey]：系统/输入等待点全都发生在 `vm.run` 返回之后，
@@ -2115,7 +2127,7 @@ class ProcessRuntime(
                 // 调用方与事件后续成员**整链停止**。故这里必须整栈丢弃（Unwind ≈ IsRunning=false），
                 // 不能用 Stop：Stop 在 depth>0 时 leaveFrame 回调用方继续跑，那是 BEGIN/RETURN
                 // 专用出口（对照 FunctionIdentifier.cs:2934 的 BEGIN 显式 state.Return(0L)）。
-                // 2026-10-26 复核审查 A2：嵌套 QUIT 原先只拆一帧、调用方继续执行。
+                // 2026-10-26 fixcore 审查 A2：嵌套 QUIT 原先只拆一帧、调用方继续执行。
                 // LOADDATA 成功若走到这里，说明读档交接没有记账（生产
                 // FileSystemOps.loadData 必记账，走的是上方 Unwind 分支）：
                 // 原版语义是清函数栈而非退出，不计退出位（见 [quitRequested]）。
@@ -3091,6 +3103,7 @@ class ProcessRuntime(
             target.args.intArgs,
             target.args.strArgs,
             strRet = isStrRet,
+            declaredArity = target.meta.argIntCount + target.meta.argStrCount,
         ) { ints, strs ->
             runHookedNested(target.meta, ints, strs, isStrRet)
         }
@@ -4797,6 +4810,66 @@ class ProcessRuntime(
     }
 
     /**
+     * Kotlin mod 主动调用 ERB 函数（REQ-MODAPI-RW-MOTIVE REQ-4，v34；作者面 [EraCallApi]）。
+     *
+     * 与 [callFunction] 的三处刻意差异（都写进作者面 KDoc，不靠猜）：
+     * ① **可重入**：[runEntry] 的 `inRun` 闸只允许「两次 VM run 之间」的根级调用，而本方法借
+     *    [nestedVmPool] 的派生 VM（[VirtualMachine.deriveNestedVm]：共享全局槽、独立帧栈），
+     *    可在 hook 处理器等 VM 执行中的调用点安全使用；
+     * ② **位置实参**：[args] 是有序的 [Value] 列表，走 `rootBindSlot.bind(args, args)` 的逐位通道，
+     *    整数 / 字符串混排不重排（`CALL F(ARG,"発生")` 与 `CALL F(0,ARG)` 的位次逐位保留），
+     *    不经过 [callFunction] 的 int/str 两桶投影；
+     * ③ **只许非事件函数**：事件 / `#FUNCTION` 方法 / 未知名一律 [IllegalArgumentException]，
+     *    不复用 [resolveForCall] 的 `compatiCallEvent` 放行分支。
+     *
+     * 更深的设计裁定：本方法**不过函数 hook 桶**（mod 主动调用是确定性复用，若再过 hook 会让
+     * 否决器 / 覆盖 mod 在自身调用链里递归触发），但走 [executionEntry] 分派入口——链接期的
+     * 覆盖胜者仍然生效。被调函数自身异常原样透传，只有解析失败才转成 IAE。
+     *
+     * 深度上限 8 由专用 [DispatchDepthGuard]（domain = `eraCall`）独立计数，不与 hook / decision
+     * 域共享——每层调用换一台派生 VM，VM 自身的 maxCallDepth 不增长，必须自带上限防 JVM 栈压穿。
+     *
+     * @throws IllegalArgumentException 未知名 / 事件名 / 方法名 / 实参类型不支持
+     * @throws com.eratw.port.core.mod.DispatchDepthExceededException 重入超过 8 层
+     */
+    @Suppress("ThrowsCount")
+    fun callFromMod(key: String, args: List<Value?>): Long {
+        val normalized = key.trim().uppercase(java.util.Locale.ROOT)
+        require(!isEventName(normalized)) {
+            "eraCall 只接受非事件函数：「$normalized」是事件名（请用 EventApi.register/trigger）"
+        }
+        val meta = nonEventMeta(normalized) ?: throw IllegalArgumentException(
+            "eraCall 找不到已装载的非事件函数：「$normalized」（未装载或拼错；函数键请查 HookApi.knownFunctionKeys）",
+        )
+        require(!meta.isMethod) {
+            "eraCall 只接受 @label 函数：「$normalized」是 #FUNCTION 方法（表达式位请用 ERB CALLF）"
+        }
+        return eraCallDepthGuard.enter({ throw eraCallDepthGuard.exceeded() }) {
+            val target = executionEntry(meta)
+            // 引擎级屏蔽：与 runEntry / runHookedNested 的 stub 短路同语义（空体 RETURN 0）。
+            if (stubTable.hit(target)) return@enter 0L
+            val nested = nestedVmPool.removeFirstOrNull() ?: vm.deriveNestedVm(this, vmConfig)
+            val prevActive = activeVm
+            activeVm = nested
+            try {
+                // 逐位绑定：pendingRoot 由被调帧的 onFunctionEnter 消费，重入期间外层帧已进栈，
+                // 与 invokeUserMethod 同形（单槽串行复用，ADR-003 单线程）。
+                pendingRoot = rootBindSlot.bind(args, args)
+                pendingRootBind = true
+                val ret = nested.run(target)
+                lastNestedSteps = nested.executedSteps
+                lastTotalNestedSteps += nested.executedSteps
+                ret
+            } finally {
+                pendingRoot = null
+                pendingRootBind = false
+                activeVm = prevActive
+                nestedVmPool.addFirst(nested)
+            }
+        }
+    }
+
+    /**
      * TRYCALL / TRYCALLFORM / TRYJUMP：目标不存在 → 返回 null 静默跳过，不抛错。
      * spec: CALL_Instruction isTry 分支 FunctionIdentifier.cs:3577-3587。
      * TODO(verify)：team-lead 简报称"结果写 RESULT:0"，但 1.824 反编译源码的 isTry
@@ -4840,6 +4913,7 @@ class ProcessRuntime(
     private fun doCall(meta: FuncMeta, intArgs: LongArray, strArgs: Array<String>): Long {
         val value = FunctionHookWiring.dispatchCall(
             store, meta.key, intArgs, strArgs, strRet = false,
+            declaredArity = meta.argIntCount + meta.argStrCount,
         ) { ints, strs ->
             ModValue.IntValue(runEntry(executionEntry(meta), rootBindSlot.bindBuckets(ints, strs)))
         }
@@ -5291,6 +5365,9 @@ class ProcessRuntime(
 
     /** 重入执行借出的嵌套 VM 池（严格栈式借还，单线程下 LIFO 复用）。 */
     private val nestedVmPool = ArrayDeque<VirtualMachine>()
+
+    /** eraCall 专用重入深度闸（REQ-4，v34）：上限 8，与 hook / decision 域各自独立。 */
+    private val eraCallDepthGuard = DispatchDepthGuard(maxDepth = 8, domainName = "eraCall")
 
     /**
      * 表达式位方法调用的**逐位实参缓冲**（PERF 2026-10-27 第四批）。
@@ -5877,10 +5954,20 @@ class ProcessRuntime(
      * 原异常原样穿出（`Process.cs:443` 规则 A 的 null 分支 + `:457-459`）。
      */
     private fun scriptCatchGuarded(step: () -> StateStep): StateStep {
-        val first = try {
-            return step()
-        } catch (e: CodeEE) {
-            e
+        // F-I-02：首段 step() 抛出**非 CodeEE**（引擎缺陷 NPE/IOOBE/Error 等）时，第二个 try
+        // 的 finally 尚未进入，finishScriptErrorFace 兜不到，BEFORE_* 位会残留。用 runCatching
+        // 收首段结果（stdlib 内联兜 Throwable，源码不写过宽 catch 子句）：成功直接返回；
+        // CodeEE 进下方错误泵；其余异常幂等清位面后原样抛出（清理再包 runCatching，保证原异常
+        // 不被清理异常掩盖），不吞错、不转 CodeEE。正常返回 StateStep（StepOutcome 状态机码，
+        // BeginFlow.kt:536-605）是状态机返回值，不走异常分支。
+        val outcome = runCatching { step() }
+        if (outcome.isSuccess) return outcome.getOrThrow()
+        val thrown = requireNotNull(outcome.exceptionOrNull())
+        val first: CodeEE = if (thrown is CodeEE) {
+            thrown
+        } else {
+            runCatching { finishScriptErrorFace() }
+            throw thrown
         }
         var ec: CodeEE = first
         try {
@@ -6636,7 +6723,7 @@ class ProcessRuntime(
         consoleBridge.resetStyle()
         // Process.cs:480-485 BeginTitle() 的变量池半边（VariableEvaluator.cs:1336-1346）。
         // ResetData 第一步是 RemoveEMSaveData（:1338 → VariableData.cs:4006-4029）：回标题同样
-        // 要清上一局 SAVE 命名 MAP/XML/DT，否则旧局扩展池残留（2026-10-26 复核审查 B1，
+        // 要清上一局 SAVE 命名 MAP/XML/DT，否则旧局扩展池残留（2026-10-26 fixcore 审查 B1，
         // 与 RESETDATA 同修；此前只有 LOADDATA 接了这一步）。
         SaveWiring.of(store)?.emSets?.let { em -> EmDataPools.clear(store, em.save) }
         store.resetData()

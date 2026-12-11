@@ -133,6 +133,14 @@ object ScreenVocabulary {
     private val HTML_TAG_PATTERN: Regex = Regex("<[^<>]*>")
 
     /**
+     * 字段词匹配器缓存（F-J-08）：[containsStatusMarker] 在屏幕行分类热路径上被高频调用，
+     * 第三方语料的非空 extraMarkers 若每次都重新 Regex.escape + 编译就是纯 CPU 浪费。
+     * marker 字符串来自有限的语料档案、不可变；[Regex] 本身线程安全，
+     * [java.util.concurrent.ConcurrentHashMap] 保证并发首次编译不重复。
+     */
+    private val markerPatternCache = java.util.concurrent.ConcurrentHashMap<String, Regex>()
+
+    /**
      * 预编译的缺省词表匹配器：纯 ASCII 单词（HP/MP/LV/TSP/EXP 等）按**词边界**匹配，
      * 其余（中/日文）按子串匹配。
      *
@@ -159,8 +167,11 @@ object ScreenVocabulary {
     private fun isWordMarker(marker: String): Boolean =
         marker.isNotEmpty() && marker.all { it.code < ASCII_MAX && it.isLetterOrDigit() }
 
-    /** 单个字段词的匹配器（口径见缺省词表匹配器）：ASCII 词加边界，其余按子串。 */
+    /** 单个字段词的匹配器（口径见缺省词表匹配器）：ASCII 词加边界，其余按子串；按 marker 缓存。 */
     private fun markerPattern(marker: String): Regex =
+        markerPatternCache.computeIfAbsent(marker) { compileMarkerPattern(it) }
+
+    private fun compileMarkerPattern(marker: String): Regex =
         if (isWordMarker(marker)) {
             Regex("(?<![A-Za-z0-9])" + Regex.escape(marker) + "(?![A-Za-z0-9])", RegexOption.IGNORE_CASE)
         } else {

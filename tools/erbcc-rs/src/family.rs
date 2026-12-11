@@ -179,6 +179,12 @@ pub enum SBody {
     /// `TRYJUMPFORM` / `TRYCJUMPFORM` / `CALLFORMF` / `TRYCALLFORMF` 全走
     /// `compileJumpLike:3138-3367` 的同一入口（TRYC 开块由 [`TrycScope`] 配对）
     JumpCall { code: String, is_jump: bool, name: CallName, args: Vec<Option<Expr>> },
+    /// TRY*LIST 消费块的**首命中**目标（`compileTryList:3385-3460`）：
+    /// 按 FUNC 目标序取第一个在 `label_names` 的键，只发一条 `_JUMP`；其余静默。
+    TryListGoto { targets: Vec<(i32, String)> },
+    /// TRY*LIST 消费块的首命中函数目标：按序取第一个 `known` 函数，发
+    /// `_CALL` / 跳转（TRY_BIT=1），其余静默。指令外不产生池记录。
+    TryListCall { is_jump: bool, targets: Vec<(i32, String, Vec<Option<Expr>>)> },
     /// `TRYCALLSTR` / `TRYCCALLSTR`（`compileJumpLike:3148-3186`，d-8b-3）：整串「函数名(实参)」
     /// 运行期解析，发射 `_CALL_STR`(245) 一条（TRYC 再补两步式）。**不发射实参求值**，
     /// 也不登记 callArgs（运行期由 `onRuntimeCallArgs` 投递）。
@@ -261,6 +267,8 @@ impl SBody {
       SBody::Catch => "CATCH",
       SBody::EndCatch => "ENDCATCH",
       SBody::JumpCall { code, .. } => code,
+      SBody::TryListGoto { .. } => "TRYGOTOLIST",
+      SBody::TryListCall { .. } => "TRY*LIST",
       SBody::CallStr { code, .. } => code,
       SBody::Method { .. } => "METHOD",
     }
@@ -393,12 +401,12 @@ pub struct Unit {
     pub case_fails: Vec<(i32, String)>,
     /// 本函数内**解析失败**的逻辑行（0 基行号 + 报错正文，至多 32 条）。
     ///
-    /// 与 [`Self::unsupported`] 的区别：`unsupported` 是「本版没实现这条语句」（可容忍，
-    /// 只是覆盖不到）；这里是「这行**根本解析不了**」——Kotlin `--mode strict` 下等于失败切片、
-    /// 整包拒落盘。Rust 腿原来把两者都灌进 `note_unsupported` 静默吞掉，于是
-    /// `--engine-profile` 挡下的行（实测 eratohoymaem 的 `TRYCALLFORMF`/`UPDATECHECK`）
-    /// 既不报错也不影响退出码，产物却少了几条语句。严格档判据见
-    /// [`crate::rustcompile::report_skip`] 的调用点。
+    /// 与 [`Self::classes`]（`unsupported` 计数面）的区别：那条是「本版没实现这条语句」
+    /// （可容忍，只是覆盖不到）；这里是「这行**根本解析不了**」——Kotlin `--mode strict`
+    /// 下等于失败切片、整包拒落盘。两件事一起记：沿用既有 `unsupported` 计数（覆盖读数面
+    /// 口径不变），另把行号 + 正文收进本表，`--engine-profile` 档下由
+    /// [`crate::rustcompile::strict_parse_fail_precheck`] 拿它把整包判死并给出
+    /// `文件:行号` 的精确面（缺省档不消费本表，只留痕）。
     pub parse_fails: Vec<(i32, String)>,
 }
 
@@ -2046,8 +2054,8 @@ fn parse_one_file(
     emit_methods: bool,
 ) -> Result<Vec<Unit>, String> {
     let rel = rel_of(root, f);
-    // `--engine-report` 的行首门控收点要「当前文件」维度（判决位在 `parse_code_line` 深处，
-    // 那里只有逻辑行号）；进来设一次、退出由守卫恢复。未开启收集时是两次空写，可忽略。
+    // `--engine-report` 的文件维度（线程局部；见 `engine_report::enter_file` 的 KDoc）。
+    // 关闭态只是一次 `RefCell` 写入 + 一次恢复，与解析成本相比可忽略。
     let _file_scope = crate::engine_report::enter_file(&rel);
     let mut all: Vec<Unit> = Vec::new();
     let mut lines = read_all_lines(bytes);
@@ -2077,12 +2085,83 @@ fn parse_one_file(
     let mut loose_cur: Option<LooseTables> = None;
     // 同上的「+全局声明」版（仅 IF 族条件用）。
     let mut loose_cur_g: Option<LooseTables> = None;
+    // TRY*LIST：`compileTryList`（ErbProgramCompiler.kt:3385-3460）整体消费
+    // `opener + FUNC…ENDFUNC`，opener 与块内各行都不入池、不发 marker；只按 FUNC 目标
+    // 顺序在**第一条命中**上发 CALL/JUMP/GOTO（tryBit=1）。这里先收目标，ENDFUNC
+    // 时挂 instruction-only 的 SStmt（Goto/JumpCall 都不入池），由 emit 期的
+    // `known` / `label_names` 判定自然实现「首命中即停」之外的缺失静默（TRY 语义）。
+    let mut try_list: Option<(String, Vec<(i32, String, Vec<Option<Expr>>)>)> = None;
     loop {
         let mut line = match reader.read_logical_line() {
             Ok(Some(l)) => l,
             Ok(None) => break,
             Err(e) => return Err(format!("{rel}: {e}")),
         };
+        // TRY*LIST 块先行消费：整块不上 push_stmt 的一般分派。
+        // 词法预筛：只有行首词形似 `TRY*`（或已在块内）才真正 parse 一遍 ——
+        // parse 是 332 万行的热路径，不能给每条普通代码行多付一次。
+        {
+            let head = line.content.trim_start();
+            let tryish = try_list.is_some()
+                || (head.len() >= 3 && head.as_bytes()[..3].eq_ignore_ascii_case(b"TRY"));
+            if tryish {
+                let rec =
+                    parser.parse_logical_line(&line.content, line.kind, line.line_no).ok();
+                let code = rec.as_ref().map(|r| r.code.as_str()).unwrap_or("");
+                if let Some((opener, targets)) = try_list.take() {
+                    if code == "ENDFUNC" {
+                        if let Some(u) = cur.as_mut() {
+                            let body = if opener == "TRYGOTOLIST" {
+                                SBody::TryListGoto {
+                                    targets: targets
+                                        .into_iter()
+                                        .map(|(l, name, _)| (l, name))
+                                        .collect(),
+                                }
+                            } else {
+                                SBody::TryListCall {
+                                    is_jump: opener == "TRYJUMPLIST",
+                                    targets,
+                                }
+                            };
+                            u.stmts.push(SStmt {
+                                line: line.line_no,
+                                raw: format!("{opener} … ENDFUNC"),
+                                body: Some(body),
+                            });
+                        }
+                        continue;
+                    }
+                    let mut targets = targets;
+                    if code == "FUNC" {
+                        if let Some(r) = rec.as_ref() {
+                            if let Ok((name, argv)) =
+                                args::call_args_ast(&r.arg_text, line.line_no, loose, cfg)
+                            {
+                                targets.push((line.line_no, name, argv));
+                            }
+                        }
+                    } else if matches!(
+                        code,
+                        "TRYCALLLIST" | "TRYJUMPLIST" | "TRYGOTOLIST"
+                    ) {
+                        // 嵌套 TRY*LIST：Kotlin `compileTryList:3400-3405` 当场抛
+                        // CompileException（TRY*LIST 不能嵌套）。fail-closed 同判，
+                        // 绝不静默吞块。
+                        return Err(format!(
+                            "{rel}:{} TRY*LIST 不能嵌套（{} 块内出现 {}，ErbProgramCompiler.kt:3400）",
+                            line.line_no, opener, code
+                        ));
+                    }
+                    try_list = Some((opener, targets));
+                    continue;
+                }
+                if matches!(code, "TRYCALLLIST" | "TRYJUMPLIST" | "TRYGOTOLIST") {
+                    try_list = Some((code.to_string(), Vec::new()));
+                    continue;
+                }
+            }
+        }
         match line.kind {
             LineKind::FunctionLabel => {
                 if let Some(u) = cur.take() {
@@ -2365,7 +2444,7 @@ fn new_unit_at(content: &str, line: i32, col: i32) -> Unit {
         local_refs: Vec::new(),
         classes: HashMap::new(),
         case_fails: Vec::new(),
-            parse_fails: Vec::new(),
+        parse_fails: Vec::new(),
     }
 }
 
@@ -2728,9 +2807,14 @@ fn note_unsupported(u: &mut Unit, class: &str, code: &str) {
 
 /// 记一条**解析失败**的逻辑行（与 [`note_unsupported`] 分开：那条是「没实现」，这条是「解析不了」）。
 ///
-/// 两件事一起做：沿用既有 `unsupported` 计数（覆盖读数面口径不变），另把行号 + 正文收进
-/// [`Unit::parse_fails`] —— 严格档要拿它把整包判死（Kotlin `--mode strict` 的同判决）。
-/// 每函数至多留 32 条（同一个坑通常成片出现，够定位就行，不拿内存换明细）。
+/// 两件事一起做：沿用既有 `unsupported` 计数（覆盖读数面口径不变 —— 缺省档的失败读数与
+/// 接线前逐字节一致），另把行号 + 正文收进 [`Unit::parse_fails`]（至多 32 条：同一个坑
+/// 通常成片出现，够定位就行，不拿内存换明细）。
+///
+/// 为什么需要它：`--engine-profile` 挡下的行首命令落到赋值两段式后会与 Kotlin 同判决地
+/// 报解析失败，而旧实现把它灌进 `note_unsupported` 静默吞掉 —— 产物少了几条语句、
+/// 退出码却仍是 0（实测 eratohoymaem v24 档下 6 处 `TRYCALLFORMF`/`UPDATECHECK`/`EXISTFUNCTION`
+/// 就是这样消失的）；Kotlin 同语料同档位是**拒落盘**。
 fn note_parse_failure(u: &mut Unit, err: &crate::stmt::StmtError, line_no: i32) {
     note_unsupported(u, "解析失败", "-");
     if u.parse_fails.len() < 32 {
@@ -2799,6 +2883,17 @@ fn push_stmt(
 ) {
     // `SharpStmt` / `FuncLabelStmt` / `GotoLabelStmt` 不产生指令（`ErbProgramCompiler.kt:1276-1277`）。
     if matches!(rec.class, "SharpStmt" | "FuncLabelStmt") {
+        return;
+    }
+    // TRY*LIST 块体（`FUNC … ENDFUNC`）：Kotlin 由 `compileTryList` 整体消费，块内各行
+    // **不产生指令、也不入语句池**（`ErbProgramCompiler.kt:3370-3460`，`:1243` 的
+    // `i = compileTryList(i); continue`）。Rust 侧同样跳过，否则会多发 marker 与池记录。
+    // `ENDFUNC` 的 `EndBlockStmt` 归类见 `LineParser.kt:693`，`FUNC` 的 `SP_CALLFORM`
+    // 参数见 `ArgBuilders.kt:82` 与 `funcodes.tsv`（code 77）。
+    if (rec.class == "EndBlockStmt" || rec.class == "InstructionStmt")
+        && matches!(rec.code.as_str(), "ENDFUNC" | "FUNC")
+    {
+        u.stmts.push(SStmt { line: line_no, raw, body: None });
         return;
     }
     if rec.class == "GotoLabelStmt" {
@@ -2953,8 +3048,32 @@ fn push_stmt(
         }
         return;
     }
+    // RETURNFORM：`ReturnFStmt` 的 FORM_STR 形态，Kotlin 走 `marker(s)`（入池 tag33
+    // RETURN_F + 单表达式类字段，参数 ExpressionArgument），与 RETURNF 的 `_RET` 通道不同
+    // （`ErbProgramCompiler.kt:1393` 的 else 支；`ErbcWriter.kt:1230`）。
+    if rec.class == "ReturnFStmt" && rec.code.eq_ignore_ascii_case("RETURNFORM") {
+        let code = rec.code.to_uppercase();
+        match instr_args::build(&code, "FORM_STR", &rec.arg_text, line_no, loose, cfg) {
+            SBuild::Ok(arg) => {
+                u.stmts.push(SStmt {
+                    line: line_no,
+                    raw,
+                    body: Some(SBody::Plain { code, arg }),
+                });
+                return;
+            }
+            SBuild::Skip => {
+                u.form_skips += 1;
+                u.stmts.push(SStmt { line: line_no, raw, body: None });
+                return;
+            }
+            SBuild::Fail => {}
+        }
+        note_unsupported(u, rec.class, &rec.code);
+        u.stmts.push(SStmt { line: line_no, raw, body: None });
+        return;
+    }
     if rec.class == "ReturnFStmt" && rec.code.eq_ignore_ascii_case("RETURNF") {
-        // RETURNFORM（FORM 串展开）归 PRINT 族，本批不覆盖。
         match args::opt_expr_ast(&rec.arg_text, line_no, loose, cfg) {
             Ok(value) => u.stmts.push(SStmt {
                 line: line_no,
@@ -3321,7 +3440,11 @@ fn push_stmt(
                 // bit1 置位、preamble 先写名（与体里的 `str(name)` 同一下标）。
                 const_str: p.name.clone(),
                 const_int: 0,
-                arg: SArg::StrAsign { name: p.name.clone(), lengths: p.lengths.clone(), value },
+                arg: SArg::StrAsign(Box::new(crate::args::StrAsignArg {
+                    name: p.name.clone(),
+                    lengths: p.lengths.clone(),
+                    value,
+                })),
             }
         } else {
             let mut exp: Option<Expr> = None;
@@ -3354,7 +3477,11 @@ fn push_stmt(
                 is_const: false,
                 const_str: p.name.clone(),
                 const_int: 0,
-                arg: SArg::IntAsign { name: p.name.clone(), lengths: p.lengths.clone(), exp },
+                arg: SArg::IntAsign(Box::new(crate::args::IntAsignArg {
+                    name: p.name.clone(),
+                    lengths: p.lengths.clone(),
+                    exp,
+                })),
             }
         };
         u.stmts.push(SStmt {
@@ -3729,7 +3856,8 @@ fn build_arg(cb: &mut CodeBuilder, line: i32, b: &SBuilt, use_pos: bool) -> Resu
         // `internOpt(exp)`（`ErbcWriter.kt:954-958`）。写序 = 名 → 长度列 → 初值项；
         // 串池因此按「名（`constPreamble` 的 `constStr`，与体里的名同一下标）→ 初值项自己的串」
         // 增长，与 Kotlin 逐字节同序。
-        SArg::IntAsign { name, lengths, exp } => {
+        SArg::IntAsign(v) => {
+            let crate::args::IntAsignArg { name, lengths, exp } = &**v;
             let n = cb.seed_stmt_string(name);
             let tail = match exp {
                 Some(e) => lower_node(cb, e, line, use_pos)?,
@@ -3739,7 +3867,8 @@ fn build_arg(cb: &mut CodeBuilder, line: i32, b: &SBuilt, use_pos: bool) -> Resu
         }
         // `StrAsignArgument`（`ArgTag.STR_ASIGN`=6，VARS）：`str(name)` / `intArray(lengths)` /
         // `strOpt(value)`（`ErbcWriter.kt:960-964`）。`value == None` ⇒ `NONE_REF`（不占串池）。
-        SArg::StrAsign { name, lengths, value } => {
+        SArg::StrAsign(v) => {
+            let crate::args::StrAsignArg { name, lengths, value } = &**v;
             let n = cb.seed_stmt_string(name);
             let tail = match value {
                 Some(v) => cb.seed_stmt_string(v),
@@ -3799,7 +3928,8 @@ fn build_arg(cb: &mut CodeBuilder, line: i32, b: &SBuilt, use_pos: bool) -> Resu
         }
         // `SpPrintImgArgument`（`ArgTag.SP_PRINT_IMG`=31）：`internOpt ×3` + `NONE_REF | mixedList`
         // （`ErbcWriter.kt:1085-1091`）。
-        SArg::PrintImg { name, nameb, namem, params } => {
+        SArg::PrintImg(v) => {
+            let crate::args::PrintImgArg { name, nameb, namem, params } = &**v;
             let n = lower_node(cb, name, line, use_pos)?;
             let nb = match nameb {
                 Some(t) => lower_node(cb, t, line, use_pos)?,
@@ -3835,6 +3965,8 @@ fn build_arg(cb: &mut CodeBuilder, line: i32, b: &SBuilt, use_pos: bool) -> Resu
                 });
             }
             let body = match (tag, idx.len()) {
+                // 16 = `ArgTag.SP_BAR`：value / max / length 三个 internOpt（`ErbcWriter.kt:964-968`）。
+                (16, 3) => ArgBody::U32x3([idx[0], idx[1], idx[2]]),
                 (13, 3) => ArgBody::U32x3([idx[0], idx[1], idx[2]]),
                 // 16 = `ArgTag.SP_BAR`（`ErbcWriter.kt:1003-1007` 三个 `internOpt`）⇒ BAR 三槽。
                 (16, 3) => ArgBody::U32x3([idx[0], idx[1], idx[2]]),
@@ -3885,6 +4017,13 @@ fn build_arg(cb: &mut CodeBuilder, line: i32, b: &SBuilt, use_pos: bool) -> Resu
             }
             (32u8, ArgBody::Shape(out))
         }
+        // SpGetIntArgument（26）：单目标 ref（`ErbcWriter.kt:1022`）。
+        SArg::GetInt { dest } => (26u8, ArgBody::One(lower_node(cb, dest, line, use_pos)?)),
+        // SpSortcharaArgument（38）：`u32(ref(key)) + u8(sort)`（`ErbcWriter.kt:1088-1090`）。
+        SArg::SortChara { key, order } => (
+            38u8,
+            ArgBody::SortChara { key: lower_node(cb, key, line, use_pos)?, order: *order },
+        ),
         // SpVarsizeArgument（45）：单变量名串（ErbcWriter.kt:1140）。
         SArg::Varsize(name) => (45u8, ArgBody::One(cb.seed_stmt_string(name))),
         // SpGetIntArgument（26）：单变量引用（`ErbcWriter.kt:1061` 的 `it.u32(ref(a.dest))`）——
@@ -4068,14 +4207,34 @@ pub fn build_stmt(
             arg: Some(build_arg(cb, s.line, arg, keep)?),
         },
         // 普通指令（`StmtTag.INSTRUCTION`，无类字段；参数记录随语句形态，`ErbcWriter.kt:1258`）。
-        SBody::Plain { code, arg } => Stmt {
-            tag: 1,
-            line: s.line,
-            raw,
-            code: cb.seed_stmt_string(code),
-            body: StmtBody::NoFields,
-            arg: Some(build_arg(cb, s.line, arg, keep)?),
-        },
+        SBody::Plain { code, arg } => {
+            // RETURNFORM 虽走 `marker(s)`，但语句池 tag 是 `StmtTag.RETURN_F`=33（不是
+            // 通用 INSTRUCTION=1），类字段 = `u32(internOpt(s.value))`（`ErbcWriter.kt:1230`）。
+            // `arg` 的 ExpressionArgument 项即 `s.value`，直接取出复用，不另造 SBody 变体。
+            if code == "RETURNFORM" {
+                let node = match &arg.arg {
+                    SArg::Expr(Some(e)) => lower_node(cb, e, s.line, keep)?,
+                    _ => NONE_REF,
+                };
+                Stmt {
+                    tag: 33,
+                    line: s.line,
+                    raw,
+                    code: cb.seed_stmt_string(code),
+                    body: StmtBody::One(node),
+                    arg: Some(build_arg(cb, s.line, arg, keep)?),
+                }
+            } else {
+                Stmt {
+                    tag: 1,
+                    line: s.line,
+                    raw,
+                    code: cb.seed_stmt_string(code),
+                    body: StmtBody::NoFields,
+                    arg: Some(build_arg(cb, s.line, arg, keep)?),
+                }
+            }
+        }
         // `FlowStmt`（`StmtTag.FLOW`=31，**无类字段**；`ErbcWriter.kt:1228` 的 `is FlowStmt`
         // 分支排在 `is InstructionStmt` 兜底之前），参数 = `VoidArgument`（`ArgTag.VOID`=1，
         // `ErbcWriter.kt:894`）。`code` 名走 `code_name()` = "QUIT"。
@@ -4187,6 +4346,8 @@ pub fn build_stmt(
         | SBody::Catch
         | SBody::EndCatch
         | SBody::JumpCall { .. }
+        | SBody::TryListGoto { .. }
+        | SBody::TryListCall { .. }
         // d-8b-3：CALLSTR 族同样只发 `_CALL_STR`（`a` 不是池下标），不入池。
         | SBody::CallStr { .. } => {
             return Err(format!("{} 只发指令、不入语句池", body.code_name()));
@@ -4714,7 +4875,8 @@ fn body_exprs<'a>(b: &'a SBody, out: &mut Vec<&'a Expr>) {
             }
             SArg::Opts { items, .. } => out.extend(items.iter().flatten()),
             SArg::SortChara { key, .. } => out.push(key),
-            SArg::PrintImg { name, nameb, namem, params } => {
+            SArg::PrintImg(v) => {
+            let crate::args::PrintImgArg { name, nameb, namem, params } = &**v;
                 out.push(name);
                 out.extend(nameb.iter());
                 out.extend(namem.iter());
@@ -4740,6 +4902,8 @@ fn body_exprs<'a>(b: &'a SBody, out: &mut Vec<&'a Expr>) {
                 out.extend(num2.iter());
             }
             SArg::PrintShape(params) => out.extend(params.iter().filter_map(|(e, _)| e.as_ref())),
+            SArg::GetInt { dest } => out.push(dest),
+            SArg::SortChara { key, .. } => out.push(key),
             SArg::Varsize(_) => {}
             SArg::SpInputs(v) => {
                 let SpInputsArg { def, mouse, can_skip } = &**v;
@@ -4772,8 +4936,8 @@ fn body_exprs<'a>(b: &'a SBody, out: &mut Vec<&'a Expr>) {
             SArg::Expressions(items) => out.extend(items.iter().filter_map(|(_, e)| e.as_ref())),
             SArg::DtColumn { .. } => {}
             // VARI 的初值项是表达式根（带维时恒 None）；VARS 的初值是串池里的文本，不是表达式。
-            SArg::IntAsign { exp, .. } => out.extend(exp.iter()),
-            SArg::StrAsign { .. } => {}
+            SArg::IntAsign(v) => out.extend(v.exp.iter()),
+            SArg::StrAsign(_) => {}
         }
     }
     match b {
@@ -4827,6 +4991,12 @@ fn body_exprs<'a>(b: &'a SBody, out: &mut Vec<&'a Expr>) {
                 out.push(t);
             }
             out.extend(args.iter().flatten());
+        }
+        SBody::TryListGoto { .. } => {}
+        SBody::TryListCall { targets, .. } => {
+            for (_, _, args) in targets {
+                out.extend(args.iter().flatten());
+            }
         }
         SBody::Else | SBody::EndIf | SBody::CaseElse | SBody::EndSelect => {}
     }
@@ -6489,6 +6659,59 @@ fn emit_one(
         SBody::JumpCall { code, is_jump, name, args } => {
             emit_jump_call(s, code, *is_jump, name, args, cx, ops, cb, em, scopes)
         }
+        // TRY*LIST（`compileTryList:3441-3457`）：按 FUNC 目标序取**第一条命中**的标签，
+        // 只发一条 `_JUMP`；TRYGOTO 缺失即整行静默。用合成 SStmt 走既有 GOTO 发射，
+        // 保证 label_fixup / 行号 / 指令字节与常规 GOTO 同口径。
+        SBody::TryListGoto { targets } => {
+            let Some((tline, key)) = targets
+                .iter()
+                .map(|(l, n)| (*l, n.trim_start_matches('$').to_uppercase()))
+                .find(|(_, k)| em.label_names.contains(k))
+            else {
+                return Ok(());
+            };
+            let synth = SStmt {
+                line: tline,
+                raw: s.raw.clone(),
+                body: Some(SBody::Goto { code: "TRYGOTO".to_string(), label: key }),
+            };
+            let saved = em.line;
+            em.line = tline;
+            let r = emit_one(
+                &synth, si, synth.body.as_ref().unwrap(), cx, ops, cb, em, sif, scopes, stale,
+            );
+            em.line = saved;
+            r
+        }
+        // TRY*LIST 函数目标：按序取第一个 `known` 函数（TRY 语义 ⇒ 未知目标整条静默），
+        // 合成 TRYJUMP / TRYCALL 走同一 emit_jump_call（TRY_BIT=1、无 TRYC 开块）。
+        SBody::TryListCall { is_jump, targets } => {
+            for (tline, name, args) in targets {
+                let up = name.to_uppercase();
+                if !cx.calls.knows(&up) {
+                    continue;
+                }
+                let code = if *is_jump { "TRYJUMP" } else { "TRYCALL" };
+                let synth = SStmt {
+                    line: *tline,
+                    raw: s.raw.clone(),
+                    body: Some(SBody::JumpCall {
+                        code: code.to_string(),
+                        is_jump: *is_jump,
+                        name: CallName::Static(up),
+                        args: args.clone(),
+                    }),
+                };
+                let saved = em.line;
+                em.line = *tline;
+                let r = emit_one(
+                    &synth, si, synth.body.as_ref().unwrap(), cx, ops, cb, em, sif, scopes, stale,
+                );
+                em.line = saved;
+                return r;
+            }
+            Ok(())
+        }
         SBody::CallStr { code, term } => emit_call_str(s, code, term, cx, em, scopes),
         SBody::Method { name, term, builtin } => {
             // 用户 FLOAT 方法（`#FUNCTIONF`）与内建方法同走单 marker；FLOAT 不降级
@@ -8032,7 +8255,7 @@ fn lower_arg(a: &SArg, cx: &Ctx, em: &mut Emitter) -> Result<SArg, String> {
         // （`ErbProgramCompiler.kt:2841-3024`）**没有**这两族的降级臂 ⇒ 初值项原样落池。
         // （VARI 的初值只在不带维时存在，形态是纯常量/算术式；带用户方法调用的写法在语料里
         // 未出现，真出现也照 Kotlin 原样保留节点，不在这里自造 `_CALL`。）
-        SArg::IntAsign { .. } | SArg::StrAsign { .. } => Ok(a.clone()),
+        SArg::IntAsign(_) | SArg::StrAsign(_) => Ok(a.clone()),
         // SpGetIntArgument（SAVENOS / PRINTCPERLINE）：目标恒是 `VarRef`，Kotlin `lowerArgument`
         // （ErbProgramCompiler.kt:2841-3024）没有该形态的降级臂 ⇒ 原样返回（同上一条口径）。
         SArg::GetInt { .. } => Ok(a.clone()),
@@ -8163,7 +8386,8 @@ fn lower_arg(a: &SArg, cx: &Ctx, em: &mut Emitter) -> Result<SArg, String> {
         }
         // `SpPrintImgArgument`（`ErbProgramCompiler.kt:2976-2984`）：name / nameb / namem /
         // 参数列逐项降级（px 位保真）。
-        SArg::PrintImg { name, nameb, namem, params } => {
+        SArg::PrintImg(v) => {
+            let crate::args::PrintImgArg { name, nameb, namem, params } = &**v;
             let n = lower_expr(name, cx, em)?;
             let lower_opt = |e: &Option<Expr>, cx: &Ctx, em: &mut Emitter| -> Result<Option<Expr>, String> {
                 match e {
@@ -8187,7 +8411,7 @@ fn lower_arg(a: &SArg, cx: &Ctx, em: &mut Emitter) -> Result<SArg, String> {
                     Some(out)
                 }
             };
-            Ok(SArg::PrintImg { name: n, nameb: nb, namem: nm, params: parts })
+            Ok(SArg::PrintImg(Box::new(crate::args::PrintImgArg { name: n, nameb: nb, namem: nm, params: parts })))
         }
         // `SpPrintShapeArgument`（`:2984-2987`）：逐槽降（含 px 位保真）。
         SArg::PrintShape(params) => {

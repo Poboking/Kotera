@@ -83,7 +83,7 @@ fn full_artifact_meta_roundtrip_when_enabled() {
     if std::env::var("ERBCC_RS_FULL_META").as_deref() != Ok("1") {
         return;
     }
-    let root = Path::new("/nonexistent/work-root/eratw-android/tools/erbcc/build/erbc-out/erbc.v1");
+    let root = Path::new("D:/DSH/eratw-安卓移植计划/eratw-android/tools/erbcc/build/erbc-out/erbc.v1");
     let path = root.join("program.meta");
     if !path.is_file() {
         eprintln!("TODO(verify): 全量侧车不在位：{}", path.display());

@@ -50,10 +50,6 @@ drop	                gradle compileCorpus 与出包链默认强制传入，无�
 drop	                两档规则 ∪ 账本派生表合并成 ErbDisablePlan 后一次判定，不复制判定逻辑。
 drop	                命中规则的 `.ERB` 脚本整体排除（.ERH 与标签保留，见 core ErbPatchPolicy KDoc），
 drop	                manifest 落 disabled-erb 段留痕。
-drop	  --engine-report-md <md 路径>
-drop	                把同一份报告渲染成 Markdown（人类可读；段与取值口径见扩展段契约）。
-drop	                必须与 --engine-profile 同用；可与 --engine-report 同给或单独给，
-drop	                缺省不落盘（旧命令行行为零变化）。
 drop	  --reachability 追加可达性/可移植性报告（缺省关；审计的 stdout/退出码/TSV 与不带本开关时逐字节相同）：根 = 事件名（IdentifierDictionary.cs:72-89）∪ 系统名（:91-135），BFS 给可达集与深度；静态不可判定的调用落成 dynamic-call 行（报告是下界）；可达函数上的 CLIENTWIDTH/CLIENTHEIGHT/GETFONT/GGETFONT*/GDRAWTEXT 按 persist/display/unknown 分级
 drop	  --reach-out    可达性报告 TSV（缺省 = --out 同目录的 reachability.tsv；仅 --reachability 时生效）
 drop	  --reach-expect 可达性读数对拍基线（仅 --reachability 时生效，与 --reach-write-expect 互斥）：基线是纯 ASCII key=value（version=1 + roots/reachable/dynamicCalls/portability/persist 五项计数 + 全表 TSV 的 tsvSha256）；六项全等 ⇒ 追加一行「reachability 基线一致」；任一漂移 ⇒ stderr 逐字段一行「reachability 基线不一致：<field> 期望 <a> 实际 <b>」并退出码 1；基线文件坏（非文件/缺字段/未知或重复字段/version 不认识/tsvSha256 不是 64 位小写十六进制）⇒ 退出码 2

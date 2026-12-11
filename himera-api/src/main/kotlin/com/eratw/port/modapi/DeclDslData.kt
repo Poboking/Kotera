@@ -64,6 +64,31 @@ open class ModManifestDataBuilder internal constructor(
     }
 
     /**
+     * 声明一个**角色变量**的受控写授权（`character-write-grants` 域，v35 / REQ-2）。
+     *
+     * [key] 写法与 [CharacterReadApi] 逐字一致：`"CFLAG:好感度"` 只放行这一格；裸变量名
+     * `"RELATION"` 放行该变量任意元素（「全体关系格」只能这样声明）。未声明的键经
+     * [CharacterWriteApi.setInt] 写会当场抛 [IllegalArgumentException]。
+     *
+     * 声明期（装载 / 导入）校验变量存在性、角色量形态、非 const、类型一致；坏 grant 整包拒。
+     * 只开整型通道：字符串角色量写不在本版。
+     */
+    fun characterWriteGrant(key: String, type: DimType = DimType.INT) {
+        characterWriteGrants += WriteGrantDecl(key, type)
+    }
+
+    /**
+     * 声明一个**数组**的显式下标写授权（`array-write-grants` 域，v35 / REQ-3）。
+     *
+     * [key] = 原版数组变量名（如 `"SHAFFLE_ARRAY"`），授权该数组任意显式下标；下标由调用点的
+     * [ArrayWriteApi.setIntAt] 给。装载期校验：非角色量、`argCount ∈ 1..2`、**`SAVEDATA`**、
+     * 非 const、类型一致；坏 grant 整包拒（非 SAVEDATA 数组写进去下一帧就没了，明确拒比静默失效好）。
+     */
+    fun arrayWriteGrant(key: String, type: DimType = DimType.INT) {
+        arrayWriteGrants += WriteGrantDecl(key, type)
+    }
+
+    /**
      * 导出 `.ERH` 宏（改值会进 LinkFingerprint）。
      *
      * 宏域没有 `*Decl` 载体（String→String map）：同名重复声明在收集处就会把前一条覆盖吃掉，

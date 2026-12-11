@@ -59,7 +59,10 @@ class AssetTable(
      * 装载（或复用）一个资源句柄。
      *
      * @param dependencies 依赖键列表：依赖必须先 READY，本键才开始解码；成环抛异常。
-     * @param forceRetry true = 无视失败冷却立刻重投（显式「重试」语义，见 [retryCooldownMs]）。
+     * @param forceRetry 显式重试：忽略 [retryCooldownMs] 的失败冷却，立即重建槽位重投。冷却只该拦
+     *   「绘制期每帧轮询」这类无意图的高频重请；场景重建 / 热装后重画 / 玩家点重试是**有意图**的
+     *   一次性请求，被冷却拖住等于把「失败可重试」契约改成「2 s 内不可重试」。意图属于装载入口，
+     *   故由本方法表达，调用方（[AssetTableImageProvider.request]）不得自己 cancel-then-load 绕闸。
      * @param decoder 解码函数（compute 线程，suspend）。
      * @return 已 acquire 一次引用的句柄；调用方用完必须 [AssetHandle.release]。
      * @throws AssetDependencyCycleException 依赖图成环（同步报错，不死等）。
@@ -70,8 +73,8 @@ class AssetTable(
         priority: LoadPriority = LoadPriority.NEAR,
         generation: Long = scope.currentGeneration,
         dependencies: List<AssetKey> = emptyList(),
-        forceRetry: Boolean = false,
         decoder: AssetDecoder<T>,
+        forceRetry: Boolean = false,
     ): AssetHandle<T> {
         val depIds = dependencies.map { it.keyId }
         synchronized(tableLock) {
@@ -82,7 +85,8 @@ class AssetTable(
                     // 单飞：READY 直接复用；QUEUED/LOADING 共享在飞装载，都只 acquire 不重复解码。
                     AssetState.READY, AssetState.QUEUED, AssetState.LOADING ->
                         existing.acquire() as AssetHandle<T>
-                    // 失败/取消：槽位已释放，允许重新请求 —— 但冷却期内复用旧句柄（见 [retryCooldownMs]）。
+                    // 失败/取消：槽位已释放，允许重新请求 —— 但冷却期内复用旧句柄（见 [retryCooldownMs]），
+                    // 显式重试（[forceRetry]）不受冷却约束。
                     AssetState.FAILED, AssetState.CANCELLED ->
                         if (!forceRetry && coolingDown(existing, generation)) {
                             existing.acquire() as AssetHandle<T>
@@ -106,7 +110,7 @@ class AssetTable(
     ) {
         keys.forEach { key ->
             if (!handles.containsKey(key.keyId)) {
-                load(key, priority, generation, emptyList(), decoder = decoder).release()
+                load(key, priority, generation, emptyList(), decoder).release()
             }
         }
     }
@@ -121,13 +125,30 @@ class AssetTable(
         val handle = handles[key.keyId] ?: return false
         if (handle.state == AssetState.READY) return false
         handle.loaderJob?.cancel(CancellationException("AssetTable.cancel"))
-        if (handle.state == AssetState.QUEUED || handle.state == AssetState.LOADING) {
+        // 终态 CAS 互斥：与在飞 mount 线程的 markReady/markFailed 竞争，先到者胜。
+        val cancelled = handle.markCancelled("外部取消")
+        if (cancelled) {
             handle.stagingToken?.let { runCatching { staging.discard(key, it) } }
-            handle.markCancelled("外部取消")
         }
-        handles.remove(key.keyId)
-        depEdges.remove(key.keyId)
-        return true
+        // 摘槽：本次 CAS 取消成功，或竞争终态为 FAILED/CANCELLED（释放槽位允许同键重请）。
+        // READY（mount 竞争胜出）绝不摘表——已挂载句柄由 evict/换代清理，摘表会让挂载成孤儿。
+        //
+        // 摘表必须按**身份**删除（A-2）：并发 load 可能已在 tableLock 内把 FAILED/CANCELLED 旧槽
+        // 删掉并重建为新句柄 H2（冷却过期路径），单参 remove(key) 会误删 H2——H2 随后 mount 后
+        // 身份校验失败被回滚（合法重载被误判取消），极端时序下 H2 已 READY 且挂载则成孤儿。
+        // 仅当槽内仍是本句柄时才摘表并清依赖边；槽已被 H2 替换时本次取消只作用于旧句柄，
+        // 不得动新槽，返回 false（调用方按当前槽状态重新判定）。
+        return when (handle.state) {
+            AssetState.READY -> false
+            else -> {
+                if (handles.remove(key.keyId, handle)) {
+                    depEdges.remove(key.keyId)
+                    true
+                } else {
+                    false
+                }
+            }
+        }
     }
 
     /**
@@ -152,9 +173,12 @@ class AssetTable(
             // maxBytes<=0：全部无引用句柄回收；否则总量仍超预算时按远→近回收。
             if (maxBytes <= 0L || totalBytes > maxBytes) {
                 val size = sizeEstimator(handle).coerceAtLeast(0L)
-                evict(handle)
-                totalBytes -= size
-                evicted++
+                // evict 可能因卸载命令投递失败（邮箱满）而放弃：此时句柄仍在表、值未清，
+                // 不计入回收数、不扣减预算，下一轮 trimTo 可重试（A-4）。
+                if (evict(handle)) {
+                    totalBytes -= size
+                    evicted++
+                }
             } else {
                 break
             }
@@ -265,7 +289,20 @@ class AssetTable(
                     false
                 }
                 if (committed && mountPort.mount(key, decoded, handle.generation)) {
-                    handle.markReady(decoded)
+                    // mount 阻塞期间 cancel/换代可能已把句柄摘表并置 CANCELLED：必须「代际仍当前
+                    // && 句柄仍在表中 && markReady CAS 成功」才保留挂载；否则立即按身份撤销刚挂入的
+                    // 这份（F-L-01）。代际复核不能省：port 自己的 TOCTOU 闭合只覆盖 target.mount
+                    // 执行期间（PlatformAssetMountPort.mount  mount 返回后即放行），mount 返回后到
+                    // 本复核之间换代，旧代句柄若仍在表（未跟踪 key 的分支 b）也不得 markReady 落地（A-1）。
+                    if (
+                        scope.currentGeneration == handle.generation &&
+                        handles[key.keyId] === handle &&
+                        handle.markReady(decoded)
+                    ) {
+                        // 保留挂载。
+                    } else {
+                        rollbackMountAfterLostRace(key, handle, decoded, token, scope.currentGeneration)
+                    }
                 } else {
                     runCatching { staging.discard(key, token) }
                     handle.markFailed("提交或挂载失败：${key.keyId}")
@@ -281,7 +318,17 @@ class AssetTable(
                     false
                 }
                 if (committed && mountPort.mount(key, decoded, ctx.generation)) {
-                    handle.markReady(decoded)
+                    // 4b 命令体在 VM 线程执行，换代 bump 也在 VM 线程，本体内不会交错；代际复核保留
+                    // 是为了与 4a 同一套「代际仍当前 + 表内身份 + markReady CAS」收口（A-1）。
+                    if (
+                        ctx.generation == scope.currentGeneration &&
+                        handles[key.keyId] === handle &&
+                        handle.markReady(decoded)
+                    ) {
+                        // 保留挂载。
+                    } else {
+                        rollbackMountAfterLostRace(key, handle, decoded, token, ctx.generation)
+                    }
                 } else {
                     runCatching { staging.discard(key, token) }
                     handle.markFailed("提交或挂载失败：${key.keyId}")
@@ -310,17 +357,42 @@ class AssetTable(
         }
     }
 
-    private fun evict(handle: AssetHandle<*>) {
+    /**
+     * mount 成功但挂载后复核失败（句柄已被 cancel/换代摘表，代际已变，或 markReady CAS 输给
+     * 终态竞争）的同步回滚：按挂载身份撤销刚挂入的这一份（[mountPort.unmount] 带 expected，
+     * 身份池对不匹配的旧值 no-op，不会误删同键新值），再丢暂存，最后 CAS 收口为 CANCELLED——
+     * 不覆盖先到的 FAILED/CANCELLED。
+     *
+     * [generation] 是**清理执行代**（4a 传 `scope.currentGeneration`、4b 传 `ctx.generation`），
+     * 不是句柄的装载代：补偿卸载是清理而非结果落地，与 [evict] 用当代投递同一口径。端口层对
+     * 带 `expected` 身份的补偿调用豁免代际闸（见 `PlatformAssetMountPort.unmount`），即使清理代
+     * 与端口当前代因装配时序短暂不一致，精确身份撤销也不会被闸挡回而留下挂载孤儿（A-1）。
+     */
+    private fun <T : Any> rollbackMountAfterLostRace(
+        key: AssetKey,
+        handle: AssetHandle<T>,
+        mountedValue: T,
+        token: String,
+        generation: Long,
+    ) {
+        runCatching { mountPort.unmount(key, generation, mountedValue) }
+        runCatching { staging.discard(key, token) }
+        handle.markCancelled("挂载后复核失败：句柄已被取消/摘除，撤销挂载")
+    }
+
+    /**
+     * 回收单个句柄。
+     *
+     * @return true = 已完成摘表/清值（[trimTo] 计入回收数）；false = 本次未提交：
+     *   并发重复驱逐的身份 CAS 败者（A-3），或 READY 卸载命令投递失败（邮箱满/关闭，A-4）——
+     *   后者句柄与值原样保留，等下一次 [trimTo] 重试，绝不「已摘表清值但卸载命令丢失」。
+     */
+    private fun evict(handle: AssetHandle<*>): Boolean {
         val key = handle.key
         val wasReady = handle.state == AssetState.READY
-        handles.remove(key.keyId)
-        depEdges.remove(key.keyId)
-        handle.clearValue()
-        // 仅未提交（FAILED/CANCELLED/在途）的暂存产物需要丢弃；READY 已 commit，
-        // 其暂存令牌指向的产物可能已被 rename 为正式文件，绝不能在这里误删。
-        if (!wasReady) {
-            handle.stagingToken?.let { runCatching { staging.discard(key, it) } }
-        }
+        // 卸载身份：必须在 clearValue 前、句柄仍 READY 时捕获；READY 的 peek() 必非 null。
+        // 旧 unmount 命令晚到时 target 只在身份匹配时回收，不会误删同键已替换的新挂载（F-L-02）。
+        val expected = if (wasReady) handle.peek() else null
         if (wasReady) {
             // 卸载同样走 VmCommand：VM 线程在语句边界改资源表。
             //
@@ -329,8 +401,28 @@ class AssetTable(
             // `envelope.generation != ctx.generation` 一律丢弃，于是 `SceneAssets.onGenerationChanged`
             // 的 `trimTo(0)` 把句柄清空了、挂载池里的 Bitmap 却一个都没卸（强引用 + 从不 recycle，
             // 每换一次场景就多留一批再也不会被同键覆盖的图，长游玩下就是 native 内存单增）。
-            sink.post(VmCommand { ctx -> mountPort.unmount(key, ctx.generation) }, scope.currentGeneration)
+            //
+            // A-4：**先投递、post 成功后才提交摘表**。邮箱满（ring.offer=false）时卸载命令未入队，
+            // 句柄仍在表、value 未清，下一轮 trimTo 可重试；旧实现先摘表清值再忽略 post 返回值，
+            // 邮箱满时卸载永久丢失且无句柄可再 evict，池内位图强引用永不 recycle。
+            val posted = sink.post(
+                VmCommand { ctx -> mountPort.unmount(key, ctx.generation, expected) },
+                scope.currentGeneration,
+            )
+            if (!posted) return false
         }
+        // A-3：身份 CAS 摘表。并发重复驱逐（trimTo 快照后两个 evict 同一句柄）或同键重建时，
+        // 只有槽内仍是本句柄的驱逐者继续；败者直接返回，杜绝「先 clearValue 导致后到者
+        // peek()=null、再投 null 身份 unmount」经 IdentityMountPool 的 null 兜底回收同键新值。
+        if (!handles.remove(key.keyId, handle)) return false
+        depEdges.remove(key.keyId)
+        handle.clearValue()
+        // 仅未提交（FAILED/CANCELLED/在途）的暂存产物需要丢弃；READY 已 commit，
+        // 其暂存令牌指向的产物可能已被 rename 为正式文件，绝不能在这里误删。
+        if (!wasReady) {
+            handle.stagingToken?.let { runCatching { staging.discard(key, it) } }
+        }
+        return true
     }
 
     /**

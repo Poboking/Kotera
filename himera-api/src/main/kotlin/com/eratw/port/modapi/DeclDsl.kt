@@ -98,6 +98,8 @@ open class ModManifestBaseBuilder internal constructor(
     internal val charaRoutes = mutableListOf<CharaRouteDecl>()
     internal val settings = mutableListOf<SettingDecl>()
     internal val writeGrants = mutableListOf<WriteGrantDecl>()
+    internal val characterWriteGrants = mutableListOf<WriteGrantDecl>()
+    internal val arrayWriteGrants = mutableListOf<WriteGrantDecl>()
     internal var artifactSha256: String = ""
     internal var displayName: String = ""
     internal var author: String = ""
@@ -192,5 +194,7 @@ open class ModManifestBaseBuilder internal constructor(
         charaRoutes = charaRoutes.toList(),
         settings = settings.toList(),
         writeGrants = writeGrants.toList(),
+        characterWriteGrants = characterWriteGrants.toList(),
+        arrayWriteGrants = arrayWriteGrants.toList(),
     )
 }

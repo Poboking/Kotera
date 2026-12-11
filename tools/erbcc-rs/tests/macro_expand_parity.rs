@@ -29,7 +29,7 @@ fn loose() -> LooseTables {
 }
 
 fn corpus_root() -> Option<PathBuf> {
-    let p = PathBuf::from("/nonexistent/work-root/eratw-android/eraTW4.981-261116-EAGLOV3/ERB");
+    let p = PathBuf::from("D:/DSH/eratw-安卓移植计划/eraTW4.981-261116-EAGLOV3/ERB");
     p.is_dir().then_some(p)
 }
 

@@ -73,41 +73,60 @@ class SessionCancellationToken : CancellationToken, CancelNotifier {
     @Volatile
     private var cancelReason: String? = null
 
-    /** 取消监听者；`CopyOnWriteArrayList` 让 `cancel` 迭代不加锁、注册不阻塞取消。 */
-    private val cancelListeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+    /**
+     * 取消监听者表；所有读写都在 [lock] 内。`cancel` 的「快照 + 清表」与 `onCancel` 的
+     * 「注册 + 已取消判定」必须互斥——否则交错序列 `T2.snapshot(不含 L) → T1.add(L) →
+     * T2.clear() → T1.remove(L)==false` 会让 L 永不执行（F-J-02）。回调一律在锁外跑，
+     * 避免监听器重入 cancel/onCancel 时自死锁；表用普通 ArrayList（临界区已串行化）。
+     */
+    private val lock = Any()
+    private val cancelListeners = mutableListOf<() -> Unit>()
 
     override val isCancelled: Boolean get() = cancelled
 
     override val reason: String? get() = cancelReason
 
     override fun cancel(reason: String) {
-        val first = synchronized(this) {
+        val snapshot: List<() -> Unit>
+        val first: Boolean
+        synchronized(lock) {
             if (cancelled) {
-                false
+                first = false
+                snapshot = emptyList()
             } else {
                 cancelReason = reason
                 cancelled = true
-                true
+                first = true
+                // 快照与清表在同一临界区：后到的 onCancel 要么进这份快照被 cancel 回调，
+                // 要么看到 cancelled=true 由注册线程立即回调，两条路径互斥不丢。
+                snapshot = cancelListeners.toList()
+                cancelListeners.clear()
             }
         }
         if (!first) return
-        // 先置位再回调：监听者看到的 isCancelled 必须已是 true。
-        // 回调即消费（snapshot + clear）：句柄的 close() 幂等，之后注销是空操作。
-        val snapshot = cancelListeners.toList()
-        cancelListeners.clear()
+        // 先置位再回调：监听者看到的 isCancelled 必须已是 true。回调在锁外，监听器可安全重入。
         for (listener in snapshot) {
             runCatching { listener() }
         }
     }
 
     override fun onCancel(listener: () -> Unit): AutoCloseable {
-        cancelListeners += listener
-        // 注册与取消并发：本线程补一次。用 `remove` 当闸门 —— 若 `cancel` 已经消费掉这一枚
-        // （snapshot 里已含它），remove 返回 false，绝不重复回调。
-        if (cancelled && cancelListeners.remove(listener)) {
-            runCatching { listener() }
+        val immediate: Boolean
+        synchronized(lock) {
+            cancelListeners += listener
+            if (cancelled) {
+                // cancel 已消费过快照（或本就已取消）：把这一枚摘出表，由本线程在锁外立即回调，
+                // 不再等 cancel 快照；remove 当闸门保证不与 cancel 路径重复。
+                cancelListeners.remove(listener)
+                immediate = true
+            } else {
+                immediate = false
+            }
         }
-        return AutoCloseable { cancelListeners.remove(listener) }
+        if (immediate) runCatching { listener() }
+        return AutoCloseable {
+            synchronized(lock) { cancelListeners.remove(listener) }
+        }
     }
 
     override fun throwIfCancelled() {

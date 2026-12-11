@@ -1993,6 +1993,43 @@ class ImageLoadTrace {
 
     @Volatile
     var path: String? = null
+
+    /**
+     * 分桶计数（ASSET-OWN-1 L5）：单条 [reason] 只能告诉你「最近一次」，
+     * 一局里上千次取图到底卡在哪一相，必须靠四个计数器。
+     *
+     * - [hits]：解码成功（`ok=宽x高`）；
+     * - [noBytes]：路径解析后没有可读文件（覆盖表指向的文件缺失、盘上没有、不可信回落也没有）；
+     * - [decoderNulls]：文件在，解码器返回 null（坏图 / 不支持的编码）；
+     * - [throwsCount]：解码抛异常。
+     *
+     * 计数是**进程级**（`companion`，不随会话重建清零）：诊断页一行读数要能跨重开累计，
+     * 与 [reason]/[path] 的「最后现场」语义互补。宿主侧读 [summaryLine]。
+     */
+    companion object {
+        private val hits = java.util.concurrent.atomic.AtomicLong()
+        private val noBytesCount = java.util.concurrent.atomic.AtomicLong()
+        private val decoderNullCount = java.util.concurrent.atomic.AtomicLong()
+        private val throwCount = java.util.concurrent.atomic.AtomicLong()
+
+        fun countHit() = hits.incrementAndGet()
+        fun countNoBytes() = noBytesCount.incrementAndGet()
+        fun countDecoderNull() = decoderNullCount.incrementAndGet()
+        fun countThrow() = throwCount.incrementAndGet()
+
+        /** 诊断页/日志的一行读数（固定四桶顺序，便于逐屏比对）。 */
+        fun summaryLine(): String =
+            "取图计数 命中=${hits.get()} 无字节=${noBytesCount.get()}" +
+                " 解码空=${decoderNullCount.get()} 异常=${throwCount.get()}"
+
+        /** 只给测试：四桶归零（生产没有清零语义）。 */
+        internal fun resetCountersForTest() {
+            hits.set(0)
+            noBytesCount.set(0)
+            decoderNullCount.set(0)
+            throwCount.set(0)
+        }
+    }
 }
 
 /** [ImageLoadTrace] 的槽名（宿主侧用 `store.aux.peek<ImageLoadTrace>(IMAGE_LOAD_TRACE_SLOT)` 回读）。 */

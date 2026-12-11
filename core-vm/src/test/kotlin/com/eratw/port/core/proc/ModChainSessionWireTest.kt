@@ -181,13 +181,17 @@ class ModChainSessionWireTest {
     }
 
     @Test
-    fun `KI-GLOBAL-DIM—mod链全局DIM在运行期declare进VariableStore_CONST跳过`(@TempDir dir: Path) {
+    fun `KI-GLOBAL-DIM—mod链全局DIM在运行期declare进VariableStore_CONST也建列`(@TempDir dir: Path) {
         val s = session(dir, planWithGlobalDims())
-        assertEquals(1, s.modGlobalDimDeclared, "SAVEDATA 全局 #DIM 必须 declare（CONST 跳过）")
+        // 2026-12-08 改判（上游 superset）：CONST **也**要进 VariableStore —— 口上包把 `#DIM CONST`
+        // 当下标常量用（`CFLAG:K53C_DAY_FIRST_MET`），表达式层常量折叠表只喂尺寸、不折下标位，
+        // 跳过就变成玩家屏上「未定义的变量」。故两条声明都必须落地。
+        assertEquals(2, s.modGlobalDimDeclared, "SAVEDATA 与 CONST 全局 #DIM 都必须 declare")
         assertTrue(s.modGlobalDimFailures.isEmpty(), "无重名冲突时不应有失败：${s.modGlobalDimFailures}")
         val v = s.store.userVar("K53_CHILD_PERSONALITY")
         assertNotNull(v, "因幡帝包的角色口上变量必须真进 VariableStore")
         assertEquals(4, v!!.spec.dims[0])
+        assertNotNull(s.store.userVar("K53C_TEST"), "CONST 声明同样要在 VariableStore 里有列")
     }
 
     @Test

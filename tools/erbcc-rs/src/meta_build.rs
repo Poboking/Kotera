@@ -35,6 +35,9 @@ pub struct MetaInputs<'a> {
     pub sig_keys: &'a [Option<String>],
     /// (函数表下标, 事件键)：合成事件入口。
     pub events: &'a [(u32, String)],
+    /// 语句码表（`funcodes.tsv` 单源）：`load-warnings` 的 SP_INPUTS 系「参数过多」
+    /// 判定按 `ArgType` 查表，不另设码名白名单。
+    pub funcs: &'a crate::stmt::FunctionTables,
     pub macros: &'a BTreeMap<String, String>,
     pub erb_root: &'a Path,
     pub game_root: &'a Path,
@@ -45,6 +48,32 @@ pub struct MetaInputs<'a> {
 const EVENT_ENTRY_POSITION: &str = "·event-entry·";
 
 const ERB_FUNCTION_DIM_REASON: &str = "ERB 函数外 #DIM 无效：原版 InvalidSharp（ErbLoader.cs:413-423，warn 1）丢弃，全局用户变量只从 ERH 装载（Process.cs:309/:313）";
+
+/// 顶层逗号数（引号串内 / 括号内的逗号不计，顶层 `;` 起按注释截断）。
+/// SP_INPUTS 系「参数过多」判据用：`list.Count > 1` ⇔ 总实参 ≥ 3 ⇔ 顶层逗号 ≥ 2
+/// （`ArgumentParser.cs:1154-1158`）。
+fn top_level_comma_count(text: &str) -> usize {
+    let mut n = 0usize;
+    let mut in_str = false;
+    let mut depth = 0i32;
+    for c in text.chars() {
+        if in_str {
+            if c == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => in_str = true,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            ';' if depth <= 0 => break,
+            ',' if depth <= 0 => n += 1,
+            _ => {}
+        }
+    }
+    n
+}
 
 /// 全局上下文（1c-1 结构拆分）：把 `build` 原有的「全局一次算」局部变量原样收拢。
 ///
@@ -155,7 +184,48 @@ fn build_global_ctx<'a>(inp: &'a MetaInputs<'_>) -> Result<GlobalCtx<'a>, String
         .map_err(|e| format!("读 NativePlugin 账本失败: {e:?}"))?;
     tm.lap("head");
 
-    let scan = scan_corpus(inp.erb_root, inp.units, inp.sig_keys, inp.game_root, inp.macros)?;
+    let mut scan = scan_corpus(inp.erb_root, inp.units, inp.sig_keys, inp.game_root, inp.macros, inp.funcs)?;
+    // 同名非事件函数重复定义告警（`Symbols.duplicateFunctionWarnings`，Symbols.kt:662-697）：
+    // ① 参照**首条定义**（`GetSameNameLabel` 返回 `labelAtDic[name][0]`，第 3 次定义报的
+    //    仍是第 1 次的文件行）；② 事件函数不告警（ErbLoader.cs:443 `!IsEvent`）；
+    // ③ 文案 = `函数"@{名}"已经被定义过({首定义文件}的{首定义行}行)`，行号 1 基；
+    // ④ 按装载序（uidx 升序）输出，排在预扫描告警**之前**（CorpusCompile.kt:577-580，
+    //    属「装载第一遍」）。Rust 的 `u.line` 是 0 基 ⇒ 行列写 `u.line + 1`。
+    let mut dup_hits: Vec<(usize, (String, i64, String))> = Vec::new();
+    {
+        let mut first_by_key: HashMap<&str, usize> = HashMap::new();
+        for (uidx, u) in inp.units.iter().enumerate() {
+            let key = u.name.as_str();
+            match first_by_key.get(key) {
+                None => {
+                    first_by_key.insert(key, uidx);
+                }
+                Some(&first_uidx) => {
+                    if crate::symbols_native::is_event_label_name(&u.name) {
+                        continue;
+                    }
+                    let first = &inp.units[first_uidx];
+                    dup_hits.push((
+                        uidx,
+                        (
+                            u.file.clone(),
+                            (u.line as i64) + 1,
+                            format!(
+                                "函数\"@{}\"已经被定义过({}的{}行)",
+                                u.name,
+                                first.file,
+                                first.line + 1
+                            ),
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    dup_hits.sort_by_key(|(uidx, _)| *uidx);
+    let mut warnings = std::mem::take(&mut scan.warnings);
+    warnings.splice(0..0, dup_hits.into_iter().map(|(_, w)| w));
+    scan.warnings = warnings;
     tm.lap("scan");
 
     let consts = size_consts(inp.macros, &scan.dim_decls);
@@ -333,8 +403,8 @@ fn build_unit_rows(uidx: usize, ctx: &GlobalCtx<'_>) -> UnitMetaRows {
                             continue;
                         };
                         let (name, is_str, lengths) = match &arg.arg {
-                            crate::args::SArg::IntAsign { name, lengths, .. } => (name, false, lengths),
-                            crate::args::SArg::StrAsign { name, lengths, .. } => (name, true, lengths),
+                            crate::args::SArg::IntAsign(v) => (&v.name, false, &v.lengths),
+                            crate::args::SArg::StrAsign(v) => (&v.name, true, &v.lengths),
                             _ => continue,
                         };
                         let name_upper = name.to_uppercase();
@@ -434,11 +504,10 @@ fn build_unit_rows(uidx: usize, ctx: &GlobalCtx<'_>) -> UnitMetaRows {
                 canon.push(',');
                 canon.push_str(&dims.to_string());
             }
+            // Kotlin 判据（CorpusCompile.kt:1751）：`returnChannelOf(scan.funcTypes[u.sigKey])`。
+            // `funcTypes` 的键是**裸函数名**（CorpusScan.kt:178），带 `#defIndex` 后缀的
+            // sigKey 查不到 ⇒ UNKNOWN —— 即被遮蔽的重名方法恒 `ret:U`（判例 G12_FUNC#36）。
             let ret = if sig_key != &u.name {
-                // 多定义键（`name#defIndex`）：`funcTypes` 里没有这一串 ⇒ UNKNOWN
-                // （`SignatureExport.kt:223-228` 的查表键是**签名键整串**）。不能用本 unit
-                // 自己的 `returns_str/is_float/is_method` 反推：eraFL 实测 `ZYOSYU_MODE#6833`
-                // （基线 'U' vs 旧实现 'S'）与 `SHOP_LIFE_CHECKCHARA_ZYOSYU#6834`（'U' vs 'I'）。
                 'U'
             } else if u.returns_str {
                 'S'
@@ -761,12 +830,6 @@ struct FilePart {
     /// `(文件内 unit 序, 标签元数据)`；合并期用 `by_rel[rel][pos]` 换算回 uidx。
     labels: Vec<(usize, LabelMeta)>,
     dim_decls: Vec<DimDecl>,
-    /// 本文件**全部 `@标签` 定义**（原文名 / 行号 1 基 / 是否事件），按文件内出现序。
-    ///
-    /// 只服务「同名非事件函数重复定义」装载告警（`Symbols.kt:714-732` 的
-    /// `duplicateFunctionWarnings`）：判据要跨文件，故在合并期按装载序统一裁决。
-    #[serde(default)]
-    label_defs: Vec<(String, i64, bool)>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -782,7 +845,7 @@ struct ScanBlobRef<'a> {
     entries: &'a [(String, String, FilePart)],
 }
 
-/// `meta-scan-v1` 缓存：`rel → (sha, FilePart)`。
+/// `meta-scan-v2` 缓存：`rel → (sha, FilePart)`。
 struct ScanCache {
     path: PathBuf,
     map: HashMap<String, (String, FilePart)>,
@@ -793,7 +856,7 @@ impl ScanCache {
         let path = dir.join("meta-scan").join(format!("{key}.bin"));
         let bytes = std::fs::read(&path).ok()?;
         let blob: ScanBlob = bincode::deserialize(&bytes).ok()?;
-        if blob.format != "meta-scan-v1" {
+        if blob.format != "meta-scan-v2" {
             return None;
         }
         let mut map = HashMap::with_capacity(blob.entries.len());
@@ -813,7 +876,7 @@ impl ScanCache {
 
     fn store(&self, entries: &[(String, String, FilePart)]) {
         let blob = ScanBlobRef {
-            format: "meta-scan-v1",
+            format: "meta-scan-v2",
             entries,
         };
         let Ok(bytes) = bincode::serialize(&blob) else {
@@ -837,6 +900,7 @@ fn scan_corpus(
     _sig_keys: &[Option<String>],
     game_root: &Path,
     macros: &BTreeMap<String, String>,
+    funcs: &crate::stmt::FunctionTables,
 ) -> Result<Scan, String> {
     let mut tm = crate::timing::Timing::from_env("meta-scan");
     let files = list_corpus_files(erb_root)?;
@@ -861,7 +925,7 @@ fn scan_corpus(
         let root = absolutize(erb_root);
         if cache_on && crate::corpus_cache::root_matches(&root) {
             let mut g = String::with_capacity(1 << 16);
-            g.push_str("meta-scan-key-v2\0"); // v2：FilePart 增 label_defs（重复定义告警）
+            g.push_str("meta-scan-key-v2\0");
             g.push_str(&format!("{cfg:?}\0"));
             for n in &macro_names {
                 g.push_str(n);
@@ -909,6 +973,7 @@ fn scan_corpus(
         let scan_cache = &scan_cache;
         let shas = &shas;
         let misses = &scan_misses;
+        let funcs = &funcs;
         crate::pipeline::map_preserving_order(
             &files,
             crate::pipeline::default_jobs(),
@@ -946,20 +1011,6 @@ fn scan_corpus(
             match ll.kind {
                 crate::lexer::LineKind::FunctionLabel => {
                     first_label = true;
-                    // 同名重复定义裁决的原料（`@标签` 原文名 + 1 基行号 + 事件位）。
-                    {
-                        let t = content.trim_start_matches('\u{feff}').trim_start();
-                        if let Some(rest) = t.strip_prefix('@') {
-                            let nm: String = rest
-                                .chars()
-                                .take_while(|c| !is_label_sep(*c))
-                                .collect();
-                            if !nm.is_empty() {
-                                let ev = crate::symbols_native::is_event_label_name(&nm.to_uppercase());
-                                part.label_defs.push((nm, i + 1, ev));
-                            }
-                        }
-                    }
                     labels_in_file.push(PendingLabel {
                         line_no: ll.line_no,
                         content,
@@ -977,10 +1028,12 @@ fn scan_corpus(
                             } else {
                                 let raw_trim = content.trim();
                                 let msg = format!(
-                                    "{ERB_FUNCTION_DIM_REASON}：{raw_trim}（{}:{i}）",
-                                    file.rel
+                                    "{ERB_FUNCTION_DIM_REASON}：{raw_trim}（{}:{}）",
+                                    file.rel,
+                                    i + 1
                                 );
-                                part.warnings.push((file.rel.clone(), i, msg));
+                                // Kotlin 侧预扫描告警行号统一 +1 折 1 基（CorpusCompile.kt:590）。
+                                part.warnings.push((file.rel.clone(), i + 1, msg));
                             }
                         }
                     } else if in_header {
@@ -996,6 +1049,29 @@ fn scan_corpus(
                 }
                 _ => {
                     in_header = false;
+                    // SP_INPUTS 系「参数过多」（`ArgumentParser.cs:1131-1172` SP_INPUTS
+                    // builder：首串项之后 `list.Count > 1` 即 `TooManyArg` warn level 1；
+                    // Kotlin 侧经 `ArgBuilders.tooMany` → `parser.warnings` →
+                    // `CorpusCompile.kt:976` 折成 `LoadWarning(rel, stmt.line + 1, …)`，
+                    // 文案 = `{码名}命令:参数过多`（`LangText.kt:142` + CMP-60 argPrefix）。
+                    // 判据 = 顶层逗号数 ≥ 2（总实参 ≥ 3）；码是否 SP_INPUTS 按
+                    // `funcodes.tsv` 的 ArgType 单源查表（code 19/90/103/105）。
+                    let first = content.trim_start();
+                    let name_len = first
+                        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                        .unwrap_or(first.len());
+                    if name_len > 0 {
+                        let code = &first[..name_len];
+                        if let Some(row) = funcs.code_by_name(code) {
+                            if row.arg_type == "SP_INPUTS" && top_level_comma_count(first) >= 2 {
+                                part.warnings.push((
+                                    file.rel.clone(),
+                                    i + 1,
+                                    format!("{code}命令:参数过多"),
+                                ));
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1035,49 +1111,12 @@ fn scan_corpus(
         scan_cache.store(&store);
     }
     tm.lap("scan-store");
-    // 同名非事件函数重复定义（`Symbols.kt:714-732` 的 `duplicateFunctionWarnings`）：
-    // 判据 = 按**装载序**逐条 `@标签` 登记，同键（大写）第二次起、且**非事件**才告警；
-    // 文案 `函数"@{名}"已经被定义过({首定义文件}的{首定义行}行)`（Lang.cs:2434 /
-    // `emuera-zhs.xml:563`），行号 1 基；参照**首定义**（不是上一条定义）。
-    // 顺序 = 各「被遮蔽定义」的装载序（`defIndex` 升序）。
-    //
-    // 归因方向全靠这个序（`Symbols.kt:719-727`）：`for (d in group.drop(1))` ⇒ 告警的
-    // `file/lineNo` 是**本条（后到的）定义**，文案里 `${first.file}的${first.lineNo}` 是
-    // **首定义**；`group` 已按 `defIndex` 升序，故第 3 次定义仍援引第 1 次。
-    //
-    // **装载序不能用 `store` 的迭代序顶替**：`store` 跟 `list_corpus_files` 的绝对路径
-    // 码元序走（那是 `global-dims` / 预扫描告警的 Kotlin 口径，别动），而 `defIndex` 来自
-    // `LabelTable.loadOrder` → `getFiles`（`Symbols.kt:786-803`）的 DFS ——
-    // **同层文件先于同层子目录**，与全路径码元序会倒挂。eraFL 实况即此：
-    // `QUEST/クエストデータ/QUEST_23_飛竜退治.ERB`（本层文件）先于
-    // `QUEST/クエストデータ/QUEST_22_ノアレルム辺境の賊徒/QUEST_22_….ERB`（子目录内文件）
-    // 装载 ⇒ 首定义是 23 的 125 行、被遮蔽定义是 22 的 131 行。按路径序裁决会把这两行
-    // 咬反（两行等长，字节数看不出，只有归因方向不同）。
-    // `units` 已按 `walk_erb` 装载序展开（`family::collect_impl` 的 R9-E 口径），故该文件
-    // 首个 unit 的 uidx（`by_rel[rel][0]`）就是它的装载序下标。
-    let mut rel_rank: std::collections::HashMap<&str, usize> =
-        std::collections::HashMap::with_capacity(by_rel.len());
-    for (uidx, u) in units.iter().enumerate() {
-        rel_rank.entry(u.file.as_str()).or_insert(uidx);
-    }
-    // (装载序, 文件下标, 文件内出现序, 名, 行号 1 基, 事件位)
-    let mut label_defs: Vec<(usize, usize, usize, String, i64, bool)> = Vec::new();
-    let mut rels: Vec<String> = Vec::with_capacity(store.len());
     for (rel, _, mut part) in store {
-        let rel_idx = rels.len();
-        rels.push(rel);
-        let rel_s = rels[rel_idx].as_str();
-        let rank = rel_rank.get(rel_s).copied().unwrap_or(usize::MAX);
-        for (seq, (name, line1, is_event)) in
-            std::mem::take(&mut part.label_defs).into_iter().enumerate()
-        {
-            label_defs.push((rank, rel_idx, seq, name, line1, is_event));
-        }
         scan.global_dims.extend(std::mem::take(&mut part.global_dims));
         scan.warnings.extend(std::mem::take(&mut part.warnings));
         scan.dim_decls.extend(std::mem::take(&mut part.dim_decls));
         // `labels` 从文件内序换算回 uidx（`by_rel` 按装载序建表）。
-        if let Some(uids) = by_rel.get(rel_s) {
+        if let Some(uids) = by_rel.get(rel.as_str()) {
             for (pos, lm) in std::mem::take(&mut part.labels) {
                 if let Some(&uidx) = uids.get(pos) {
                     scan.labels.insert(uidx, lm);
@@ -1085,8 +1124,6 @@ fn scan_corpus(
             }
         }
     }
-    scan.warnings
-        .extend(duplicate_def_warnings(label_defs, &rels));
     tm.lap("scan-merge");
     tm.report();
     Ok(scan)

@@ -74,7 +74,7 @@ class FunctionApiV22Test {
     fun `register 返回的 Registration 撤销后函数消失且二次撤销幂等`() {
         val registry = NativeMethodRegistry()
         val api = NativeFunctionApi(registry)
-        val registration = api.register("my_fn") { args -> args[0].intValue = 7L }
+        val registration = api.registerTracked("my_fn") { args -> args[0].intValue = 7L }
         assertTrue(registry.has("MY_FN"))
         val arg = NativeParam()
         registry.find("MY_FN")!!.execute(arrayOf(arg))
@@ -90,7 +90,7 @@ class FunctionApiV22Test {
         val registry = NativeMethodRegistry()
         registry.register("CHAT", hostChat())
         val api = NativeFunctionApi(registry)
-        val registration = api.override("chat") { args -> args[0].strValue = "mod" }
+        val registration = api.overrideTracked("chat") { args -> args[0].strValue = "mod" }
         assertEquals("mod", read(registry, "CHAT"))
         assertEquals(listOf("CHAT"), registry.overriddenNames())
         registration.unregister()
@@ -105,8 +105,8 @@ class FunctionApiV22Test {
         val api = NativeFunctionApi(registry)
         val first = ModFunction { args -> args[0].strValue = "first" }
         val second = ModFunction { args -> args[0].strValue = "second" }
-        val firstRegistration = api.override("CHAT", first)
-        val secondRegistration = api.override("CHAT", second)
+        val firstRegistration = api.overrideTracked("CHAT", first)
+        val secondRegistration = api.overrideTracked("CHAT", second)
         assertEquals("second", read(registry, "CHAT"))
         firstRegistration.unregister()
         assertEquals("second", read(registry, "CHAT"), "过期 Registration 不得删掉后一层覆盖")

@@ -57,9 +57,14 @@ class VirtualCharaNoRegistry(
         while (candidate <= Int.MAX_VALUE &&
             (isNativeCsvNo(candidate) || virtualNoToEntity.containsKey(candidate))
         ) {
+            // 到达上界且仍被占用：必须在自增前 fail-closed，否则 candidate++ 回绕成负，
+            // 负 NO 会被下游当成越界下标并污染续发游标（KDoc 承诺耗尽不回绕）。
+            if (candidate == Int.MAX_VALUE) {
+                error("虚拟 NO 空间耗尽（候选已达 Int.MAX_VALUE 且被占用）：已分配 $size 个")
+            }
             candidate++
         }
-        check(candidate <= Int.MAX_VALUE) {
+        check(candidate >= VIRTUAL_NO_BASE && candidate <= Int.MAX_VALUE) {
             "虚拟 NO 空间耗尽（候选越过 Int.MAX_VALUE）：已分配 $size 个"
         }
         entityToVirtualNo[entityId] = candidate

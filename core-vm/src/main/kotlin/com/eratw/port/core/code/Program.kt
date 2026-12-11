@@ -259,8 +259,47 @@ internal interface LazyStatementPool : StatementCacheHooks {
     /** 第 [index] 条语句：未解码则解码并缓存。 */
     fun statementAt(index: Int): Statement
 
-    /** 释放**已物化**语句的原文驻留；未物化的条目由实现方在后续解码时直接不带原文。 */
+    /**
+     * 释放**已物化**语句的原文驻留；未物化的条目由实现方在后续解码时直接不带原文。 */
     fun releaseRaws()
+
+    /**
+     * 下一次 [ConstantPool.releaseRuntimeCache] 的**分块分母**（1 = 整块还；> 1 = 只还最冷的
+     * 1/[releaseBlockDivisor] 块）。
+     *
+     * 由 [ConstantPool.releaseRuntimeCodeCaches] 在调用回收前写入、调用后归 1；实现方按缺省
+     * 1（整块还）处理即可。页中回收（长页还在跑）用 > 1：整块还等于让本页剩下的每条语句都
+     * 冷读重物化，分片还则只付 1/[分母] 的代价，且实现方还会跳过本窗口内摸过的块。
+     *
+     * 缺省 setter 是空实现（非惰性档方/测试替身不必知道这条）。
+     */
+    var releaseBlockDivisor: Int
+        get() = 1
+        set(_) {}
+
+    /**
+     * 诊断 / A-B 专用：运行期逐条规范化去重（interning）开关，默认开。
+     *
+     * 存在理由：`.erbc` 装载侧的节点表「同下标恒同一实例」，逐条 interning 在这条路径上
+     * 多半退化为幂等，却要为每条语句付一次整棵参数子树的反射结构化哈希（详见
+     * [ArgInterner] 类 KDoc 的「代价」与 `StmtMaterializeProbeTest` 的实测）。关掉它不改任何
+     * 读出值 —— 只影响「语句侧是否让位给规范代表」，而语句实例身份由池下标（[statementAt]
+     * 的缓存）钉住，不依赖 interning。
+     *
+     * 缺省空实现 = 非惰性档（整池已一次性 interning）不必知道这条。
+     */
+    fun setRuntimeInternForDiag(enabled: Boolean) {}
+
+    /**
+     * 本回合**触及过**的语句块数（PERF-TURN-PROFILE 第二轮：与驻留块数、逐出数的三角关系
+     * 决定「块粒度问题 / 容量问题 / 单价问题」——判据见 loader 侧 `touchedBlocks` 的 KDoc）。
+     *
+     * 缺省 0 = 非惰性档（整池档没有运行期取指缓存，无所谓「触及」）。
+     */
+    fun statementTouchedBlocks(): Int = 0
+
+    /** 回合边界清零触及位图（诊断口径；缺省空实现）。 */
+    fun resetStatementTouch() {}
 
     /**
      * 装载期规范化去重的种子段：把表达式池根灌进本池的规范表，之后的每次物化都按条去重。
@@ -567,6 +606,27 @@ data class RuntimeCodeRelease(
 }
 
 /**
+ * 回合取指画像的一次快照（[Program.codeCacheSnapshot]，PERF-TURN-PROFILE）。
+ *
+ * 全部字段是**累计值**（[statementBlocks] 除外，那是快照时刻的驻留数）：宿主在回合边界
+ * 保存上一次快照、求差得到本回合增量，再落 `turn.end.prof` 事件。这样真机报告里每个
+ * 回合都带着「本回合物化多少条 / 逐出多少块」，把「首次物化多」与「抖动重解」分开。
+ *
+ * @property materializedStatements 含 base 段的物化语句条数合计
+ * @property statementEvictions 语句块逐出累计（含 base 段）
+ * @property nodeEvictions 节点块逐出累计（含 base 段）
+ * @property statementBlocks 快照时刻驻留的语句块数
+ */
+data class CodeCacheSnapshot(
+    val materializedStatements: Int,
+    val statementEvictions: Int,
+    val nodeEvictions: Int,
+    val statementBlocks: Int,
+    /** 本回合触及过的语句块数（两段合计；宿主读完即调 [Program.resetStatementTouchProfile]）。 */
+    val statementTouchedBlocks: Int = 0,
+)
+
+/**
  * 组合池的两段读数合并（[ConstantPool.codeCacheCensus] 用）：`-1` 是「无读数」哨兵，
  * 不能参与加法（会把合计从「有读数」污染成负数）。一块有数一块无数时取有数的那边。
  */
@@ -789,10 +849,13 @@ class ConstantPool(
      * 只拿得到最外层 Program，而续段没有惰性池 ⇒ 不递归就恒返回 NONE，堆压时一块都还不出来，
      * 且宿主照旧拨冷却钟（见该处 KDoc），等于在 512 MiB 挡位最需要的场合静默失效。
      */
-    internal fun releaseRuntimeCodeCaches(): RuntimeCodeRelease {
-        val stmt = lazyStatements?.releaseRuntimeCache() ?: RuntimeCodeRelease.NONE
+    internal fun releaseRuntimeCodeCaches(divisor: Int = 1): RuntimeCodeRelease {
+        val statements = lazyStatements
+        statements?.releaseBlockDivisor = divisor
+        val stmt = statements?.releaseRuntimeCache() ?: RuntimeCodeRelease.NONE
+        statements?.releaseBlockDivisor = 1
         val expr = lazyExprs?.releaseRuntimeCache() ?: RuntimeCodeRelease.NONE
-        val base = basePool?.releaseRuntimeCodeCaches() ?: RuntimeCodeRelease.NONE
+        val base = basePool?.releaseRuntimeCodeCaches(divisor) ?: RuntimeCodeRelease.NONE
         return RuntimeCodeRelease(
             statementBlocks = stmt.statementBlocks + base.statementBlocks,
             nodeBlocks = stmt.nodeBlocks + expr.nodeBlocks + base.nodeBlocks,
@@ -937,6 +1000,18 @@ class ConstantPool(
     internal fun lazyStatementPoolForInterning(): LazyStatementPool? = lazyStatements
 
     /**
+     * 诊断 / A-B 专用：切运行期逐条 interning（见 [LazyStatementPool.setRuntimeInternForDiag]）。
+     * 非惰性档无操作。
+     *
+     * public 而非 internal：core-vm 的 test 源集与 main 未配 friend 编译单元（实测 `internal`
+     * 在测试里 Unresolved），而探针装置（`StmtMaterializeProbeTest`）就要从测试侧切这一档。
+     * 它不是产品契约面，宿主（GameHost）不该依赖。
+     */
+    fun setRuntimeInternForDiag(enabled: Boolean) {
+        lazyStatements?.setRuntimeInternForDiag(enabled)
+    }
+
+    /**
      * 见 [Program.releaseMmap]：非惰性池在装载返回前就由装载层关掉了映射（`keepChannel=false`），
      * 所以这里恒报「不再回读产物文件」。
      *
@@ -972,6 +1047,34 @@ class ConstantPool(
      */
     internal val materializedStatementCount: Int
         get() = lazyStatements?.materializedCount ?: statements.size
+
+    /**
+     * 组合池递归合计的物化条数（[CodeCacheSnapshot] 专用，与 [materializedStatementCount] 的
+     * 「只报续段」诊断口径不同）。
+     *
+     * 为什么画像必须合计：回合取指画像要回答「一个回合里到底重解了多少条」。0.2.490 现场
+     * 主语料走 base 段 —— 只报续段会让读数恒接近 0，把「抖动重解」误读成「没取指」。
+     * 相加不重复：base 与续段是两段互不相交的下标区间（[statementBase] 分界）。
+     */
+    internal val materializedStatementTotal: Int
+        get() = (lazyStatements?.materializedCount ?: statements.size) +
+            (basePool?.materializedStatementTotal ?: 0)
+
+    /**
+     * 本回合触及过的语句块数合计（含 base 段；口径见 [LazyStatementPool.statementTouchedBlocks]）。
+     *
+     * 与 [materializedStatementTotal] 同一「两段相加不重复」口径：base 与续段是互不相交的
+     * 下标区间。宿主在回合边界读一次、随后调 [resetStatementTouch] 清零。
+     */
+    internal val statementTouchedBlocksTotal: Int
+        get() = (lazyStatements?.statementTouchedBlocks() ?: 0) +
+            (basePool?.statementTouchedBlocksTotal ?: 0)
+
+    /** 回合边界清零触及位图（两段都清；非惰性档空操作）。 */
+    internal fun resetStatementTouch() {
+        lazyStatements?.resetStatementTouch()
+        basePool?.resetStatementTouch()
+    }
 
     /**
      * T2-64 波次 D：产出 `[from, until)` 这一片的扁平流。惰性挡走按片流式压扁
@@ -1826,6 +1929,15 @@ class Program private constructor(
         get() = (functions as? LazyFunctionTable)?.materializedCount ?: functions.size
 
     /**
+     * 函数槽总数（**不物化**读口）：惰性表的 `List.size` 只读记录偏移数组条数
+     * （`MappedFunctionTable.override val size get() = recordOffsets.size`，`loader/ErbcStream.kt`），
+     * 不解码任何函数元数据；常规表即表长。热换装 / 诊断面要槽位数时走这里；调用点不许写
+     * `program.functions.size` 字面量（哨兵防并发解码面，口径同 [materializedFunctionCount]）。
+     */
+    val functionSlotCount: Int
+        get() = functions.size
+
+    /**
      * 函数表的**只要名字**取用面（M13-MEM5 刀 1）：按 [FunctionInfo.name] 的**值**取名字，
      * 但**不构造 [FunctionInfo]**、不写惰性表缓存。存在理由：屏蔽表装配
      * （`EngineFunctionPolicy` / `StubTable.of`）每装配一次会话就要对
@@ -2015,6 +2127,50 @@ class Program private constructor(
     internal val codeCacheCensus: CodeCacheCensus? get() = pool.codeCacheCensus
 
     /**
+     * 回合取指画像的一次快照（PERF-TURN-PROFILE，2026-12-11）：**累计值**，宿主在回合边界
+     * 自行求差得到「本回合增量」。
+     *
+     * ## 它回答什么问题
+     *
+     * 0.2.490 现场一个日结算回合 `turn.end ms=21172`，但读数只有会话累计的
+     * `语句缓存 逐出 341150` —— 无法区分这 21 秒是「首次物化量大」还是「被逐出后反复重解」。
+     * 两者的处方完全不同：前者要降单条物化成本（批量解码 / 扁平流），后者要抬预算或改聚簇。
+     * 这个快照配一条 `turn.end.prof` 事件，把每个回合的增量带到真机报告里。
+     *
+     * ## 字段口径
+     *
+     * - [CodeCacheSnapshot.materializedStatements]：**含 base 段**的物化条数合计
+     *   （[materializedStatementTotal]）；与执行语句数相比，「物化 / 执行」> 1 就是重解。
+     * - [CodeCacheSnapshot.statementEvictions]：语句块逐出累计（含 base，见
+     *   [ConstantPool.codeCacheCensus] 的合并口径）。
+     * - [CodeCacheSnapshot.nodeEvictions]：节点块逐出累计。
+     * - [CodeCacheSnapshot.statementBlocks]：快照时刻的**驻留**语句块数（不是累计）。
+     *
+     * 非惰性档（编译器 / 内存装置）⇒ null，与 [codeCacheCensus] 同口径。
+     * 成本：一次块位表扫描（≈500 项）+ 两个计数器读，只在回合边界调一次。
+     */
+    fun codeCacheSnapshot(): CodeCacheSnapshot? {
+        val c = codeCacheCensus ?: return null
+        return CodeCacheSnapshot(
+            materializedStatements = pool.materializedStatementTotal,
+            statementEvictions = c.stmtEvictions.coerceAtLeast(0),
+            nodeEvictions = c.nodeEvictions.coerceAtLeast(0),
+            statementBlocks = c.stmtBlocks.coerceAtLeast(0),
+            statementTouchedBlocks = pool.statementTouchedBlocksTotal,
+        )
+    }
+
+    /**
+     * 回合边界清零「触及块」位图（诊断；宿主在读完 [codeCacheSnapshot] 后调用）。
+     *
+     * 与 [codeCacheSnapshot] 配对使用：快照读累计值由宿主求差，触及位图则是「本回合置位过」，
+     * 必须显式清零才能让下一个回合的读数只含自己。非惰性档空操作。
+     */
+    fun resetStatementTouchProfile() {
+        pool.resetStatementTouch()
+    }
+
+    /**
      * 堆压回收运行期代码缓存（语句条目表 + 两张节点表），把「丢了重解即可」的那一坨还回去。
      *
      * 为什么需要它：上界只保证**有界**，不保证**够小**。2026-11-26 真机报告（512 MiB 堆、
@@ -2024,8 +2180,38 @@ class Program private constructor(
      * 调用纪律：只许 VM 线程在**指令/语句边界**（宿主的两处：页中检查点、回合边界）调，
      * 且仅在堆水位吃紧时才调 —— 稳态调用等于把热代码整段驱逐，下一轮逐条重解码。
      * 幂等：没有可还的块时返回 [RuntimeCodeRelease.NONE]。
+     * @param divisor 1 = 整块还（回合边界 / 页已结束）；> 1 = 只还最冷的 1/divisor 块
+     *   （页中还在跑时用，见 [LazyStatementPool.releaseBlockDivisor]）
      */
-    fun releaseRuntimeCodeCaches(): RuntimeCodeRelease = pool.releaseRuntimeCodeCaches()
+    fun releaseRuntimeCodeCaches(divisor: Int = 1): RuntimeCodeRelease =
+        pool.releaseRuntimeCodeCaches(divisor)
+
+    /**
+     * 按堆档重接运行期代码缓存的**语句条目预算**（宿主装载完、会话开始前调一次）。
+     *
+     * 缺省预算 [RUNTIME_STMT_ENTRY_BUDGET] = 131,072 条（34.6 MiB）是按 512 MiB 挡「不挤变量
+     * 与渲染临时」定死的；大堆档（≥768 MiB）有富余，把条目预算抬到 262,144 / 524,288 条
+     * （69 / 138 MiB）才能让「长页工作集」留在缓存里，而不是每次结算都冷读重物化。
+     *
+     * 只许在**装载收尾、首次执行之前**调用：本池的武装是「重置戳表与 liveBlocks」，运行期
+     * 再调会把已分配块当成未分配（计数漂移），所以宿主必须在会话装配完成、VM 起跑前调。
+     * 幂等：同值重复调无害。
+     */
+    fun applyRuntimeCacheTier(stmtEntries: Int) {
+        armRuntimeCodeCacheBudgets(stmtEntries = stmtEntries)
+    }
+
+    /**
+     * 诊断 / A-B 专用：切运行期逐条 interning（转发 [ConstantPool.setRuntimeInternForDiag]）。
+     * 非惰性档无操作。
+     *
+     * public 而非 internal：core-vm 的 test 源集与 main 未配 friend 编译单元（实测 `internal`
+     * 在测试里 Unresolved），而探针装置（`StmtMaterializeProbeTest`）就要从测试侧切这一档。
+     * 它不是产品契约面，宿主（GameHost）不该依赖。
+     */
+    fun setRuntimeInternForDiag(enabled: Boolean) {
+        pool.setRuntimeInternForDiag(enabled)
+    }
 
     /** 种子行：参数整段 = 表达式池（[ConstantPool.exprRootsView]），装载期临时对象。 */
     private fun expressionPoolSeed(): Statement = InstructionStmt(

@@ -14,8 +14,10 @@ import com.eratw.port.core.host.async.VmApplyContext
  *
  * ## 静默屏障
  *
- * `quiesce` = 拒绝新任务 + 丢弃本代定时器 + `awaitIdle(grace)`（判据只看在飞任务，理由见
- * [quiesce] 的 KDoc：屏障期内没人能排空邮箱，把它当条件就是永久拒档）。
+ * `quiesce` = 置 [isAccepting]=false（**诊断/状态位，不拦截提交**）+ 丢弃本代定时器 +
+ * `awaitIdle(grace)`（判据只看在飞任务，理由见 [quiesce] 的 KDoc：屏障期内没人能排空邮箱，
+ * 把它当条件就是永久拒档）。「不再有新结果落地」实际由定时器丢弃、在飞任务归零与调用方在
+ * 静默期停止提交共同保证；[isAccepting] 只供诊断读数（如 AsyncDiagnostics），不是强制提交闸。
  * 存档前必须先过这道闸，否则会存下"半条对话"。`resume` 在存档完成后重新放行。
  */
 class EngineAsyncRuntime(
@@ -37,6 +39,13 @@ class EngineAsyncRuntime(
         return mailbox.drain(budgetMs, ctx)
     }
 
+    /**
+     * 运行时是否处于可接受新任务的状态位（[quiesce] 置 false、[resume]/[close] 复位）。
+     *
+     * 这是**诊断/状态读数**：本类没有统一提交入口，[jobs]、[mailbox]、[timers] 均为公开口，
+     * 该标志不拦截任何 submit/schedule；静默期「拒新」由 [quiesce] 的定时器丢弃 +
+     * [JobSystem.awaitIdle] + 调用方停止提交共同保证。若要强制拒新，需在统一提交口加闸（待立项）。
+     */
     val isAccepting: Boolean get() = accepting
 
     /**
@@ -50,8 +59,9 @@ class EngineAsyncRuntime(
      *    `AsyncWait` 都跑在 VM 线程，而 quiesce 的调用方就是 VM 线程。于是「邮箱非空」在
      *    屏障期内恒真 ⇒ 把邮箱空当条件，等于「只要有一次解码挂载命令在排队，存档就永远被拒」。
      *
-     * 真正需要保证的是「不会再有新结果落地」：`accepting=false` 拒新任务 + 丢掉本代定时器 +
-     * 等在飞任务归零，此后不会再产生新命令。已排队的命令是**屏障前**的产物，它改的是挂载池 /
+     * 真正需要保证的是「不会再有新结果落地」：`accepting=false` 仅置诊断状态位（本类无统一提交口，
+     * 不拦截 jobs/mailbox/timers 提交）+ 丢掉本代定时器 + 等在飞任务归零，并由调用方在静默期停止提交，
+     * 此后不会再产生新命令。已排队的命令是**屏障前**的产物，它改的是挂载池 /
      * 渲染面，不进存档正文；让它在静默解除后的下一帧应用，与「存档前后各一帧」等价。
      * 能顺手泵的宿主（比如带 [drain] 的接线）在宽限期内把队列排空即可，判据不依赖它。
      *

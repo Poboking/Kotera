@@ -31,7 +31,14 @@ class TimerQueue {
         require(delayMs >= 0L) { "延迟不能为负：$delayMs" }
         synchronized(lock) {
             val seq = nextSeq++
-            heap.add(Entry(nowMs + delayMs, seq, generation, block))
+            // 饱和加法：delayMs 接近 Long.MAX_VALUE 时 nowMs + delayMs 溢出为负，堆顶到期判定
+            // （nowMs >= dueMs）会立即成立，超大延迟被提前触发；溢出时钉在 Long.MAX_VALUE。
+            val fireAt = if (nowMs >= 0L && delayMs > Long.MAX_VALUE - nowMs) {
+                Long.MAX_VALUE
+            } else {
+                nowMs + delayMs
+            }
+            heap.add(Entry(fireAt, seq, generation, block))
             siftUp(heap.size - 1)
             return seq
         }

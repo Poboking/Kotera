@@ -156,8 +156,10 @@ package com.eratw.port.modapi
  * 回滚）：两条写口原先返回 Unit，宿主 onDisable / shutdown / 安装失败回滚对 CALLSHARP 函数
  * 无法撤销（卸载后仍可被调用 = 越权）。现在 register 的 unregister() 幂等移除本函数（槽已被
  * 后续覆盖者换掉时不动），override 的 unregister() 把槽恢复为覆盖前实现（宿主内建或先注册
- * 者）并在覆盖前未被覆盖过时清「已覆盖」留痕。按 v21 及更早编译、忽略返回值的 mod 逐位兼容
- * （仅编译期签名变化，运行时行为不变）。
+ * 者）并在覆盖前未被覆盖过时清「已覆盖」留痕。**注意：v22 当时把这两个口的返回类型从 Unit
+ * 改成 [Registration]，在 dex/JVM 描述符层是破坏性变更（旧预编译 mod 调用点是 `(…)V`，新宿主上
+ * 首次调用即 NoSuchMethodError）；该破坏在 v35 已修复——旧口恢复 Unit 描述符并标 deprecated，
+ * 带回执的新口改名 [FunctionApi.registerTracked] / [FunctionApi.overrideTracked]。见下方 `35` 段。
  *
  * `23` = 冻前收口三面（互不强制，各自缺省即维持 v22 行为）：
  * - [ModApiCapability] 能力位枚举（15 位）+ [EraMod.requiredCapabilities] 声明面 + [ModApi.ALL_CAPABILITIES]
@@ -227,10 +229,60 @@ package com.eratw.port.modapi
  * 语料变量推断（BGIMAGE 指令族在 3818 个 ERB 零命中、`現在位置` 是写入点混杂的逐角色 CFLAG、
  * `@CHARA_MOVEMENT` 是时间 tick 而非玩家移动事件，详见 [SceneSignal] KDoc）。接口缺省 fail-closed
  * 抛 UOE（未装配的台架 / 旧实现不改）；按 v30 及更早编译的 mod 不调用即完全不受影响。
+ *
+ * `32` = 角色只读面（REQ-MODAPI-RW-MOTIVE REQ-1，P0）：新增 [ModContext.characterRead]
+ * （[CharacterReadApi]：`intOf` / `strOf` / `relationOf` / `canRead`）+ 能力位
+ * [ModApiCapability.CHARACTER_READ]。按**瞬时 charIndex** 读原版角色量（CFLAG / ABL / TALENT /
+ * MARK / EXP / BASE / TCVAR / CSTR / RELATION …），键语法就是 ERB 写法省掉角色槽
+ * （`CFLAG:好感度` / `CDFLAG:1:発情` / `RELATION:こいし`），关键字走引擎同一条 CSV / 角色名通道。
+ *
+ * 为什么必须升：这是一块**新的作者可见读面**，而且它的失败口径与 [GameStateApi] **相反**
+ * （缺变量抛 [IllegalArgumentException] 而非返哨兵 0）—— 老内核不认识这个属性，按 v32 编译
+ * 并使用打分器的 mod 在 v31 内核上会读不到角色状态；若按哨兵语义静默降级，「所有人好感度都是 0」
+ * 会变成查不出根因的软故障，正是本面要根治的那种。装载期按单向兼容规则只拒该 mod。
+ * 按 v31 及更早编译的 mod 不读该属性即逐位不受影响（`GameStateApi` 的既有哨兵语义一字未改）。
+ *
+ * `33` = mod-api 发现面三件套（REQ-MODAPI-RW-MOTIVE 的 P2 余项）：
+ * ① [HookContext.declaredArity] / [HookContext.isOmitted] 明文化「缺省形参不进 args」
+ *   —— args 恒为调用点实参，省略形参走引擎私有 ARG/ARGS 默认值绑定（C#
+ *   `Runtime/Script/ExecutionContext.cs:28-60`），形参数取 `FuncMeta.argIntCount + argStrCount`；
+ * ② [GameStateApi.knownGlobals] 给出当前会话可读全局变量全集（真源 = 运行期声明表的
+ *   0 维 / 1 维非角色投影，未灌源空集不猜）；
+ * ③ [EventApi] KDoc 钉死「语料事件直接 register、不需要 manifest 声明事件成员；自造键走 declare」。
+ * 为什么必须升：①② 是作者可见的新方法 / 新字段，v32 内核不认识它们会把 `isOmitted` 判据退化成
+ * 猜 `args.size`、把「不知道全集」误判成「没有全局变量」。按 v32 及更早编译的 mod 不调用
+ * 新面即逐位不受影响。
+ *
+ * `34` = Kotlin → ERB 函数调用面（REQ-MODAPI-RW-MOTIVE REQ-4）：新增 [ModContext.eraCall]
+ * （[EraCallApi]：`call(functionKey, args)`）+ 能力位 [ModApiCapability.ERA_CALL]，让 mod 按
+ * 函数键复用已装载的非事件 ERB 函数并取回 RESULT 投影。可在 VM 执行中（hook 处理器里）调用
+ * —— 借派生 VM、位置实参绑定、独立深度上限 8、不经过函数 hook 桶（避免自身调用链递归触发）。
+ * 为什么必须升：v33 内核没有这个属性，按 v34 编译并使用它的 mod 在老内核上无从调用；
+ * 「靠二次实现 ERB 语义」正是本面要消除的零漂移风险。按 v33 及更早编译的 mod 不调用本面即
+ * 逐位不受影响。
+ *
+ * `35` = 受控写面两条（REQ-MODAPI-RW-MOTIVE 的 P1 余项）：新增 [ModContext.characterWrite]
+ * （[CharacterWriteApi]：按瞬时 charIndex 写角色整型量）+ [ModContext.arrayWrite]
+ * （[ArrayWriteApi]：按显式下标写数组元素），配套能力位 [ModApiCapability.CHARACTER_WRITE] /
+ * [ModApiCapability.ARRAY_WRITE]，授权来自 manifest 新段 `character-write-grants` /
+ * `array-write-grants`（`RT2MANIFEST/11`，两段末尾追加、空表不写）。
+ * 为什么必须升：① 两个 `ModContext` 新属性是作者可见面；② 新 manifest 段要求内核认识 `/11`
+ * （老内核读到首行 magic 即 fail-closed 拒载，不会误读成「授权为空」而静默拒写）；
+ * ③ 授权语义与既有 `write-grants` **刻意不同**（角色量 / 显式下标 / 需 SAVEDATA），
+ * 老内核没有这套闸，按 v35 编译的包在老内核上会「声明了却写不进去」。按 v34 及更早编译的
+ * mod 不调用这两个面即逐位不受影响。
+ *
+ * `35`（续，F-M-01 二进制兼容修复）= [FunctionApi.register] / [FunctionApi.override] 恢复为返回
+ * `Unit` 的旧描述符 `(…)V` 并标 [Deprecated]（WARNING），新源码改用
+ * [FunctionApi.registerTracked] / [FunctionApi.overrideTracked] 取 [Registration] 撤销回执。
+ * 旧 Unit 口在宿主包装层内部转调 tracked 口并把回执收进 registrationSink，故旧 dex 走旧口注册的
+ * 函数在卸载 / 安装失败回滚 / shutdown 时仍被撤销。**surface 整数版本单调增不等于二进制兼容**：
+ * 返回类型 / 参数描述符 / 常量值 / 默认参数的变更都可能让已发布第三方 mod 在调用点
+ * NoSuchMethodError / NoSuchFieldError；这类变更必须新开方法名（或新常量名），不得改旧口签名。
  */
 object ModApi {
     /** 本内核向 mod 作者承诺的 API 面版本（递增规则见本对象 KDoc）。 */
-    const val VERSION: Int = 31
+    const val VERSION: Int = 35
 
     /**
      * 本内核认识的全部能力位（= [ModApiCapability] 枚举全集）。

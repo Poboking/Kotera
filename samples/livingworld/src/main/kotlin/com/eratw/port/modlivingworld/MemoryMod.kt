@@ -53,6 +53,7 @@ class MemoryMod : EraMod {
      * 挂 `witness --KNOWS--> fact` 边（边值 = [Provenance.FIRSTHAND].code）。
      *
      * @throws IllegalArgumentException witness 不存在（fail-closed 于第一笔变更之前）。
+     * @throws IllegalStateException 挂边 / 写边值被拒（参考实现不示范静默半写）。
      * @return 新 fact 的稳定身份。
      */
     fun recordWitness(witness: EntityId, about: EntityId, predicate: String, occurredAt: Long): EntityId {
@@ -61,10 +62,15 @@ class MemoryMod : EraMod {
         view.subject = about
         view.predicate = predicate
         view.occurredAt = occurredAt
-        context.relationships.add(witness, MemoryDeclarations.KNOWS, view.id)
-        context.relationships.setValue(
+        // fact 刚建、witness 已验存，正常路径必成功；false 只可能是关系类型未注册 / 端点异常，
+        // 此时显式失败，不留「有 fact 无 KNOWS 边」的半状态。
+        val edgeAdded = context.relationships.add(witness, MemoryDeclarations.KNOWS, view.id)
+        val edgeValueSet = edgeAdded && context.relationships.setValue(
             witness, MemoryDeclarations.KNOWS, view.id, Provenance.FIRSTHAND.code,
         )
+        check(edgeAdded && edgeValueSet) {
+            "记录亲历知识失败：KNOWS 边或边值写入被拒（witness=$witness fact=${view.id}）"
+        }
         return view.id
     }
 

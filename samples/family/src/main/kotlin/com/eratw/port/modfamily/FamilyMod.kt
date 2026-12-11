@@ -58,8 +58,11 @@ import com.eratw.port.modfamily.succession.runSuccessionSweep
  *
  * [onLoad] 不得改实体结构；[onEnable] 才注册任务；[onDisable] / [onUnload] 的注册撤销交还给宿主
  * （生产宿主在 onDisable 之前经注册收集器批量撤销本包全部注册项；台架 `disable()` 只裸调 onDisable
- * 不代撤）。实例级可变状态只有 [enabled] 与装配引用；名册/投射快照/成长计数分居 [ChildRoster] /
- * [ChildProjection] / [DailyTick]（铁律 4 无静态可变全局），后两者随 [onUnload] 清空。
+ * 不代撤）。实例级可变状态只有 [enabled] 与装配引用；名册 / 投射快照 / 成长计数分居 [ChildRoster] /
+ * [ChildProjection] / [DailyTick]（铁律 4 无静态可变全局）。[onUnload] 只清空名册与投射快照
+ * （[ChildRoster.clear] / [ChildProjection.clear]）；成长计数不在此清——[onDisable] 已
+ * [DailyTick.persistTicks] 落进 mod 存储，实例卸载后随对象回收，再次 [onLoad] / [onSaveLoaded]
+ * 由 [DailyTick.reload] 从存储还原（宿主对同 packageId 重复装载硬失败，卸载后实例不重用）。
  *
  * clean 语义（§18.7）：本 mod 不复刻任何官方 bug；它只经 API 边界参与，不执行 ERB 操作码。
  *

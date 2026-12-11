@@ -1,6 +1,6 @@
 //! FORM 串表达式位的带参用户方法调用（%USERFUNC(實參)%，P2-4e-3）。
 //!
-//! 缺口样本（gap-samples-start.tsv，PRINTFORML 共 13,540 条）里最大的一类：
+//! 缺口样本（D:/DSH/gap-samples-start.tsv，PRINTFORML 共 13,540 条）里最大的一类：
 //!
 //!   PRINTFORML %NAME_FROM_PLACE(TFLAG:宴会場)%因为宴会变得一片狼藉……
 //!   PRINTFORML %CALLNAME:(FLAG:地主)%的%STR_NOUMIN(FLAG:地主, "田的种类")%里的

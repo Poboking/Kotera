@@ -88,7 +88,7 @@ class InputStatementsTest {
         for (code in listOf(FunctionCode.INPUT, FunctionCode.INPUTS)) {
             val env = SemTestEnv()
             env.run(instr(code, inputsArg()))
-            assertFalse("$code 缺 mouse 参 ⇒ 不带鼠标", env.input.requests.single().mouseInput)
+            assertFalse(env.input.requests.single().mouseInput, "$code 缺 mouse 参 ⇒ 不带鼠标")
         }
     }
 

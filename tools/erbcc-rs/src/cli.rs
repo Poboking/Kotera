@@ -43,18 +43,18 @@ use crate::types::{
 /// **这两行刻意不增减行数**：`Main.kt` 的 `USAGE` 区间（`:53-123`）与 `:123` 之后的行号在全仓
 /// 各处被点名引用，USAGE 里多一行会把它们整体错位。
 ///
-/// ## 2026-12-10 基准重出 + 新增的两条「打印而不 drop」
+/// ## 2026-12-11 基准重出 + 新增的两条「打印而不 drop」
 ///
 /// 旧基准停在 2026-11-01（6749 字节）之后 Kotlin 连加 `--require-fold` / `--foreign-corpus` /
 /// `--native-plugins` / `--erb-disable(-permanent)` / `--engine-profile` / `--engine-report(-md)`
 /// 与 8 个 `dump-*` 子命令，而 Rust 侧一行没跟 ⇒ 应用式对拍虽然绿，闸对这批开关其实是**瞎的**
-/// （判别力 2 只能看见基准里有的名字）。本次按本文件头的重出命令重出基准（11543 字节，
-/// sha256 `bdb4369ac842c0290208fdefd5c0dd5eb082725c4ae6758079a216d50d6c188f`），并做两件事：
+/// （判别力 2 只能看见基准里有的名字）。本次按本文件头的重出命令重出基准（11049 字节，
+/// sha256 `e5172fc0165d8b21f4a3ca909bdf1ffdc92da60a2de99640af5ab41b789c8530`），并做两件事：
 ///
 /// 5. **打印**（不再 drop）：`--engine-profile` 与 `--engine-report` 两族。Rust 全量链自
 ///    `engine_profile` / `engine_report` 两个模块起真的接了这个开关（`cmd_compile` 的参数面、
 ///    `rustcompile` 的档位门控与缺口报告），报告文案与 Kotlin 同源（含「必须与
-///    `--engine-profile` 同用」「strict 失败也要完整落盘」两句，逐行不 sub）。
+///    `--engine-profile` 同用」那句，逐行不 sub）。
 ///    与 Kotlin 的差异只有 `--engine-profile` 段头一行：Kotlin 写「scan/compile/check/audit 通用」，
 ///    Rust 只有 `compile` 消费档位 ⇒ 段头用 `sub` 改成「compile 通用」，并把
 ///    「check 无过滤面」那一行整行 `drop`（Rust 的 `check` 根本不解析该开关）。
@@ -66,7 +66,10 @@ use crate::types::{
 ///      折叠数据面、第三方语料身份与插件账本都按缺省口径**内部**定（`rustcompile` 从
 ///      `native_plugins::load` 取账本、从 `CSV/` 直读折叠数据），开成 CLI 面就是广告不存在的档；
 ///    - `--engine-report-md`（4 行）：Markdown 渲染器在 Kotlin 侧 `EngineReportMarkdown`，
-///      Rust 只出 JSON（pack 的 `--engine-config` 通道吃 JSON，md 是给人读的旁路）。
+///      Rust 只出 JSON（pack 的 `--engine-config` 通道吃 JSON，md 是给人读的旁路）。上游 Kotlin
+///      的 USAGE 到本波为止**还没广告**该开关（`Main.kt` 尚无那段文案），故重出的基准里没有
+///      这 4 行，`--engine-report` 的说明也停在 v1.0 的四行（`报告 v1.1 起追加 …` 那两句是
+///      Kotera 侧 Kotlin 先落、上游未落的文案，这里不打印 —— 打印就是广告基准里没有的措辞）。
 pub const USAGE: &str = r#"erbcc - EraBasic 编译器 (eratw-android)
 
 用法:
@@ -97,8 +100,6 @@ compile 选项（全量语料 → .erbc 产物 + 确定性 manifest，规约见 
                 输出目标档缺口报告（形状契约见 ENGCOMPAT §8.0.3；必须与 --engine-profile
                 同用，否则退出码 2）。即使 compile 按 strict 模式解析失败退出非零，
                 报告也完整写出已收集的全部 unknown 命中（先写报告、后取退出码）。
-                报告 v1.1 起追加 unsupported（构造/命令/函数缺口）与 nativeFunctions
-                （缺失/宿主/可用）两段，旧字段名与顺序不变。
   退出码        0 = 成功并落盘；1 = 编译/构建失败（stderr 逐条给 文件:行号，不落盘）；2 = 参数错误
   侧车          program.meta 是装载期元数据（函数元数据 / #DIM / 标签 / 数据节 / 宏表），
                 与 program.erbc 成对分发；装载侧用 ProgramLoader + BootMetadata.read 一起读。

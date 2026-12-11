@@ -36,6 +36,19 @@ package com.eratw.port.modapi
  *
  * 因此本端口只承接显式调用，引擎侧不读取任何语料变量名、不内置自动检测器。
  *
+ * ## per-character tick 相位（REQ-6，v34 取证结论）
+ *
+ * 上面说的「`@CHARA_MOVEMENT` 是 simulation tick」再精确一层：真语料 261116
+ * `MOVEMENTS/MOVEMENT.ERB:22-33` / `:42-66` / `:70-…` 有**三个** `FOR LOCAL, 1, CHARANUM`
+ * 循环，每个循环里都调 `MOVEMENT共通処理(LOCAL)`（工作信息更新、被赶出、强制移动、起床就寝
+ * 等，分别在不同 FOR 段）。[HookApi] 的 PREFIX 挂 `MOVEMENT共通処理` 即得 per-character 相位：
+ * `HookContext.args[0]` 就是**瞬时 charIndex**，顺序与 FOR 逐项一致（1..CHARANUM-1），
+ * 且正好在移动决策之前——这就是「在角色移动前写引力点/停留率输入」要的挂点。
+ *
+ * 因此本面**不新增** per-character 回调 API：现成 hook 相位零漂移、不重复造第二套派发。
+ * 需要「一天一次」而非「每角色一次」时用 [MilestoneApi.onDaily]；需要切场景信号时用本面。
+ * 注意：charIndex 是瞬时行号，禁止持久化（沿用 [RosterProjectionApi] 纪律）。
+ *
  * 装配状态：宿主在 `onLoad` 之前注入实现；**未注入时 [ModContext.sceneSignal] 是显式
  * fail-closed 桩**（抛 [UnsupportedOperationException]，不返回静默 no-op）。
  */

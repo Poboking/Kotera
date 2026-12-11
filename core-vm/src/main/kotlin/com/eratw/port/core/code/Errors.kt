@@ -209,7 +209,7 @@ object InfiniteLoopTexts {
         val template = if (variant == LangVariant.JA) MESSAGE_TEMPLATE_JA else MESSAGE_TEMPLATE_ZHS
         return fill(
             template,
-            arrayOf(
+            arrayOf<Any?>(
                 alert.displaySource, // 第 0 位：文件名（skia 的 currentLine.Position.Value.Filename）
                 alert.lineNo, // 第 1 位：行号
                 alert.linesExecuted, // 第 2 位：段落内已执行行数

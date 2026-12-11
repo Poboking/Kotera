@@ -34,11 +34,12 @@ class ModApiCapabilityTest {
     }
 
     @Test
-    fun `能力位全集是十九项且声明序即稳定序`() {
+    fun `能力位全集是二十三项且声明序即稳定序`() {
         val expected = listOf(
             "CORE", "HOOKS", "EVENTS", "INTERACTIONS", "ACTIONS", "ROSTER", "STORAGE",
             "SETTINGS", "SERVICES", "RESOURCES", "STRINGS", "AUDIO", "UI_SURFACE",
             "DURABLE_STORY", "TIMING", "RENDER", "KOJO_ROUTE", "LEXICON", "MILESTONES",
+            "CHARACTER_READ", "ERA_CALL", "CHARACTER_WRITE", "ARRAY_WRITE",
         )
         assertEquals(expected.size, ModApiCapability.entries.size)
         assertEquals(expected, ModApiCapability.entries.map { it.name })

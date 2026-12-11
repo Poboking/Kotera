@@ -191,6 +191,27 @@ internal fun runMigration(
 }
 
 /**
+ * 迁移 + 失败回滚：迁移前快照该包存储段，[runMigration] 失败时把段键值与版本号恢复到迁移前，
+ * 避免 onMigrate 中途抛错留下半迁移写入（版本号本就只在成功后写回，这里补上数据段的原子性）。
+ * 快照缺失（段不存在）时不回滚——迁移路径上段必然存在。
+ */
+internal fun runMigrationWithRollback(
+    entry: ModRuntimeHost.Entry,
+    fromDataVersion: Int,
+    toDataVersion: Int,
+    storage: ModStorageStore,
+    ledger: ModTimingLedger?,
+): Throwable? {
+    val packageId = entry.context.packageId
+    val snapshot = storage.snapshotSection(packageId)
+    val failure = runMigration(entry, fromDataVersion, toDataVersion, ledger)
+    if (failure != null && snapshot != null) {
+        storage.restoreSection(packageId, snapshot)
+    }
+    return failure
+}
+
+/**
  * 装载期数据版本门与迁移（onLoad 之后、onEnable 之前的窗口）：返回失败原因，null = 窗口可以放行。
  *
  * - 无记录（新局 / 无侧车 / 档里没有本包分段）⇒ 直接落 declared，不迁移；
@@ -215,7 +236,7 @@ internal fun migrateForInstall(
     storedDataVersion > declaredDataVersion ->
         ModDataVersionDowngradeException(entry.context.packageId, storedDataVersion, declaredDataVersion)
     storedDataVersion < declaredDataVersion ->
-        runMigration(entry, storedDataVersion, declaredDataVersion, ledger) ?: run {
+        runMigrationWithRollback(entry, storedDataVersion, declaredDataVersion, storage, ledger) ?: run {
             storage.setDataVersion(entry.context.packageId, declaredDataVersion)
             null
         }
@@ -247,7 +268,7 @@ internal fun reconcileDataVersions(
                 rejectEntryOnRestore(entry, failure, store, logSink, faces)
             }
             stored < declared -> {
-                val failure = runMigration(entry, stored, declared, ledger)
+                val failure = runMigrationWithRollback(entry, stored, declared, store, ledger)
                 if (failure == null) {
                     store.setDataVersion(packageId, declared)
                 } else {

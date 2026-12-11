@@ -562,14 +562,100 @@ internal fun consolePrintedLine(
         }
     }
     if (openButtonEnd >= 0) html.append("</button>")
+    val built = html.toString()
+    // 原版 DisplayLine2Html（HtmlManager.cs:403-466）逐颗 ConsoleButtonString 重建，
+    // 一颗按钮的行体里只装 ConsoleStyledString / 图元 AltText，永不含第二枚 button 标签。
+    // 本仓 Kind.HTML 段保留原文，而 line.buttons 的列区间与段内原有按钮可能相交（同一待决行
+    // 里 HTML_PRINT 的 <button> 与 PRINTBUTTON 的按钮区间并存），两段一拼就会自嵌套；
+    // 再喂 HTML_POPPRINTINGSTR → HTML_FILL_LINE 的 HTML_STRINGLEN 即抛 ERR_NESTED_BUTTON
+    // （端点 17 份，2 台机）。在**唯一生成行体处**压平内层按钮：内层开/闭整颗丢弃，
+    // 可见文本与外层按钮的可点区保留。原版这里是两颗平铺的 ConsoleButtonString，
+    // 本实现只在极端重叠时降成一颗（内层值仍在 line.htmlOptions 里），为已知偏差；
+    // 只动本来就非法的串，合法行体没有嵌套、逐字节不变。
+    // 严格解析器先 ToLower（HtmlStrict.kt:1092），这里的大小写判据必须同口径。
+    val htmlOut = if (built.contains("button", ignoreCase = true)) flattenNestedButtons(built) else built
     return ConsolePrintedLine(
         text.toString(),
-        html.toString(),
+        htmlOut,
         shellAlign ?: line.alignment,
         line.isLogicalLine,
         htmlParts,
         htmlBuilt = true,
     )
+}
+
+/**
+ * 压平行体里自嵌套的 `button` / `nonbutton`（见 [consolePrintedLine] 的调用点）。
+ *
+ * 内层按钮的开标签与它的闭标签成对丢弃，外层按钮吞下它的文本；不成对的闭标签原样留给
+ * [HtmlStrictParser] 判 UnexpectedClose（不在这里替它宽容）。属性引号里的尖括号不算标签。
+ */
+private fun flattenNestedButtons(src: String): String {
+    val out = StringBuilder(src.length)
+    val state = ButtonFlattenState()
+    var i = 0
+    while (i < src.length) {
+        val ch = src[i]
+        if (ch != '<') {
+            out.append(ch)
+            i++
+        } else {
+            val end = buttonTagEnd(src, i)
+            if (end < 0) {
+                out.append(ch)
+                i++
+            } else {
+                out.append(state.consume(src.substring(i, end + 1)))
+                i = end + 1
+            }
+        }
+    }
+    return out.toString()
+}
+
+/** 找 [start] 处尖括号标签的结束下标；属性引号内的 `>` 不算结束，无闭合返回 -1。 */
+private fun buttonTagEnd(src: String, start: Int): Int {
+    var j = start + 1
+    var inSingle = false
+    var inDouble = false
+    while (j < src.length) {
+        val c = src[j]
+        when {
+            inSingle -> if (c == '\'') inSingle = false
+            inDouble -> if (c == '"') inDouble = false
+            c == '\'' -> inSingle = true
+            c == '"' -> inDouble = true
+            c == '>' -> return j
+        }
+        j++
+    }
+    return -1
+}
+
+/** 平铺状态：外层按钮记深度，内层按钮成对丢弃，不成对的闭标签原样留给严格解析器。 */
+private class ButtonFlattenState {
+    private var depth = 0
+    private var skipped = 0
+
+    fun consume(tag: String): String {
+        val name = htmlTagName(tag)
+        if (name != "button" && name != "nonbutton") return tag
+        var kept = ""
+        if (tag.length > 1 && tag[1] == '/') {
+            if (skipped > 0) {
+                skipped--
+            } else {
+                if (depth > 0) depth--
+                kept = tag
+            }
+        } else if (depth > 0) {
+            skipped++
+        } else {
+            depth++
+            kept = tag
+        }
+        return kept
+    }
 }
 
 /**

@@ -10,10 +10,14 @@ import com.eratw.port.modapi.ActionApi
 import com.eratw.port.modapi.ActionConstraint
 import com.eratw.port.modapi.ActionHandler
 import com.eratw.port.modapi.ActionProvider
+import com.eratw.port.modapi.ArrayWriteApi
+import com.eratw.port.modapi.CharacterReadApi
+import com.eratw.port.modapi.CharacterWriteApi
 import com.eratw.port.modapi.DurableStory
 import com.eratw.port.modapi.AudioApi
 import com.eratw.port.modapi.EntityApi
 import com.eratw.port.modapi.EntityId
+import com.eratw.port.modapi.EraCallApi
 import com.eratw.port.modapi.EventApi
 import com.eratw.port.modapi.EventBucket
 import com.eratw.port.modapi.EventHandler
@@ -111,6 +115,8 @@ class ModContextImpl(
      */
     hasIntVarView: ((String) -> Boolean)? = null,
     hasStrVarView: ((String) -> Boolean)? = null,
+    /** 可读全局变量全集供给（v33 REQ-7）；null = 未灌源，生产实现返回空集不猜。 */
+    knownGlobalsView: (() -> Set<String>)? = null,
     private val registrationSink: (Registration) -> Unit = {},
     private val decisionPipeline: DecisionPipeline? = null,
     storageStore: ModStorageStore = ModStorageStore(),
@@ -397,17 +403,29 @@ class ModContextImpl(
     // 查询面（§21.5）恒可装配：KernelQueryApi 只 wrap 既有必填 entityKernel，与决策管线无关。
     override val query: QueryApi = KernelQueryApi(entityKernel)
 
-    // FunctionApi 两条写口（v22）返回 Registration：与 hooks / events / interactions / actions
+    // FunctionApi 写口：tracked 两口返回 Registration，与 hooks / events / interactions / actions
     // 完全同构，一律经 track 交给宿主收集器——onDisable / shutdown / 安装失败回滚 / 重装自动
     // 撤销本包注册的函数或回滚其覆盖（卸载后 CALLSHARP 不再能调到本包函数）。
+    // v35 起旧 Unit 口（register/override，dex 描述符 (…)V 二进制兼容）也在本包装层转调
+    // tracked 并 track 回执：旧预编译 mod 走旧口注册时，撤销语义同样不丢。
     override val functions: FunctionApi = object : FunctionApi {
         private val scoped: FunctionApi = NativeFunctionApi(nativeMethods)
 
-        override fun register(name: String, function: ModFunction): Registration =
-            track(scoped.register(name, function))
+        override fun registerTracked(name: String, function: ModFunction): Registration =
+            track(scoped.registerTracked(name, function))
 
-        override fun override(name: String, function: ModFunction): Registration =
-            track(scoped.override(name, function))
+        override fun overrideTracked(name: String, function: ModFunction): Registration =
+            track(scoped.overrideTracked(name, function))
+
+        @Deprecated("二进制兼容保留：新代码用 registerTracked。", level = DeprecationLevel.WARNING)
+        override fun register(name: String, function: ModFunction) {
+            track(scoped.registerTracked(name, function))
+        }
+
+        @Deprecated("二进制兼容保留：新代码用 overrideTracked。", level = DeprecationLevel.WARNING)
+        override fun override(name: String, function: ModFunction) {
+            track(scoped.overrideTracked(name, function))
+        }
 
         override fun has(name: String): Boolean = scoped.has(name)
     }
@@ -421,7 +439,37 @@ class ModContextImpl(
     // 声明在 gameStateImpl 之前：后者经 provider 闭包惰性读它（读写都在运行期，初始化序安全）。
     internal var gameStateWrite: ModDx4GameStateWrite? = null
     override val gameState: GameStateApi =
-        InjectedGameState(intVarView, strVarView, hasIntVarView, hasStrVarView, writeProvider = { gameStateWrite })
+        InjectedGameState(
+            intVarView, strVarView, hasIntVarView, hasStrVarView,
+            knownGlobalsView, writeProvider = { gameStateWrite },
+        )
+
+    // 角色只读面（v32，REQ-1）：宿主在 install 内、onLoad 之前把 [StoreCharacterReadApi] 写进
+    // characterReadApi（作者在 onEnable 里就要打分）；未注入时显式 fail-closed（四个入口抛 UOE），
+    // 不返回静默 0 —— 那会让打分器把「没接线」算成「所有人好感度都是 0」。
+    // internal var 而非 adopt 成员函数：本类成员函数数已抵 detekt TooManyFunctions 阈值。
+    internal var characterReadApi: CharacterReadApi? = null
+    override val characterRead: CharacterReadApi
+        get() = characterReadApi ?: FailClosedCharacterReadApi(packageId)
+
+    // 角色量受控写面（v35，REQ-2）：宿主经 ModScopedWriteApplier.adopt 在 onLoad 之前注入；
+    // 未注入时显式 fail-closed（setInt 抛 UOE 点名 packageId）—— 写面的静默成功会让作者基于
+    // 不存在的投影继续算分，比响亮失败昂贵得多。internal var 而非 adopt 成员函数：同 TooManyFunctions。
+    internal var characterWriteApi: CharacterWriteApi? = null
+    override val characterWrite: CharacterWriteApi
+        get() = characterWriteApi ?: FailClosedCharacterWriteApi(packageId)
+
+    // 数组元素显式下标写面（v35，REQ-3）：装配与失败口径同 characterWrite。
+    internal var arrayWriteApi: ArrayWriteApi? = null
+    override val arrayWrite: ArrayWriteApi
+        get() = arrayWriteApi ?: FailClosedArrayWriteApi(packageId)
+
+    // Kotlin → ERB 函数调用面（v34，REQ-4）：宿主在 install 内、onLoad 之前注入
+    // ProcessRuntimeEraCall；未注入时显式 fail-closed（抛 UOE 点名 packageId），
+    // 不返回静默 null。internal var 而非成员函数：本类方法数已抵 detekt TooManyFunctions。
+    internal var eraCallApi: EraCallApi? = null
+    override val eraCall: EraCallApi
+        get() = eraCallApi ?: FailClosedEraCallApi(packageId)
 
     // 确定性随机面（§21.6）：宿主装配时经 [adoptRandomSeed] 注入派生流；未注入时显式
     // fail-closed，不返回静默 0/false 兜底（那会让作者以为随机生效了）。
@@ -795,6 +843,7 @@ private class InjectedGameState(
     private val strVar: (String) -> String,
     private val hasIntVarView: ((String) -> Boolean)? = null,
     private val hasStrVarView: ((String) -> Boolean)? = null,
+    private val knownGlobalsView: (() -> Set<String>)? = null,
     /** 写供给的惰性读取（宿主 onLoad 前注入；每次 setter 现读，注入前的调用走 UOE）。 */
     private val writeProvider: () -> ModDx4GameStateWrite? = { null },
 ) : GameStateApi {
@@ -804,6 +853,8 @@ private class InjectedGameState(
     override fun hasIntVar(name: String): Boolean = hasIntVarView?.invoke(name) ?: false
 
     override fun hasStrVar(name: String): Boolean = hasStrVarView?.invoke(name) ?: false
+
+    override fun knownGlobals(): Set<String> = knownGlobalsView?.invoke()?.toSet() ?: emptySet()
 
     override fun setIntVar(name: String, value: Long) {
         val w = writeProvider() ?: throw UnsupportedOperationException(

@@ -170,6 +170,31 @@ data class ModManifest(
      * 类型：坏 grant 整包拒，不静默降级。
      */
     val writeGrants: List<WriteGrantDecl> = emptyList(),
+    /**
+     * 角色变量受控写授权（`RT2MANIFEST/11` 的 `character-write-grants` 可选段，v35，
+     * REQ-MODAPI-RW-MOTIVE REQ-2）。
+     *
+     * 键 = 角色变量键，写法与 [CharacterReadApi] 逐字一致：`CFLAG:好感度`（只放行这一格）
+     * 或裸变量名 `RELATION`（放行该变量任意元素）。未声明的键经 [CharacterWriteApi.setInt]
+     * 写当场抛 [IllegalArgumentException]。
+     *
+     * 装载期校验：键的变量部分必须存在、是角色量、非 const、非 forbid、类型与授权位一致；
+     * 坏 grant 整包拒（与 [writeGrants] 同一 fail-closed 口径）。空表 = 不升版本、产物字节
+     * 与 `/3`–`/10` 逐字相同。
+     */
+    val characterWriteGrants: List<WriteGrantDecl> = emptyList(),
+    /**
+     * 数组元素显式下标写授权（`RT2MANIFEST/11` 的 `array-write-grants` 可选段，v35，
+     * REQ-MODAPI-RW-MOTIVE REQ-3）。
+     *
+     * 键 = 原版数组变量名（如 `SHAFFLE_ARRAY`），授权**该数组任意显式下标**（下标由调用点的
+     * [ArrayWriteApi.setIntAt] 给）。装载期校验：键存在、非角色量、`argCount ∈ 1..2`、
+     * **`SAVEDATA`**、非 const、非 forbid、类型一致；坏 grant 整包拒。
+     *
+     * 为什么要求 SAVEDATA：非 SAVEDATA 数组每次读档重建，写进去下一帧就没了 ——
+     * 「写成功但没意义」比明确拒绝更贵。空表 = 不升版本、字节不变。
+     */
+    val arrayWriteGrants: List<WriteGrantDecl> = emptyList(),
 ) {
     init {
         require(packageId.isNotBlank()) { "packageId 不能为空" }
@@ -179,6 +204,12 @@ data class ModManifest(
         }
         require(writeGrants.map { it.name }.toSet().size == writeGrants.size) {
             "writeGrants 键在本包内必须唯一：${writeGrants.map { it.name }}"
+        }
+        require(characterWriteGrants.map { it.name }.toSet().size == characterWriteGrants.size) {
+            "characterWriteGrants 键在本包内必须唯一：${characterWriteGrants.map { it.name }}"
+        }
+        require(arrayWriteGrants.map { it.name }.toSet().size == arrayWriteGrants.size) {
+            "arrayWriteGrants 键在本包内必须唯一：${arrayWriteGrants.map { it.name }}"
         }
         // 手写构造路径的空白宏键闸：DSL 层（exportedMacro）已拒，但 Map 收集后重复信息消失、
         // 翻译期（ModDeclarationAdapter）对宏域透传无校验、生产代码零编译期消费者 ——

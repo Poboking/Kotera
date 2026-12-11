@@ -21,6 +21,7 @@ package com.eratw.port.core.update
  * | 判定 | 判错的代价 |
  * |---|---|
  * | [deltaUsable] / [dataArtifactFor] | 该回落全量却走了差量 = 缝出一份内容不对的语料，下次启动一路报错；该走差量却回落 = 白跑 ≈680 MiB |
+ * | [apkPatchUsable] / [apkArtifactFor] | 该回落整包却走了补丁 = 装上去没有随包产物，首启即「产物缺失」失败屏（玩家不知道该重装整包）；该走补丁却回落 = 白下 773 MiB |
  * | [resumeOffset] | 认了过期或超长的 `.part` = 拿到一个 sha 必错的缝合文件，玩家每次重试都失败在同一处 |
  * | [retryBackoffMillis] | 档太密 = 拿玩家的流量对着失联的镜像猛怼；档太稀 = 一次网络抖动就整条通道判死 |
  * | [isVersionSuppressed] | 抑制过头 = 修了致命 bug 的新版永远提醒不到；抑制不足 = 同一个版本天天刷屏 |
@@ -297,6 +298,57 @@ object UpdatePolicy {
     fun apkUpdateNeeded(currentVersionCode: Long, info: UpdateInfo): Boolean {
         val apk = info.apk ?: return false
         return apk.versionCode > currentVersionCode
+    }
+
+    /**
+     * 整包**代码补丁**能不能用：四条全成立才算可用，任何一条不成立就回落整包。
+     *
+     * 1. 清单带 `apk-patch-*` 组（[UpdateInfo.apkPatch] 非 null）；
+     * 2. [currentVersionCode] ≥ [ApkPatch.minVersionCode] —— 发布者用它划「补丁与哪一版起的盘面
+     *    产物共存」的下界；读不出本机版本（≤0）同样不放行；
+     * 3. [artifactsOnDisk] 为真 —— 补丁包**零随包数据条目**，里面没有 `erbc.v1/program.erbc`。
+     *    盘上没有解包好的产物时装上它，下次启动就是「产物缺失」失败屏。这条是硬约束，
+     *    判据只有一份（`LoadPipeline.artifactsOnDiskIn`），不要在调用方另写一份清点；
+     * 4. 补丁字节数**严格小于**整包（[fullSizeBytes]）—— 相等或更大时下它纯属白烧流量，
+     *    而这种形状只可能来自发布侧拼错。
+     *
+     * 为什么这四条不是「发布侧的自觉」而要落在客户端：前三条取决于**这台设备**的状态
+     * （装的是哪一版、盘上有没有产物），发布侧看不见。判错方向的代价不对称 ——
+     * 该回落却走了补丁 = 玩家装完启动即失败（且他不会知道要重装整包）；
+     * 该走补丁却回落 = 白下 773 MiB。所以宁可多回落。
+     */
+    fun apkPatchUsable(
+        patch: ApkPatch?,
+        currentVersionCode: Long,
+        artifactsOnDisk: Boolean,
+        fullSizeBytes: Long,
+    ): Boolean = patch != null &&
+        currentVersionCode > 0L &&
+        currentVersionCode >= patch.minVersionCode &&
+        artifactsOnDisk &&
+        fullSizeBytes > 0L &&
+        patch.artifact.sizeBytes < fullSizeBytes
+
+    /**
+     * 整包通道最终要下的那件：补丁可用 ⇒ 补丁；否则 ⇒ 整包（[UpdateInfo.apk] 的那一件）。
+     *
+     * 回落目标**恒为清单的整包**，不是「上一版整包」：清单的 `apk-file` 与 `apk-version-code`
+     * 必须同版（发布侧 aapt2 硬校验），所以装上去版本号一定往前走，不会出现「装完还是旧号、
+     * 下次检查又催」的死循环。
+     *
+     * 通道不成立（清单没有 apk 组）→ null，与 [fullDataArtifact] 的 null 语义一致。
+     */
+    fun apkArtifactFor(
+        info: UpdateInfo,
+        currentVersionCode: Long,
+        artifactsOnDisk: Boolean,
+    ): Artifact? {
+        val apk = info.apk ?: return null
+        return if (apkPatchUsable(info.apkPatch, currentVersionCode, artifactsOnDisk, apk.artifact.sizeBytes)) {
+            info.apkPatch?.artifact
+        } else {
+            apk.artifact
+        }
     }
 
     /**

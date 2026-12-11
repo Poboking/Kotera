@@ -3,10 +3,10 @@
 //!
 //! 基准全部由真 Kotlin 工具链产出（`tools/erbcc-rs/tests/data/rust-symbols/expected/*.json`
 //! 与 `*.stdout.bin`，`tests/data/**` 已钉 `binary: text=unset`，git 不动字节），
-//! **没有任何期望值是手抄/从文档抄的**。基准重生成命令（开发机 A 机，逐档跑）：
+//! **没有任何期望值是手抄/从文档抄的**。基准重生成命令（Haruki 机，逐档跑）：
 //!
 //! ```text
-//! export JAVA_HOME='/nonexistent/work-root\.tooling\jdk-17.0.20.1+1'; export PATH="$JAVA_HOME/bin:$PATH"
+//! export JAVA_HOME='C:\DSH\eratw-安卓移植计划\.tooling\jdk-17.0.20.1+1'; export PATH="$JAVA_HOME/bin:$PATH"
 //! cd eratw-android && ./gradlew --configure-on-demand :tools:erbcc:installDist
 //! P="tools/erbcc/build/install/erbcc/lib/*"; B=tools/erbcc-rs/build/sym-probe/base; mkdir -p $B
 //! # FIXTURE=tools/erbcc-rs/tests/data/rust-symbols/corpus  GOLDEN=fixtures/golden

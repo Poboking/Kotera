@@ -56,11 +56,23 @@ internal class TestActions : ActionApi {
 /** ERB 可调函数面桩（缺省桩；可经 [BenchFaces.functions] 注入自备实现）。 */
 internal class TestFunctions : FunctionApi {
 
-    override fun register(name: String, function: ModFunction): Registration =
-        unsupported("functions.register")
+    // 旧 Unit 口与 NativeFunctionApi 同形：内部转调 tracked 口（fail-closed 桩下同样抛 UOE，
+    // 但调用形状与生产一致，避免旧 dex 走 (…)V 描述符时在桩上分叉）。
+    @Deprecated("二进制兼容保留：新代码用 registerTracked。", level = DeprecationLevel.WARNING)
+    override fun register(name: String, function: ModFunction) {
+        registerTracked(name, function)
+    }
 
-    override fun override(name: String, function: ModFunction): Registration =
-        unsupported("functions.override")
+    @Deprecated("二进制兼容保留：新代码用 overrideTracked。", level = DeprecationLevel.WARNING)
+    override fun override(name: String, function: ModFunction) {
+        overrideTracked(name, function)
+    }
+
+    override fun registerTracked(name: String, function: ModFunction): Registration =
+        unsupported("functions.registerTracked")
+
+    override fun overrideTracked(name: String, function: ModFunction): Registration =
+        unsupported("functions.overrideTracked")
 
     override fun has(name: String): Boolean = unsupported("functions.has")
 }

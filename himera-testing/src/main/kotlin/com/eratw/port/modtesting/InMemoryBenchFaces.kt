@@ -35,7 +35,18 @@ import java.util.Locale
  * 好让作者把**自家 Mod 的业务逻辑**（谁注册了什么、约束怎么短路、函数收到什么实参）跑通；
  * 要验真仲裁语义就按 [BenchFaces] 的 KDoc 注入 core-vm 真实现（`DecisionPipeline.of(...)`）。
  */
-class InMemoryRoster : RosterProjectionApi {
+class InMemoryRoster(
+    /**
+     * 实体存在性 seam（F-M2-02）：生产 `RealCharaSlotProjector` 对不存在 / 未注册实体返回 -1
+     * （core-vm `RealCharaSlotProjector.kt:177-180`），台架无内核，缺省 `{ true }` 保持
+     * 「显式 project 即建档」的便利（[BenchFaces.inMemory] 无内核可传）。严格验真时注入
+     * `{ it in knownIds }`：不存在的 id 直接返回 -1、不分配新行。
+     *
+     * 本桩**不模拟**实体存在性 / 包隔离 / 活动栈；要验真语义请注入 core-vm 的
+     * `RealCharaSlotProjector`（见 [BenchFaces] KDoc）。
+     */
+    private val exists: (EntityId) -> Boolean = { true },
+) : RosterProjectionApi {
 
     /** 投射表：插入序 = 尾部追加序，值是当前 charIndex（删行后整表重排）。 */
     private val rows = LinkedHashMap<EntityId, Int>()
@@ -45,6 +56,8 @@ class InMemoryRoster : RosterProjectionApi {
 
     override fun project(id: EntityId): Int {
         rows[id]?.let { return it }
+        // 对齐生产：新 id 先过存在性闸，不存在返回 -1 且不建档（旧实现无条件 rows.size 分配新行）。
+        if (!exists(id)) return -1
         val charIndex = rows.size
         rows[id] = charIndex
         return charIndex
@@ -158,16 +171,17 @@ class InMemoryActions : ActionApi {
  * 多给一个 [invoke] 只作**测试驱动入口**：生产侧由 CALLSHARP 语句层把实参转成 [ModCallArg] 数组
  * 交给函数本体，台架没有语句层，所以让用例自己喂实参数组、自己读回写出参。
  *
- * 撤销（v22）：两个写口都返回**真能撤销**的 [Registration]，语义对齐 `NativeMethodRegistry`
- * （PluginMethods.kt 的 unregister / restore）——只在当前槽**仍是自己装的那一个**（引用相等）时
- * 移除 / 回滚到前一个实现，后来者已覆盖就 fail-closed 不动它；`unregister()` 幂等，重复兑现是 no-op。
+ * 撤销（v22 起；v35 双口）：[registerTracked] / [overrideTracked] 返回**真能撤销**的 [Registration]，
+ * 语义对齐 `NativeMethodRegistry`（PluginMethods.kt 的 unregister / restore）——只在当前槽**仍是
+ * 自己装的那一个**（引用相等）时移除 / 回滚到前一个实现，后来者已覆盖就 fail-closed 不动它；
+ * `unregister()` 幂等，重复兑现是 no-op。旧 Unit 口（register/override）转调 tracked 但不返回回执。
  */
 class InMemoryFunctions : FunctionApi {
 
     /** 大写归一名字 ⇒ 函数本体。 */
     private val functions = LinkedHashMap<String, ModFunction>()
 
-    override fun register(name: String, function: ModFunction): Registration {
+    override fun registerTracked(name: String, function: ModFunction): Registration {
         val key = keyOf(name)
         require(key !in functions) { "InMemoryFunctions：$name 已注册（新增加重名，覆盖请走 override）" }
         functions[key] = function
@@ -178,7 +192,7 @@ class InMemoryFunctions : FunctionApi {
         }
     }
 
-    override fun override(name: String, function: ModFunction): Registration {
+    override fun overrideTracked(name: String, function: ModFunction): Registration {
         val key = keyOf(name)
         val previous = functions[key] ?: throw IllegalArgumentException(
             "InMemoryFunctions：$name 未注册，无法 override（拼错的名字不当新增处理）",
@@ -189,6 +203,17 @@ class InMemoryFunctions : FunctionApi {
             if (stillMine) functions[key] = previous
             stillMine
         }
+    }
+
+    // 二进制兼容旧口（Unit 描述符）：转调 tracked 并丢弃回执；台架用例若需撤销句柄请用 tracked 口。
+    @Deprecated("二进制兼容保留：新代码用 registerTracked。", level = DeprecationLevel.WARNING)
+    override fun register(name: String, function: ModFunction) {
+        registerTracked(name, function)
+    }
+
+    @Deprecated("二进制兼容保留：新代码用 overrideTracked。", level = DeprecationLevel.WARNING)
+    override fun override(name: String, function: ModFunction) {
+        overrideTracked(name, function)
     }
 
     override fun has(name: String): Boolean = keyOf(name) in functions

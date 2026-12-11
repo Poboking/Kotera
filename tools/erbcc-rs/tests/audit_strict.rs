@@ -80,6 +80,11 @@ fn kotlin_tool_classpath() -> String {
             return t.to_string();
         }
     }
+    // 档 2 缺时自愈补建（档 1 = ERBCC_CLASSPATH 已给则直接返回）。
+    // 这里只共用 provisioning；classpath 解析仍是本文件独立实现，两腿不共用一个 bug。
+    if let Err(e) = erbcc_rs::kernel::ensure_install_dist(&repo_root()) {
+        panic!("{e}");
+    }
     let lib = repo_root().join("tools/erbcc/build/install/erbcc/lib");
     assert!(
         lib.is_dir(),
@@ -702,10 +707,6 @@ fn 白名单两级匹配的键形与整串相等() {
     };
     let parse = |text: &str| {
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("build/audit-strict-keyshape.tmp");
-        // 干净克隆里 build/ 可能还不存在（只有跑过 gradle 才会被建出来），先兜底建目录。
-        if let Some(parent) = p.parent() {
-            std::fs::create_dir_all(parent).expect("建 tmp 落盘目录");
-        }
         std::fs::write(&p, text).expect("写临时白名单");
         let v = audit::load_allowlist(&p).expect("读临时白名单");
         let _ = std::fs::remove_file(&p);

@@ -47,6 +47,11 @@ import java.util.Locale
  * 「前 `intArgs.size` 项 = 整数桶（按调用序），其后 = 字符串桶（按调用序）」，与
  * [ModCallArg.isString] 一一对应。整数桶被前缀 hook 改动（声明了 `mayMutateArgs`）后
  * **回流到原函数**：原函数拿到的是改后的实参。
+ *
+ * [declaredArity] 是函数声明的形参数（`FuncMeta.argIntCount + argStrCount`），由调用点从
+ * `ProcessRuntime` 传入并一路透到 `HookContext`；省略的形参不进 `args`（C#
+ * `Runtime/Script/ExecutionContext.cs:28-60` 按声明长度建 ARG/ARGS 桶、缺的走默认值），
+ * 作者用 `HookContext.isOmitted(i)` 判相位，不用猜 `args.size` 与声明数的差。
  */
 object FunctionHookWiring {
     /** `store.aux` 槽名（家族前缀 `mod.`，全小写）。 */
@@ -205,6 +210,7 @@ object FunctionHookWiring {
         intArgs: LongArray,
         strArgs: Array<String>,
         strRet: Boolean,
+        declaredArity: Int? = null,
         original: (LongArray, Array<String>) -> ModValue,
     ): ModValue {
         val handle = store.aux.peek<Handle>(AUX_SLOT)
@@ -251,7 +257,7 @@ object FunctionHookWiring {
             )
         }
         val args = combine(intArgs, strArgs)
-        val outcome = pipeline.dispatch(key, args) {
+        val outcome = pipeline.dispatch(key, args, declaredArity) {
             original(intsOf(args, intArgs.size), strsOf(args, intArgs.size))
         }
         val value = resultOf(handle, key, outcome.returnValue, strRet)

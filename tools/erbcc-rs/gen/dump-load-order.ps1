@@ -15,8 +15,8 @@
 #   pwsh -File gen/dump-load-order.ps1 -CorpusRoot <别的 ERB 根> -OutDir <别的输出目录>
 #
 # 前置：
-#   - JDK17（默认读 JAVA_HOME，可用 -JdkHome 覆盖）；
-#   - 已由 Kotlin 侧构建的 installDist（-ErbccInstallDist 指向只读产物，不跑 gradle）：
+#   - JDK17（默认 D:\DSH\jdk17）；
+#   - 已由 Kotlin 侧构建的 installDist（默认复用 fixcore 工作树的只读产物，不跑 gradle）：
 #       <ErbccInstallDist>\lib\core-vm-0.1.0-SNAPSHOT.jar + kotlin-stdlib-*.jar
 #   - 语料根（默认闸脚本 rust6_gates.ps1 用的 staging 副本，ERB 子目录）。
 #
@@ -25,9 +25,9 @@
 
 [CmdletBinding()]
 param(
-    [string]$CorpusRoot = '/nonexistent/work-root/eratw-android\tools\erbcc\build\corpus-staging\42ae9e79a9b1340e\ERB',
-    [string]$ErbccInstallDist = '/nonexistent/work-root/eratw-android/tools/erbcc/build/install/erbcc',
-    [string]$JdkHome = $(if ($env:JAVA_HOME) { $env:JAVA_HOME } else { '/nonexistent/work-root/jdk17' }),
+    [string]$CorpusRoot = 'D:\DSH\eratw-安卓移植计划\eratw-android\tools\erbcc\build\corpus-staging\42ae9e79a9b1340e\ERB',
+    [string]$ErbccInstallDist = 'D:\DSH\eratw-android-fixcore\eratw-android\tools\erbcc\build\install\erbcc',
+    [string]$JdkHome = 'D:\DSH\jdk17',
     [string]$OutDir = (Join-Path $PSScriptRoot '..\data')
 )
 

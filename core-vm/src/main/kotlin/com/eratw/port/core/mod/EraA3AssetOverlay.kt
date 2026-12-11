@@ -73,6 +73,8 @@ object EraA3AssetOverlay {
         private val sprites: Map<String, Target>,
         private val bgmExact: Map<String, Target>,
         private val bgmFolded: Map<String, Target>,
+        private val files: Map<String, Target>,
+        private val filesFolded: Map<String, Target>,
     ) {
         /**
          * CSV 资源名 → 覆盖目标；名字先按 `ResourceContents.parseRow` 的口径大写再查
@@ -87,9 +89,32 @@ object EraA3AssetOverlay {
          */
         fun sound(name: String): Target? = bgmExact[name] ?: bgmFolded[name.lowercase()]
 
+        /**
+         * 相对 gameRoot 的**路径** → 覆盖目标（v2 `FILE`）。精确命中优先，再看大小写不敏感
+         * 回落的同形（语料里的 `src` 大小写与实际文件名不一致是常态，尤其从 PC 语料搬来的
+         * 资源）；两条通道（VM 读字节 / 绘制解码）都**只**经本口，禁各自拼路径再判 isFile。
+         *
+         * 路径口径与 [GraphicsMethods.contentDirPath] 一致：`/` 分隔、去首尾空白、不含 `..`
+         * 路径段（文件名内部允许连续点，如 `a..b.png`；F-K-05 前的 `contains("..")` 子串粗判
+         * 会误杀这类合法文件名）。
+         */
+        fun file(path: String): Target? {
+            val key = path.trim()
+            // 段级判定：只拒空串、前导 `/`、反斜杠、空段与精确等于 `.`/`..` 的段（与
+            // [AssetOverrideScope.allows] / ModResourceStore 名字闸同口径）；map 查找本身
+            // 不触盘，命中后的安全解析仍由 [Target.resolveSafeFile] 兜底。
+            if (key.isEmpty() || key.startsWith('/') || key.contains('\\') ||
+                key.split('/').any { it.isEmpty() || it == "." || it == ".." }
+            ) {
+                return null
+            }
+            return files[key] ?: filesFolded[key.lowercase()]
+        }
+
         companion object {
-            /** 空表：映射关掉；传它时三消费面行为逐字等同改造前。 */
-            val EMPTY: AssetMap = AssetMap(emptyMap(), emptyMap(), emptyMap())
+            /** 空表：映射关掉；传它时消费面行为逐字等同改造前。 */
+            val EMPTY: AssetMap =
+                AssetMap(emptyMap(), emptyMap(), emptyMap(), emptyMap(), emptyMap())
         }
     }
 
@@ -104,15 +129,17 @@ object EraA3AssetOverlay {
         val sprites = HashMap<String, Target>()
         val bgmExact = HashMap<String, Target>()
         val bgmFolded = HashMap<String, Target>()
+        val files = HashMap<String, Target>()
+        val filesFolded = HashMap<String, Target>()
         for (packageId in packageIdsInLinkOrder) {
             val sidecar = read(packageId)
             // fail-closed：坏档整包跳过（read 已留 WARN），不部分采信。
             if (!sidecar.ok) continue
             for (entry in sidecar.entries) {
-                addEntry(packageId, entry, sprites, bgmExact, bgmFolded)
+                addEntry(packageId, entry, sprites, bgmExact, bgmFolded, files, filesFolded, null)
             }
         }
-        return AssetMap(sprites, bgmExact, bgmFolded)
+        return AssetMap(sprites, bgmExact, bgmFolded, files, filesFolded)
     }
 
     /**
@@ -139,6 +166,8 @@ object EraA3AssetOverlay {
         val sprites = HashMap<String, Target>()
         val bgmExact = HashMap<String, Target>()
         val bgmFolded = HashMap<String, Target>()
+        val files = HashMap<String, Target>()
+        val filesFolded = HashMap<String, Target>()
         for (packageId in packageIdsInLinkOrder) {
             val sidecar = ModDx3AssetMap.read(rt2Dir, packageId, logSink)
             if (!sidecar.ok) continue
@@ -147,19 +176,27 @@ object EraA3AssetOverlay {
                 if (resolveSafePackageAsset(gameRoot, packageId, entry.modName, logSink = logSink) == null) {
                     continue
                 }
-                addEntry(packageId, entry, sprites, bgmExact, bgmFolded)
+                addEntry(packageId, entry, sprites, bgmExact, bgmFolded, files, filesFolded, logSink)
             }
         }
-        return AssetMap(sprites, bgmExact, bgmFolded)
+        return AssetMap(sprites, bgmExact, bgmFolded, files, filesFolded)
     }
 
-    /** 单条映射落表：两处聚合口共用的语义（先到先落，后到胜）。 */
+    /**
+     * 单条映射落表：两处聚合口共用的语义（先到先落，后到胜）。
+     *
+     * `FILE` 额外过**能力矩阵** [AssetOverrideScope]：未登记路径**忽略 + WARN**（不整包拒载，
+     * 也不静默）—— 一条越界声明不该让同包合法覆盖失效，但必须让设置页与上报端点看得到。
+     */
     private fun addEntry(
         packageId: String,
         entry: ModDx3AssetMap.Entry,
         sprites: MutableMap<String, Target>,
         bgmExact: MutableMap<String, Target>,
         bgmFolded: MutableMap<String, Target>,
+        files: MutableMap<String, Target>,
+        filesFolded: MutableMap<String, Target>,
+        warn: ((String) -> Unit)?,
     ) {
         val target = Target(packageId, entry.modName)
         when (entry.kind) {
@@ -167,6 +204,17 @@ object EraA3AssetOverlay {
             ModDx3AssetMap.Kind.BGM -> {
                 bgmExact[entry.officialName] = target
                 bgmFolded[entry.officialName.lowercase()] = target
+            }
+            ModDx3AssetMap.Kind.FILE -> {
+                if (!AssetOverrideScope.allows(entry.officialName)) {
+                    warn?.invoke(
+                        "[assetmap][WARN] 包 [$packageId] 声明了不可覆盖的路径" +
+                            " [${entry.officialName}]（能力矩阵只放 resources/ 与 sound/）—— 已忽略",
+                    )
+                    return
+                }
+                files[entry.officialName] = target
+                filesFolded[entry.officialName.lowercase()] = target
             }
         }
     }

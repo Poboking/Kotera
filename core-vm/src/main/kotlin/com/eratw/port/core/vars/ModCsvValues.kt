@@ -361,19 +361,58 @@ object ModCsvValueRestorer {
         for ((slot, value) in bag.entries) {
             session.restore(slot, value)?.let(writes::add)
         }
-        return Prepared(store, writes)
+        return Prepared(store, writes) { write -> session.recheckWrite(write) }
     }
 
-    /** 全部落位已预检；commit 不再调用 warn/查询注册表，也不接受第二次提交。 */
+    /**
+     * 全部落位已预检；commit 不再调用 warn/查询注册表，也不接受第二次提交。
+     *
+     * [recheck] 非 null 时在写入前对每条 write 做延迟提交复检（F-K2-05）：prepare→commit 之间
+     * store 可能被读档、角色表替换或热换装，先把容量/角色位/值类型/格子归属全部校验通过再统一写，
+     * 任一失败即抛异常且零写入，避免旧下标越界或写到已易主的格子造成半写。生产路径
+     * prepare→commit 在同一 restore 调用内同步完成，复检恒过；延迟持有 Prepared 才会走到失败支。
+     */
     class Prepared internal constructor(
         private val store: VariableStore,
         private val writes: List<PreparedWrite>,
+        private val recheck: ((PreparedWrite) -> Boolean)? = null,
     ) {
         private var committed = false
 
         fun commit() {
             check(!committed) { "同一 CSV restore prepare 不允许重复提交" }
             val c = store.characters
+            // 先全量复检（列下标/格容量/角色位/值类型/归属），全部通过后才开始写：失败时零写入。
+            for (write in writes) {
+                val blockSize = when (write.def.storage) {
+                    Storage.C_INT1 -> c.int1.getOrNull(write.def.index)?.blockSize
+                    Storage.C_INT2 -> c.int2.getOrNull(write.def.index)?.blockSize
+                    Storage.C_STR1 -> c.str1.getOrNull(write.def.index)?.blockSize
+                    else -> error("CSV prepare 已排除不支持存储：${write.def.storage}")
+                } ?: error("CSV 延迟提交复检失败：变量 ${write.def.name} 下标 ${write.def.index} 已不在当前列列表")
+                require(write.index in 0 until blockSize) {
+                    "CSV 延迟提交复检失败：${write.def.name}[${write.index}] 超出当前容量 $blockSize"
+                }
+                require(write.pos in 0 until c.count) {
+                    "CSV 延迟提交复检失败：角色位 ${write.pos} 超出当前角色数 ${c.count}"
+                }
+                when (write.def.storage) {
+                    Storage.C_INT1, Storage.C_INT2 ->
+                        require(write.value is CsvValue.IntValue) {
+                            "CSV 延迟提交复检失败：${write.def.name}[${write.index}] 期望整数，值类型已变"
+                        }
+                    Storage.C_STR1 ->
+                        require(write.value is CsvValue.StrValue) {
+                            "CSV 延迟提交复检失败：${write.def.name}[${write.index}] 期望字符串，值类型已变"
+                        }
+                    else -> error("CSV prepare 已排除不支持存储：${write.def.storage}")
+                }
+                if (recheck != null) {
+                    require(recheck(write)) {
+                        "CSV 延迟提交复检失败：${write.def.name}[${write.index}] 归属已失效（读档/热换装后不再由该包/表/关键字拥有）"
+                    }
+                }
+            }
             for (write in writes) {
                 when (write.def.storage) {
                     Storage.C_INT1 -> c.int1[write.def.index].set(write.pos, write.index, (write.value as CsvValue.IntValue).v)
@@ -390,7 +429,15 @@ object ModCsvValueRestorer {
         }
     }
 
-    internal data class PreparedWrite(val def: VarDef, val pos: Int, val index: Int, val value: CsvValue)
+    internal data class PreparedWrite(
+        val def: VarDef,
+        val pos: Int,
+        val index: Int,
+        val value: CsvValue,
+        val packageId: String,
+        val tableId: String,
+        val keyword: String,
+    )
 
     /** 一条键的落位会话；prepare 阶段只解析目标，不写列。 */
     private class RestoreSession(
@@ -430,6 +477,23 @@ object ModCsvValueRestorer {
             return null
         }
 
+        /**
+         * 延迟提交复检（F-K2-05）：commit 时按当前 store 重解析变量/关键字/格子归属，
+         * 判定口径与 [restore] 的 prepare 完全一致；任一不符即返回 false，由 Prepared.commit 统一抛。
+         */
+        fun recheckWrite(write: PreparedWrite): Boolean {
+            val currentDef = store.registry.def(write.def.name) ?: return false
+            if (currentDef.index != write.def.index || currentDef.storage != write.def.storage) return false
+            val currentIndex = keywordIndex(write.tableId, write.keyword) ?: return false
+            if (currentIndex != write.index) return false
+            val cell = plan.cellAt(write.def.name, currentIndex) ?: return false
+            return cell.index == currentIndex &&
+                cell.packageId == write.packageId &&
+                cell.tableId.equals(write.tableId, ignoreCase = true) &&
+                cell.keyword == write.keyword &&
+                plan.isInjected(write.def.name, currentIndex)
+        }
+
         private fun prepareWrite(
             def: VarDef,
             pos: Int,
@@ -460,7 +524,7 @@ object ModCsvValueRestorer {
                             warn("Mod CSV 注入值：${def.name}[$index] 超出当前容量 ${col.blockSize}，丢弃")
                             null
                         }
-                        else -> PreparedWrite(def, pos, index, v)
+                        else -> PreparedWrite(def, pos, index, v, slot.packageId, slot.tableId, slot.keyword)
                     }
                 }
                 Storage.C_STR1 -> {
@@ -475,7 +539,7 @@ object ModCsvValueRestorer {
                             warn("Mod CSV 注入值：${def.name}[$index] 超出当前容量 ${col.blockSize}，丢弃")
                             null
                         }
-                        else -> PreparedWrite(def, pos, index, v)
+                        else -> PreparedWrite(def, pos, index, v, slot.packageId, slot.tableId, slot.keyword)
                     }
                 }
                 else -> {

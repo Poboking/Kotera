@@ -142,10 +142,15 @@ class MemoryMod : EraMod {
         fact.importance = values.importance.code
         fact.visibility = values.visibility.code
         fact.confidence = values.confidence
-        context.relationships.add(owner, MemoryDeclarations.KNOWS, fact.id)
-        context.relationships.setValue(
+        // 挂边与写边值任一被拒都显式失败（参考实现不示范静默半写）：fact 刚建、owner 已在方法入口
+        // 验存，正常路径必成功；若返回 false 只可能是关系类型未注册 / 端点异常，此时不留「有 fact 无 KNOWS 边」。
+        val edgeAdded = context.relationships.add(owner, MemoryDeclarations.KNOWS, fact.id)
+        val edgeValueSet = edgeAdded && context.relationships.setValue(
             owner, MemoryDeclarations.KNOWS, fact.id, values.provenance.code,
         )
+        check(edgeAdded && edgeValueSet) {
+            "记录知识失败：KNOWS 边或边值写入被拒（owner=$owner fact=${fact.id}）"
+        }
         return fact.id
     }
 

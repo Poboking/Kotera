@@ -797,6 +797,15 @@ class JobScheduler private constructor(
                 )
             }.sortedWith(compareBy({ it.priority }, { it.order }))
 
+            // 静态槽同键重复声明必须在装配期 fail-closed：否则 runDue 同拍双触发、
+            // 共享 nextFire 被连续推进两次（模板槽 :817 与动态实例 :831 均有同型去重闸，F-K-03）。
+            val staticKeys = HashSet<String>(slots.size * 2)
+            for (slot in slots) {
+                require(staticKeys.add(slot.key)) {
+                    "静态任务重复声明：${slot.packageId}/${slot.jobId}"
+                }
+            }
+
             val nextFire = HashMap<String, Long>(slots.size * 2)
             for (slot in slots) {
                 nextFire[slot.key] = snapshot?.nextFireDays?.get(slot.key) ?: slot.firstDay

@@ -1,4 +1,4 @@
-// surface v31
+// surface v35
 // 由 ModApiSurfaceSnapshotTest 反射生成，勿手改；类名/签名/KDoc 版本表三处联动。
 // 刷新：.\gradlew.bat -Deratw.refreshApiSurface=true :himera-api:test，然后按提示 bump VERSION 并补 KDoc。
 // 行格式：<类型> | <kind> 为类型行；成员行为 [static ]fun|val|field，JVM 名原样保留。
@@ -85,6 +85,10 @@ com.eratw.port.modapi.ArchetypeDecl | fun toString(): java.lang.String
 com.eratw.port.modapi.ArchetypeDecl | val components: java.util.List<java.lang.String>
 com.eratw.port.modapi.ArchetypeDecl | val name: java.lang.String
 com.eratw.port.modapi.ArchetypeKey | class
+com.eratw.port.modapi.ArrayWriteApi | interface
+com.eratw.port.modapi.ArrayWriteApi | fun canWrite(java.lang.String, java.util.List<java.lang.Long>): boolean
+com.eratw.port.modapi.ArrayWriteApi | fun setIntAt(java.lang.String, java.util.List<java.lang.Long>, long): void
+com.eratw.port.modapi.ArrayWriteApi | fun setIntAt(java.lang.String, long, long): void
 com.eratw.port.modapi.AudioApi | interface
 com.eratw.port.modapi.AudioApi | fun play(java.lang.String, boolean, float): boolean
 com.eratw.port.modapi.AudioApi | fun stop(): void
@@ -152,6 +156,14 @@ com.eratw.port.modapi.CharaVar.Companion | val STAIN: com.eratw.port.modapi.Char
 com.eratw.port.modapi.CharaVar.Companion | val TALENT: com.eratw.port.modapi.CharaVar
 com.eratw.port.modapi.CharaVar.Companion | val TCVAR: com.eratw.port.modapi.CharaVar
 com.eratw.port.modapi.CharaVar.Companion | val TEQUIP: com.eratw.port.modapi.CharaVar
+com.eratw.port.modapi.CharacterReadApi | interface
+com.eratw.port.modapi.CharacterReadApi | fun canRead(int, java.lang.String): boolean
+com.eratw.port.modapi.CharacterReadApi | fun intOf(int, java.lang.String): long
+com.eratw.port.modapi.CharacterReadApi | fun relationOf(int, int): long
+com.eratw.port.modapi.CharacterReadApi | fun strOf(int, java.lang.String): java.lang.String
+com.eratw.port.modapi.CharacterWriteApi | interface
+com.eratw.port.modapi.CharacterWriteApi | fun canWrite(int, java.lang.String): boolean
+com.eratw.port.modapi.CharacterWriteApi | fun setInt(int, java.lang.String, long): void
 com.eratw.port.modapi.ComponentBuilder | class
 com.eratw.port.modapi.ComponentBuilder | fun int(com.eratw.port.modapi.FieldKey<java.lang.Long>): void
 com.eratw.port.modapi.ComponentBuilder | fun int(java.lang.String): void
@@ -354,6 +366,8 @@ com.eratw.port.modapi.EnumSettingDecl | val description: java.lang.String
 com.eratw.port.modapi.EnumSettingDecl | val key: java.lang.String
 com.eratw.port.modapi.EnumSettingDecl | val kind: com.eratw.port.modapi.SettingKind
 com.eratw.port.modapi.EnumSettingDecl | val title: java.lang.String
+com.eratw.port.modapi.EraCallApi | interface
+com.eratw.port.modapi.EraCallApi | fun call(java.lang.String, java.util.List<? extends com.eratw.port.modapi.ModValue>): com.eratw.port.modapi.ModValue
 com.eratw.port.modapi.EraMod | interface
 com.eratw.port.modapi.EraMod | fun onDisable(): void
 com.eratw.port.modapi.EraMod | fun onEnable(): void
@@ -414,14 +428,17 @@ com.eratw.port.modapi.FieldType | static field INT: com.eratw.port.modapi.FieldT
 com.eratw.port.modapi.FieldType | static field STR: com.eratw.port.modapi.FieldType
 com.eratw.port.modapi.FunctionApi | interface
 com.eratw.port.modapi.FunctionApi | fun has(java.lang.String): boolean
-com.eratw.port.modapi.FunctionApi | fun override(java.lang.String, com.eratw.port.modapi.ModFunction): com.eratw.port.modapi.Registration
-com.eratw.port.modapi.FunctionApi | fun register(java.lang.String, com.eratw.port.modapi.ModFunction): com.eratw.port.modapi.Registration
+com.eratw.port.modapi.FunctionApi | fun override(java.lang.String, com.eratw.port.modapi.ModFunction): void
+com.eratw.port.modapi.FunctionApi | fun overrideTracked(java.lang.String, com.eratw.port.modapi.ModFunction): com.eratw.port.modapi.Registration
+com.eratw.port.modapi.FunctionApi | fun register(java.lang.String, com.eratw.port.modapi.ModFunction): void
+com.eratw.port.modapi.FunctionApi | fun registerTracked(java.lang.String, com.eratw.port.modapi.ModFunction): com.eratw.port.modapi.Registration
 com.eratw.port.modapi.FunctionKey | class
 com.eratw.port.modapi.GameStateApi | interface
 com.eratw.port.modapi.GameStateApi | fun getIntVar(java.lang.String): long
 com.eratw.port.modapi.GameStateApi | fun getStrVar(java.lang.String): java.lang.String
 com.eratw.port.modapi.GameStateApi | fun hasIntVar(java.lang.String): boolean
 com.eratw.port.modapi.GameStateApi | fun hasStrVar(java.lang.String): boolean
+com.eratw.port.modapi.GameStateApi | fun knownGlobals(): java.util.Set<java.lang.String>
 com.eratw.port.modapi.GameStateApi | fun setIntVar(java.lang.String, long): void
 com.eratw.port.modapi.GameStateApi | fun setStrVar(java.lang.String, java.lang.String): void
 com.eratw.port.modapi.GameTime | class
@@ -479,8 +496,10 @@ com.eratw.port.modapi.HookApi | fun knownFunctionKeys(): java.util.Set<java.lang
 com.eratw.port.modapi.HookApi | fun register(java.lang.String, com.eratw.port.modapi.HookPhase, com.eratw.port.modapi.HookHandler): com.eratw.port.modapi.Registration
 com.eratw.port.modapi.HookApi | fun registrations(): java.util.List<com.eratw.port.modapi.HookRegistration>
 com.eratw.port.modapi.HookContext | class
+com.eratw.port.modapi.HookContext | fun isOmitted(int): boolean
 com.eratw.port.modapi.HookContext | fun setReturnValue(com.eratw.port.modapi.ModValue): void
 com.eratw.port.modapi.HookContext | val args: com.eratw.port.modapi.ModCallArg[]
+com.eratw.port.modapi.HookContext | val declaredArity: int
 com.eratw.port.modapi.HookContext | val packageId: java.lang.String
 com.eratw.port.modapi.HookContext | val phase: com.eratw.port.modapi.HookPhase
 com.eratw.port.modapi.HookContext | val returnValue: com.eratw.port.modapi.ModValue
@@ -788,15 +807,19 @@ com.eratw.port.modapi.MilestoneHandler | interface
 com.eratw.port.modapi.MilestoneHandler | fun onDaily(com.eratw.port.modapi.MilestoneContext): void
 com.eratw.port.modapi.ModApi | object
 com.eratw.port.modapi.ModApi | val ALL_CAPABILITIES: java.util.Set<com.eratw.port.modapi.ModApiCapability>
-com.eratw.port.modapi.ModApi | static field VERSION: int = 31
+com.eratw.port.modapi.ModApi | static field VERSION: int = 35
 com.eratw.port.modapi.ModApiCapability | enum
 com.eratw.port.modapi.ModApiCapability | static fun valueOf(java.lang.String): com.eratw.port.modapi.ModApiCapability
 com.eratw.port.modapi.ModApiCapability | static fun values(): com.eratw.port.modapi.ModApiCapability[]
 com.eratw.port.modapi.ModApiCapability | static val entries: kotlin.enums.EnumEntries<com.eratw.port.modapi.ModApiCapability>
 com.eratw.port.modapi.ModApiCapability | static field ACTIONS: com.eratw.port.modapi.ModApiCapability
+com.eratw.port.modapi.ModApiCapability | static field ARRAY_WRITE: com.eratw.port.modapi.ModApiCapability
 com.eratw.port.modapi.ModApiCapability | static field AUDIO: com.eratw.port.modapi.ModApiCapability
+com.eratw.port.modapi.ModApiCapability | static field CHARACTER_READ: com.eratw.port.modapi.ModApiCapability
+com.eratw.port.modapi.ModApiCapability | static field CHARACTER_WRITE: com.eratw.port.modapi.ModApiCapability
 com.eratw.port.modapi.ModApiCapability | static field CORE: com.eratw.port.modapi.ModApiCapability
 com.eratw.port.modapi.ModApiCapability | static field DURABLE_STORY: com.eratw.port.modapi.ModApiCapability
+com.eratw.port.modapi.ModApiCapability | static field ERA_CALL: com.eratw.port.modapi.ModApiCapability
 com.eratw.port.modapi.ModApiCapability | static field EVENTS: com.eratw.port.modapi.ModApiCapability
 com.eratw.port.modapi.ModApiCapability | static field HOOKS: com.eratw.port.modapi.ModApiCapability
 com.eratw.port.modapi.ModApiCapability | static field INTERACTIONS: com.eratw.port.modapi.ModApiCapability
@@ -826,8 +849,12 @@ com.eratw.port.modapi.ModCarrierDeclaration | val manifest: com.eratw.port.modap
 com.eratw.port.modapi.ModCarrierDeclaration | val packageId: java.lang.String
 com.eratw.port.modapi.ModContext | interface
 com.eratw.port.modapi.ModContext | val actions: com.eratw.port.modapi.ActionApi
+com.eratw.port.modapi.ModContext | val arrayWrite: com.eratw.port.modapi.ArrayWriteApi
 com.eratw.port.modapi.ModContext | val audio: com.eratw.port.modapi.AudioApi
+com.eratw.port.modapi.ModContext | val characterRead: com.eratw.port.modapi.CharacterReadApi
+com.eratw.port.modapi.ModContext | val characterWrite: com.eratw.port.modapi.CharacterWriteApi
 com.eratw.port.modapi.ModContext | val entities: com.eratw.port.modapi.EntityApi
+com.eratw.port.modapi.ModContext | val eraCall: com.eratw.port.modapi.EraCallApi
 com.eratw.port.modapi.ModContext | val events: com.eratw.port.modapi.EventApi
 com.eratw.port.modapi.ModContext | val functions: com.eratw.port.modapi.FunctionApi
 com.eratw.port.modapi.ModContext | val gameState: com.eratw.port.modapi.GameStateApi
@@ -892,20 +919,24 @@ com.eratw.port.modapi.ModManifest | fun component27(): java.util.List<com.eratw.
 com.eratw.port.modapi.ModManifest | fun component28(): java.util.Map<java.lang.String, java.lang.String>
 com.eratw.port.modapi.ModManifest | fun component29(): java.util.List<com.eratw.port.modapi.WriteGrantDecl>
 com.eratw.port.modapi.ModManifest | fun component3(): int
+com.eratw.port.modapi.ModManifest | fun component30(): java.util.List<com.eratw.port.modapi.WriteGrantDecl>
+com.eratw.port.modapi.ModManifest | fun component31(): java.util.List<com.eratw.port.modapi.WriteGrantDecl>
 com.eratw.port.modapi.ModManifest | fun component4(): java.util.List<java.lang.String>
 com.eratw.port.modapi.ModManifest | fun component5(): java.util.List<java.lang.String>
 com.eratw.port.modapi.ModManifest | fun component6(): java.util.Set<java.lang.String>
 com.eratw.port.modapi.ModManifest | fun component7(): java.util.List<com.eratw.port.modapi.GlobalDimDecl>
 com.eratw.port.modapi.ModManifest | fun component8(): java.util.List<com.eratw.port.modapi.CsvKeywordDecl>
 com.eratw.port.modapi.ModManifest | fun component9(): java.util.List<com.eratw.port.modapi.CsvValueDecl>
-com.eratw.port.modapi.ModManifest | fun copy(java.lang.String, java.lang.String, int, java.util.List<java.lang.String>, java.util.List<java.lang.String>, java.util.Set<java.lang.String>, java.util.List<com.eratw.port.modapi.GlobalDimDecl>, java.util.List<com.eratw.port.modapi.CsvKeywordDecl>, java.util.List<com.eratw.port.modapi.CsvValueDecl>, java.util.List<com.eratw.port.modapi.ComponentDecl>, java.util.List<com.eratw.port.modapi.ArchetypeDecl>, java.util.List<com.eratw.port.modapi.RelationshipDecl>, java.util.List<com.eratw.port.modapi.HookDecl>, java.util.List<com.eratw.port.modapi.InteractionHookDecl>, java.util.List<com.eratw.port.modapi.PhaseDecl>, java.util.List<com.eratw.port.modapi.JobDecl>, java.util.List<com.eratw.port.modapi.JobTemplateDecl>, java.util.List<java.lang.String>, java.util.Set<java.lang.String>, java.util.Map<java.lang.String, ? extends java.util.List<com.eratw.port.modapi.PrivateDimDecl>>, java.util.Map<java.lang.String, java.lang.String>, java.lang.String, java.util.List<com.eratw.port.modapi.CharaRouteDecl>, java.lang.String, java.lang.String, java.lang.String, java.util.List<? extends com.eratw.port.modapi.SettingDecl>, java.util.Map<java.lang.String, java.lang.String>, java.util.List<com.eratw.port.modapi.WriteGrantDecl>): com.eratw.port.modapi.ModManifest
+com.eratw.port.modapi.ModManifest | fun copy(java.lang.String, java.lang.String, int, java.util.List<java.lang.String>, java.util.List<java.lang.String>, java.util.Set<java.lang.String>, java.util.List<com.eratw.port.modapi.GlobalDimDecl>, java.util.List<com.eratw.port.modapi.CsvKeywordDecl>, java.util.List<com.eratw.port.modapi.CsvValueDecl>, java.util.List<com.eratw.port.modapi.ComponentDecl>, java.util.List<com.eratw.port.modapi.ArchetypeDecl>, java.util.List<com.eratw.port.modapi.RelationshipDecl>, java.util.List<com.eratw.port.modapi.HookDecl>, java.util.List<com.eratw.port.modapi.InteractionHookDecl>, java.util.List<com.eratw.port.modapi.PhaseDecl>, java.util.List<com.eratw.port.modapi.JobDecl>, java.util.List<com.eratw.port.modapi.JobTemplateDecl>, java.util.List<java.lang.String>, java.util.Set<java.lang.String>, java.util.Map<java.lang.String, ? extends java.util.List<com.eratw.port.modapi.PrivateDimDecl>>, java.util.Map<java.lang.String, java.lang.String>, java.lang.String, java.util.List<com.eratw.port.modapi.CharaRouteDecl>, java.lang.String, java.lang.String, java.lang.String, java.util.List<? extends com.eratw.port.modapi.SettingDecl>, java.util.Map<java.lang.String, java.lang.String>, java.util.List<com.eratw.port.modapi.WriteGrantDecl>, java.util.List<com.eratw.port.modapi.WriteGrantDecl>, java.util.List<com.eratw.port.modapi.WriteGrantDecl>): com.eratw.port.modapi.ModManifest
 com.eratw.port.modapi.ModManifest | fun equals(java.lang.Object): boolean
 com.eratw.port.modapi.ModManifest | fun hashCode(): int
 com.eratw.port.modapi.ModManifest | fun toString(): java.lang.String
 com.eratw.port.modapi.ModManifest | val archetypes: java.util.List<com.eratw.port.modapi.ArchetypeDecl>
+com.eratw.port.modapi.ModManifest | val arrayWriteGrants: java.util.List<com.eratw.port.modapi.WriteGrantDecl>
 com.eratw.port.modapi.ModManifest | val artifactSha256: java.lang.String
 com.eratw.port.modapi.ModManifest | val author: java.lang.String
 com.eratw.port.modapi.ModManifest | val charaRoutes: java.util.List<com.eratw.port.modapi.CharaRouteDecl>
+com.eratw.port.modapi.ModManifest | val characterWriteGrants: java.util.List<com.eratw.port.modapi.WriteGrantDecl>
 com.eratw.port.modapi.ModManifest | val components: java.util.List<com.eratw.port.modapi.ComponentDecl>
 com.eratw.port.modapi.ModManifest | val csvKeywords: java.util.List<com.eratw.port.modapi.CsvKeywordDecl>
 com.eratw.port.modapi.ModManifest | val csvValues: java.util.List<com.eratw.port.modapi.CsvValueDecl>
@@ -945,8 +976,10 @@ com.eratw.port.modapi.ModManifestBuilder | class
 com.eratw.port.modapi.ModManifestBuilder | fun hook(com.eratw.port.modapi.FunctionKey, com.eratw.port.modapi.HookPhase, com.eratw.port.modapi.HookOptions): void
 com.eratw.port.modapi.ModManifestBuilder | fun interactionHook(com.eratw.port.modapi.InteractionPhase, int): void
 com.eratw.port.modapi.ModManifestDataBuilder | class
+com.eratw.port.modapi.ModManifestDataBuilder | fun arrayWriteGrant(java.lang.String, com.eratw.port.modapi.DimType): void
 com.eratw.port.modapi.ModManifestDataBuilder | fun charaRoute(com.eratw.port.modapi.CharaVar, int...): void
 com.eratw.port.modapi.ModManifestDataBuilder | fun charaRoutes(com.eratw.port.modapi.CharaVar...): void
+com.eratw.port.modapi.ModManifestDataBuilder | fun characterWriteGrant(java.lang.String, com.eratw.port.modapi.DimType): void
 com.eratw.port.modapi.ModManifestDataBuilder | fun csvKeyword(com.eratw.port.modapi.CsvTable, java.lang.String, int, boolean): void
 com.eratw.port.modapi.ModManifestDataBuilder | fun csvValue(com.eratw.port.modapi.CsvTable, java.lang.String, java.lang.String, com.eratw.port.modapi.CsvOp, java.lang.String): void
 com.eratw.port.modapi.ModManifestDataBuilder | fun exportedMacro(java.lang.String, java.lang.String): void

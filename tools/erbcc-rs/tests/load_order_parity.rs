@@ -25,7 +25,7 @@ const ERH_REF: &str = include_str!("../data/load-order-erh.txt");
 
 /// 闸脚本（rust6_gates.ps1:42/237）实际使用的 staging 语料根（ERB 子目录）。
 const DEFAULT_CORPUS: &str =
-    r"/nonexistent/work-root/eratw-android\tools\erbcc\build\corpus-staging\42ae9e79a9b1340e\ERB";
+    r"D:\DSH\eratw-安卓移植计划\eratw-android\tools\erbcc\build\corpus-staging\42ae9e79a9b1340e\ERB";
 
 fn corpus_root() -> Option<PathBuf> {
     if let Ok(v) = std::env::var("ERATW_R9_CORPUS") {

@@ -255,6 +255,7 @@ class HookPipeline private constructor(
     fun dispatch(
         targetKey: String,
         args: Array<ModCallArg>,
+        declaredArity: Int? = null,
         original: () -> ModValue?,
     ): HookOutcome = depthGuard.enter(
         onExceeded = {
@@ -271,6 +272,7 @@ class HookPipeline private constructor(
             throw depthGuard.exceeded()
         },
     ) {
+        val arity = declaredArity ?: args.size
         val slots = slotsOf(targetKey)
         if (slots.isEmpty()) {
             return HookOutcome(original(), originalRan = true, replaced = false, failures = emptyList())
@@ -297,6 +299,7 @@ class HookPipeline private constructor(
                 targetKey = slot.targetKey,
                 phase = ModHookPhase.PREFIX,
                 args = isolatedArgs(slot, args),
+                declaredArity = arity,
                 returnValue = null,
             )
             try {
@@ -325,7 +328,7 @@ class HookPipeline private constructor(
                 returnValue = original()
                 originalRan = true
             } catch (t: Exception) {
-                runFailurePostfix(bound, args, failures)
+                runFailurePostfix(bound, args, failures, arity)
                 throw t
             }
         }
@@ -340,6 +343,7 @@ class HookPipeline private constructor(
                 targetKey = slot.targetKey,
                 phase = ModHookPhase.POSTFIX,
                 args = isolatedArgs(slot, args),
+                declaredArity = arity,
                 returnValue = current,
             )
             try {
@@ -367,7 +371,9 @@ class HookPipeline private constructor(
         bound: List<Pair<HookSlot, HookHandler>>,
         args: Array<ModCallArg>,
         failures: MutableList<HookFailure>,
+        declaredArity: Int? = null,
     ) {
+        val arity = declaredArity ?: args.size
         for ((slot, handler) in bound) {
             if (slot.phase != HookPhase.POSTFIX || !slot.runOnFailure) continue
             if (BindingKey(slot.targetKey, slot.phase, slot.packageId) in retiredSlots) continue
@@ -376,6 +382,7 @@ class HookPipeline private constructor(
                 targetKey = slot.targetKey,
                 phase = ModHookPhase.POSTFIX,
                 args = isolatedArgs(slot, args),
+                declaredArity = arity,
                 returnValue = null,
             )
             try {

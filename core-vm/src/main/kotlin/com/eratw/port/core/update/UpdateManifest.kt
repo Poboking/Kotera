@@ -64,6 +64,13 @@ package com.eratw.port.core.update
  * 理由写在那个字段自己的 KDoc 里。[BlockDeltaManifest] 因此只剩键名常量与判式两件事，
  * 正是它类头预留的收口形态。
  *
+ * ### 整包补丁那一组键（`apk-patch-file` / `-size` / `-sha256` / `-min-version-code`）
+ *
+ * 与 `assets-*` 的差量档同一个套路：**整组缺席 = 这次没有补丁档**（老客户端与老清单一字不变），
+ * 缺半组或形状不对只记 warning 并当缺席。补丁是**整包的替代件**而不是第三条通道：
+ * 清单里仍然必须同时写完整的 `apk-*` 五键（老客户端只认它们，且补丁不适用时的回落目标就是它）。
+ * 「能不能用补丁」的判定在 [UpdatePolicy.apkPatchUsable]，本类只负责读。
+ *
  * `assets-version` 的语义**没变**（严格大于才应用），而且它只挂在 `assets-*` 组上：
  * 发布侧即使在写新键，也必须继续同时写 `assets-*` 三件套 + `assets-version`（老包只认它们）。
  *
@@ -110,6 +117,24 @@ class ApkChannel(
     val versionCode: Long,
     val versionName: String,
     val artifact: Artifact,
+)
+
+/**
+ * 整包通道的**代码补丁包**（`apk-patch-*`）：只含引擎代码与资源表、零随包数据条目的小 APK。
+ *
+ * 为什么要有这一档：整包 773 MiB 里 97% 是随包语料/立绘/字节码，dex 只有约 10 MiB。
+ * 引擎缺陷（Kotlin 侧）只能靠换 APK 修，而每修一行都让玩家重下 773 MiB 是这条通道最贵的
+ * 一笔账。补丁包把「修一次引擎」的抵达成本从 773 MiB 压到 ~24 MiB，代价是**装完之后
+ * APK 里没有随包数据** —— 所以它只能装在「盘上已经解包好产物」的设备上，这条硬约束的
+ * 判定在 [UpdatePolicy.apkPatchUsable]，本类只承载读数。
+ *
+ * @param artifact 补丁 APK 的名字/字节数/摘要三件套（与整包同一套形状判据）
+ * @param minVersionCode 这台设备的 versionCode 必须**不低于**它才允许走补丁（`update-version-code` 同族语义）：
+ *   发布者用它声明「这个补丁的引擎与哪一版起的盘面产物共存」，比它老（含强制档）的机器回落整包。
+ */
+class ApkPatch(
+    val artifact: Artifact,
+    val minVersionCode: Long,
 )
 
 /** 数据通道：只换游戏根下的产物与语料，不动 dex。 */
@@ -163,6 +188,14 @@ class UpdateInfo(
      * 才发现装不上 —— 那是最坏的失败形状，所以宁可让发布者多写一行。
      */
     val apkCertSha256: String = "",
+    /**
+     * 整包通道的代码补丁档（`apk-patch-*` 那一组键）；整组缺席或形状不对 = null。
+     *
+     * 存在**不代表**这次该下它：能不能用还要看本机 versionCode 与盘上产物
+     * （[UpdatePolicy.apkPatchUsable]），最终选件走 [UpdatePolicy.apkArtifactFor]。
+     * 解析层不做这个判断（它不碰本机版本、也不碰文件系统）。
+     */
+    val apkPatch: ApkPatch? = null,
     /**
      * 灰度发布百分比（0..100）：bucket 小于它的设备才收到这次更新提醒。
      *
@@ -263,6 +296,10 @@ object UpdateManifest {
     private const val KEY_APK_SIZE = "apk-size"
     private const val KEY_APK_SHA = "apk-sha256"
     private const val KEY_APK_CERT = "apk-cert-sha256"
+    private const val KEY_APK_PATCH_FILE = "apk-patch-file"
+    private const val KEY_APK_PATCH_SIZE = "apk-patch-size"
+    private const val KEY_APK_PATCH_SHA = "apk-patch-sha256"
+    private const val KEY_APK_PATCH_MIN_CODE = "apk-patch-min-version-code"
     private const val KEY_ASSETS_VERSION = "assets-version"
     private const val KEY_ASSETS_FILE = "assets-file"
     private const val KEY_ASSETS_SIZE = "assets-size"
@@ -386,6 +423,9 @@ object UpdateManifest {
             return ManifestRead.Rejected(listOf("清单没有任何更新通道，疑似截断"))
         }
 
+        // 整包补丁那一组（KI-APKPATCH）：任何不对都只记 warning 并当成缺席 —— 回落方向是
+        // 「这次多下几百 MiB」，不是「整条通道哑掉」（见类头「整包补丁那一组键」）。
+        val apkPatch = readApkPatch(values, apk, warnings)
         // 差量那一组是可选扩展：任何不对都只记 warning 并当成缺席（见类头「差量数据包那一组键」）。
         val assetsFull = readOptionalArtifact(
             values, KEY_ASSETS_FULL_FILE, KEY_ASSETS_FULL_SIZE, KEY_ASSETS_FULL_SHA, warnings,
@@ -439,6 +479,7 @@ object UpdateManifest {
                 assetsBlockDelta = blockDeltaRead.artifact,
                 assetsBaseVersion = assetsBaseVersion,
                 apkCertSha256 = certSha,
+                apkPatch = apkPatch,
                 rolloutPercentage = readRolloutPercentage(values, warnings),
                 manifestSignature = values[KEY_MANIFEST_SIGNATURE] ?: "",
                 sigAlg = values[KEY_SIG_ALG] ?: "",
@@ -557,6 +598,62 @@ object UpdateManifest {
         val artifact = readArtifact(values, KEY_APK_FILE, KEY_APK_SIZE, KEY_APK_SHA, problems)
             ?: return null
         return ApkChannel(code, values.getValue(KEY_APK_NAME), artifact)
+    }
+
+    /**
+     * `apk-patch-*` 组：整组缺席 → null；四键齐了 → 逐字段验形状；任何不对 → warning + null。
+     *
+     * 失败方向与 [readOptionalArtifact] 一致：**回落整包**，绝不拒清单。补丁组坏了只该损失
+     * 「这次少下 24 MiB」，拒清单的代价是整条更新通道对那台设备哑掉。
+     *
+     * 「本机能不能用这份补丁」不在这里判（解析层不碰本机版本与文件系统），
+     * 见 [UpdatePolicy.apkPatchUsable]；这里只判「发布侧有没有把这一组写成一个完整合法件」。
+     */
+    private fun readApkPatch(
+        values: Map<String, String>,
+        apk: ApkChannel?,
+        warnings: MutableList<String>,
+    ): ApkPatch? {
+        val keys = listOf(
+            KEY_APK_PATCH_FILE, KEY_APK_PATCH_SIZE, KEY_APK_PATCH_SHA, KEY_APK_PATCH_MIN_CODE,
+        )
+        val present = keys.filter { values.containsKey(it) }
+        val missing = keys - present.toSet()
+        val minCodeRaw = values[KEY_APK_PATCH_MIN_CODE]
+        val minCode = minCodeRaw?.toLongOrNull()
+        // 整组齐全且整包组在时才读三件套：半组/无整包时整组都要丢，别让 readArtifact 的
+        // 「文件名/字节数/摘要形状」告警把真正的原因（缺键 / 没有 apk 组）淹掉。
+        val problems = ArrayList<String>()
+        val artifact = if (present.size == keys.size && apk != null) {
+            readArtifact(values, KEY_APK_PATCH_FILE, KEY_APK_PATCH_SIZE, KEY_APK_PATCH_SHA, problems)
+        } else {
+            null
+        }
+        // 单出口（detekt ReturnCount ≤2）：每个失败分支既定读数（null）又定告警原话。
+        val result: ApkPatch? = when {
+            present.isEmpty() -> null
+            apk == null -> {
+                // 补丁是整包的替代件：没有整包组时它连「补哪一版」都无从谈起（min-version 上界、
+                // 字节数比较、装不上时回落哪一只，全部指向 apk 组）。
+                warnings += "apk-patch 组出现了却没有 apk 组（补丁是整包的替代件）：该组忽略"
+                null
+            }
+            missing.isNotEmpty() -> {
+                warnings += "可选组 apk-patch 声明不完整，缺：${missing.joinToString(" ")}" +
+                    "：整组忽略，回落整包"
+                null
+            }
+            minCode == null || minCode < 1L -> {
+                warnings += "$KEY_APK_PATCH_MIN_CODE 不是 ≥1 的整数：$minCodeRaw：整组忽略，回落整包"
+                null
+            }
+            artifact == null -> {
+                warnings += problems.joinToString("；") + "：可选组 apk-patch 整组忽略，回落整包"
+                null
+            }
+            else -> ApkPatch(checkNotNull(artifact), checkNotNull(minCode))
+        }
+        return result
     }
 
     /** `assets-*` 组：同 [readApk] 的口径，版本号从 1 起（0 保留给「盘上还没装过数据」）。 */
@@ -713,6 +810,10 @@ object UpdateManifest {
         KEY_ASSETS_SIZE,
         KEY_ASSETS_SHA,
         KEY_APK_CERT,
+        KEY_APK_PATCH_FILE,
+        KEY_APK_PATCH_SIZE,
+        KEY_APK_PATCH_SHA,
+        KEY_APK_PATCH_MIN_CODE,
         KEY_ASSETS_FULL_FILE,
         KEY_ASSETS_FULL_SIZE,
         KEY_ASSETS_FULL_SHA,
@@ -774,6 +875,10 @@ object UpdateManifest {
         put(KEY_ROLLOUT_PERCENTAGE, "rollout-percentage")
         put(KEY_MIN_SUPPORTED_VERSION, "min-supported-version")
         put(KEY_APK_CERT, "apk-cert-sha256")
+        put(KEY_APK_PATCH_FILE, "apk-patch")
+        put(KEY_APK_PATCH_SIZE, "apk-patch")
+        put(KEY_APK_PATCH_SHA, "apk-patch")
+        put(KEY_APK_PATCH_MIN_CODE, "apk-patch")
         put(KEY_MANIFEST_SIGNATURE, "签名声明")
         put(KEY_SIG_ALG, "签名声明")
         put(KEY_SIG_KEY_ID, "签名声明")

@@ -393,32 +393,47 @@ impl ExprPool {
 /// 一个节点在记录里**按写入序**出现的字符串（`writeNode` 的 `str()/strOpt()` 调用序）。
 ///
 /// 段内串池的建表序必须与「写节点时 intern」逐位一致，否则节点里的下标就会指错项。
-fn node_strings<'a>(node: &'a ExprNode) -> Vec<&'a str> {
+/// 归并期每个新节点都要走一遍；**零分配**（原实现建一个临时 `Vec<&str>`，全量 103 万个）。
+fn for_each_node_string<'a, F: FnMut(&'a str)>(node: &'a ExprNode, mut f: F) {
     match node {
-        ExprNode::StrLiteral { value, .. } => vec![value.as_str()],
-        ExprNode::VarRef { name, sub_key, .. } => match sub_key {
-            Some(k) => vec![name.as_str(), k.as_str()],
-            None => vec![name.as_str()],
-        },
-        ExprNode::KeywordIndexArg { var_name, .. } => vec![var_name.as_str()],
-        ExprNode::FuncCall { name, .. } => vec![name.as_str()],
-        ExprNode::Unary { op, .. } | ExprNode::UnaryAfter { op, .. } | ExprNode::Binary { op, .. } => {
-            vec![op.as_str()]
+        ExprNode::StrLiteral { value, .. } => f(value.as_str()),
+        ExprNode::VarRef { name, sub_key, .. } => {
+            f(name.as_str());
+            if let Some(k) = sub_key {
+                f(k.as_str());
+            }
         }
-        ExprNode::FormString { parts, .. } => parts
-            .iter()
-            .filter_map(|p| match p {
-                FormPart::Text(t) => Some(t.as_str()),
-                FormPart::Embedded { .. } => None,
-            })
-            .collect(),
-        _ => Vec::new(),
+        ExprNode::KeywordIndexArg { var_name, .. } => f(var_name.as_str()),
+        ExprNode::FuncCall { name, .. } => f(name.as_str()),
+        ExprNode::Unary { op, .. } | ExprNode::UnaryAfter { op, .. } | ExprNode::Binary { op, .. } => {
+            f(op.as_str())
+        }
+        ExprNode::FormString { parts, .. } => {
+            for p in parts {
+                if let FormPart::Text(t) = p {
+                    f(t.as_str());
+                }
+            }
+        }
+        _ => {}
     }
+}
+
+/// 节点的结构哈希（`FxHash`，与 `Hash` 派生同字段序）。只定桶位、**不进产物**。
+fn node_hash(node: &ExprNode) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = crate::fxhash::FxHasher::default();
+    node.hash(&mut h);
+    h.finish()
 }
 
 #[derive(Debug, Default, Clone)]
 pub struct ExprArena {
-    memo: HashMap<ExprNode, u32>,
+    /// 结构去重表。PERF-TAIL-1：键从**整个节点**降成 `FxHash(节点)`，值为节点下标，
+    /// 命中时与 `nodes[idx]` 逐字段比对确认。原实现把节点存了两份（`nodes` 一份 + 键一份，
+    /// 后者是每次 miss 的深拷贝），全量 103 万个新节点 = 103 万次 `ExprNode::clone`
+    /// （每个带 1–3 个 `String`）。
+    memo: crate::fxhash::FxHashMap<u64, u32>,
     nodes: Vec<ExprNode>,
     strings: LocalPool,
 }
@@ -429,33 +444,52 @@ impl ExprArena {
         self.strings.intern(s)
     }
 
+    /// 同 [`Self::seed_string`]，但**移动**入参：归并期 miss 路径零拷贝（PERF-TAIL-1）。
+    pub fn seed_string_owned(&mut self, s: String) -> u32 {
+        self.strings.intern_owned(s)
+    }
+
     pub fn strings(&self) -> &[String] {
         &self.strings.items
     }
 
-    /// 追加（或命中）一个节点的地址；**子节点必须已经 intern 过**。
+    /// 同 [`Self::intern`]，但**借用入参**（PERF-15）：命中即返回，miss 才克隆一次落池。
     ///
     /// 命中 memo 时**不碰串池**（Kotlin 的 `intern` 也是先查 memo 再 `writeNode`）——
     /// 结构相等的节点必然引用同一批字符串且顺序相同，重复 intern 只会是无害的空操作，
     /// 但跳过它才能与「池序 = 首次写入序」逐位一致。
-    /// 借用入参版（PERF-15）：命中即返回，miss 才克隆一次落池。
     pub fn intern_ref(&mut self, node: &ExprNode) -> u32 {
-        if let Some(i) = self.memo.get(node) {
-            return *i;
+        let h = node_hash(node);
+        if let Some(&i) = self.memo.get(&h) {
+            if self.nodes[i as usize] == *node {
+                return i;
+            }
+            if let Some((j, _)) = self.nodes.iter().enumerate().find(|(_, n)| *n == node) {
+                return j as u32;
+            }
         }
         self.intern(node.clone())
     }
 
+    /// 追加（或命中）一个节点的地址；**子节点必须已经 intern 过**（消费式，miss 路径零拷贝）。
     pub fn intern(&mut self, node: ExprNode) -> u32 {
-        if let Some(i) = self.memo.get(&node) {
-            return *i;
+        let h = node_hash(&node);
+        if let Some(&i) = self.memo.get(&h) {
+            if self.nodes[i as usize] == node {
+                return i;
+            }
+            // 哈希碰撞兜底：线性确认同结构节点是否已在（正确性不依赖哈希质量）。
+            if let Some((j, _)) = self.nodes.iter().enumerate().find(|(_, n)| **n == node) {
+                return j as u32;
+            }
         }
-        for s in node_strings(&node) {
+        // 节点自带的串按值入池（借用，不建中间 `Vec`：原实现每个 miss 都建一个 `Vec<&str>`）。
+        for_each_node_string(&node, |s| {
             self.strings.intern(s);
-        }
+        });
         let i = self.nodes.len() as u32;
-        self.nodes.push(node.clone());
-        self.memo.insert(node, i);
+        self.nodes.push(node);
+        self.memo.insert(h, i);
         i
     }
 
@@ -639,8 +673,8 @@ pub enum ArgBody {
         ints: Option<Vec<i64>>,
         strs: Option<Vec<u32>>,
     },
-    /// 38 `SP_SORTCHARA`：排序键（`ref`）+ `u8 sortOrder`（`ErbcWriter.kt:1127-1130`：
-    /// `u32 ref(sortKey)` 后接 `u8 sortWire(sortOrder)`）。
+    /// 38 `SP_SORTCHARA`：`u32(ref(sortKey)) + u8(sortOrder)`（内联在参数记录里，不走 `One`）。
+    /// 写侧权威 `ErbcWriter.kt:1088-1090`；线值 0/1/2 = UNDEF/ASC/DESC（`ErbcFormat.kt:361-363`）。
     SortChara { key: u32, order: u8 },
     /// 43 `SP_TIMES` / 46 `STR_DOUBLE`：目标槽 + `f64`（按 `i64` 位模式存，与写侧 `f64` 同字节）。
     Times { dest: u32, value: i64 },
@@ -1308,6 +1342,17 @@ impl CodeBuilder {
         i
     }
 
+    /// 同 [`Self::string`]，但**移动**入参：段 0 归并期少一次堆分配（PERF-TAIL-1）。
+    pub fn string_owned(&mut self, value: String) -> u32 {
+        if let Some(i) = self.string_index.get(value.as_str()) {
+            return *i;
+        }
+        let i = self.strings.len() as u32;
+        self.string_index.insert(value.clone(), i);
+        self.strings.push(value);
+        i
+    }
+
     /// 预置段内串池的一项（保持基线段 2 的池序；重复预置幂等）。
     pub fn seed_expr_string(&mut self, s: &str) -> u32 {
         self.expr_arena.seed_string(s)
@@ -1437,6 +1482,11 @@ impl CodeBuilder {
     /// 预置段 3 串池的一项（保持基线段 3 的池序；重复预置幂等）。
     pub fn seed_stmt_string(&mut self, s: &str) -> u32 {
         self.stmt_arena.seed_string(s)
+    }
+
+    /// 预置段 3 串池的一项，**移动**入参（归并期消费式重放用）。
+    pub fn seed_stmt_string_owned(&mut self, s: String) -> u32 {
+        self.stmt_arena.seed_string_owned(s)
     }
 
     /// 追加（或命中）段 3 的一个表达式节点（段内局部 arena，结构与段 2 相同）。
@@ -1618,6 +1668,9 @@ impl CodeBuilder {
                 ));
             }
         }
+        // 段 3 池**移动**出去（PERF-TAIL-1）：`build` 已经拥有 `self`，原实现走
+        // `strings_owned()/nodes_owned()` 各克隆一份（全量 120 万串 + 175 万节点）。
+        let (stmt_strings, stmt_nodes) = self.stmt_arena.into_parts();
         Ok(Program {
             version: 2,
             strings: self.strings.into_iter().map(Cow::Owned).collect(),
@@ -1635,8 +1688,8 @@ impl CodeBuilder {
                 None
             } else {
                 Some(StmtPool {
-                    strings: self.stmt_arena.strings_owned(),
-                    nodes: self.stmt_arena.nodes_owned(),
+                    strings: stmt_strings,
+                    nodes: stmt_nodes,
                     stmts: self.stmts,
                 })
             },
@@ -1672,17 +1725,47 @@ fn encode_string_pool(strings: &[Cow<'_, str>]) -> Option<Vec<u8>> {
 /// 各一份），实测 2.0 s；编码侧走 [`PoolIndex`]（借用，同一哈希量下 ~0.2 s）。
 struct LocalPool {
     items: Vec<String>,
-    index: HashMap<String, u32>,
+    /// PERF-TAIL-1：去重表换 FxHash，并把键从**整串**降成 `FxHash(值)`（与编码侧
+    /// [`PoolIndex`]、`LocalStringPool` 同口径）。原实现每个新值要做**两次**堆分配
+    /// （`items` 一份 + 索引键一份），段 3 归并期 120 万个新值就是 240 万次分配。
+    ///
+    /// 碰撞兜底：哈希命中但值不等时**线性扫**本池 —— 池条目数十万到百万，但真正走到
+    /// 这条分支的概率近零（64 位哈希），正确性不依赖哈希质量。
+    index: crate::fxhash::FxHashMap<u64, u32>,
 }
 
 impl LocalPool {
+    /// 按值去重（借用入参）：命中返回旧下标，否则克隆一份落池。
     fn intern(&mut self, s: &str) -> u32 {
-        if let Some(i) = self.index.get(s) {
-            return *i;
+        let h = crate::fxhash::hash_bytes(s.as_bytes());
+        if let Some(&i) = self.index.get(&h) {
+            if self.items[i as usize] == s {
+                return i;
+            }
+            if let Some((j, _)) = self.items.iter().enumerate().find(|(_, v)| v.as_str() == s) {
+                return j as u32;
+            }
         }
         let i = self.items.len() as u32;
         self.items.push(s.to_string());
-        self.index.insert(s.to_string(), i);
+        self.index.insert(h, i);
+        i
+    }
+
+    /// 按值去重（**移动**入参）：miss 路径零拷贝零分配。
+    fn intern_owned(&mut self, s: String) -> u32 {
+        let h = crate::fxhash::hash_bytes(s.as_bytes());
+        if let Some(&i) = self.index.get(&h) {
+            if self.items[i as usize] == s {
+                return i;
+            }
+            if let Some((j, _)) = self.items.iter().enumerate().find(|(_, v)| **v == s) {
+                return j as u32;
+            }
+        }
+        let i = self.items.len() as u32;
+        self.items.push(s);
+        self.index.insert(h, i);
         i
     }
 }
@@ -1697,7 +1780,11 @@ struct PoolIndex<'a> {
     /// PERF-13 候选 4：池去重表用 FxHash。段 3 池 2.13 M 项、段 2 池同量级，SipHash13
     /// 在这些短串上是纯开销（实测 preseed 0.38–0.65 s、nodes 0.44 s）；哈希只定桶位，
     /// 池序由 `items` 插入序决定 ⇒ 产物字节不受影响。
-    index: crate::fxhash::FxHashMap<&'a str, u32>,
+    /// PERF-TAIL-2：键从整串降成 `FxHash(串)`，值为 `items` 下标；命中后与
+    /// `items[idx]` 比对确认（碰撞走线性兜底，正确性不依赖哈希质量）。
+    /// 旧实现每个串要 hash 两次（一次 `get`、一次 `insert`），段 3 的 213 万次
+    /// preseed + 106 万次节点串槽实测占 `stmt-enc` 的七成。
+    index: crate::fxhash::FxHashMap<u64, u32>,
 }
 
 impl<'a> PoolIndex<'a> {
@@ -1718,13 +1805,35 @@ impl<'a> PoolIndex<'a> {
     }
 
     fn intern(&mut self, s: &'a str) -> u32 {
-        if let Some(i) = self.index.get(s) {
-            return *i;
+        let h = crate::fxhash::hash_bytes(s.as_bytes());
+        if let Some(&i) = self.index.get(&h) {
+            if self.items[i as usize] == s {
+                return i;
+            }
+            // 64 位哈希碰撞极罕见，但正确性不能赌：线性确认同值项是否已在池里。
+            if let Some((j, _)) = self.items.iter().enumerate().find(|(_, v)| **v == s) {
+                return j as u32;
+            }
         }
         let i = self.items.len() as u32;
         self.items.push(s);
-        self.index.insert(s, i);
+        self.index.insert(h, i);
         i
+    }
+
+    /// **只读**查池：段 3 preseed 之后所有节点串都该在池里，故并行编码节点时用它，
+    /// 查不到即报「节点引用池外字符串」（与 [Self::intern] 的漂移判据等价）。
+    fn lookup(&self, s: &str) -> Option<u32> {
+        let h = crate::fxhash::hash_bytes(s.as_bytes());
+        if let Some(&i) = self.index.get(&h) {
+            if self.items[i as usize] == s {
+                return Some(i);
+            }
+            if let Some((j, _)) = self.items.iter().enumerate().find(|(_, v)| **v == s) {
+                return Some(j as u32);
+            }
+        }
+        None
     }
 }
 
@@ -1770,6 +1879,16 @@ fn write_expr_node<'a>(
     node: &'a ExprNode,
     strings: &mut PoolIndex<'a>,
 ) -> Result<(), String> {
+    write_expr_node_with(out, node, &mut |s| Ok(strings.intern(s)))
+}
+
+/// [write_expr_node] 的可注入串槽版：串池查找交由 `intern` 回调，便于段 3 在
+/// preseed 完成后**只读共享**同一张池、把节点区并行编码（PERF-TAIL-2）。
+fn write_expr_node_with<'a>(
+    out: &mut Out,
+    node: &'a ExprNode,
+    intern: &mut dyn FnMut(&'a str) -> Result<u32, String>,
+) -> Result<(), String> {
     let pos = |out: &mut Out, line: i32, col: i32| {
         out.i32(line);
         out.i32(col);
@@ -1782,7 +1901,7 @@ fn write_expr_node<'a>(
         }
         ExprNode::StrLiteral { value, line, col } => {
             out.u8(2);
-            out.u32(strings.intern(value));
+            out.u32(intern(value)?);
             pos(out, *line, *col);
         }
         ExprNode::NullTerm { is_int, line, col } => {
@@ -1801,9 +1920,9 @@ fn write_expr_node<'a>(
             col,
         } => {
             out.u8(4);
-            out.u32(strings.intern(name));
+            out.u32(intern(name)?);
             out.u32(match sub_key {
-                Some(k) => strings.intern(k),
+                Some(k) => intern(k)?,
                 None => NONE as u32,
             });
             out.u8(*operand_type);
@@ -1830,7 +1949,7 @@ fn write_expr_node<'a>(
         } => {
             out.u8(5);
             out.u32(*expr);
-            out.u32(strings.intern(var_name));
+            out.u32(intern(var_name)?);
             out.i32(*dim);
             pos(out, *line, *col);
         }
@@ -1842,7 +1961,7 @@ fn write_expr_node<'a>(
             col,
         } => {
             out.u8(6);
-            out.u32(strings.intern(name));
+            out.u32(intern(name)?);
             out.u8(*operand_type);
             out.u32(args.len() as u32);
             for a in args {
@@ -1852,13 +1971,13 @@ fn write_expr_node<'a>(
         }
         ExprNode::Unary { op, operand, line, col } => {
             out.u8(7);
-            out.u32(strings.intern(op));
+            out.u32(intern(op)?);
             out.u32(*operand);
             pos(out, *line, *col);
         }
         ExprNode::UnaryAfter { op, operand, line, col } => {
             out.u8(8);
-            out.u32(strings.intern(op));
+            out.u32(intern(op)?);
             out.u32(*operand);
             pos(out, *line, *col);
         }
@@ -1871,7 +1990,7 @@ fn write_expr_node<'a>(
             col,
         } => {
             out.u8(9);
-            out.u32(strings.intern(op));
+            out.u32(intern(op)?);
             out.u32(*left);
             out.u32(*right);
             out.u8(*operand_type);
@@ -1899,7 +2018,7 @@ fn write_expr_node<'a>(
                 match part {
                     FormPart::Text(text) => {
                         out.u8(1);
-                        out.u32(strings.intern(text));
+                        out.u32(intern(text)?);
                     }
                     FormPart::Embedded { ast, conv } => {
                         out.u8(2);
@@ -2150,10 +2269,34 @@ fn encode_stmt_pool(pool: &StmtPool) -> Result<Vec<u8>, String> {
         strings.intern(s);
     }
     tm.lap("preseed");
-    let mut nodes = Out::new();
-    for (i, node) in pool.nodes.iter().enumerate() {
-        write_expr_node(&mut nodes, node, &mut strings)
-            .map_err(|e| format!("段 3 第 {i}/{} 个节点：{e}", pool.nodes.len()))?;
+    // PERF-TAIL-2：preseed 之后池已封闭，106 万条节点记录只做**查表**（不再新增串），
+    // 故可只读共享 `strings`、分块并行写。逐条字节与串行版逐位相同，池序不动。
+    let total_nodes = pool.nodes.len();
+    let jobs = crate::pipeline::default_jobs().max(1);
+    const MIN_NODE_CHUNK: usize = 4096;
+    let node_chunk = ((total_nodes + jobs - 1) / jobs).max(MIN_NODE_CHUNK);
+    let node_chunks: Vec<&[_]> = pool.nodes.chunks(node_chunk).collect();
+    let parts = crate::pipeline::map_preserving_order(
+        &node_chunks,
+        jobs.min(node_chunks.len()),
+        |_| (),
+        |ci, chunk| -> Result<Vec<u8>, String> {
+            let mut out = Out::new();
+            for (i, node) in chunk.iter().enumerate() {
+                let gi = ci * node_chunk + i;
+                write_expr_node_with(&mut out, node, &mut |s| {
+                    strings.lookup(s).ok_or_else(|| {
+                        format!("段 3 第 {gi}/{total_nodes} 个节点引用池外字符串 {s:?}")
+                    })
+                })
+                .map_err(|e| format!("段 3 第 {gi}/{total_nodes} 个节点：{e}"))?;
+            }
+            Ok(out.into_vec())
+        },
+    )?;
+    let mut nodes = Vec::with_capacity(parts.iter().map(Vec::len).sum::<usize>());
+    for part in parts {
+        nodes.extend_from_slice(&part);
     }
     tm.lap("nodes");
     let mut table = Out::new();
@@ -2189,16 +2332,52 @@ fn encode_stmt_pool(pool: &StmtPool) -> Result<Vec<u8>, String> {
 /// 返回 `(记录区字节, 偏移表)`；偏移表长度 == `pool.stmts.len()`，首条恒 0，
 /// 记录区长度即 `StmtOffsetSidecar.kt:42` 的 `recordBytes`。
 pub fn encode_stmt_records(pool: &StmtPool) -> Result<(Vec<u8>, Vec<u32>), String> {
-    let mut entries = Out::new();
-    let mut offsets = Vec::with_capacity(pool.stmts.len());
-    for (i, st) in pool.stmts.iter().enumerate() {
-        let at = u32::try_from(entries.len())
-            .map_err(|_| format!("段 3 记录区超过 4 GiB（第 {i} 条前已写 {} 字节）", entries.len()))?;
-        offsets.push(at);
-        write_stmt(&mut entries, st)
-            .map_err(|e| format!("段 3 第 {i}/{} 条语句：{e}", pool.stmts.len()))?;
+    // PERF-TAIL-2：记录区是 205 万条**互相独立**的定长/变长记录顺序写（实测 1.1–1.2 s，
+    // 占 encode 的 60%）。`write_stmt` 只吃 `&mut Out` 与 `&Stmt`，没有跨记录共享状态，
+    // 故可分块并行；每块自带 Out + 块内偏移，最后按块序拼接、偏移加块起点即可。
+    // 字节序与单线程版逐位相同（只是把同一条循环切成几段），`program.stmt.idx` 的偏移
+    // 因此也逐位相同 —— 四件套 sha 是这条改动的硬回归闸。
+    let total = pool.stmts.len();
+    let jobs = crate::pipeline::default_jobs().max(1);
+    const MIN_CHUNK: usize = 2048; // 别为了并行把 2 万条切得过于碎
+    let chunk_len = ((total + jobs - 1) / jobs).max(MIN_CHUNK);
+    let chunks: Vec<&[_]> = pool.stmts.chunks(chunk_len).collect();
+    let parts = crate::pipeline::map_preserving_order(
+        &chunks,
+        jobs.min(chunks.len()),
+        |_| (),
+        |ci, chunk| -> Result<(Vec<u8>, Vec<u32>), String> {
+            let mut out = Out::new();
+            let mut offsets = Vec::with_capacity(chunk.len());
+            for (i, st) in chunk.iter().enumerate() {
+                let gi = ci * chunk_len + i;
+                let at = u32::try_from(out.len()).map_err(|_| {
+                    format!("段 3 记录区超过 4 GiB（第 {gi} 条前已写 {} 字节）", out.len())
+                })?;
+                offsets.push(at);
+                write_stmt(&mut out, st)
+                    .map_err(|e| format!("段 3 第 {gi}/{total} 条语句：{e}"))?;
+            }
+            Ok((out.into_vec(), offsets))
+        },
+    )?;
+
+    let total_len: usize = parts.iter().map(|(bytes, _)| bytes.len()).sum();
+    let mut entries = Vec::with_capacity(total_len);
+    let mut offsets = Vec::with_capacity(total);
+    let mut base: u64 = 0;
+    for (bytes, offs) in parts {
+        for rel in offs {
+            let abs = u32::try_from(base + rel as u64).map_err(|_| {
+                format!("段 3 记录区超过 4 GiB（块起点 {base} + 块内偏移 {rel}）")
+            })?;
+            offsets.push(abs);
+        }
+        entries.extend_from_slice(&bytes);
+        base += bytes.len() as u64;
     }
-    Ok((entries.into_vec(), offsets))
+    debug_assert_eq!(offsets.len(), total);
+    Ok((entries, offsets))
 }
 
 /// 段 3 正文「模型 → 字节 → 模型」自证（前端池写入的过程判据）。
@@ -3573,7 +3752,7 @@ mod tests {
                 37,
                 ArgBody::SetArray { dest: 1, exprs: vec![], ints: None, strs: Some(vec![5]) },
             ),
-            mk(18, 14, StmtBody::NoFields, 38, ArgBody::SortChara { key: 5, order: 2 }),
+            mk(18, 14, StmtBody::NoFields, 38, ArgBody::SortChara { key: 7, order: 2 }),
             mk(19, 17, StmtBody::NoFields, 43, ArgBody::Times { dest: 1, value: 0x3ff0_0000_0000_0000 }),
             mk(20, 18, StmtBody::NoFields, 46, ArgBody::Times { dest: 1, value: 0 }),
             mk(21, 19, StmtBody::NoFields, 47, ArgBody::HtmlLineEnd { term: 1, line_end: 2 }),

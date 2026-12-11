@@ -179,7 +179,8 @@ internal class ArgInterner(
         private set
 
     /**
-     * 装载收尾武装：之后规范表形态数超过 [maxForms] 就整表重置。
+     * 装载收尾武装：之后规范表形态数一到 [maxForms] 就整表重置（OOM-B3：闸在扩容前，
+     * 用 >= 判等；旧口径的「超过才重置」会让表在预算边界翻倍一次再立刻丢弃）。
      * 只许在装载趟结束后调（`Program.armRuntimeCodeCacheBudgets`）；对未武装实例零影响。
      * 串池的界另由 `StringPool.armRuntimeDistinctBudget` 武装（本方法不代劳，两界独立调参）。
      */
@@ -210,6 +211,17 @@ internal class ArgInterner(
             internStatement(s)
         }
         return Stats(statements, merged, size, nodes, (System.nanoTime() - startedAt) / 1_000_000, strings.snapshot())
+    }
+
+    /**
+     * 逐条物化热路径的单条入口（`LazyStatementRecords.statementAt`）：与 `run(listOf(s))`
+     * 语义逐字相同（同一次 [internStatement]、同样的 [statements]/[merged]/[nodes] 累计），
+     * 但**不分配**单元素列表、不构造 [Stats]、不取 [StringPool.snapshot] ——
+     * 后者每条语句一次对象分配，生产物化路径上纯属浪费。
+     */
+    fun internOne(s: Statement) {
+        statements++
+        internStatement(s)
     }
 
     // ------------------------------------------------------------------
@@ -558,6 +570,14 @@ internal class ArgInterner(
     /** 登记 [o] 并返回同形态代表：命中即合并（[merged]++），未命中把 [o] 当代表。 */
     private fun register(o: Any): Any {
         val h = hashOf(o)
+        // 预算闸必须**前于**扩容，且用 >= 而不是 >：运行期上界是 `1 shl 18`（= 262144），
+        // 开放寻址表容量恰好在该点触发翻倍（size*2 >= 524288 ⇒ 分配 1 shl 20 个 long
+        // = 8 MiB）。旧顺序先 grow 再判 `size > budget`，于是每次越过预算都先分一块
+        // 8 MiB 数组、写入一条、紧接着整表重置把它丢掉 —— 堆贴顶时正是这一发必然
+        // 被丢弃的分配直接 OOM（0.2.490 语句 152723 物化中断，报告 8,388,624 B）。
+        // 现在到界先重置回小表，本条形态写进新表；未武装时 budget=Int.MAX_VALUE，
+        // size 永远到不了，装载趟行为逐字不变。
+        if (size >= runtimeFormBudget) resetTableForRuntime()
         if (size * 2 >= reps.size) grow()
         var i = slotOf(h)
         while (true) {
@@ -573,7 +593,6 @@ internal class ArgInterner(
         reps[i] = o
         hashes[i] = h
         size++
-        if (size > runtimeFormBudget) resetTableForRuntime()
         return o
     }
 
