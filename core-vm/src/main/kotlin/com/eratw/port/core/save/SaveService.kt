@@ -150,10 +150,26 @@ class SaveService(
      * 全部面预检通过后，按变量槽 → 投影复位 → 实体图替换 → 虚拟 NO → 包注册表提交；
      * 因此同会话读档也不会保留上一槽实体或把旧身份并进新槽。
      *
+     * ## 旧便捷入口（仅无 entity-ref 声明的测试/简单槽档，F-K2-02）
+     *
+     * 本入口以默认空 `activeEntityRefs`、`crossDevice=false` 调 [prepareSlotRestore]。
+     * **fail-closed**：档内携带 entity-ref 声明段（`entityRefDeclarationPayload` 非空）时当场抛
+     * [IllegalArgumentException]，不进入 prepare——默认空 `activeEntityRefs` 会把声明过滤为空、
+     * 变量引用槽静默不恢复，不能让带声明的档误走本入口。**生产读档必须走 [prepareSlotRestore]
+     * 并显式传 `activeEntityRefs`/`crossDevice`**（app 口 `ModSidecarStoragePort.restoreRt2`
+     * 即此路径）；本入口仅保留给无 entity-ref 声明的测试与简单槽档。
+     *
      * @throws com.eratw.port.core.entity.RegistryConflictException 注册表并集冲突（内核未动）
-     * @throws IllegalArgumentException 载荷损坏/快照声明未注册（内核预校验先于写入，半灌不可达）
+     * @throws IllegalArgumentException 载荷损坏/快照声明未注册/档内带 entity-ref 声明（内核预校验先于写入，半灌不可达）
      */
     fun restoreBundle(bundle: SidecarSaveBundle, expectedBinding: SidecarBinding): RestoreOutcome {
+        if (bundle.entityRefDeclarationPayload.isNotEmpty()) {
+            throw IllegalArgumentException(
+                "restoreBundle 仅用于无 entity-ref 声明的测试/简单槽档；该档携带 entity-ref 声明段，" +
+                    "默认空 activeEntityRefs 会静默跳过变量引用槽。带声明档请改用 prepareSlotRestore " +
+                    "并显式传 activeEntityRefs/crossDevice。",
+            )
+        }
         val prepared = prepareSlotRestore(bundle, expectedBinding)
         if (prepared is SlotRestorePreparation.BindingMismatch) {
             return RestoreOutcome.BindingMismatch(prepared.expected, prepared.actual)
@@ -281,8 +297,22 @@ class SaveService(
      *
      * 反向形状闸：实体图 / 虚拟 NO 段非空 = 槽档容器被喂进了 global 恢复口，当场拒绝
      * 而不是静默只取分片（那会丢掉身份映射还自以为恢复成功）。
+     *
+     * ## 旧便捷入口（仅无 GLOBAL entity-ref 声明的测试档，F-K2-02）
+     *
+     * 与 [restoreBundle] 同型且 fail-closed：档内携带 entity-ref 声明段时当场抛
+     * [IllegalArgumentException]，不进入 prepare——默认空 `activeEntityRefs` 会把 GLOBAL 引用槽
+     * 静默过滤。**生产 LOADGLOBAL 必须走 [prepareGlobalRestore] 并显式传 `activeEntityRefs`**；
+     * 本入口仅保留给无 GLOBAL 引用声明的测试档。
      */
     fun restoreGlobalBundle(bundle: SidecarSaveBundle, expectedBinding: SidecarBinding): GlobalRestoreOutcome {
+        if (bundle.entityRefDeclarationPayload.isNotEmpty()) {
+            throw IllegalArgumentException(
+                "restoreGlobalBundle 仅用于无 entity-ref 声明的测试档；该档携带 entity-ref 声明段，" +
+                    "默认空 activeEntityRefs 会静默跳过 GLOBAL 引用槽。带声明档请改用 prepareGlobalRestore " +
+                    "并显式传 activeEntityRefs。",
+            )
+        }
         val prepared = prepareGlobalRestore(bundle, expectedBinding)
         if (prepared is GlobalRestorePreparation.BindingMismatch) {
             return GlobalRestoreOutcome.BindingMismatch(prepared.expected, prepared.actual)

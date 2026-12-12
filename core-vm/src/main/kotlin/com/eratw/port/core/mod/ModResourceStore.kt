@@ -1,6 +1,7 @@
 package com.eratw.port.core.mod
 
 import com.eratw.port.modapi.ModResourceApi
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -184,13 +185,29 @@ internal class PackageResourceApi(
         val key = requireName(name)
         val file = scan()?.get(key) ?: return null
         return try {
-            val bytes = file.readBytes()
-            // 目录扫描与读取之间文件可能变大（并发写入/热重载）：按读取时大小再判一次上限。
-            if (bytes.size.toLong() > maxFileBytes) {
-                warn("资源读取时超过单文件上限，按不可用处理：$key（${bytes.size} > $maxFileBytes）")
+            // 先按读取时长度快检；真正的防护是限长流读取：扫描与读取之间文件可能被并发写大
+            // （热重载/玩家侧写入），先无界 readBytes 再判大小挡不住读取期间的堆分配（F-K-04）。
+            val lengthNow = file.length()
+            if (lengthNow > maxFileBytes) {
+                warn("资源读取时超过单文件上限，按不可用处理：$key（$lengthNow > $maxFileBytes）")
                 null
             } else {
-                bytes
+                val out = ByteArrayOutputStream()
+                file.inputStream().use { input ->
+                    val buffer = ByteArray(8 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        total += read
+                        if (total > maxFileBytes) {
+                            warn("资源读取时超过单文件上限，按不可用处理：$key（$total > $maxFileBytes）")
+                            return null
+                        }
+                        out.write(buffer, 0, read)
+                    }
+                }
+                out.toByteArray()
             }
         } catch (t: IOException) {
             warn("资源读取失败，按不可用处理：$key（${t::class.java.simpleName}: ${t.message}）")

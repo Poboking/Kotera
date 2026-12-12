@@ -73,6 +73,13 @@ interface AssetMountPort {
      */
     fun mount(key: AssetKey, value: Any?, generation: Long): Boolean
 
-    /** 回收/卸载正式指针（trimTo 回收 READY 句柄时经 VmCommand 调用）；缺省 no-op。 */
-    fun unmount(key: AssetKey, generation: Long): Boolean = true
+    /**
+     * 回收/卸载正式指针（trimTo 回收 READY 句柄时经 VmCommand 调用）；缺省 no-op。
+     *
+     * @param expected 本次挂载的产物身份（[AssetHandle.peek] 捕获的挂载值，或 mount 成功后
+     *   复核失败回滚时的 decoded）。实现方必须**按身份**卸载：目标池当前值与 [expected] 匹配
+     *   才移除并回收；不匹配说明同键已被新挂载替换，旧 unmount 命令晚到时不得回收新值
+     *   （F-L-02）。null = 调用方放弃身份校验（兼容旧实现，目标按 key 移除当前值）。
+     */
+    fun unmount(key: AssetKey, generation: Long, expected: Any?): Boolean = true
 }

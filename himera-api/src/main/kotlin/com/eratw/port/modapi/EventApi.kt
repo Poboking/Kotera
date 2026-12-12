@@ -21,6 +21,19 @@ package com.eratw.port.modapi
  *
  * clean 语义（§18.7）：mod 须守引擎事件序契约（§6.1），不替换 ERB dispatch；SINGLE 终止旗标
  * 只截断本桶余下成员、不跨桶（与引擎 `EventRegistry` 同口径）。
+ *
+ * ## 语料事件成员要不要 manifest 声明（v33，REQ-MODAPI-RW-MOTIVE REQ-8）
+ *
+ * **不要。** 语料里已有的事件（如 `@EVENTTURNEND`，由 `EVENTTURNEND.ERB` 定义）在链接期
+ * 进 `SymbolCatalog.events`，宿主把键集灌成已知事件集后直接 [register] 即可；manifest 的
+ * `hooks` 域只管**函数 / 事件 hook 槽**，没有也不需要一个「事件成员授权表」。
+ * 只有**自造事件话题**才走 [declare]（先声明再 register/trigger），与语料事件相撞反而当场拒绝。
+ *
+ * `@EVENTTURNEND` 每天由引擎 `beginTurnend` 调用一次（`ProcessRuntime` 侧
+ * `callScript("EVENTTURNEND", true, true)`，对应 C# `Process.cs:2530-2538`）——它是
+ * **广播事件**，era 事件可有多个成员（`specs/loader.md:356-357`），mod 加一个 NORMAL 桶成员
+ * 不影响其它成员的桶序。该事件是否在当前会话已知集里取决于**本次语料定义了它**：先
+ * [exists] / [knownEventKeys] 自查；已知集非空时注册未知名当场 IAE 并附最近候选。
  */
 interface EventApi {
     /**

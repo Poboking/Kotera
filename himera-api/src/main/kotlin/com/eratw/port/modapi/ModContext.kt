@@ -124,6 +124,51 @@ interface ModContext {
     val gameState: GameStateApi
 
     /**
+     * 按瞬时 charIndex 读原版**角色量**（v32，REQ-1；键语法与失败语义见 [CharacterReadApi]）。
+     *
+     * 与 [gameState] 的分工：全局量走 [gameState]，角色量走本面。两面的失败口径**故意不同**——
+     * [gameState] 缺变量返哨兵（v1 冻结契约），本面缺变量**抛**（打分器必须能区分「0」与「读不到」）。
+     *
+     * 装配状态：宿主持有 `VariableStore` 时注入只读实现；未注入（旧装配 / 台架未接）时是
+     * **显式 fail-closed** 桩 —— 四个入口一律抛 [UnsupportedOperationException] 并点名 packageId，
+     * 不返回静默 0 / ""（那会让打分器把「没接线」算成「所有人好感度都是 0」）。
+     */
+    val characterRead: CharacterReadApi
+
+    /**
+     * Kotlin → ERB 函数调用面（v34，REQ-MODAPI-RW-MOTIVE REQ-4）：按函数键复用已装载的
+     * 非事件 ERB 函数并取回 RESULT 投影，可在 VM 执行中（hook 处理器里）调用。
+     *
+     * 装配状态：宿主在 `onLoad` 之前经会话 runtime 注入；未注入（旧装配 / 台架未接）时是
+     * **显式 fail-closed** 桩 —— [EraCallApi.call] 抛 [UnsupportedOperationException] 并点名
+     * packageId，不返回静默 null（那会让作者以为「函数成功返回空」）。
+     */
+    val eraCall: EraCallApi
+
+    /**
+     * 角色变量受控写面（v35，REQ-MODAPI-RW-MOTIVE REQ-2）：把动机层关系图**兼容投影**回
+     * 原版槽位（`RELATION` / `CFLAG:好感度`），让旧脚本与旧存档继续按原语义工作。
+     *
+     * 写入受 manifest `character-write-grants` 逐名授权（未声明当场抛 IAE），经转移边界排队
+     * 兑现；落库写的是**游戏自己的变量**，因此 ERB 立即可见、随存档保存，且禁用 mod 不回滚
+     * （口径与理由见 [CharacterWriteApi]）。
+     *
+     * 装配状态：宿主在 `onLoad` 之前注入；未注入时是显式 fail-closed 桩 —— [CharacterWriteApi.setInt]
+     * 抛 [UnsupportedOperationException] 并点名 packageId，**不静默成功**（写面的静默成功会让
+     * 作者基于不存在的投影继续算分）。
+     */
+    val characterWrite: CharacterWriteApi
+
+    /**
+     * 数组元素显式下标写面（v35，REQ-MODAPI-RW-MOTIVE REQ-3）：写 `SHAFFLE_ARRAY:(i)` 一类
+     * 1 维 / 2 维非角色数组格，让「洗牌后按序重排」不必重写原函数。
+     *
+     * 写入受 manifest `array-write-grants` 逐名授权，且只放行 `SAVEDATA` 数组（非 SAVEDATA 每次
+     * 读档重建，写进去下一帧就没了）。装配状态同 [characterWrite]：未注入即 fail-closed UOE。
+     */
+    val arrayWrite: ArrayWriteApi
+
+    /**
      * 确定性随机数面（§21.6，**P1 工程契约，非 ABI**）。
      *
      * **与 ERB 的 `RAND` 是两条独立流**：本面不消费原版随机流、也不影响 `RANDDATA`

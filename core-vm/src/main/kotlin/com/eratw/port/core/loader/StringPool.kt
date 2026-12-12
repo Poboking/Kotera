@@ -65,7 +65,9 @@ class StringPool(initialCapacity: Int = 1 shl 12) {
     val distinct: Int get() = size
 
     /**
-     * 装载收尾武装：之后去重表条数超过 [maxDistinct] 就整表重置。
+     * 装载收尾武装：之后去重表条数一到 [maxDistinct] 就整表重置（闸在扩容前、
+     * 用 >= 判等；旧口径的「超过才重置」会让表在预算边界先翻倍一次再立刻丢弃，
+     * 与 `ArgInterner` 的 OOM-B3 同形）。
      * 只许在装载趟结束后调（`Program.armRuntimeCodeCacheBudgets`）；对未武装实例零影响。
      */
     fun armRuntimeDistinctBudget(maxDistinct: Int) {
@@ -75,6 +77,11 @@ class StringPool(initialCapacity: Int = 1 shl 12) {
     /** 返回与 [s] 内容相等的代表实例（可能就是 [s] 自己）。 */
     fun intern(s: String): String {
         requests++
+        // 预算闸必须前于扩容、用 >=：串池与 ArgInterner 预算同为 1 shl 18，
+        // 3/2 负载因子下翻倍点虽暂未与预算重合，但一旦重合，「先 grow 后判 >」就会
+        // 先分一张注定被整表重置丢弃的大表，堆贴顶时那一发就是 OOM（OOM-B3 同源）。
+        // 未武装时 budget=Int.MAX_VALUE，size 永远到不了，装载趟行为逐字不变。
+        if (size >= runtimeDistinctBudget) resetTableForRuntime()
         if (size * 3 >= table.size * 2) grow()
         var i = slotOf(s)
         while (true) {
@@ -82,7 +89,6 @@ class StringPool(initialCapacity: Int = 1 shl 12) {
             if (cur == null) {
                 table[i] = s
                 size++
-                if (size > runtimeDistinctBudget) resetTableForRuntime()
                 return s
             }
             if (cur === s || cur == s) {

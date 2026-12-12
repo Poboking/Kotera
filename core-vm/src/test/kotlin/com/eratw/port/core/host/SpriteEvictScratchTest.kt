@@ -226,10 +226,12 @@ class SpriteEvictScratchTest {
         val budget = resident / 2L
 
         val r = pool.evictCompositedSpritesWithinBudget(resident, budget, scratch = SpriteEvictScratch())
-        assertEquals(2, r.sprites, "同一个 GID 挂两个名字 ⇒ 两个名字一起消失（旧钉法不变）")
-        assertEquals(16L, r.pixels)
-        assertNull(pool.find("OUT_STAND"))
-        assertNull(pool.find("OUT_FACE"))
-        assertEquals(0L, composed.pixelBytes, "选中的缓冲本体已 dispose")
+        // 2026-12-08 起这一档**先搬 native**：摘名字不可逆而搬 native 同样让像素离开 Java 堆，
+        // 且语料的重算闸靠名字恒真。搬得动时名字保留、缓冲不 dispose，r.pixels 记搬走的像素数。
+        assertEquals(0, r.sprites, "搬 native 成功时不许摘名字")
+        assertEquals(16L, r.pixels, "16 个像素被搬进 native")
+        assertTrue(pool.find("OUT_STAND") != null, "搬 native 不摘名字")
+        assertTrue(pool.find("OUT_FACE") != null, "搬 native 不摘名字")
+        assertEquals(0L, composed.pixelBytes, "像素搬进 native 后 Java 侧读数归零")
     }
 }

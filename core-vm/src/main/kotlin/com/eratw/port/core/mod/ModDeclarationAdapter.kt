@@ -139,6 +139,8 @@ object ModDeclarationAdapter {
         settings = manifest.settings.map { toSettingDeclaration(it) },
         declarationPositions = manifest.declarationPositions,
         writeGrants = manifest.writeGrants.map { toWriteGrantDeclaration(it) },
+        characterWriteGrants = manifest.characterWriteGrants.map { toWriteGrantDeclaration(it) },
+        arrayWriteGrants = manifest.arrayWriteGrants.map { toWriteGrantDeclaration(it) },
     )
 
     /**

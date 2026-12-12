@@ -627,7 +627,7 @@ class ManifestCodecTest {
         val ex = assertFailsWith<ManifestFormatException> { ManifestCodec.decode(legacyV1Bytes()) }
         val m = ex.message!!
         assertTrue(m.contains("RT2MANIFEST/1 已拒载"))
-        assertTrue(m.contains("请用 /3 至 /9 的编码器重出 Manifest"))
+        assertTrue(m.contains("请用 /3 至 /11 的编码器重出 Manifest"))
         assertTrue(m.contains("phase-jobs") && m.contains("B2"))
         assertTrue(m.contains("RT2MANIFEST/3"))
 
@@ -636,7 +636,7 @@ class ManifestCodecTest {
         v2[0] = "RT2MANIFEST/2"
         val ex2 = assertFailsWith<ManifestFormatException> { ManifestCodec.decode(toBytes(v2)) }
         assertTrue(ex2.message!!.contains("RT2MANIFEST/2 已拒载"))
-        assertTrue(ex2.message!!.contains("请用 /3 至 /9 的编码器重出 Manifest"))
+        assertTrue(ex2.message!!.contains("请用 /3 至 /11 的编码器重出 Manifest"))
         // 列全实收版本的判据不写在这里（会随版本落后而变烂），见 [legacyRejectionCopyListsEveryVersionTheDecoderAccepts]。
 
         val unknown = encodeLines(base())
@@ -683,6 +683,9 @@ class ManifestCodecTest {
             val bogus = versionsInRejectionList(m) - accepted
             assertTrue(bogus.isEmpty(), "$legacy 的拒载文案列了 magic 闸不收的版本 $bogus（实收=$accepted）")
         }
+        // 两边必须逐名相等：探针实测的「过了 magic 闸」与提示列的「闸接受哪些首行」是同一件事的
+        // 两个读数。ABI 35 时这里的红抓到的正是真缺陷 —— 闸认 `/11` 而 `err(...)` 的提示只列到
+        // `/10`，已在 ManifestCodec 补上 `MAGIC_SCOPED_WRITES`（本笔的产品侧修复）。
         assertEquals(
             accepted,
             versionsInUnknownMagicHint(),

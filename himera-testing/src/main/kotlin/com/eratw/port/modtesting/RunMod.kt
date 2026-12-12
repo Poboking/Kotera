@@ -9,9 +9,10 @@ class TestModSession(val mod: EraMod, val context: TestContext) {
     /**
      * 走 `onDisable` 生命周期（作者应断言禁用后数据已写回 `context.storage`）。
      *
-     * **先代撤后回调**（A3 代撤对齐，2026-11-26；与生产同序）：本包经七面（events / hooks /
-     * phases / jobs / interactions / actions / ui）返回的 [Registration] 在 `onDisable` **之前**
-     * 全部代撤 —— 消 MOD-017/018 两世界差异（旧形态只裸调 onDisable，作者不自持返回值时
+     * **先代撤后回调**（A3 代撤对齐，2026-11-26；F-M2-01 补 functions；与生产同序）：本包经
+     * 八面（events / hooks / phases / jobs / interactions / actions / ui / functions）返回的
+     * [Registration] 在 `onDisable` **之前**全部代撤 —— 消 MOD-017/018 两世界差异（旧形态只裸调
+     * onDisable，作者不自持返回值时
      * 台架禁用后处理器仍命中、装进生产却是先撤销后回调）。作者自持的返回值再 unregister 是
      * 幂等 no-op，不冲突；`onDisable` 里新注册的项**不**在本次代撤范围（与生产同口径）。
      */
@@ -63,7 +64,7 @@ class TestModSession(val mod: EraMod, val context: TestContext) {
  * 装配一个 mod：`onLoad(context)` → `onEnable()`，返回 [TestModSession]。
  *
  * 这是作者单测的入口：不启引擎。除资源面外只要 `:himera-testing` + `:himera-api`；资源面直接复用
- * `:core-vm` 的 `ModResourceStore` 真实现（唯一依赖例外，见 `himera-testing/build.gradle.kts`）。
+ * `:core-vm` 的 `ModResourceStore` 真实现（唯一依赖例外，见 `mod-testing/build.gradle.kts`）。
  *
  * [faces] 是三个 fail-closed 桩面（roster / actions / functions）的可选注入口（ModDX4-B6，
  * 见 [BenchFaces]）：缺省不注 = 桩面行为与注入口引入前逐位一致。要复用 `:core-vm` 真实现

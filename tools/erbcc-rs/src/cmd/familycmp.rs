@@ -542,12 +542,14 @@ fn report(
     // `EVENTCOM` 在 `fromEN/QOL/QoL_Misc.ERB` 有两个标签，基线里就有两个成员位，
     // 只数「可覆盖」的那些会整体错位。禁载/不可覆盖的 unit 同样占位（见 `member_by_file`）。
     let file_ord = file_ordinals(units);
+    // 禁载表来自基线 manifest（与产出它的那次编译同尺），不再在本侧硬编码目录前缀。
+    let disabled = load_disabled_erb(baseline);
     for (uidx, u) in units.iter().enumerate() {
         // 编译期「整文件禁载」（`ErbPatchPolicy` 等价）：命中的 unit 在 Kotlin 侧**切片阶段**
         // 就被排除，产物只剩合成收尾（见 `patch_excluded` 的 KDoc）。这里刻意**不 continue**：
         // 清空语句后照常预测 + 与基线逐条比，让「预测空体 = 基线空体」这件事由指令比对裁定，
         // 而不是靠本侧的读数计数器自我证明。
-        let excluded = patch_excluded(&u.file);
+        let excluded = patch_excluded(&u.file, &disabled);
         if !excluded {
             if !u.covered() {
                 continue;
@@ -1154,11 +1156,61 @@ fn file_ordinals(units: &[Unit]) -> Vec<(usize, usize)> {
 /// 所以本侧要复刻的是「**预测空体**」，不是「跳过比对」——禁载 unit 的 stmts 清空后照常走
 /// `family::emit_unit` 与基线逐条比，形态不一致照样判红。
 ///
-/// 只按 `Unit.file` 的**相对路径前缀**判定（不按函数名，不是白名单）：`ErbPatchPolicy`
+/// 只按 `Unit.file` 的**相对路径**判定（不按函数名，不是白名单）：`ErbPatchPolicy`
 /// 的排除对象本身就是文件。
-fn patch_excluded(rel: &str) -> bool {
-    const EXCLUDED_PREFIXES: [&str; 1] = ["DLC/AI对话补丁/"];
-    EXCLUDED_PREFIXES.iter().any(|p| rel.starts_with(p))
+///
+/// **判据必须读基线自己的 `disabled-erb` 段，不许在本侧硬编码目录。** 旧实现写死
+/// `["DLC/AI对话补丁/"]`，那是 ai-chat 插件 `enabled: false` 年代的快照；2026-12-04
+/// PLUGIN-ENABLE-1 把 `specs/native-plugins.input.yaml:34-42` 的 `ai-chat` 翻成
+/// `enabled: true` 后该目录**不再禁载**（启用插件拥路径受 `ErbPatchPolicy.kt:19-20` 保护），
+/// 而基线里这些函数是有正常函数体的。本侧继续按旧前缀把语句清空，就拿「空体预测」去比
+/// 「非空体基线」，必然报 89 条 `指令条数：预测 2 vs 基线 40` 的假红（实测全部集中在
+/// `DLC/AI对话补丁/`）。改为以基线 manifest 的 `disabled-erb-file <rel>` 为准，与产出该
+/// 基线的那次编译同尺；读不到 manifest（或段为空）即零禁载。
+fn normalize_erb_rel(rel: &str) -> String {
+    let s = rel.replace('\\', "/");
+    let s = s.strip_prefix("./").unwrap_or(&s);
+    s.trim_start_matches('/').to_ascii_lowercase()
+}
+
+/// 基线 `program.erbc` 同目录 `manifest.txt` 里登记的禁载脚本集合。
+///
+/// 段格式由 `ErbcArtifacts.kt:348-350` 钉死：`disabled-erb N` 后跟 N 行
+/// `disabled-erb-file <rel>`；`ErbPatchExclusionTest.kt:265-268` 保证零禁载时**整段不写**。
+fn load_disabled_erb(baseline: &Path) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let manifest = baseline.with_file_name("manifest.txt");
+    let Ok(bytes) = fs::read(manifest) else {
+        return out;
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    for line in text.lines() {
+        if let Some(rel) = line.strip_prefix("disabled-erb-file ") {
+            let rel = normalize_erb_rel(rel.trim());
+            if !rel.is_empty() {
+                out.insert(rel);
+            }
+        }
+    }
+    out
+}
+
+fn patch_excluded(rel: &str, disabled: &HashSet<String>) -> bool {
+    let rel = normalize_erb_rel(rel);
+    if rel.is_empty() {
+        return false;
+    }
+    disabled.iter().any(|rule| {
+        let rule = rule.trim_end_matches('/');
+        // 目录规则（以 / 结尾）走前缀且认目录边界；文件规则走全路径相等。
+        if rule.is_empty() {
+            false
+        } else if rel == rule {
+            true
+        } else {
+            rel.starts_with(&format!("{rule}/"))
+        }
+    })
 }
 
 /// 基线侧车 `program.meta` 的 `files` 段（`BootMetadata.kt:832-834`）：
@@ -1808,6 +1860,43 @@ pub fn compare_built_arg(
             (*bd, *bc, bcols, be),
             (*ad, *ac, acols, ae),
         ),
+        // `SP_CALL` / `SP_CALLF` / `SP_CALL_SHARP` 的 `callTriple`（`ErbcWriter.kt:1144-1151`）：
+        // 函数名 / 子名列 / 实参列三项全是 `internOpt` 的**表达式节点下标**（不是语句串池）。
+        // 项数属形状（硬），节点内容归符号层（软）。旧版没有这条臂，`CHAT_ACTION` 两条带
+        // `ArgBody::Call` 的实参会掉到末尾「元数据」兜底 ⇒ 明明两侧 Debug 打印逐字相同却判红。
+        (
+            ArgBody::Call { name: bn, args: ba, params: bp },
+            ArgBody::Call { name: an, args: aa, params: ap },
+        ) => {
+            if let Some(d) = cmp_u32_slots(
+                cb,
+                pool,
+                std::slice::from_ref(bn),
+                std::slice::from_ref(an),
+            ) {
+                return Some(d);
+            }
+            for (label, built, base) in [
+                ("子名", ba.as_slice(), aa.as_slice()),
+                ("实参", bp.as_slice(), ap.as_slice()),
+            ] {
+                if built.len() != base.len() {
+                    return Some(Diff {
+                        hard: true,
+                        kind: "参数形态",
+                        what: format!("{label}项数 基线 {} vs 构造 {}", base.len(), built.len()),
+                    });
+                }
+                if let Some(d) = cmp_u32_slots(cb, pool, built, base) {
+                    return Some(Diff {
+                        kind: d.kind,
+                        hard: d.hard,
+                        what: format!("{label}：{}", d.what),
+                    });
+                }
+            }
+            None
+        }
         // 5 `INT_ASIGN` / 6 `STR_ASIGN`（VARI / VARS，`ErbcWriter.kt:954-964`）：
         // 名是**语句串池**下标（两池量级/序都不同，必须按串内容比）；长度列是裸 `i32`，
         // 逐位硬比；尾项按标签分 —— 5 是表达式节点（走 `cmp_nodes`）、6 是语句串池下标。
@@ -2303,19 +2392,30 @@ mod tests {
         }
     }
 
-    /// 禁载判定只认**路径前缀**（`ErbPatchPolicy.kt:139-143` 的 `erbPathPrefixes`），
-    /// 与函数名无关；且与 Kotlin `String.startsWith` 同款**大小写敏感**。
+    /// 禁载判定只认**基线 manifest 登记的路径**（`ErbcArtifacts.kt:348-350`），与函数名无关。
+    /// 判据来自基线自身，不再是本侧的硬编码目录快照。
     #[test]
-    fn patch_excluded_is_path_prefix_based() {
-        assert!(patch_excluded("DLC/AI对话补丁/人设.erb"));
-        assert!(patch_excluded("DLC/AI对话补丁/参数返回.ERB"));
-        // 目录名只差一个前缀字符 / 同级别目录：不在册，不得误伤。
-        assert!(!patch_excluded("DLC/AI对话补丁.x/人设.erb"));
-        assert!(!patch_excluded("DLC/音乐补丁/音乐播放.ERB"));
-        assert!(!patch_excluded("fromEN/QOL/QoL_Misc.ERB"));
-        assert!(!patch_excluded(""));
-        // 大小写敏感：Kotlin `startsWith` 缺省即精确比较，这里同口径。
-        assert!(!patch_excluded("dlc/AI对话补丁/人设.erb"));
+    fn patch_excluded_follows_baseline_manifest() {
+        let disabled: HashSet<String> = [
+            "DLC/AI对话补丁/人设.erb",
+            "dlc/音乐补丁/", // 目录规则
+        ]
+        .into_iter()
+        .map(normalize_erb_rel)
+        .collect();
+        assert!(patch_excluded("DLC/AI对话补丁/人设.erb", &disabled));
+        // 路径归一大小写不敏感（`ErbPatchPolicy.normalize` + 规则语法大小写不敏感）。
+        assert!(patch_excluded("dlc/ai对话补丁/人设.erb", &disabled));
+        // 同目录里没登记的另一个文件：不得被整目录误伤。
+        assert!(!patch_excluded("DLC/AI对话补丁/对话调用.erb", &disabled));
+        // 目录规则认目录边界。
+        assert!(patch_excluded("DLC/音乐补丁/a.ERB", &disabled));
+        assert!(!patch_excluded("DLC/音乐补丁.x/a.erb", &disabled));
+        assert!(!patch_excluded("fromEN/QOL/QoL_Misc.ERB", &disabled));
+        assert!(!patch_excluded("", &disabled));
+        // ai-chat 启用后旧硬编码前缀不该再误伤这 89 个函数。
+        let empty = HashSet::new();
+        assert!(!patch_excluded("DLC/AI对话补丁/对话调用.erb", &empty));
     }
 
     /// 源内序号必须把**不可覆盖/禁载**的同名同文件 unit 一起数：
@@ -2439,14 +2539,18 @@ mod rust6_cmp_tests {
 
     #[test]
     fn unknown_shape_still_hard_through_catch_all() {
-        // SP_PRINT_IMG（ArgTag 31）两侧同形状但无专臂：catch-all 必须继续判硬（fail-loud）。
+        // `HtmlLineEnd`（ArgTag 47）只由解码器产出、构造路径不可达 ⇒ 本文件没有专臂：
+        // catch-all 必须继续判硬（fail-loud），否则将来有人给它加了生产点却忘分类，
+        // 会静默按「软」放过，等于关掉一条对拍判据。
+        // （原用例拿 `SP_PRINT_IMG` 当未建模样本 —— 该形状自 VARI/VARS 定义腿起已有专臂，
+        // 故改用仍未建模的解码器专用形状。）
         let cb = CodeBuilder::new();
         let pool = cb.stmt_pool_snapshot();
         let b = Arg {
-            tag: 31,
+            tag: 47,
             is_const: false,
             konst: None,
-            body: ArgBody::PrintImg { name: 0, nameb: 1, namem: 2, parts: None },
+            body: ArgBody::HtmlLineEnd { term: 0, line_end: 1 },
         };
         let d = compare_built_arg(&cb, &pool, Some(&b), Some(&b)).expect("未建模形状应判差异");
         assert!(d.hard, "未建模形状必须走 catch-all 判硬");

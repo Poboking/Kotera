@@ -98,6 +98,8 @@ object MemoryBudget {
      * @param pixels Java 像素池上限（`GraphicsPool.defaultPixelBudgetBytes` 同源）
      * @param code 代码缓存上限（节点 + 语句 + 钉住三笔的折字节）
      * @param nativeCaches 我们自己的 native 缓存上限（三张工作表 + 降级 + 位图/帧）
+     * @param nativePixels `OffHeapPixels` 像素住所上限（`GraphicsPool.defaultNativePixelBudgetBytes`
+     *   同源）；`0` = 未接（此时诊断行写 `natpx0`，不装成「已设上限」）
      * @param scratch 临时解码额度
      * @param reserve 安全余量（[HeapReserve.reserveBytes]）
      */
@@ -107,9 +109,18 @@ object MemoryBudget {
         val nativeCaches: Long,
         val scratch: Long,
         val reserve: Long,
+        val nativePixels: Long = 0L,
     ) {
-        /** 可回收缓存合计（像素 + 代码 + native）。**这是额度，不是占用**，见 [Reading]。 */
-        val evictableTotal: Long get() = pixels + code + nativeCaches
+        /**
+         * 可回收缓存合计（像素 + 代码 + native 缓存 + native 像素住所）。**这是额度，不是占用**，
+         * 见 [Reading]。
+         *
+         * native 像素住所算进来，是因为它和另外三项一样「逐出后可重建」——
+         * 像素搬回 Java 堆（一次 memcpy）或直接 dispose 都能回收它，代价只差在「要不要重算」
+         * （见 `GraphicsBuffer.nativePixelBytes` 的 KDoc）。漏记它会让 census 少报一整档
+         * native 额度，正是「账本看不见 GPU 之外那半边」的老毛病。
+         */
+        val evictableTotal: Long get() = pixels + code + nativeCaches + nativePixels
 
         /** 四类合计（常驻按 0 计，因为它没有上限）。 */
         val totalCap: Long get() = evictableTotal + scratch + reserve
@@ -174,6 +185,35 @@ object MemoryBudget {
     const val NATIVE_CACHE_GENEROUS_BYTES: Long = 384L * 1024L * 1024L
 
     /**
+     * native **像素住所**额度的封顶（Byte）：384 MiB，与 [NATIVE_CACHE_GENEROUS_BYTES] 同一档。
+     *
+     * 两者同值不是巧合，是一条**进程级**约束：native 侧已经不是「越多越好」的世界 ——
+     * `libc` 的 `malloc` 失败（`ByteBuffer.allocateDirect` 抛的 `OutOfMemoryError`）在
+     * Android 上直接杀进程，比 Java 堆 OOM 更难救（Java OOM 还有自救链，见 `MemoryGovernor`）。
+     * 所以像素住所只许占到「放开档位图缓存」这一档的体量，两档相加就是我们对进程 native
+     * 预算的自认上限；真正的进程门禁（PSS 填充率）在 [Reading.pssUsable] 那一套里，
+     * 本常数不替它拍板（[spendableBytes] 的 KDoc 说明为什么 PSS 不能当可分配池）。
+     */
+    const val NATIVE_PIXEL_CAP_CEILING: Long = NATIVE_CACHE_GENEROUS_BYTES
+
+    /**
+     * native **像素住所**额度的分母（`heapMax ÷ 2`）：`OffHeapPixels` 把画过的合成图整幅搬进
+     * direct buffer 之后，那一批像素的常驻地。
+     *
+     * 为什么是 ÷2 而不是与 Java 像素档同一条 ÷4：两者量的不是同一件事。Java 像素档
+     * （[PIXEL_CAP_DIVISOR]）是「**常驻**多少像素」的上限，需要给装载基线、瞬时拷贝留 3/4；
+     * native 像素档是「Java 已付不出那份像素之后，把**同一批**像素挪到另一侧」的上限 ——
+     * 它必须装得下「Java 侧刚被迫让出来的那一批」，否则保不住的那几张就要回到
+     * dispose + 摘名（映姫 514 张 270×270 = 149 MiB、Sprite 名只有一个创建闸，
+     * 摘一个名字整批重算；见 `OffHeapPixels` 的 KDoc）。÷2 在 512 MiB 挡给 256 MiB，
+     * 装得下那批 149 MiB 还留一半；在 1 GiB 挡给 384 MiB（见 [NATIVE_PIXEL_CAP_CEILING] 的封顶）。
+     *
+     * 不随 [MemoryTier] 放开档变：放开档抬的是**位图缓存**（[NATIVE_CACHE_GENEROUS_BYTES]），
+     * 那不是像素住所。
+     */
+    const val NATIVE_PIXEL_CAP_DIVISOR: Long = 2L
+
+    /**
      * 四类额度的**单一供给**（W2）：所有 owner 从这里取数，不各写一份算式。
      *
      * 只给「初值逐值等价」用 —— 本波的产出必须是「换成统一供给以后，每个数都与改造前逐字相同」。
@@ -188,6 +228,8 @@ object MemoryBudget {
         val nativeCacheBytes: Long,
         val scratchBytes: Long,
         val reserveBytes: Long,
+        /** `OffHeapPixels` 像素住所额度；`Long.MAX_VALUE` = 堆上限不可知（档不生效）。 */
+        val nativePixelsBytes: Long = 0L,
     ) {
         /** 换成 [Limits]（账本读法）。 */
         fun toLimits(): Limits = Limits(
@@ -196,6 +238,7 @@ object MemoryBudget {
             nativeCaches = nativeCacheBytes,
             scratch = scratchBytes,
             reserve = reserveBytes,
+            nativePixels = nativePixelsBytes,
         )
     }
 
@@ -207,9 +250,12 @@ object MemoryBudget {
      * - native = 放开档 384 MiB / 其余 192 MiB（判式仍是 [MemoryTier.isGenerous]，不在本类重写）；
      * - 临时 = `heapMax ÷ 4`、余量 = [HeapReserve.reserveBytes]。
      *
+     * 第四条（native 像素住所，2026-12-08 起）= `min(heapMax ÷ 2, NATIVE_PIXEL_CAP_CEILING)`，
+     * 取法与理由见 [NATIVE_PIXEL_CAP_DIVISOR] / [NATIVE_PIXEL_CAP_CEILING] 的 KDoc。
+     *
      * 堆上限不可知（`<= 0` 或 `Long.MAX_VALUE`）时像素返回 `Long.MAX_VALUE` = 「预算档不生效」
      * （与 `GraphicsPool.defaultPixelBudgetBytes` 的回落逐字一致：绝不拿拍出来的绝对值截桌面装置），
-     * 其余三项按「未设」返回 0。
+     * native 像素住所按同一条口径回落，其余三项按「未设」返回 0。
      */
     fun capsFor(heapMax: Long, codeCacheBytes: Long = 0L): Caps {
         val unknown = heapMax <= 0L || heapMax == Long.MAX_VALUE
@@ -223,6 +269,11 @@ object MemoryBudget {
             },
             scratchBytes = if (unknown) 0L else heapMax / SCRATCH_SHARE_DIVISOR,
             reserveBytes = if (unknown) 0L else HeapReserve.reserveBytes(heapMax),
+            nativePixelsBytes = if (unknown) {
+                Long.MAX_VALUE
+            } else {
+                (heapMax / NATIVE_PIXEL_CAP_DIVISOR).coerceAtMost(NATIVE_PIXEL_CAP_CEILING)
+            },
         )
     }
 
@@ -233,6 +284,7 @@ object MemoryBudget {
         code: Long,
         nativeCaches: Long,
         overrides: Overrides = Overrides(),
+        nativePixels: Long = 0L,
     ): Limits = Limits(
         pixels = pixels,
         code = code,
@@ -241,6 +293,7 @@ object MemoryBudget {
             ?: if (heapMax > 0L) heapMax / SCRATCH_SHARE_DIVISOR else 0L,
         reserve = overrides.reserve
             ?: if (heapMax > 0L) HeapReserve.reserveBytes(heapMax) else 0L,
+        nativePixels = nativePixels,
     )
 
 
@@ -298,10 +351,84 @@ object MemoryBudget {
         return if (heapMax <= 0L || headroom <= 0L) 0L else HeapReserve.spendableBytes(headroom, heapMax)
     }
 
+    // =========================================================================
+    // 跨域总账（W3）：native 一侧的**一个总数** + 由进程 PSS 驱动的**一个水位**
+    // =========================================================================
+
+    /**
+     * native 侧的自认上限（字节）= 我们自己的 native 缓存（[Caps.nativeCacheBytes]）+
+     * native 像素住所（[Caps.nativePixelsBytes]）。
+     *
+     * 为什么需要「一个总数」而不是继续各报各的：两个数是**同一个稀缺资源的两份划分**。
+     * Android 不暴露进程 native 上限，`ByteBuffer.allocateDirect` 交不出来时抛
+     * `OutOfMemoryError` 直接杀进程（没有 Java OOM 那种自救链），所以对这个进程唯一有意义的
+     * 约束是「两边加起来多少」，不是「各自多少」。这条总数是 [nativeScaleFor] 缩放的对象，
+     * 也是报告里该被看见的那个数（`describe` 的 `nat` / `natpx` 两项相加）。
+     *
+     * 任一分量为「档不生效」（`Long.MAX_VALUE`）⇒ 总数也是 `Long.MAX_VALUE`（不装成有上限）。
+     */
+    fun nativeTotalBytes(caps: Caps): Long = when {
+        caps.nativeCacheBytes == Long.MAX_VALUE || caps.nativePixelsBytes == Long.MAX_VALUE -> Long.MAX_VALUE
+        caps.nativeCacheBytes < 0L || caps.nativePixelsBytes < 0L -> 0L
+        else -> caps.nativeCacheBytes + caps.nativePixelsBytes
+    }
+
+    /**
+     * 进程 PSS 填充率（0..1）；读不到或未标定返回 `-1`（**不参与**判档）。
+     *
+     * 与 [indexOf] 里 PSS 那一支逐字同口径（[Reading.pssUsable]），这里单独开一个口是因为
+     * W3 的缩放**只许吃 PSS**，见 [nativeScaleFor] 的「为什么 Java 堆不进来」。
+     */
+    fun pssFillOf(reading: Reading): Double =
+        if (reading.pssUsable) reading.pssBytes.toDouble() / reading.processCeilingBytes.toDouble() else -1.0
+
+    /**
+     * W3 水位 → native 侧额度的缩比（per-mille，[NATIVE_SCALE_FULL] = 不缩）。
+     *
+     * 分档（闭区间下沿）：`>= 0.94` → 250；`>= 0.88` → 400；`>= 0.80` → 600；其余 → 1000。
+     * 两条下界不是新拍的尺子：0.80 是像素档的主动回收线（`RunWatch.RELEASE_AT_PERCENT`），
+     * 0.88 与 0.94 就是本类的 [TIGHT_INDEX] / [CRITICAL_INDEX]。
+     *
+     * ## 为什么 Java 堆填充率不进来（这条是整笔 W3 的关键判据）
+     *
+     * 两种资源的「紧」要求的**动作方向相反**：
+     * - **Java 堆紧** ⇒ 该把像素**搬去** native（这正是 0.2.488 那次真机闪退的解法，
+     *   映姫 514 张预合成图、11.8 s 重算）。此时缩 native 额度等于把唯一的降级出口堵死，
+     *   下一张图只能 dispose + 摘名 ⇒ 整批重算 ⇒ 堆更快贴顶。方向反了就会制造新的崩溃。
+     * - **进程 PSS 紧** ⇒ lmkd 已经在盘算这个进程，**两侧都得让**（native 缓存逐出、
+     *   像素住所拒单），因为这次是「整块的量」超了，不是「放在哪一侧」的问题。
+     *
+     * 所以缩放只由 [pssFillOf] 驱动；PSS 不可用（未标定 / 读不到）时恒 [NATIVE_SCALE_FULL]
+     * = 本机制不生效，行为与 W3 之前逐字相同 —— 不拿拍出来的分母制造「看起来在治理」的假动作。
+     */
+    fun nativeScaleFor(pssFill: Double): Int = when {
+        pssFill < 0.0 -> NATIVE_SCALE_FULL
+        pssFill >= CRITICAL_INDEX -> NATIVE_SCALE_CRITICAL
+        pssFill >= TIGHT_INDEX -> NATIVE_SCALE_TIGHT
+        pssFill >= NATIVE_SCALE_LOOSER_FLOOR -> NATIVE_SCALE_LEAN
+        else -> NATIVE_SCALE_FULL
+    }
+
+    /** 缩比满分：per-mille 的 1000（= 按静态上限原样给）。 */
+    const val NATIVE_SCALE_FULL: Int = 1000
+
+    /** 缩比最低档下沿（0.80）：与像素档主动回收线同一读数（`RunWatch.RELEASE_AT_PERCENT`）。 */
+    const val NATIVE_SCALE_LOOSER_FLOOR: Double = 0.80
+
+    /** 缩比档 `pssFill >= 0.80`：给静态上限的 60%（省四成，仍容得下映姫那种整批工作表）。 */
+    const val NATIVE_SCALE_LEAN: Int = 600
+
+    /** 缩比档：PSS 填充率到 [TIGHT_INDEX]（0.88）时给 40%。 */
+    const val NATIVE_SCALE_TIGHT: Int = 400
+
+    /** 缩比档：PSS 填充率到 [CRITICAL_INDEX]（0.94）时给 25%，此时像素住所已基本停止接纳新搬运。 */
+    const val NATIVE_SCALE_CRITICAL: Int = 250
+
     /**
      * 一行诊断文案（census / 轨迹用）。`-1` 的字段写 `?`，不写 0，避免把「没读到」读成「零占用」。
      *
-     * 形状（示例）：`heap 480/512 (94%) · pss 690/768 (90%) · crit · cap px128 code67 nat384 scr128 rsv32`
+     * 形状（示例）：`heap 480/512 (94%) · pss 690/768 (90%) · crit · cap px128 code67 nat384
+     * natpx256 scr128 rsv32`
      */
     fun describe(limits: Limits, reading: Reading, nativeLabel: String = "-"): String {
         val index = indexOf(reading)
@@ -335,8 +462,8 @@ object MemoryBudget {
             Pressure.CRITICAL -> "crit"
         }
         return "heap $heapText · pss $pssText · $band · cap px${mib(limits.pixels)} " +
-            "code${mib(limits.code)} nat${mib(limits.nativeCaches)} scr${mib(limits.scratch)} " +
-            "rsv${mib(limits.reserve)} · nat-live $nativeLabel"
+            "code${mib(limits.code)} nat${mib(limits.nativeCaches)} natpx${mib(limits.nativePixels)} " +
+            "scr${mib(limits.scratch)} rsv${mib(limits.reserve)} · nat-live $nativeLabel"
     }
 
     private fun mib(bytes: Long): String = if (bytes < 0L) "?" else (bytes / BYTES_PER_MIB).toString()

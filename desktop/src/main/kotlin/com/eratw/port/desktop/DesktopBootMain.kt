@@ -10,6 +10,7 @@ import com.eratw.port.core.loader.ProgramLoader
 import com.eratw.port.core.fn.BuiltinHost
 import com.eratw.port.core.proc.GameSession
 import com.eratw.port.core.proc.NoSaveSystemOps
+import com.eratw.port.core.proc.VmIntrospection
 import com.eratw.port.render.jvm.ScreenAssembly
 import com.eratw.port.render.view.ScreenLayout
 import com.eratw.port.sqlite.AndroidXSqliteDriver
@@ -655,16 +656,9 @@ private fun chooseSubmit(req: InputRequest?, forced: String?): String {
     }
 }
 
-/** 反射读 ProcessRuntime.vm.executedSteps（core-vm 未公开 getter；只读，不改 core-vm）。 */
-private fun vmExecutedSteps(session: GameSession): Long? = try {
-    val rt = session.runtime
-    val vmField = rt.javaClass.getDeclaredField("vm").apply { isAccessible = true }
-    val vm = vmField.get(rt) ?: return null
-    val getter = vm.javaClass.getMethod("getExecutedSteps")
-    (getter.invoke(vm) as? Number)?.toLong()
-} catch (t: Throwable) {
-    null
-}
+/** 取本次 run 已执行步数（反射面收口在 [VmIntrospection]；只读，不改 core-vm）。 */
+private fun vmExecutedSteps(session: GameSession): Long? =
+    VmIntrospection.executedStepsOf(session.runtime)
 
 private fun consoleTail(session: GameSession, n: Int): List<String> = runCatching {
     session.console.tailText(n)

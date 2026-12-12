@@ -884,7 +884,8 @@ class LineBufferConsoleSink(
     override fun appendLiveLine(text: String) {
         if (text.isEmpty()) return
         synchronized(displayLines) {
-            liveLineText += text
+            // 尾部截断：流式 Chunk 无限累积时丢弃最旧段，保证内存与单次折行成本有界（F-J-07）。
+            liveLineText = (liveLineText + text).takeLast(MAX_LIVE_LINE_CHARS)
             liveLineRows = layoutLiveLine(liveLineText)
         }
     }
@@ -5342,6 +5343,14 @@ class LineBufferConsoleSink(
 
         /** Config.MaxLog 默认值（ConfigData.cs:62）。 */
         const val DEFAULT_MAX_LINES = 5000
+
+        /**
+         * 流式临时行（[LineBufferConsoleSink.appendLiveLine]）累积原文的字符上界。
+         * 失控/恶意异步流无限 emit Chunk 时只保留尾部这么多 UTF-16 单元，避免字符串与
+         * 折行行表随单次异步调用无界增长（F-J-07）。取 16k：远大于任何正常进度分片累积，
+         * 又把单分片全量重排的成本封在有界区间；按帧/增量节流折行另立项。
+         */
+        const val MAX_LIVE_LINE_CHARS = 16_384
 
         /**
          * `Config.ButtonWrap` 的**出厂缺省**（ConfigData.cs:83 `new ConfigItem<bool>(ConfigCode.ButtonWrap,

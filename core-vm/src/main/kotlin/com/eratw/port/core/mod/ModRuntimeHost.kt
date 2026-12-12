@@ -10,7 +10,9 @@ import com.eratw.port.core.entity.IEntityKernel
 import com.eratw.port.core.fn.NativeMethodRegistry
 import com.eratw.port.core.patch.DeclarationSnapshot
 import com.eratw.port.core.vars.DimSpec
+import com.eratw.port.modapi.CharacterReadApi
 import com.eratw.port.modapi.EraMod
+import com.eratw.port.modapi.EraCallApi
 import com.eratw.port.modapi.ModApiCapability
 import com.eratw.port.modapi.ModContext
 import com.eratw.port.modapi.Registration
@@ -92,6 +94,11 @@ class ModRuntimeHost(
      */
     private val hasIntVarView: ((String) -> Boolean)? = null,
     private val hasStrVarView: ((String) -> Boolean)? = null,
+    /**
+     * 可读全局变量全集供给（v33 REQ-7）：与 [hasIntVarView] 同源从宿主装配灌入。
+     * null = 台架 / 旧装配 ⇒ `context.gameState.knownGlobals()` 返回空集（不猜）。
+     */
+    private val knownGlobalsView: (() -> Set<String>)? = null,
     private val decisionPipeline: DecisionPipeline? = null,
     /**
      * 会话级 mod 存储容器。宿主（存档侧）经它 [ModStorageStore.encode] / [ModStorageStore.load]，
@@ -271,6 +278,14 @@ class ModRuntimeHost(
             if (renderSink != null) wired.add(ModApiCapability.RENDER)
             if (durableInteractionHost != null) wired.add(ModApiCapability.DURABLE_STORY)
             if (timing != null) wired.add(ModApiCapability.TIMING)
+            if (characterRead != null) wired.add(ModApiCapability.CHARACTER_READ)
+            if (eraCall != null) wired.add(ModApiCapability.ERA_CALL)
+            // 作用域写两条（v35）：装配事实 = 宿主登记了 scoped 写落库面（含两张授权表），
+            // 与全局写面「恒接线」不同 —— 没接就没有位，声明了 requiredCapabilities 的包会被拒载。
+            if (gameStateWriteApplier?.scoped != null) {
+                wired.add(ModApiCapability.CHARACTER_WRITE)
+                wired.add(ModApiCapability.ARRAY_WRITE)
+            }
             return wired
         }
 
@@ -459,6 +474,26 @@ class ModRuntimeHost(
     var sceneSignal: SceneSignal? = null
 
     /**
+     * 角色只读面的生产实现（v32，REQ-MODAPI-RW-MOTIVE REQ-1）：app 装配侧在 [install] 之前注入
+     * [StoreCharacterReadApi]（同会话 `VariableStore` 之上的只读寻址），于是每个 context 的
+     * `characterRead` 在 onLoad / onEnable 里就可用（打分器在 onEnable 里就要读状态）。
+     *
+     * 为 null（缺省）时不注入 ⇒ 各 context 的 `characterRead` 保持显式 fail-closed 桩，
+     * 能力位 [ModApiCapability.CHARACTER_READ] 不计入 [supportedCapabilities]
+     * （声明了该位的 mod 按能力闸只拒自己，而不是运行期才炸）。
+     * **不进构造签名**：与 [sceneSignal]/[audioSink] 同口径，改装配不改构造。
+     */
+    var characterRead: CharacterReadApi? = null
+
+    /**
+     * Kotlin → ERB 函数调用面（v34，REQ-4）：装配侧从 `store.aux` 的会话 runtime 包成
+     * [ProcessRuntimeEraCall] 后注入；为 null（缺省）时各 context 的 [ModContextImpl.eraCall]
+     * 保持 fail-closed 桩，能力位 [ModApiCapability.ERA_CALL] 不进 [supportedCapabilities]。
+     * 与 [characterRead] 同口径，**不进构造签名**。
+     */
+    var eraCall: EraCallApi? = null
+
+    /**
      * 会话级运行诊断环（统一诊断面）：非 null 时 hook / 交互管线的每次判定与可挂起剧情的
      * 续体恢复失败都落一条诊断（HOOK / INTERACTION 域），崩溃报告与 DevTools 能看到
      * 「哪个 mod 的哪一步被拒/失败、原因码是什么」。
@@ -497,7 +532,9 @@ class ModRuntimeHost(
             // 数据整段留下、本会话不启用），失败原因进报告由装配侧打既有 `mod.install … active=false …` 行。
             val registrations = ArrayList<Registration>()
             val storageWasActive = storage.isActive(packageId)
-            val entry: Entry
+            // 可空：构造段 catch 要能在 entry 已登记（adopt 阶段抛错）时做对称撤销与摘除；
+            // 成功路径在 catch 之后经 checkNotNull 取回非空 entry。
+            var entry: Entry? = null
             try {
                 // 依赖的运行时状态规划看不到（版本门/onLoad/onEnable 都发生在规划之后）：到依赖者真正
                 // 装载时复查，依赖没启用 ⇒ 本 mod 不建 context 直接拒载入账（走围栏落报告失败项）。
@@ -517,6 +554,7 @@ class ModRuntimeHost(
                     intVarView = intVarView,
                     strVarView = strVarView,
                     hasIntVarView = hasIntVarView, hasStrVarView = hasStrVarView,
+                    knownGlobalsView = knownGlobalsView,
                     registrationSink = { registrations += it },
                     decisionPipeline = decisionPipeline,
                     storageStore = storage,
@@ -529,8 +567,9 @@ class ModRuntimeHost(
                     sceneSignal = sceneSignal,
                 )
                 context.durableInteractionHost = durableInteractionHost
-                entry = Entry(mod, context, registrations)
-                entries[packageId] = entry
+                val built = Entry(mod, context, registrations)
+                entry = built
+                entries[packageId] = built
                 adoptSharedFaces(
                     context,
                     sharedHookPipeline,
@@ -553,6 +592,11 @@ class ModRuntimeHost(
                 // 里就可能 register hook）：归一收在 context 写入侧（ModContextImpl.knownFunctionKeys
                 // setter），缺省空集 = 不校验，与加闸前逐位一致。
                 context.knownFunctionKeys = knownFunctionKeys
+                // 角色只读面（v32，REQ-1）：必须早于 onLoad —— 作者的打分器在 onEnable 里就读状态。
+                // 未注入时保持 context 内的 fail-closed 桩（不覆盖，避免把桩换成另一个桩）。
+                characterRead?.let { context.characterReadApi = it }
+                // Kotlin → ERB 调用面（v34，REQ-4）：与角色只读面同相位，必须早于 onLoad。
+                eraCall?.let { context.eraCallApi = it }
             } catch (t: Throwable) {
                 // storage 回退 = 既有对称操作 deactivate：activate 的副作用是「建空段 + 进激活集」，
                 // deactivate 只逆转后者、数据整段留下；装前已激活的包（读档 knownPackages）跳过，
@@ -560,13 +604,31 @@ class ModRuntimeHost(
                 // 内装配且对本文件不可见），经 logSink 落同格式错误行，失败原因不吞不留痕。
                 // 版本门的异常也走这道围栏（fail-closed：数据不删、本会话不启用）。
                 if (!storageWasActive) storage.deactivate(packageId)
+                // 构造段失败时 entry 可能已在上面登记（adopt 阶段抛错）：onLoad 未跑，先对称撤销
+                // 已收集的注册项/服务/文案/渲染面（onLoad 前通常为空，revoke 幂等），再从 entries 摘除，
+                // 避免僵尸 entry 被 shutdown 误发 onDisable/onUnload、并因 failure==null 挡住同会话重装（F-K-01）。
+                // 注意：adoptPreLoadFaces 内 adoptErbGlobalDims 已声明进共享 VariableStore 的全局维度
+                // 无法对称撤销（引擎无 undeclare，见 ErbGlobalDimBinder KDoc），仅留空变量、无注册面。
+                entry?.let { zombie ->
+                    // revokeEntry 内单个注册项 unregister 已隔离，但包级 revoke（services/render/strings）
+                    // 未包；这里再兜一层，保证撤销面异常也不挡住 entries.remove（僵尸 entry 必须摘除），
+                    // 且不掩盖原始构造异常（失败仍走下面的报告项）。
+                    runCatching {
+                        revokeEntry(zombie, "构造段失败回滚", RevokeFaces(services, strings, renderSink))
+                    }.onFailure { cleanup ->
+                        logSink("[$packageId][WARN] 构造段失败回滚的共享面撤销异常（entry 仍摘除）：" +
+                            "${cleanup::class.java.simpleName}:${cleanup.message}")
+                    }
+                    entries.remove(packageId)
+                }
                 logSink("[$packageId][ERROR] 装配失败（构造段），本 mod 不进入生命周期 " +
                     "cause=${t::class.java.simpleName}:${t.message}")
                 report += ModRuntimeState(packageId, active = false, failure = t)
                 continue
             }
-            runLoadEnable(entry, mod, packageId, storageWasActive)
-            report += ModRuntimeState(packageId, entry.enabled, entry.failure)
+            val loaded = checkNotNull(entry) { "构造段成功后 entry 必须已登记：$packageId" }
+            runLoadEnable(loaded, mod, packageId, storageWasActive)
+            report += ModRuntimeState(packageId, loaded.enabled, loaded.failure)
         }
         // 规划期就判死的（缺依赖 / 成环 / 依赖被拒的传递闭包）：按载体声明序并进报告，不进装载循环。
         report += plan.rejected

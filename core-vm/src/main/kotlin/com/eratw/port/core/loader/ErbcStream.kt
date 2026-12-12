@@ -265,11 +265,17 @@ internal const val RUNTIME_INTERN_STRING_BUDGET: Int = 1 shl 18
  *   （11.9 MiB / 41,887 ≈ 298 B/条，与上面的单条口径同量级，差在容器与块背衬开销），
  *   预算给到实测工作集的 3.1 倍 ⇒ 正常游玩（长挂机、主线 + 支线铺开）不触发逐出；
  *   逐出只在「玩过的代码」真超 13 万条时才发生，且是块级 LRU，不是整表重置。
- * - 为什么不再往上取：512 MiB 挡位里图形/渲染驻留按真机报告 ≈ 200 MiB、装载基线 ≈ 139 MiB；
- *   代码缓存侧三件相加 = 节点两表硬顶 32 MiB（[RUNTIME_NODE_ENTRY_BUDGET]）
- *   + 本表 34.6 MiB + 钉住表 ≤ 0.8 MiB（[RUNTIME_STMT_PIN_BUDGET]，口径见其注记）
- *   ≈ 67.4 MiB。再上一档（1 shl 18 = 69.2 MiB 本表）就让这一侧顶到 102 MiB，
- *   开始挤压变量与渲染临时。
+ * - 为什么不再往上取（**本常量 = 512 MiB 挡的上界，宿主按堆档抬**）：512 MiB 挡位里图形/渲染
+ *   驻留按真机报告 ≈ 200 MiB、装载基线 ≈ 139 MiB；代码缓存侧三件相加 = 节点两表硬顶 32 MiB
+ *   （[RUNTIME_NODE_ENTRY_BUDGET]）+ 本表 34.6 MiB + 钉住表 ≤ 0.8 MiB
+ *   （[RUNTIME_STMT_PIN_BUDGET]，口径见其注记）≈ 67.4 MiB。再上一档（1 shl 18 = 69.2 MiB 本表）
+ *   就让这一侧顶到 102 MiB，单独看会挤压变量与渲染临时。
+ *   但 2026-12-09 现场把「挤」换成了「慢」：0.2.490（组合池缓存三件套首次真正可还）真机上
+ *   语句池 2,051,238 条、日结算长页 `turn.end ms=21172`，同时读数 `语句缓存 块 0/逐出 341150`
+ *   —— 131,072 条的预算把长页工作集反复挤出，后半程每句冷读重物化。故**宿主动态抬档**：
+ *   `GameHost` 装载后按 `Runtime.maxMemory()` 调 `Program.applyRuntimeCacheTier`
+ *   （512 MiB 挡 → 1 shl 18，≥768 MiB → 1 shl 19；< 384 MiB 保持本常量），并用页中 1/4 分片
+ *   回收 + 块内二次机会逐出 + 95% 水位把峰值风险对冲 —— 抬的是**上界**，不是稳态占用。
  * - 为什么不再往下压：整表重置型的收缩实测把引导从 ~3 分钟拖到 28 分钟（见
  *   [RUNTIME_NODE_ENTRY_BUDGET]）；块级 LRU 的代价来自「工作集被反复逐出重解」，
  *   预算压到实测工作集（41,887）以下就等于把正常游玩推进抖动区。
@@ -983,6 +989,19 @@ internal class StreamStringTable(
      */
     private var cache: Array<String?>? = null
 
+    /**
+     * **短串备忘**（仅 `memoize = false` 的惰性档）：对 ≤ [SHORT_MEMO_MAX_BYTES] 的条目仍缓存解码结果。
+     *
+     * 为什么收窄而不是全开：全量备忘会把 131.0 MiB 的语句原文钉住（[memoize] 的 KDoc）。
+     * 但惰性档实测「同一项平均被取 3.65 次」，其中**枚举名 / 变量名 / 运算符名 / 短语句原文**
+     * 复用极高、单条又只有几字节 —— 它们才是重复解码的主要来源，而池子字节数被长原文占满。
+     * 只按字节长度设闸，等于「用一个字节阈值把高频短串从 131 MiB 里切出来」。
+     *
+     * 上界两条：条目下标 < [SHORT_MEMO_ENTRY_LIMIT]（引用槽至多 1 MiB）且串长 ≤ 24 B。
+     * 分配与写入都是引用写，竞态最坏重复分配一次，不影响取值语义。
+     */
+    private var shortCache: Array<String?>? = null
+
     /** 只做下标判界（与 [get] 的第一句同一条文案与位置），**不解码** —— 边界扫描趟用。 */
     internal fun checkIndex(i: Int) {
         if (i < 0 || i >= count) throw ErbcDecodeException(-1, "字符串表下标越界: $i（共 $count 项）")
@@ -994,6 +1013,15 @@ internal class StreamStringTable(
         memo?.get(i)?.let {
             stats?.onStringHit()
             return it
+        }
+        // 惰性档的短串快路（见 [shortCache]）：命中即免解码、免分配。
+        if (memo == null && i < SHORT_MEMO_ENTRY_LIMIT) {
+            val sc = shortCache
+                ?: arrayOfNulls<String>(minOf(count, SHORT_MEMO_ENTRY_LIMIT)).also { shortCache = it }
+            sc[i]?.let {
+                stats?.onStringHit()
+                return it
+            }
         }
         val from = offAt(i)
         val len = offAt(i + 1) - from
@@ -1016,7 +1044,11 @@ internal class StreamStringTable(
                 throw ErbcDecodeException(from, "字符串表第 $i 项不是合法 UTF-8", e)
             }
         }
-        memo?.set(i, s)
+        if (memo != null) {
+            memo.set(i, s)
+        } else if (len <= SHORT_MEMO_MAX_BYTES) {
+            shortCache?.let { if (i < it.size) it[i] = s }
+        }
         return s
     }
 
@@ -2502,6 +2534,57 @@ internal class LazyStatementRecords(
     private val interner = ArgInterner()
 
     /**
+     * 运行期逐条 interning 开关（见 [LazyStatementPool.setRuntimeInternForDiag]）。
+     *
+     * **默认关**（2026-12-11 实测改定，`StmtMaterializeProbeTest` 无界预算档）：
+     * 开 536µs/条 vs 关 222µs/条（真产物 2,051,238 条语句、evi=0、GC 两次 34ms）——
+     * 反射结构化哈希 + 整棵参数子树遍历占单条物化成本 ~59%，而它在这条路径上几乎不产生
+     * 去重收益：`.erbc` 的表达式池按 node 下标共享实例（`RecordSource.nodeAt` 的缓存 +
+     * 节点记录本身的池序），同一形态结点本就同一下标；`ErbcWriter.RecordSink.memo` 按
+     * `Expr` 值相等去重，所以「语句侧是否让位给代表」不改变再编码字节。
+     *
+     * 语句实例身份由池下标（[statementAt] 的条目缓存）钉住，不依赖 interner。
+     * 装载期的整池一次性 interning（`Program.internStatementArgs` 的种子段）不受影响。
+     */
+    @Volatile
+    private var runtimeInternEnabled = false
+
+    override fun setRuntimeInternForDiag(enabled: Boolean) {
+        runtimeInternEnabled = enabled
+    }
+
+    /**
+     * 本回合**触及过**的语句块位图（PERF-TURN-PROFILE 第二轮，2026-12-11）。
+     *
+     * 回答问题：一个日结算回合到底踩到多少不同块。它与驻留块数、逐出数的三角关系直接
+     * 决定下一刀的处方 ——
+     * - 触及块数 ≈ 驻留块数（预算内）⇒ 工作集本来就装得下，瓶颈在单价（已由 interning 默认关削掉一半）；
+     * - 触及块数 ≫ 预算块数、且每块填充稀疏 ⇒ 是**块粒度**问题（4,096 条的块在跨文件取指下
+     *   每块只落地几条，预算按块折等于极大浪费），该改按条记账或细块；
+     * - 触及块数 ≫ 预算块数、且每块填充接近满块 ⇒ 纯容量问题，抬预算或分档。
+     *
+     * 成本：每次取指/填充一次数组读 + 位或（≈1 ns）；回合边界由宿主清零。并发写
+     * （VM 线程 + 诊断线程）非原子，最坏丢一位 —— 诊断读数可接受（与 `touch` 的戳口径一致）。
+     */
+    private val touchedBlocks = LongArray((cached.blockCount + TOUCH_WORD_MASK) ushr TOUCH_WORD_SHIFT)
+
+    /** 标记一块被取指触及（[touchedBlocks] 的位或；见该字段 KDoc）。 */
+    private fun markTouched(bi: Int) {
+        val w = bi ushr TOUCH_WORD_SHIFT
+        touchedBlocks[w] = touchedBlocks[w] or (1L shl (bi and TOUCH_WORD_MASK))
+    }
+
+    override fun statementTouchedBlocks(): Int {
+        var n = 0
+        for (v in touchedBlocks) n += java.lang.Long.bitCount(v)
+        return n
+    }
+
+    override fun resetStatementTouch() {
+        java.util.Arrays.fill(touchedBlocks, 0L)
+    }
+
+    /**
      * 运行期物化失败的收敛备忘（stab-b 修复批，口径见 [MaterializationFailures]）。
      * 访问全部在 [materializeLock] 内（statementAt 的解码段本就在锁内），无热路径成本。
      */
@@ -2525,6 +2608,12 @@ internal class LazyStatementRecords(
     override var materializedCount: Int = 0
         private set
 
+    /**
+     * 回收的分块分母（见 [LazyStatementPool.releaseBlockDivisor]）：1 = 整块还。
+     * 只由 [Program.releaseRuntimeCodeCaches] 在调用回收前写、之后归 1。
+     */
+    override var releaseBlockDivisor: Int = 1
+
     override val totalCount: Int get() = recordOffsets.size
 
     @Suppress("TooGenericExceptionCaught")
@@ -2540,7 +2629,9 @@ internal class LazyStatementRecords(
             throw IndexOutOfBoundsException("语句池下标越界: $index（共 ${recordOffsets.size} 条）")
         }
         cached.get(index)?.let { hit ->
-            blockLru.touch(index shr BlockRefs.BLOCK_SHIFT)
+            val bi = index shr BlockRefs.BLOCK_SHIFT
+            blockLru.touch(bi)
+            markTouched(bi)
             return hit
         }
         // OBS2-L2 探针（**只加探针**，锁的粒度/顺序/语义一字未动）：被观察的还是
@@ -2558,7 +2649,9 @@ internal class LazyStatementRecords(
             // tag = 本段在锁内解码的语句条数（命中路径恒 0；逐条物化恒 1）。
             var decoded = 0L
             val result = if (hit != null) {
-                blockLru.touch(index shr BlockRefs.BLOCK_SHIFT)
+                val bi = index shr BlockRefs.BLOCK_SHIFT
+                blockLru.touch(bi)
+                markTouched(bi)
                 hit
             } else {
                 decoded = 1L
@@ -2568,7 +2661,7 @@ internal class LazyStatementRecords(
                 try {
                     val s = arena.readStatement(StreamCursor(window, recordOffsets.get(index), fileSize))
                     // 按条规范化去重：与改造前整池一次遍历共用同一张表，只是把每条的工作挪到物化时
-                    interner.run(listOf(s))
+                    if (runtimeInternEnabled) interner.internOne(s)
                     if (rawsReleased) s.releaseRaw()
                     if (!pins.put(index, s)) {
                         // 写缓存前第二道判式：块未分配时要先问「扣掉保留线还够不够 16,400 B」
@@ -2579,6 +2672,7 @@ internal class LazyStatementRecords(
                         ) {
                             cached.set(index, s)
                             blockLru.touchOnFill(block)
+                            markTouched(block)
                         }
                     }
                     materializedCount++
@@ -2739,32 +2833,44 @@ internal class LazyStatementRecords(
      */
     override val runtimeCacheRelease: RuntimeCodeRelease get() = synchronized(materializeLock) {
         val shift = BlockRefs.BLOCK_SHIFT
-        // 整块弃：块里没有钉住实例才走这条（钉住表 4,000 条量级，散布在用的块上 ⇒ 大多数块
-        // 都含钉住实例，只靠整块弃在真机上几乎还不出东西）。
-        val stmtBlocks = blockLru.dropAll { block ->
-            pins.hasPinnedIn(block shl shift, (block + 1) shl shift)
-        }
-        // 含钉住的块改成按槽清：只留钉住实例（身份契约要求原下标恒同一实例），其余槽置空。
-        // 判据 lambda 提到循环外 —— 每块一个捕获对象在「堆已经吃紧」的时刻没有意义。
-        val keepPinned: (Int) -> Boolean = { idx -> pins.isPinned(idx) }
-        var stmtEntries = 0
-        for (bi in 0 until cached.blockCount) {
-            // 非空块才有槽可清；判据不看 LRU 戳（武装之前填的块戳恒 0，按戳判会整片漏清）。
-            if (!cached.isEmptyBlock(bi)) stmtEntries += cached.clearSlots(bi, keepPinned)
-            // 钉住实例本来就不进块表（pins.put 命中即不入 cached），所以按槽清完的块通常是
-            // 空壳：空背衬一并弃掉，既省 16 KiB，也别让 census 把空壳读成「条目缓存还在」。
-            if (cached.isEmptyBlock(bi)) {
-                cached.clearBlock(bi)
-                blockLru.dropEmptied(bi)
+        val divisor = releaseBlockDivisor.coerceAtLeast(1)
+        if (divisor > 1) {
+            // 分片档（页中还在跑）：只还最冷的 1/divisor 块，且第一趟跳过本窗口内摸过的块。
+            // 钉住实例所在块一律不整块弃（它们的身份契约要求原下标恒同一实例）。
+            val quota = maxOf(1, blockLru.liveBlockCount() / divisor)
+            val stmtBlocks = blockLru.dropColdestBlocks(quota) { block ->
+                pins.hasPinnedIn(block shl shift, (block + 1) shl shift)
             }
+            val nodeBlocks = arena.dropColdestNodeBlocks(maxOf(1, arena.liveNodeBlocks() / divisor))
+            RuntimeCodeRelease(statementBlocks = stmtBlocks, nodeBlocks = nodeBlocks)
+        } else {
+            // 整块弃：块里没有钉住实例才走这条（钉住表 4,000 条量级，散布在用的块上 ⇒ 大多数块
+            // 都含钉住实例，只靠整块弃在真机上几乎还不出东西）。
+            val stmtBlocks = blockLru.dropAll { block ->
+                pins.hasPinnedIn(block shl shift, (block + 1) shl shift)
+            }
+            // 含钉住的块改成按槽清：只留钉住实例（身份契约要求原下标恒同一实例），其余槽置空。
+            // 判据 lambda 提到循环外 —— 每块一个捕获对象在「堆已经吃紧」的时刻没有意义。
+            val keepPinned: (Int) -> Boolean = { idx -> pins.isPinned(idx) }
+            var stmtEntries = 0
+            for (bi in 0 until cached.blockCount) {
+                // 非空块才有槽可清；判据不看 LRU 戳（武装之前填的块戳恒 0，按戳判会整片漏清）。
+                if (!cached.isEmptyBlock(bi)) stmtEntries += cached.clearSlots(bi, keepPinned)
+                // 钉住实例本来就不进块表（pins.put 命中即不入 cached），所以按槽清完的块通常是
+                // 空壳：空背衬一并弃掉，既省 16 KiB，也别让 census 把空壳读成「条目缓存还在」。
+                if (cached.isEmptyBlock(bi)) {
+                    cached.clearBlock(bi)
+                    blockLru.dropEmptied(bi)
+                }
+            }
+            blockLru.releaseSlots(stmtEntries)
+            val nodeBlocks = arena.dropCachedNodes()
+            RuntimeCodeRelease(
+                statementBlocks = stmtBlocks,
+                nodeBlocks = nodeBlocks,
+                statementEntries = stmtEntries,
+            )
         }
-        blockLru.releaseSlots(stmtEntries)
-        val nodeBlocks = arena.dropCachedNodes()
-        RuntimeCodeRelease(
-            statementBlocks = stmtBlocks,
-            nodeBlocks = nodeBlocks,
-            statementEntries = stmtEntries,
-        )
     }
 
     /** 已物化的当场释放；未物化的由 [statementAt] 在解出来时立刻释放（口径同整池遍历）。 */
@@ -2910,6 +3016,18 @@ private class StatementBlockLru(
     private var blockStamps = LongArray(0)
 
     /**
+     * 第二机会位（每块一位）：摸过即置位，逐出时先清位、把这一块留到下一圈（CLOCK 近似）。
+     *
+     * 纯整块 LRU 的病是「刚热起来就被踢掉」：一趟填块连撞两次预算时，上一趟刚摸过的块
+     * 戳最小、正好被选成最冷。二次机会把「本窗口内摸过」的块至少保一轮，代价只有一次
+     * BooleanArray 写（快路径锁外）。
+     */
+    private var refBits = BooleanArray(0)
+
+    /** CLOCK 游标（块下标）：逐出从上次停下的地方继续扫，不做全表重扫。 */
+    private var hand = 0
+
+    /**
      * 是否已武装（= 运行期上界在位）。未武装 = 装载趟 / 编译器档：那张表上没有运行期上界，
      * 堆准入不参与（[CacheAdmission] 类头第二条边界），行为与改造前逐字相同。
      */
@@ -2936,25 +3054,62 @@ private class StatementBlockLru(
     fun arm(maxEntries: Int, blockCount: Int) {
         runtimeBlockBudget = ((maxEntries + BlockRefs.BLOCK - 1) / BlockRefs.BLOCK).coerceAtLeast(2)
         blockStamps = LongArray(blockCount)
+        refBits = BooleanArray(blockCount)
+        hand = 0
         blockClock = 0L
         liveBlocks = 0
     }
 
-    /** 摸一块（命中与填块都调）：刷新访问戳。未武装（戳表未分配）零成本直返。 */
+    /** 摸一块（命中与填块都调）：刷新访问戳并置第二机会位。未武装（戳表未分配）零成本直返。 */
     fun touch(bi: Int) {
         if (blockStamps.isEmpty()) return
         blockStamps[bi] = ++blockClock
+        refBits[bi] = true
     }
 
-    /** 填块路径：新块计入 [liveBlocks]，超预算就逐出最冷块。 */
+    /** 填块路径：新块计入 [liveBlocks]，超预算就按二次机会逐出一块。 */
     fun touchOnFill(bi: Int) {
         if (blockStamps.isEmpty()) return
         if (blockStamps[bi] == 0L) liveBlocks++
         touch(bi)
-        if (liveBlocks > runtimeBlockBudget) evictColdest()
+        if (liveBlocks > runtimeBlockBudget) evictSecondChance()
     }
 
-    /** 逐出最冷块（戳最小者）；每次填块至多一次，扫描 O(块数)。 */
+    /**
+     * 逐出一块：CLOCK 扫描，带第二机会位的块先清位留到下一圈；扫完一圈全带位 ⇒ 退化为最冷块。
+     *
+     * 与旧 [evictColdest] 的差别只在**选谁**：戳清零、liveBlocks 递减、evictions 累计、
+     * [evictionSink] 触发这四条逐字同源。
+     */
+    private fun evictSecondChance() {
+        val n = blockStamps.size
+        var scanned = 0
+        var victim = -1
+        while (victim < 0 && scanned < n) {
+            val i = hand
+            hand = if (i + 1 >= n) 0 else i + 1
+            scanned++
+            if (blockStamps[i] != 0L) {
+                if (refBits[i]) {
+                    refBits[i] = false
+                } else {
+                    victim = i
+                }
+            }
+        }
+        if (victim < 0) {
+            evictColdest()
+        } else {
+            clearBlock(victim)
+            blockStamps[victim] = 0L
+            refBits[victim] = false
+            liveBlocks--
+            evictions++
+            evictionSink?.invoke()
+        }
+    }
+
+    /** 逐出最冷块（戳最小者）；只作 [evictSecondChance] 的退化档（整圈全带二次机会位时）。 */
     private fun evictColdest() {
         var coldest = -1
         var coldestStamp = Long.MAX_VALUE
@@ -2991,6 +3146,53 @@ private class StatementBlockLru(
             if (blockStamps[i] != 0L && !keep(i)) {
                 clearBlock(i)
                 blockStamps[i] = 0L
+                refBits[i] = false
+                liveBlocks--
+                cleared++
+            }
+        }
+        if (cleared > 0) {
+            evictions += cleared
+            evictionSink?.invoke()
+        }
+        return cleared
+    }
+
+    /** 当前已分配（有戳）的块数（部分回收取配额用）。 */
+    fun liveBlockCount(): Int = liveBlocks
+
+    /**
+     * 堆压回收的**分片档**：只清最冷的 [limit] 块（[skip] 返回 true 的块跳过，调用方用来避开
+     * 含钉住实例的块），返回清掉的块数。
+     *
+     * 与 [dropAll] 的差别是**量**而不是语义：戳清零、[liveBlocks] 递减、[evictions] 累计、
+     * [evictionSink] 一次性触发，四条同口径。
+     *
+     * 两趟：第一趟只挑**本窗口没被摸过**（[refBits] 为 false）的块 —— 页中回收时「最近还在用」
+     * 的块正是本页后半程要用到的，清掉它等于立刻重物化；第一趟凑不满配额才清掉二次机会位
+     * 重来一趟（保命优先，堆真吃紧时不为了省这一点让 OOM 先到）。
+     */
+    fun dropColdestBlocks(limit: Int, skip: (Int) -> Boolean): Int {
+        if (blockStamps.isEmpty() || limit <= 0) return 0
+        var cleared = 0
+        var pass = 0
+        while (cleared < limit && pass < 2) {
+            var coldest = -1
+            var coldestStamp = Long.MAX_VALUE
+            for (i in blockStamps.indices) {
+                val s = blockStamps[i]
+                val eligible = s != 0L && s < coldestStamp && !(pass == 0 && refBits[i]) && !skip(i)
+                if (eligible) {
+                    coldest = i
+                    coldestStamp = s
+                }
+            }
+            if (coldest < 0) {
+                pass++
+            } else {
+                clearBlock(coldest)
+                blockStamps[coldest] = 0L
+                refBits[coldest] = false
                 liveBlocks--
                 cleared++
             }
@@ -3018,6 +3220,7 @@ private class StatementBlockLru(
     fun dropEmptied(bi: Int) {
         if (bi in blockStamps.indices && blockStamps[bi] != 0L) {
             blockStamps[bi] = 0L
+            refBits[bi] = false
             liveBlocks--
             evictions++
         }
@@ -4860,6 +5063,46 @@ internal class RecordSource(
         return cleared
     }
 
+    /** 当前已分配（有戳）的节点块数（部分回收取配额用；O(块位表)，与 census 同口径）。 */
+    fun liveNodeBlocks(): Int = liveBlocks
+
+    /**
+     * 部分回收：只清最冷的 [limit] 块（升序构建窗口与稠密前缀保护区不动），返回清掉的块数。
+     *
+     * 与 [dropCachedNodes] 的差别只有量：戳清零、[liveBlocks] 递减、[runtimeNodeEvictions]
+     * 累计三条同口径，清掉的块之后按需重放重建、解出的结点逐字段相同。
+     *
+     * 页中回收用它替代整表还（node 表没有「本窗口摸过」的位表，这里只按戳选最冷 ——
+     * 语句条目表那一侧才有二次机会位可跳过最近用过的块）。
+     */
+    fun dropColdestNodeBlocks(limit: Int): Int {
+        if (blockStamps.isEmpty() || ascendingBuild || limit <= 0) return 0
+        val protectedThrough = if (prefixBuiltThrough < 0) -1 else prefixBuiltThrough / BlockRefs.BLOCK
+        var cleared = 0
+        var exhausted = false
+        while (!exhausted && cleared < limit) {
+            var coldest = -1
+            var coldestStamp = Long.MAX_VALUE
+            for (i in blockStamps.indices) {
+                val s = blockStamps[i]
+                if (i > protectedThrough && s != 0L && s < coldestStamp) {
+                    coldestStamp = s
+                    coldest = i
+                }
+            }
+            if (coldest < 0) {
+                exhausted = true
+            } else {
+                nodes.clearBlock(coldest)
+                blockStamps[coldest] = 0L
+                liveBlocks--
+                cleared++
+            }
+        }
+        runtimeNodeEvictions += cleared
+        return cleared
+    }
+
     // ---- 惰性节点重建（M10-MEM）----------------------------------------------------
     //
     // 索引趟解完语句记录后会把 [nodes] 整表清空（那些 Expr 已经没有任何语句引用了），
@@ -5255,11 +5498,7 @@ internal class RecordSource(
 
     private fun operatorName(index: Int): OperatorCode {
         val name = strings[index]
-        return try {
-            OperatorCode.valueOf(name)
-        } catch (e: IllegalArgumentException) {
-            throw ErbcDecodeException(0, "未知 OperatorCode 名: $name", e)
-        }
+        return OPERATOR_CODES[name] ?: throw ErbcDecodeException(0, "未知 OperatorCode 名: $name")
     }
 
     private fun sortOrder(wire: Int): SortOrder = when (wire) {
@@ -5620,8 +5859,10 @@ internal class RecordSource(
             StmtTag.INSTRUCTION -> InstructionStmt(code, argument(cur), line, raw)
             else -> throw ErbcDecodeException(cur.pos - 1, "未知语句类标签: $tag")
         }
-        // 类表与语句身份的一致性校验（派生 code 的类靠这一步兜住）
-        if (s.code.name != codeName) {
+        // 类表与语句身份的一致性校验（派生 code 的类靠这一步兜住）。
+        // 引用比较与 `s.code.name != codeName` 等价：枚举是单例，同名必同实例 —— 省掉每条语句
+        // 一次字符串比较（`functionCode` 已给出 `code`，这里是同一实例的快路径）。
+        if (s.code !== code) {
             throw ErbcDecodeException(0, "语句 ${s.javaClass.simpleName} 的 code(${s.code.name}) 与记录里的 $codeName 不符")
         }
         if (s.raw != raw) {
@@ -5640,11 +5881,8 @@ internal class RecordSource(
         code: FunctionCode,
     ): PrintSpec {
         val argTypeName = str(cur.u32())
-        val argType = try {
-            ArgType.valueOf(argTypeName)
-        } catch (e: IllegalArgumentException) {
-            throw ErbcDecodeException(0, "未知 ArgType 名: $argTypeName", e)
-        }
+        val argType = ARG_TYPES[argTypeName]
+            ?: throw ErbcDecodeException(0, "未知 ArgType 名: $argTypeName")
         val bits = cur.u16()
         val flag = cur.i32()
         return PrintSpec(
@@ -5665,9 +5903,37 @@ internal class RecordSource(
         )
     }
 
-    private fun functionCode(name: String): FunctionCode = try {
-        FunctionCode.valueOf(name)
-    } catch (e: IllegalArgumentException) {
-        throw ErbcDecodeException(0, "未知 FunctionCode 名: $name", e)
-    }
+    private fun functionCode(name: String): FunctionCode =
+        FUNCTION_CODES[name] ?: throw ErbcDecodeException(0, "未知 FunctionCode 名: $name")
 }
+
+/** 触及位图的字位移（Long 字长 64 位）。 */
+private const val TOUCH_WORD_SHIFT = 6
+
+/** 触及位图的字长（[TOUCH_WORD_SHIFT] 的位宽）。 */
+private const val TOUCH_WORD_SIZE = 1 shl TOUCH_WORD_SHIFT
+
+/** 触及位图的字内掩码。 */
+private const val TOUCH_WORD_MASK = TOUCH_WORD_SIZE - 1
+
+/**
+ * 名字 → 枚举的解析表（`FunctionCode` / `ArgType` / `OperatorCode`）。
+ *
+ * **为什么不用 `valueOf`**：`Enum.valueOf` 是线性扫描（`FunctionCode` 400+ 个常量），每条语句
+ * 至少一次 —— 单条物化 222 µs 的读数里这是纯白花的固定成本（字符串 equals × 数百次）。
+ * 三张表在类初始化时建一次（各几十~几百项，几十 KiB），此后 O(1)。
+ *
+ * 语义与 `valueOf` 一致：查不到同样抛 `ErbcDecodeException(0, "未知 … 名: …")`，
+ * 文案逐字保留（装载期报错面不许漂移）。
+ */
+private val FUNCTION_CODES: Map<String, FunctionCode> = FunctionCode.entries.associateBy { it.name }
+
+private val ARG_TYPES: Map<String, ArgType> = ArgType.entries.associateBy { it.name }
+
+private val OPERATOR_CODES: Map<String, OperatorCode> = OperatorCode.entries.associateBy { it.name }
+
+/** 惰性档短串备忘的串长闸（字节）：枚举名 / 变量名 / 运算符名都远小于它（见 `shortCache`）。 */
+private const val SHORT_MEMO_MAX_BYTES = 24
+
+/** 惰性档短串备忘的条目下标闸：引用槽至多 1 MiB（256 K 项 × 4 B）。 */
+private const val SHORT_MEMO_ENTRY_LIMIT = 1 shl 18

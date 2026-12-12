@@ -18,10 +18,10 @@ import java.io.IOException
  * ## 线格式（UTF-8 文本，稳定序，读回逐字节不变）
  *
  * ```
- * ERATW-ASSETMAP/1
+ * ERATW-ASSETMAP/2
  * <packageId>
  * <entryCount>
- * <SPRITE|BGM>\t<官方资源名>\t<mod 资源名>
+ * <SPRITE|BGM|FILE>\t<官方资源名|相对 gameRoot 的路径>\t<mod 资源名>
  * ...
  * ```
  *
@@ -43,8 +43,18 @@ object ModDx3AssetMap {
     /** 侧车文件后缀：与包资源目录 `<pkg>.assets/` 同层（`mods/rt2/<pkg>.assetmap`）。 */
     const val SIDECAR_EXTENSION: String = ".assetmap"
 
-    /** 第一行 magic：认不出的版本一律当坏档（不猜未来格式）。 */
-    const val MAGIC: String = "ERATW-ASSETMAP/1"
+    /**
+     * 第一行 magic（**写侧**恒写这一版）。
+     *
+     * v2 相对 v1 只多一个 `FILE` 类别（路径级覆盖，键 = 相对 gameRoot 的路径）。**升版是必须的**：
+     * v1 读侧遇未知 token 会整张判坏（[decode] 的 fail-closed 不变量），若不升版，新写侧只要
+     * 声明一条 `FILE`，同一包里的 SPRITE/BGM 覆盖会被老 App 一起打哑。所以写侧写 v2、
+     * 读侧收 [ACCEPTED_MAGICS] 两版（见 CONTRACT-ASSETOWN-1 L2）。
+     */
+    const val MAGIC: String = "ERATW-ASSETMAP/2"
+
+    /** 读侧接受的两版 magic：v1 侧车全量照读（零回归），v2 见 [MAGIC]。 */
+    val ACCEPTED_MAGICS: Set<String> = setOf("ERATW-ASSETMAP/1", MAGIC)
 
     /** 单条资源名长度上限（防坏档把超长串读进堆）。 */
     const val MAX_NAME_LENGTH: Int = 256
@@ -62,6 +72,17 @@ object ModDx3AssetMap {
     enum class Kind(val token: String) {
         SPRITE("SPRITE"),
         BGM("BGM"),
+
+        /**
+         * 路径级覆盖（v2）：`officialName` = **相对 gameRoot 的路径**（`/` 分隔，形如
+         * `resources/初期立绘/1.webp`）。消费面 = 同一路径的两条读字节通道
+         * （VM 侧 `RootedBuiltinHost.readFileBytes` / 绘制侧 `GameImageFiles.decodeFileByPath`）。
+         *
+         * 为什么必须是路径而不是名字：立绘的真消费链是 `resources/**/*.xml` 的 `src` 属性
+         * 经 `GraphicsMethods.contentDirPath` 直接拼盘上路径，根本不经过 CSV 资源名的
+         * `SpritePool` 表（语料实测 `立絵_*` 在 CSV 命中 0、在 XML 命中 1,672）。
+         */
+        FILE("FILE"),
         ;
 
         companion object {
@@ -121,7 +142,7 @@ object ModDx3AssetMap {
         // 只去末尾、不去中间：中间空行会让列数校验失败 ⇒ 整张判坏（fail-closed）。
         val lines = text.lineSequence().map { it.trimEnd('\r') }.toList().dropLastWhile { it.isEmpty() }
         if (lines.size < HEADER_LINES) return bad("行数不足三行")
-        if (lines[0] != MAGIC) return bad("magic 不认识：${lines[0]}")
+        if (lines[0] !in ACCEPTED_MAGICS) return bad("magic 不认识：${lines[0]}")
         val packageId = lines[1]
         if (!isPackageId(packageId)) return bad("包名形态非法：$packageId")
         val count = lines[2].toIntOrNull() ?: return bad("条目数不是整数：${lines[2]}")

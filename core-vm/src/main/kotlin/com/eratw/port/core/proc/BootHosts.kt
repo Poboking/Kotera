@@ -386,6 +386,18 @@ class RootedBuiltinHost(
     glyphMaskHost: GlyphMaskHost? = null,
     private val configSnapshot: RootedConfigSnapshot? = null,
     override val sqlDriver: SqlDriver? = null,
+    /**
+     * 路径级覆盖表（ERA-A3 方案 B 二期 / ASSET-OWN-1 L2 的 v2 `FILE` kind）。
+     *
+     * null（缺省）= 未接线，[readFileBytes] 与本参数加入前逐字节相同（老盘 / 装置 / 单测）。
+     * 生产由 `GameHost` 的**唯一装配点** `assetOverlayFor` 传进来，与绘制侧
+     * `GameImageFiles.decodeFileByPath` 拿到的是**同一张表**：两条读同一路径的通道必须同源，
+     * 只接一条会出现「有的屏换了、有的屏没换」（见 CONTRACT-ASSETOWN-1 §0.3）。
+     *
+     * 位次在 [clock] 之前：clock 必须留在末位，否则既有 `RootedBuiltinHost(root) { … }`
+     * 的尾随 lambda 会改绑到本参数（理由同 [glyphMaskHost]）。
+     */
+    private val assetOverlay: com.eratw.port.core.mod.EraA3AssetOverlay.AssetMap? = null,
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) : BuiltinHost, ConfigChainSource, GlyphMaskHostProvider {
 
@@ -393,6 +405,9 @@ class RootedBuiltinHost(
     override val glyphMaskHost: GlyphMaskHost? = glyphMaskHost
 
     private val base: Path = root.toAbsolutePath().normalize()
+
+    private val logger: java.util.logging.Logger =
+        java.util.logging.Logger.getLogger(RootedBuiltinHost::class.java.name)
 
     override val fileOps: FileOps = RootedFileOps(base)
 
@@ -585,10 +600,37 @@ class RootedBuiltinHost(
         return configChain
     }
 
-    override fun readFileBytes(path: String): ByteArray? {
-        val f = resolvePath(base, path) ?: return null
-        if (!Files.isRegularFile(f)) return null
-        return runCatching { Files.readAllBytes(f) }.getOrNull()
+    override fun readFileBytes(path: String): ByteArray? =
+        // 路径级覆盖（v2 FILE）先于盘上读：`SAVECHARA`/`LOADCHARA` 与 `GCREATEFROMFILE`
+        // 的字节通道共用同一解析口（[EraA3AssetOverlay.AssetMap.file] 的 `resolveSafeFile` 全闸），
+        // 绘制侧 `GameImageFiles.decodeFileByPath` 查的是同一张表 —— 只改一条会让同一路径
+        // 在「有的屏换了、有的屏没换」两态之间摇摆（契约 §0.3）。
+        // 查不到/不安全 ⇒ overrideFile=null，直接走基础源，一个分支都不变。
+        readBytesWithOverrideFallback(
+            path = path,
+            overrideFile = assetOverlay?.file(path)?.resolveSafeFile(base.toFile()),
+        )
+
+    /**
+     * 覆盖源读取 + 基础源回落（F-I-05）：[overrideFile] 非空时先读覆盖字节；读取失败
+     * （IO 异常 / 目标是目录 / 权限）WARN 后**继续**走基础源，而不是把 `null` 当结果直接返回
+     * （旧实现 `runCatching{}.getOrNull()` 吞错并提前 return，基础源永不被尝试）。
+     * [overrideFile]=null（无映射 / 不安全 / 不存在）直接走基础源。抽成 internal 便于用
+     * 目录等确定性故障注入测回落，无需权限 hack。
+     */
+    internal fun readBytesWithOverrideFallback(path: String, overrideFile: java.io.File?): ByteArray? {
+        val overrideBytes = overrideFile?.let {
+            runCatching { Files.readAllBytes(it.toPath()) }.getOrNull()
+        }
+        if (overrideBytes != null) return overrideBytes
+        // 仅在确实尝试过覆盖源但读取失败时留 WARN（overrideFile=null 是无映射，不算失败）。
+        if (overrideFile != null) {
+            logger.warning("覆盖素材读取失败，回落基础源：$path -> ${overrideFile.absolutePath}")
+        }
+        val baseFile = resolvePath(base, path)
+        return baseFile?.takeIf { Files.isRegularFile(it) }?.let {
+            runCatching { Files.readAllBytes(it) }.getOrNull()
+        }
     }
 
     override fun checkSaveData(no: Long, kind: SaveFileKind): SaveDataCheck? {

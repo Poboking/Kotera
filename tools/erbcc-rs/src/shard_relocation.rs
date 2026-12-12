@@ -51,7 +51,6 @@
 //!   （`rustcompile.rs:285-296`：`idx>=0` 才 `cb.patch`），故归并期可以 `+functionBase`，
 //!   但必须负值 fail-closed（契约 §2 修正 3）。
 
-use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use crate::ir::{Arg, ArgBody, CodeBuilder, ExprArena, Inst, Stmt, StmtBody};
@@ -424,22 +423,26 @@ impl LocalStringPool {
     /// **顺序即正确性**：调用方必须按 ADR-006 装载序逐 unit 提交。全局串池的首次出现序
     /// = 「unit 装载序 × unit 内局部池序」，与改动前在 `allocate_unit_pools` 里逐条
     /// `cb.string()` 的首现序逐位相同 —— 这就是产物逐字节相等的前提。
-    pub fn commit(&self, cb: &mut CodeBuilder) -> StringCommit {
+    pub fn commit(self, cb: &mut CodeBuilder) -> StringCommit {
         let base = cb.string_count() as u32;
-        let mut map = Vec::with_capacity(self.items.len());
-        for s in &self.items {
-            map.push(cb.string(s));
+        let n = self.items.len();
+        let mut map = Vec::with_capacity(n);
+        // 消费式：局部池的 `String` **移动**进全局池（miss 零分配），本 unit 的池不再逐个析构。
+        // 全量 122,288 个 unit × 各自一张局部池 —— 借用版在每轮循环末尾要释放整张池，
+        // 实测占了 `units-emit` 里约 1 s 的未计时开销。
+        for s in self.items {
+            map.push(cb.string_owned(s));
         }
         let after = cb.string_count() as u32;
         debug_assert!(after >= base);
         let introduced = after - base;
         // 全局池增长量不可能超过本池条数（本池已按值去重）。
-        debug_assert!(introduced as usize <= self.items.len());
+        debug_assert!(introduced as usize <= n);
         StringCommit {
             base,
             map,
             introduced,
-            reused: self.items.len() as u32 - introduced,
+            reused: n as u32 - introduced,
         }
     }
 }
@@ -508,21 +511,22 @@ impl LocalConstPool {
     }
 
     /// 归并：按本池序逐条目重放进全局常量池（`getOrPut` 按值去重），返回映射与池边界读数。
-    pub fn commit(&self, cb: &mut CodeBuilder) -> ConstCommit {
+    pub fn commit(self, cb: &mut CodeBuilder) -> ConstCommit {
         let base = cb.constant_count() as u32;
-        let mut map = Vec::with_capacity(self.items.len());
-        for v in &self.items {
-            map.push(cb.constant(*v));
+        let n = self.items.len();
+        let mut map = Vec::with_capacity(n);
+        for v in self.items {
+            map.push(cb.constant(v));
         }
         let after = cb.constant_count() as u32;
         debug_assert!(after >= base);
         let introduced = after - base;
-        debug_assert!(introduced as usize <= self.items.len());
+        debug_assert!(introduced as usize <= n);
         ConstCommit {
             base,
             map,
             introduced,
-            reused: self.items.len() as u32 - introduced,
+            reused: n as u32 - introduced,
         }
     }
 }
@@ -655,24 +659,44 @@ impl LocalStmtArena {
     /// **消费式**：节点从局部 arena **移动**进全局（命中则原地丢弃），全量语料上省掉
     /// 103 万个 `ExprNode` 的深拷贝（每个带 1–3 个 `String`）。顺序与借用版逐位相同。
     pub fn commit(self, cb: &mut CodeBuilder) -> StmtArenaCommit {
-        let (strings, nodes) = self.arena.into_parts();
-        let mut string_map: Vec<u32> = Vec::with_capacity(strings.len());
-        for s in &strings {
-            string_map.push(cb.seed_stmt_string(s));
-        }
-        let mut node_map: Vec<u32> = Vec::with_capacity(nodes.len());
-        for mut n in nodes {
-            // 子下标恒小于自身（后序），此处必定已映射过。
-            n.remap_child_indices(|c| node_map[c as usize]);
-            node_map.push(cb.intern_stmt_node(n));
-        }
+        let (strings, nodes) = self.into_strings_nodes();
+        let string = seed_all_strings(cb, strings);
+        let node = intern_all_nodes(cb, nodes);
         StmtArenaCommit {
-            strings: string_map.len() as u32,
-            nodes: node_map.len() as u32,
-            string: string_map,
-            node: node_map,
+            strings: string.len() as u32,
+            nodes: node.len() as u32,
+            string,
+            node,
         }
     }
+
+    /// 消费式取出（段 3 arena → 串表 + 节点表）。归并分项计时与后续并行化共用。
+    pub fn into_strings_nodes(self) -> (Vec<String>, Vec<crate::ir::ExprNode>) {
+        self.arena.into_parts()
+    }
+}
+
+/// 段 3 arena 归并第一相：把局部串**按值**灌进全局段 3 串池，返回局部→全局映射。
+pub fn seed_all_strings(cb: &mut CodeBuilder, strings: Vec<String>) -> Vec<u32> {
+    let mut string_map: Vec<u32> = Vec::with_capacity(strings.len());
+    for s in strings {
+        string_map.push(cb.seed_stmt_string_owned(s));
+    }
+    string_map
+}
+
+/// 段 3 arena 归并第二相：把局部节点**按结构**灌进全局段 3 节点区，返回局部→全局映射。
+///
+/// 前置：`seed_all_strings` 已经把同一份 arena 的串全部灌进全局（节点的串都在里面），
+/// 所以这里的 `intern` 只产生命中、不改池序。
+pub fn intern_all_nodes(cb: &mut CodeBuilder, nodes: Vec<crate::ir::ExprNode>) -> Vec<u32> {
+    let mut node_map: Vec<u32> = Vec::with_capacity(nodes.len());
+    for mut n in nodes {
+        // 子下标恒小于自身（后序），此处必定已映射过。
+        n.remap_child_indices(|c| node_map[c as usize]);
+        node_map.push(cb.intern_stmt_node(n));
+    }
+    node_map
 }
 
 /// 一次段 3 arena 归并的映射（`string` 供 `Stmt.raw/code` 与 `ArgBody` 串槽，`node` 供节点槽）。

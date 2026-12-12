@@ -77,6 +77,9 @@ object GameDataLoader {
         "Money.csv",   // 28 MONEY（moneyIndex）
     )
 
+    /** [load] 逐槽进度里的固定步：变量尺寸表、GAMEBASE、角色模板各一步（其余每槽一步）。 */
+    private const val FIXED_STEPS = 3
+
     /**
      * 装载全部游戏数据。目录不存在 / 不可读 → null（调用方按"无数据"降级，
      * 例如 CI 环境没有游戏数据时 E2E 仍应能跑其余分节）。
@@ -126,24 +129,46 @@ object GameDataLoader {
      * （`FLAG` / `GLOBAL` 一类）本波**整表/整变量警告排除**，不猜语义。`plan == null` 或空计划
      * ⇒ 与原 [load] 逐字节等价（Base-only 零变化）。
      */
-    fun load(csvDir: Path, plan: ModCsvInjectionPlan?): GameData? {
+    fun load(
+        csvDir: Path,
+        plan: ModCsvInjectionPlan?,
+        /**
+         * 逐槽装载进度（`done` / `total`，槽 = 上面 [SLOT_FILES] 一类的单个数据单元）。
+         *
+         * 只作**读数**用途：`GameSession` 把它折算成会话装配进度条的细段（2026-12-09
+         * LOADPROGRESS 波）；null（缺省，含全部既有装置与 golden）⇒ 不回调、不计步，
+         * 装载结果与引入前逐位一致。回调抛异常一律就地吞掉 —— 埋点坏了不许拖死装载
+         * （与 `LoadTrace.onSample` 同一条纪律）。
+         */
+        onStep: ((done: Int, total: Int) -> Unit)? = null,
+    ): GameData? {
         if (!java.nio.file.Files.isDirectory(csvDir)) return null
+        val totalSteps = SLOT_FILES.size + FIXED_STEPS
+        var doneSteps = 0
+        fun step() {
+            doneSteps++
+            if (onStep != null) runCatching { onStep(doneSteps, totalSteps) }
+        }
         val warnings = ArrayList<String>()
         val sizes = VariableSizes()
         VariableSizeLoader.load(csvDir, sizes, warnings)
+        step()
         // 扩容 must be before registry：CsvNameTable.capacity 与 CharacterTable.blockSize 都吃 sizes。
         if (plan != null && !plan.isEmpty) expandForInjection(sizes, plan, warnings)
         // GameBase 先读：registry 的 gameBase 是构造期只读字段（VariableRegistry.kt:58）
         val gameBase = GameBaseLoader.load(csvDir, warnings)
+        step()
         val registry = VariableRegistry(sizes, gameBase)
         val itemPrices = LongArray(sizes.maxDataList[6])
         for (slot in SLOT_FILES.indices) {
             val prices = if (slot == 6) itemPrices else null
             CsvLoader.loadNameTable(csvDir, SLOT_FILES[slot], slot, registry.csvTables[slot], prices, warnings)
+            step()
         }
         // 名字表建好后才能登记注入关键字（CsvNameTable.set 有容量闸）。
         if (plan != null && !plan.isEmpty) registerInjectedKeywords(registry, plan, warnings)
         val templates = CharaCsvLoader.load(csvDir, registry, warnings)
+        step()
         return GameData(gameBase, registry, templates, warnings, itemPrices)
     }
 

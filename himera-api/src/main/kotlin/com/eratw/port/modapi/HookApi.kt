@@ -183,6 +183,17 @@ sealed interface HookResult {
  * [args] 是函数实参槽（与 FunctionApi 的 [ModCallArg] 同形）；只有声明了
  * `mayMutateArgs` 的 hook 改它才会回流到调用点。[returnValue] 仅 Postfix 可读/改，
  * 且仅声明了 `mayMutateReturn` 的 hook 改它才生效。
+ *
+ * ## 缺省形参不进 args（v33 明文承诺）
+ *
+ * [args] 恒等于**调用点实际传入的实参**，按「整数桶在前、字符串桶在后」摊平；被省略的形参
+ * 由引擎按声明默认值绑进私有 ARG/ARGS 槽（C# `Runtime/Script/ExecutionContext.cs:28-60`
+ * 以 `func.ArgLength` / `ArgsLength` 定桶长，不足补到配置默认），**不会**以 0 / 空串的形式
+ * 出现在 [args] 末尾。因此 `f(ARG, "発生")` 的 `args.size` 是 2，连锁 `f(LOCAL, "発生", 0, ARG)`
+ * 是 4 —— 作者据此分相位是契约行为，不是实现巧合。
+ *
+ * 声明形参数另由 [declaredArity] 给出；[isOmitted] 回答「第 i 个形参是不是省略位」。
+ * 台架未下传声明元数据时 [declaredArity] 缺省 = [args.size]，[isOmitted] 恒 false（见其 KDoc）。
  */
 class HookContext(
     val packageId: String,
@@ -190,7 +201,19 @@ class HookContext(
     val phase: HookPhase,
     val args: Array<ModCallArg>,
     var returnValue: ModValue? = null,
-)
+    val declaredArity: Int = args.size,
+) {
+    /**
+     * 第 [index] 个**形参**是否被省略（调用点没传、引擎按声明默认值绑到私有 ARG/ARGS 槽）。
+     *
+     * 形参与 [args] 同序：整数桶在前、字符串桶在后（与 `HookApi` 类 KDoc 的「实参序」同口径）；
+     * 超出 [declaredArity] 的下标答 `false`（那个位置根本没有形参，谈不上省略）。
+     * [declaredArity] 缺省等于 [args.size]：台架 / 未下传声明元数据的旧装配把「实参」当成
+     * 「形参全集」，此时本方法恒 `false` —— 这是**明确的降级口径**，不是「没有省略」的证据。
+     * 需要真判据时用生产会话（`context.hooks` 在语料装配后下传函数声明的形参数）。
+     */
+    fun isOmitted(index: Int): Boolean = index in 0 until declaredArity && index >= args.size
+}
 
 /** 一个 hook 处理器。 */
 fun interface HookHandler {

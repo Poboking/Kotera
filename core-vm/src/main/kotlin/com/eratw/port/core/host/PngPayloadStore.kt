@@ -398,10 +398,17 @@ class MappedPngPayloadStore(
                     LockSupport.parkNanos(RETRY_BACKOFF_NS)   // 队列满：退避后再试
                 } else {
                     queued = true
-                    settled = runCatching {
-                        sentinel.get(budget, TimeUnit.MILLISECONDS)
-                        true
-                    }.getOrDefault(false)
+                    // 队列满重试已消耗部分 budget：哨兵 get 必须用剩余 deadline，
+                    // 否则提交成功后仍按原始 budget 等，最坏总阻塞 ≈ 重试耗时 + 完整 budget（约 2×timeout）。
+                    val remainingMs = (deadline - System.nanoTime()) / NANOS_PER_MILLI
+                    settled = if (remainingMs <= 0L) {
+                        false
+                    } else {
+                        runCatching {
+                            sentinel.get(remainingMs, TimeUnit.MILLISECONDS)
+                            true
+                        }.getOrDefault(false)
+                    }
                 }
             }
             return queued && settled

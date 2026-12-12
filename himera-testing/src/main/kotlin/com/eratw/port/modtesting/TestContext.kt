@@ -6,6 +6,10 @@ import com.eratw.port.modapi.ActionConstraint
 import com.eratw.port.modapi.ActionHandler
 import com.eratw.port.modapi.ActionProvider
 import com.eratw.port.modapi.AudioApi
+import com.eratw.port.modapi.ArrayWriteApi
+import com.eratw.port.modapi.CharacterReadApi
+import com.eratw.port.modapi.CharacterWriteApi
+import com.eratw.port.modapi.EraCallApi
 import com.eratw.port.modapi.EntityApi
 import com.eratw.port.modapi.EventApi
 import com.eratw.port.modapi.EventBucket
@@ -28,6 +32,7 @@ import com.eratw.port.modapi.KojoRouteHandler
 import com.eratw.port.modapi.KojoRouteRegistration
 import com.eratw.port.modapi.ModCallArg
 import com.eratw.port.modapi.ModContext
+import com.eratw.port.modapi.ModFunction
 import com.eratw.port.modapi.ModLogger
 import com.eratw.port.modapi.ModResourceApi
 import com.eratw.port.modapi.ModServiceRegistry
@@ -90,8 +95,8 @@ import java.util.Locale
  *   `TestRuntime.submit` 是同步内联执行，写立即生效（生产语义「边界后可见」在台架等价于
  *   「调用后可见」，时序判据由 core-vm 的排队测试锁）。
  */
-// TooManyFunctions：A3 七面 track 包装 + adoptProductionShape + 代撤面把面扩到 13——
-// 七面各自是独立 API 委托（高内聚低耦合的形状保真设计），硬拆伤台架镜像可读性。
+// TooManyFunctions：A3 八面 track 包装（含 functions，F-M2-01）+ adoptProductionShape + 代撤面把面扩到 13——
+// 八面各自是独立 API 委托（高内聚低耦合的形状保真设计），硬拆伤台架镜像可读性。
 @Suppress("TooManyFunctions")
 class TestContext internal constructor(
     override val packageId: String,
@@ -121,8 +126,9 @@ class TestContext internal constructor(
     private val runtimeImpl = TestRuntime()
 
     /**
-     * 本包注册项收集器（A3 代撤对齐，2026-11-26）：生产 `ModContextImpl.track` 的同位机制 ——
-     * 七个返回 [Registration] 的面（events / hooks / phases / jobs / interactions / actions / ui）
+     * 本包注册项收集器（A3 代撤对齐，2026-11-26；functions 于 F-M2-01 补齐）：生产
+     * `ModContextImpl.track` 的同位机制 —— 八个返回 [Registration] 的面
+     * （events / hooks / phases / jobs / interactions / actions / functions / ui）
      * 全部经本函数包装，宿主（[TestModSession.disable]）在 onDisable **之前**批量代撤。
      * 消 MOD-017/018 同族：作者不自持返回值时，台架禁用后处理器同样不再命中（与生产一致）。
      */
@@ -178,6 +184,12 @@ class TestContext internal constructor(
     private val interactionsImpl = RecordingInteractions(packageId, world.interactionTable)
     private val actionsImpl: ActionApi = faces.actions ?: TestActions()
     private val functionsImpl: FunctionApi = faces.functions ?: TestFunctions()
+    // 角色只读面（v32 / REQ-1）：缺省是内存表，未预置即抛（不伪造读数）。
+    private val characterReadImpl: CharacterReadApi = faces.characterRead ?: TestCharacterRead()
+    // Kotlin → ERB 调用面（v34 / REQ-4）：缺省是内存预设表，未预设的键抛 IAE。
+    private val eraCallImpl: EraCallApi = faces.eraCall ?: TestEraCall()
+    // 受控写两面（v35 / REQ-2 + REQ-3）：缺省零授权内存账本，未声明的键当场 IAE。
+    private val scopedWriteImpl: TestScopedWrite = faces.scopedWrite ?: TestScopedWrite()
     private val uiImpl = RecordingUi(packageId) { message ->
         loggerImpl.warn(message)
         world.recordWarn(packageId, message)
@@ -205,10 +217,10 @@ class TestContext internal constructor(
     }
 
     // ------------------------------------------------------------------
-    // 七个返回 Registration 的面的 track 包装层（A3 代撤对齐，2026-11-26）。
+    // 八个返回 Registration 的面的 track 包装层（A3 代撤对齐，2026-11-26；functions F-M2-01）。
     //
-    // 生产 `ModContextImpl` 对 events / hooks / phases / jobs / interactions / actions / ui
-    // 七面统一 `track` 收集、宿主在 onDisable 之前批量代撤（shutdown / 失败回滚同序）；
+    // 生产 `ModContextImpl` 对 events / hooks / phases / jobs / interactions / actions / functions / ui
+    // 八面统一 `track` 收集、宿主在 onDisable 之前批量代撤（shutdown / 失败回滚同序）；
     // 台架旧形态直接裸暴露替身面，disable 只裸调 onDisable —— 作者不自持返回值时
     // 「禁用后处理器仍命中」，正是 MOD-017/018 的两世界差异。包装层只覆写返回
     // Registration 的入口（其余方法 `by` 委托替身面，行为逐位不变）。
@@ -272,6 +284,28 @@ class TestContext internal constructor(
             track(actionsImpl.constraint(key, predicate))
     }
 
+    // FunctionApi 写口（F-M2-01）：与生产 ModContextImpl 同形——tracked 两口返回 Registration
+    // 一律经 track 进收集器（onDisable / 安装失败回滚 / 重装自动撤销）；v35 旧 Unit 口
+    // （register/override）也在本包装层转调 tracked 并 track 回执，旧预编译 mod 走旧口注册时
+    // 撤销语义同样不丢。has 等查询口由 `by` 委托替身面。
+    private val functionsTracked = object : FunctionApi by functionsImpl {
+        override fun registerTracked(name: String, function: ModFunction): Registration =
+            track(functionsImpl.registerTracked(name, function))
+
+        override fun overrideTracked(name: String, function: ModFunction): Registration =
+            track(functionsImpl.overrideTracked(name, function))
+
+        @Deprecated("二进制兼容保留：新代码用 registerTracked。", level = DeprecationLevel.WARNING)
+        override fun register(name: String, function: ModFunction) {
+            track(functionsImpl.registerTracked(name, function))
+        }
+
+        @Deprecated("二进制兼容保留：新代码用 overrideTracked。", level = DeprecationLevel.WARNING)
+        override fun override(name: String, function: ModFunction) {
+            track(functionsImpl.overrideTracked(name, function))
+        }
+    }
+
     private val uiTracked = object : UiApi by uiImpl {
         override fun registerInteraction(
             labelKey: String,
@@ -309,11 +343,19 @@ class TestContext internal constructor(
 
     override val query: QueryApi get() = world.query
 
-    override val functions: FunctionApi get() = functionsImpl
+    override val functions: FunctionApi get() = functionsTracked
 
     override val storage: StorageApi get() = world.storage
 
     override val gameState: GameStateApi get() = gameStateApi
+
+    override val characterRead: CharacterReadApi get() = characterReadImpl
+
+    override val eraCall: EraCallApi get() = eraCallImpl
+
+    override val characterWrite: CharacterWriteApi get() = scopedWriteImpl.characterWrite
+
+    override val arrayWrite: ArrayWriteApi get() = scopedWriteImpl.arrayWrite
 
     override val rng: RandomApi get() = randomImpl
 
@@ -534,6 +576,8 @@ private class GatedBenchGameState(
     override fun hasIntVar(name: String): Boolean = reads.hasIntVar(name)
 
     override fun hasStrVar(name: String): Boolean = reads.hasStrVar(name)
+
+    override fun knownGlobals(): Set<String> = reads.knownGlobals()
 
     override fun setIntVar(name: String, value: Long) {
         authorize(name, wantStr = false)

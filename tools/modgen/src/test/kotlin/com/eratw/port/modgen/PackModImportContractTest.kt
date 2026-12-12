@@ -8,6 +8,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.io.TempDir
 
 /** `ModStore.MAX_NAME_CHARS` 的字面量（文本哨兵用）。 */
@@ -72,6 +73,10 @@ private val MAX_NAME_CHARS_LITERAL = Regex("""MAX_NAME_CHARS = (\d+)""")
  * 同样用谓词断言；`v1..2.ERB`、超长名、首空白名可造，走真实收集面。
  */
 class PackModImportContractTest {
+
+    @BeforeEach
+    fun requireSiblingSources() = assumeSiblingSources()
+
 
     @TempDir
     lateinit var tempDir: Path

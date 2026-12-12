@@ -75,7 +75,12 @@ object ErbModuleContainer {
 
     /** 档位报错文案的十六进制基数。 */
     private const val HEX_RADIX = 16
-    private const val MAX_CONTAINER_BYTES = 512 * 1024 * 1024
+    /**
+     * 单个 .erbm 容器读入堆的字节上界（512 MiB）。internal 供同模块补丁装载器
+     * （[com.eratw.port.core.loader.ModPatchLoader] 的 readAllBytes 预检）复用同一额度，
+     * 不另编数字（F-I-08）。
+     */
+    internal const val MAX_CONTAINER_BYTES = 512 * 1024 * 1024
     private const val MAX_PROGRAM_BYTES = 256 * 1024 * 1024
 
     /** 单串上界（资源段串表的单名闸也用它；internal 供 ErbResourceSection 复用单源）。 */

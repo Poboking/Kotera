@@ -27,6 +27,9 @@ internal class TestGameState : GameStateApi {
     /** 存在性探测（DX-C）：口径同 [hasIntVar]。 */
     override fun hasStrVar(name: String): Boolean = strVars.containsKey(normalize(name))
 
+    /** 全集 = 预置过的 INT / STR 键的并集（台架没有语料声明表，只投影已 arrange 的键）。 */
+    override fun knownGlobals(): Set<String> = (intVars.keys + strVars.keys).toSortedSet()
+
     /** 台架预置：给作者用例预置全局变量（arrange 手段，不经授权闸）。 */
     fun presetIntVar(name: String, value: Long) {
         intVars[normalize(name)] = value

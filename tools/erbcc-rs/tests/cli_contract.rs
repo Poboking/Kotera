@@ -117,6 +117,12 @@ fn version_exits_0() {
     assert_eq!(run(&["--version"]), 0);
 }
 
+// 注：`--engine-profile <未知档>` 的「退出码 2」判决**不在此处建自动化钉子**。
+// 原因：同进程 `cli::run` 只回一个 i32，缺 `--corpus` 时也回 2 —— 把判决翻成静默接受后
+// 该断言照样绿（实测 24/24 全绿），写出来是假绿。该支的判别力靠 CLI 层人工实测：
+// `erbcc compile --engine-profile nosuch` ⇒ exit 2 且 stderr 含三行支持表
+// （lane-K2b2 2026-12-12T01:51:55 反向证明：翻成静默接受后同命令 exit 0、无门控行）。
+
 #[test]
 fn version_string_matches_core_vm_source_not_hardcoded() {
     // 版本唯一来源 = core-vm 的 Version.kt（types::erbcc_version），baseline 由 Kotlin 产出。

@@ -6,6 +6,7 @@ import java.util.zip.ZipFile
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.io.TempDir
 
 /**
@@ -25,6 +26,10 @@ import org.junit.jupiter.api.io.TempDir
  * 两侧都绿 = 「pack-mod 产出的正常包必被 guard 接受」这条对偶契约成立。
  */
 class PackModGuardDualityTest {
+
+    @BeforeEach
+    fun requireSiblingSources() = assumeSiblingSources()
+
 
     @TempDir
     lateinit var tempDir: Path

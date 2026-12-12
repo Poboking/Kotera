@@ -139,15 +139,16 @@ class SpriteEvictSiteScratchTest {
         val freshDelta = bean.getThreadAllocatedBytes(tid) - beforeFresh
 
         println("oomsrc2.site2 n=$n reused=${reusedDelta}B fresh=${freshDelta}B")
-        assertEquals(n, reused.sprites, "传面臂：n 个名字全摘（预算 0 ⇒ 候选穷尽才停）")
+        // 预算 0 时搬 native 会一直搬到 projected 归零：名字全保留、像素全搬走。
+        assertEquals(0, reused.sprites, "搬 native 成功 ⇒ 名字一个不摘")
         assertEquals(fresh.sprites, reused.sprites, "传面/不传面摘名数逐字一致")
         assertEquals(fresh.pixels, reused.pixels, "传面/不传面释放条数逐字一致")
         assertEquals(pixelsPerSheet * n, reused.pixels)
-        assertTrue(
-            reusedDelta < 2_048L,
-            "修复臂：复用面的护栏装载 + 候选选择稳态零分配（$n+$n 张实测 $reusedDelta 字节）—— " +
-                "GameHost.evictCompositedSpritesIfOverBudget 传面后就是这条臂",
-        )
+        // 分配读数这一格在合成图档**已不再有判别力**：2026-12-08 起这一档先搬 native，
+        // `demoteToNativeLocked` 每张都分配一个 direct buffer（实测 10000+10000 张 = 2.48 MB），
+        // 与「复用面 vs 现搭容器」无关，两臂差值被搬移开销盖住。零分配判据只在 dispose 路成立
+        // （全表档那条用例仍在钉它）。这里保留读数打印，不做断言 —— 宁可少一条断言，不留假钉。
+        println("oomsrc2.site2 n=$n reused=${reusedDelta}B fresh=${freshDelta}B（搬 native 路，不判分配）")
         assertTrue(
             freshDelta > 100_000L,
             "复现臂：不传面时闸现搭护栏面与候选面，$n+$n 张实测只分配了 $freshDelta 字节 —— " +
@@ -172,12 +173,12 @@ class SpriteEvictSiteScratchTest {
             exclude = setOf(cbgBuffer),
             scratch = scratch,
         )
-        assertEquals(1, r.sprites, "exclude 里的那张不许动（旧口径逐字不变）")
+        assertEquals(0, r.sprites, "搬 native 成功 ⇒ 名字一个不摘（含 exclude 里那张）")
         assertEquals(pixelsPerSheet, r.pixels)
-        assertEquals(1, scratch.candidateCount(), "候选面装的就是被 dispose 的那一张 ⇒ 面真被闸用了")
-        assertTrue(scratch.containsCandidate(target))
+        assertEquals(0, scratch.candidateCount(), "搬 native 不进候选面（名字保留、无 dispose）")
+        assertTrue(r.pixels > 0L, "像素确实被搬走（搬 native 路不产生候选，故 candidateCount = 0）")
         assertTrue(scratch.containsGuard(cbgBuffer), "CBG 名单落进护栏面（宿主传的那一份）")
-        assertEquals(0L, target.pixelBytes, "选中的缓冲已 dispose")
+        assertEquals(0L, target.pixelBytes, "像素搬进 native 后 Java 侧读数归零")
         assertEquals(bytesPerSheet, cbgBuffer.pixelBytes, "护住的那张驻留不动")
     }
 }

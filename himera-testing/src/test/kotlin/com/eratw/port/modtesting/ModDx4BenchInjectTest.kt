@@ -283,7 +283,15 @@ class ModDx4BenchInjectTest {
 
         private val registered = LinkedHashSet<String>()
 
-        override fun register(name: String, function: ModFunction): Registration {
+        override fun register(name: String, function: ModFunction) {
+            registerTracked(name, function)
+        }
+
+        override fun override(name: String, function: ModFunction) {
+            overrideTracked(name, function)
+        }
+
+        override fun registerTracked(name: String, function: ModFunction): Registration {
             val key = canonical(name)
             require(registered.add(key)) { "函数重名注册：$name" }
             return object : Registration {
@@ -293,7 +301,7 @@ class ModDx4BenchInjectTest {
             }
         }
 
-        override fun override(name: String, function: ModFunction): Registration {
+        override fun overrideTracked(name: String, function: ModFunction): Registration {
             require(canonical(name) in registered) { "函数未注册，override 只能替换已存在：$name" }
             return object : Registration {
                 override fun unregister() = Unit

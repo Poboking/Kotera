@@ -165,8 +165,6 @@ fn set_image_layer_l_requires_two() {
 fn dt_column_options_one_default() {
     let a = arg_of(ast("DT_COLUMN_OPTIONS", "SP_DT_COLUMN_OPTIONS", "0, 1, default, 5"));
     match a {
-        // PERF-13 内存砖（2026-12-08）：宽载荷变体改存 `Box<DtColumnArg>`（见 `SArg` 的 KDoc）；
-        // 判据面不变，只是从结构体模式改成解引用载荷再逐字段断言。
         SArg::DtColumn(b) => {
             assert!(b.dt.is_some(), "dt 槽是表达式位（ArgBuilders.kt:1684）");
             assert!(b.column.is_some(), "column 槽是表达式位（ArgBuilders.kt:1685）");

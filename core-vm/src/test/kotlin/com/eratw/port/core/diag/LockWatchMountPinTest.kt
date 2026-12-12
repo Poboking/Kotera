@@ -142,9 +142,10 @@ class LockWatchMountPinTest {
     @Test
     fun `关时新挂载点不取时钟不进监视器不分配的形状还在`() {
         for ((rel, wantFeatureClock) in listOf(
-            // LineBufferConsoleSink 带进度帧注入钟 2 发（见下）；ErbcStream 无功能钟 ⇒ 0。
+            // LineBufferConsoleSink 带进度帧注入钟 2 发（见下）；ErbcStream 的 clockMs 缺省实现 1 发
+        // （`System.nanoTime() / NANOS_PER_MILLI`，常量形也计入；跳过判据时钟不是探针）。
             "src/main/kotlin/com/eratw/port/core/host/LineBufferConsoleSink.kt" to 2,
-            "src/main/kotlin/com/eratw/port/core/loader/ErbcStream.kt" to 0,
+            "src/main/kotlin/com/eratw/port/core/loader/ErbcStream.kt" to 1,
         )) {
             val text = source(rel) ?: throw AssertionError("读不到 $rel")
             val guards =
@@ -169,7 +170,7 @@ class LockWatchMountPinTest {
             //   ② 该参数 KDoc 写缺省值的例文（文档字面，非代码）。
             //   其余文件（ErbcStream）没有功能钟 ⇒ 计 0，公式不变。
             val progressClock =
-                Regex("System\\.nanoTime\\(\\)\\s*/\\s*1_000_000L?").findAll(text).count()
+                Regex("System\\.nanoTime\\(\\)\\s*/\\s*(1_000_000L?|NANOS_PER_MILLI)").findAll(text).count()
             assertEquals(
                 wantFeatureClock, progressClock,
                 "$rel 的进度帧注入钟发数漂了（LineBufferConsoleSink 应恰 2 发 = 缺省实现 1 + " +

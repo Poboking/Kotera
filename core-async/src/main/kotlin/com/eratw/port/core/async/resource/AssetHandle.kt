@@ -97,25 +97,40 @@ class AssetHandle<T> internal constructor(
         return false
     }
 
-    internal fun markReady(decoded: T) {
+    /**
+     * LOADING/QUEUED → READY 的 CAS 终态迁移。
+     *
+     * 必须 CAS：mount 线程在离线程挂载成功后才调本方法，而 `cancel()` 可能在 mount 阻塞期间
+     * 已把句柄摘表并置 CANCELLED。非 CAS 的 `set(READY)` 会让取消后的句柄仍落 READY，
+     * 且句柄已不在表里 ⇒ 永不 evict/unmount，挂载位图成孤儿（F-L-01）。
+     *
+     * @return true=本次调用赢得 READY；false=终态已被 cancel/fail/重复 ready 抢占，
+     *   调用方必须撤销刚做的挂载（unmount + discard），不得保留。
+     */
+    internal fun markReady(decoded: T): Boolean {
+        if (!transitionAny(AssetState.LOADING, AssetState.QUEUED, to = AssetState.READY)) return false
         value = decoded
         error = null
-        stateRef.set(AssetState.READY)
         terminal.complete(true)
+        return true
     }
 
-    internal fun markFailed(reason: String) {
+    /** QUEUED/LOADING → FAILED 的 CAS；终态互斥，先到者胜。@return 是否本次赢得迁移。 */
+    internal fun markFailed(reason: String): Boolean {
+        if (!transitionAny(AssetState.QUEUED, AssetState.LOADING, to = AssetState.FAILED)) return false
         error = reason
         failedAtMs = clockMs().coerceAtLeast(1L)
-        stateRef.set(AssetState.FAILED)
         terminal.complete(false)
+        return true
     }
 
-    internal fun markCancelled(reason: String) {
+    /** QUEUED/LOADING → CANCELLED 的 CAS；终态互斥，先到者胜。@return 是否本次赢得迁移。 */
+    internal fun markCancelled(reason: String): Boolean {
+        if (!transitionAny(AssetState.QUEUED, AssetState.LOADING, to = AssetState.CANCELLED)) return false
         error = reason
         failedAtMs = clockMs().coerceAtLeast(1L)
-        stateRef.set(AssetState.CANCELLED)
         terminal.complete(false)
+        return true
     }
 
     /** trimTo 回收时清空产物引用（句柄对象本身从表中移除）。 */

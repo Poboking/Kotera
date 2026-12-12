@@ -2,6 +2,8 @@
 //
 // 模块：
 //   :core-vm                ERA 语义虚拟机（ERB 字节码执行、变量/存档/内建函数）
+//   :core-platform          KMP 跨端平台端口契约（Byte/Clock/Compression/FileSystem/Hashing/Log/TextCodec，
+//                           纯 JVM 端口 + jvm 实现；壳层仓的 :platform 是它的 Android 实现）
 //   :core-async             引擎异步底座（帧泵 / JobSystem / VmMailbox / TimerQueue；纯 JVM，无 Android）
 //   :render                 纯 JVM 渲染层（字形缓存 / 网格 / 命中区 / 显示列表）
 //   :render-api             渲染开放面：片段值类型 + 屏声明线格式 RT2SCREENS/1（core-vm / himera-api / render 的共同上游）
@@ -49,6 +51,9 @@ dependencyResolutionManagement {
 rootProject.name = "Kotera"
 
 include(":core-vm")
+// 平台端口契约：零消费者（KMP-IOS-2 W1 骨架），原子仓库的同名模块整体迁入，包名
+// com.eratw.port.platform 与其 jvm 子包原样保留 —— 端口契约是跨端共享面，归引擎仓。
+include(":core-platform")
 // 引擎异步底座：帧泵 / JobSystem / VmMailbox / TimerQueue（纯 JVM，协程版本锁 1.7.3）。
 include(":core-async")
 // SQLite 迁移：纯 JVM 适配器（core 端口 ↔ AndroidX SQLite 通用 API），桌面走 bundled-jvm 驱动。

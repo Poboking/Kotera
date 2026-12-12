@@ -58,7 +58,9 @@ object BloodComposition {
 
     /**
      * 解码。空串 / 空白串返回空表（失败哨兵口径，读档不该被脏值弄崩）；
-     * 形态非法（无分隔符、非数字、permille 越界）逐条抛 [IllegalArgumentException]。
+     * 形态非法（无分隔符、非数字、permille 越界、键重复、总和不为 [FULL]）逐条抛
+     * [IllegalArgumentException]。总和闸与 [encode] 同口径：截断 / 手改 / 旧格式的侧车在读取期
+     * fail-fast，不把脏组成延迟到下次 encode 才炸。
      */
     fun decode(encoded: String): Map<String, Long> {
         val text = encoded.trim()
@@ -77,6 +79,8 @@ object BloodComposition {
             require(key !in result) { "血统组成键重复：$key" }
             result[key] = permille
         }
+        val total = result.values.sum()
+        require(total == FULL) { "血统组成总和必须为 $FULL：$total（侧车截断 / 手改 / 旧格式）" }
         return result
     }
 

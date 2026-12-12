@@ -233,6 +233,12 @@ class ModDx4WriteApplier(
     val applyInt: (String, Long) -> Unit,
     /** 字符串写落库（同上）。 */
     val applyStr: (String, String) -> Unit,
+    /**
+     * 作用域写（v35 / REQ-2 + REQ-3）：角色量与数组显式下标的授权表 + 落库闭包。
+     * null（缺省）= 宿主没接这两条面 ⇒ `characterWrite` / `arrayWrite` 走 fail-closed 桩，
+     * 对应能力位不进支持集。与 [gate] 分开而不是合体：两条判据链的声明面与装载期校验都不同。
+     */
+    val scoped: ModScopedWriteApplier? = null,
 ) {
     /** 给一个 mod 包发它的写 facade（绑定包身份与该 context 的调度器；onLoad 之前调用）。 */
     internal fun writeFor(packageId: String, scheduler: RuntimeScheduler): ModDx4GameStateWrite =
@@ -325,5 +331,7 @@ internal fun adoptPreLoadFaces(
 internal fun adoptGameStateWriteIfBound(host: ModRuntimeHost, context: ModContextImpl, packageId: String) {
     host.gameStateWriteApplier?.let { applier ->
         context.adoptGameStateWrite(applier.writeFor(packageId, context.runtime))
+        // 作用域写（v35）：同一个 onLoad 前注入缝，同一次扇出 —— 作者可能在 onLoad 里就投影关系图。
+        applier.scoped?.adopt(context, packageId)
     }
 }

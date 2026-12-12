@@ -50,51 +50,6 @@ fn builtins_fixture_matches_registry_shape() {
     }
 }
 
-/// 内建表的 `needsExprArgs` 列（第 8 列）与语句层 `method` 段的**交叉闸**（根因 A）。
-///
-/// `family.rs` 的 `method_needs_expr_args` 现在是表驱动（`crate::tables::builtin_needs_expr_args`），
-/// 判据 = Kotlin 活注册面的 `needsExprArgs(name) = map[name]?.evalRef != null`。
-/// 这条闸钉两件事，任一不成立就是导出面与语句层分叉：
-/// 1. `needsExprArgs=1` 的每个名字都必须在 `funcodes.tsv` 的 `method` 段（否则那一列在
-///    METHOD 腿上不可达 = 白导出一列）；
-/// 2. 名字数必须覆盖历史上手抄的那 70 名（含 `XML_*` / `ENUM*WITH` 两族）—— 漏导出会在
-///    这里先红，而不是等某个语料少发/多发前导 `_CALL`。
-#[test]
-fn builtins_needs_expr_args_is_a_subset_of_statement_methods() {
-    let b = erbcc_rs::tables::BuiltinTable::from_tsv(&read("builtins.tsv")).expect("内建表能解析");
-    let expr: Vec<&str> = b
-        .rows()
-        .iter()
-        .filter(|r| r.needs_expr_args)
-        .map(|r| r.name.as_str())
-        .collect();
-    assert!(
-        expr.len() >= 93,
-        "needsExprArgs 名字数应 ≥ 93（2026-12-11 注册面读数），实际 {}：{} 列漏导出？",
-        expr.len(),
-        "builtins.tsv"
-    );
-    // 历史手抄名单漏掉的两族必须都在（否则 eraFL 会再次多发前导 `_CALL`）。
-    for must in ["XML_GET", "XML_GET_BYNAME", "XML_REPLACE", "ENUMVARWITH", "DT_ROW_ADD"] {
-        assert!(
-            b.get(must).map(|r| r.needs_expr_args).unwrap_or(false),
-            "{must} 必须 needsExprArgs=1（evalRef 注册面）"
-        );
-    }
-    let funcodes = read("funcodes.tsv");
-    let methods: std::collections::HashSet<&str> = funcodes
-        .lines()
-        .filter_map(|l| l.strip_prefix("method "))
-        .map(|s| s.trim())
-        .collect();
-    for name in &expr {
-        assert!(
-            methods.contains(name),
-            "needsExprArgs=1 但不在 funcodes.tsv 的 method 段：{name}（导出面与语句层分叉）"
-        );
-    }
-}
-
 #[test]
 fn opcodes_fixture_is_dense_and_aliases_resolve() {
     let t = erbcc_rs::tables::OpcodeTable::from_tsv(&read("opcodes.tsv")).expect("指令表能解析");

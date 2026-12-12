@@ -62,3 +62,24 @@ internal fun replaceOnce(file: Path, old: String, new: String) {
 internal fun repoRoot(): Path =
     generateSequence(Path.of("").toAbsolutePath().normalize()) { it.parent }
         .first { Files.isRegularFile(it.resolve("settings.gradle.kts")) }
+/**
+ * 兄弟仓源码在单仓检出里不存在时整条用例 skip。
+ *
+ * modgen 的 pack 闸对拍要读壳仓 himera-runtime 的三个源文件（ModZipGuard.kt /
+ * ModImportLimits.kt / ModStore.kt）—— 那是 eratw-pocket 的源码，本仓单仓检出（CI）没有。
+ * 以前这些用例直接 NoSuchFileException 判红，把「两仓同级」这个开发机布局当成了构建前提。
+ */
+internal fun assumeSiblingSources() {
+    val missing = SIBLING_SOURCES.filterNot { Files.exists(repoRoot().resolve(it)) }
+    org.junit.jupiter.api.Assumptions.assumeTrue(
+        missing.isEmpty(),
+        "单仓检出无兄弟仓源码，跳过跨仓对拍：${missing.joinToString()}",
+    )
+}
+
+/** pack 闸对拍要读的壳仓源码（相对仓库根的路径）。 */
+private val SIBLING_SOURCES = listOf(
+    "himera-runtime/src/main/kotlin/com/eratw/port/android/ModZipGuard.kt",
+    "himera-runtime/src/main/kotlin/com/eratw/port/android/ModImportLimits.kt",
+    "himera-runtime/src/main/kotlin/com/eratw/port/platform/storage/ModStore.kt",
+)

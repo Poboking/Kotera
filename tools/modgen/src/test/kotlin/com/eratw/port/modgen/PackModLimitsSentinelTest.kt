@@ -1,5 +1,6 @@
 package com.eratw.port.modgen
 
+import org.junit.jupiter.api.BeforeEach
 import kotlin.io.path.readText
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -19,6 +20,10 @@ import kotlin.test.assertTrue
  *   （不是整数除法，避免边界差一）。
  */
 class PackModLimitsSentinelTest {
+
+    @BeforeEach
+    fun requireSiblingSources() = assumeSiblingSources()
+
 
     @Test
     fun limitsStayInSyncWithAppGuardSource() {

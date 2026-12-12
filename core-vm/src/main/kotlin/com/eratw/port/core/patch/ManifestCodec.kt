@@ -271,6 +271,18 @@ object ManifestCodec {
      */
     private const val MAGIC_HOOK_TARGETS = "RT2MANIFEST/10"
 
+    /**
+     * 受控写作用域授权版（`/11`，v35 / REQ-MODAPI-RW-MOTIVE REQ-2 + REQ-3）：`/10` 的 24 段
+     * 之后追加第 25 段 `character-write-grants` 与第 26 段 `array-write-grants`
+     * （条目形状与 `write-grants` 逐字相同：键 S + 类型位 B；**作用域由段承载**）。
+     *
+     * **只有声明了任一作用域授权的包才写 `/11`**：两表皆空时按 `/3` 至 `/10` 既有规则落盘，
+     * 旧 manifest 逐字节不变。`/11` 沿用「前缀段恒在场」口径：`screens` / `hook-targets` 段
+     * 即使为空也在场（分别写单行 `Z` / 计数 0）—— 段表由版本唯一确定。
+     * 解码器接受 `/3` 至 `/11` 九版；`/1` / `/2` 继续拒载。
+     */
+    private const val MAGIC_SCOPED_WRITES = "RT2MANIFEST/11"
+
     /** 顶层段顺序（固定；读侧逐项严格期望，乱序或缺段即拒）。 */
     private val SECTIONS = listOf(
         "meta",
@@ -311,11 +323,17 @@ object ManifestCodec {
     /** `/10` 的段表 = `/9` 的 23 段 + 末段 `hook-targets`（前缀逐字节不变，只追加）。 */
     private val HOOK_TARGET_SECTIONS = SCREEN_SECTIONS + "hook-targets"
 
+    /** `/11` 的段表 = `/10` 的 24 段 + `character-write-grants` + `array-write-grants`（只追加）。 */
+    private val SCOPED_WRITE_SECTIONS = HOOK_TARGET_SECTIONS + "character-write-grants" + "array-write-grants"
+
     /** 把一个描述符编码成确定性 Manifest 字节流。 */
     fun encode(d: ModuleDescriptor): ByteArray {
         val w = Writer()
         val hookTargets = hookTargetPatches(d.hookDeclarations)
-        val hasHookTargets = hookTargets.isNotEmpty()
+        // /11 的两段授权：任一非空即升版；前缀链因此向上传导（/11 的段表含 screens /
+        // hook-targets，故这两段必须恒在场）。
+        val hasScopedWrites = d.characterWriteGrants.isNotEmpty() || d.arrayWriteGrants.isNotEmpty()
+        val hasHookTargets = hasScopedWrites || hookTargets.isNotEmpty()
         // /10 的段表固定含 screens（无侧车写 Z）⇒ 有 selector 补丁即有 screens 段。
         val hasScreens = hasHookTargets || d.screenManifest != null
         val hasGrants = hasScreens || d.writeGrants.isNotEmpty()
@@ -326,6 +344,7 @@ object ManifestCodec {
             hasSettings || d.displayName.isNotEmpty() || d.author.isNotEmpty() || d.description.isNotEmpty()
         w.line(
             when {
+                hasScopedWrites -> MAGIC_SCOPED_WRITES
                 hasHookTargets -> MAGIC_HOOK_TARGETS
                 hasScreens -> MAGIC_SCREENS
                 hasGrants -> MAGIC_GRANTS
@@ -471,6 +490,18 @@ object ManifestCodec {
         if (hasHookTargets) {
             w.head("hook-targets")
             w.hookTargets(hookTargets)
+            w.tail()
+        }
+
+        // 第 25 / 26 段（仅 /11）：受控写的作用域授权（角色量 / 数组显式下标）。段追加在末尾 ⇒
+        // /3 至 /10 的前缀字节不变；两表皆空不写本段、不升版本。条目形状与 write-grants 逐字
+        // 相同（键 S + 类型位 B），复用同一个 writer —— 语义差异由**段名**承载，不靠新 token。
+        if (hasScopedWrites) {
+            w.head("character-write-grants")
+            w.writeGrants(d.characterWriteGrants)
+            w.tail()
+            w.head("array-write-grants")
+            w.writeGrants(d.arrayWriteGrants)
             w.tail()
         }
 
@@ -1009,9 +1040,9 @@ object ManifestCodec {
          * 落盘（写侧不升版）。下标与取值的语义校验（越界 / 重复 / 缺省 / 非法组合）统一由
          * [applyHookTargetPatches] 按侧表行号报错，本函数只如实读出。
          */
-        private fun expectHookTargets(): List<HookTargetPatch> {
+        private fun expectHookTargets(allowEmpty: Boolean): List<HookTargetPatch> {
             val count = expectCount()
-            if (count == 0) {
+            if (count == 0 && !allowEmpty) {
                 err(
                     "hook-targets 段计数为 0（坏档）：/10 只在至少一条 hook 声明带非缺省 selector " +
                         "字段时使用；无补丁请按 /3 至 /9 落盘、不升版本",
@@ -1425,15 +1456,18 @@ object ManifestCodec {
             if (magic == "RT2MANIFEST/1" || magic == "RT2MANIFEST/2") {
                 err(
                     "$magic 已拒载：本解码器只接受 RT2MANIFEST/3、RT2MANIFEST/4、RT2MANIFEST/5、" +
-                        "RT2MANIFEST/6、RT2MANIFEST/7、RT2MANIFEST/8、RT2MANIFEST/9 与 RT2MANIFEST/10。" +
-                        "请用 /3 至 /9 的编码器重出 Manifest（/10 起可含 hook-targets 段），" +
+                        "RT2MANIFEST/6、RT2MANIFEST/7、RT2MANIFEST/8、RT2MANIFEST/9、RT2MANIFEST/10 " +
+                        "与 RT2MANIFEST/11。" +
+                        "请用 /3 至 /11 的编码器重出 Manifest（/10 起可含 hook-targets 段，/11 可含 " +
+                        "character-write-grants / array-write-grants 段），" +
                         "phase-jobs 段可含 B2 子类型（JobTemplate），/5 可含 settings 段，" +
                         "/6 可含 min-api 段，/7 可含 declaration-positions 段，/8 可含 write-grants 段，" +
                         "/9 可含 screens 段；" +
                         "旧版不静默兼容、不猜缺段、不按旧段表补空声明",
                 )
             }
-            val hasHookTargets = magic == MAGIC_HOOK_TARGETS
+            val hasScopedWrites = magic == MAGIC_SCOPED_WRITES
+            val hasHookTargets = hasScopedWrites || magic == MAGIC_HOOK_TARGETS
             val hasScreens = hasHookTargets || magic == MAGIC_SCREENS
             val hasGrants = hasScreens || magic == MAGIC_GRANTS
             val hasPositions = hasGrants || magic == MAGIC_POSITION
@@ -1443,7 +1477,7 @@ object ManifestCodec {
             if (!hasMetadata && magic != MAGIC) {
                 err(
                     "首行必须为 $MAGIC、$MAGIC_META、$MAGIC_SETTINGS、$MAGIC_MINAPI、" +
-                        "$MAGIC_POSITION、$MAGIC_GRANTS、$MAGIC_SCREENS 或 $MAGIC_HOOK_TARGETS，" +
+                        "$MAGIC_POSITION、$MAGIC_GRANTS、$MAGIC_SCREENS、$MAGIC_HOOK_TARGETS 或 $MAGIC_SCOPED_WRITES，" +
                         "实际「$magic」",
                 )
             }
@@ -1479,9 +1513,12 @@ object ManifestCodec {
             var writeGrants: List<WriteGrantDeclaration> = emptyList()
             var screenManifest: ScreenManifestRef? = null
             var hookTargetPatches: List<HookTargetPatch> = emptyList()
+            var characterWriteGrants: List<WriteGrantDeclaration> = emptyList()
+            var arrayWriteGrants: List<WriteGrantDeclaration> = emptyList()
 
             val seen = HashSet<String>()
             val sectionTable = when {
+                hasScopedWrites -> SCOPED_WRITE_SECTIONS
                 hasHookTargets -> HOOK_TARGET_SECTIONS
                 hasScreens -> SCREEN_SECTIONS
                 hasGrants -> GRANT_SECTIONS
@@ -1545,7 +1582,11 @@ object ManifestCodec {
                     "declaration-positions" -> declarationPositions = expectStrMap()
                     "write-grants" -> writeGrants = expectWriteGrants()
                     "screens" -> screenManifest = expectScreenManifest(allowAbsent = hasHookTargets)
-                    "hook-targets" -> hookTargetPatches = expectHookTargets()
+                    // /11 的段表固定含本段（与 /10 的 screens 同口径）⇒ 允许计数 0；
+                    // /10 本身仍按「至少一条补丁」判（计数 0 即坏档）。
+                    "hook-targets" -> hookTargetPatches = expectHookTargets(allowEmpty = hasScopedWrites)
+                    "character-write-grants" -> characterWriteGrants = expectWriteGrants()
+                    "array-write-grants" -> arrayWriteGrants = expectWriteGrants()
                     else -> err("未知段「$name」（fail-closed，不跳过）")
                 }
                 val tail = next()
@@ -1598,6 +1639,8 @@ object ManifestCodec {
                     declarationPositions = declarationPositions,
                     writeGrants = writeGrants,
                     screenManifest = screenManifest,
+                    characterWriteGrants = characterWriteGrants,
+                    arrayWriteGrants = arrayWriteGrants,
                 )
             }
         }

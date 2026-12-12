@@ -98,6 +98,18 @@ class GraphicsBuffer(
      * 记一笔以后，真机 `gfx=` 读数行里直接能看见「有几笔合成拿不到源像素」。
      */
     private val poolSourceMisses: java.util.concurrent.atomic.AtomicLong? = null,
+    /**
+     * 池级 **native 像素额度账本**（[GraphicsPool] 建条目时传入；直接 new 的缓冲为 null = 不设闸）。
+     *
+     * 为什么要它（2026-12-08 单列一笔，上一波「搬 native 保名字」的收尾）：搬进 direct buffer
+     * 的像素不进 [poolResidentBytes] 的口径（那是 Java 堆字节），宿主的预算 / 水位 / 逐出判据
+     * 全都看不见它 ⇒ native 侧无上界，而 native 分配失败在 Android 上是直接杀进程。
+     * 判式与记账法见 [OffHeapPixels.Quota] 的类 KDoc：分配前问一次、换代时记一笔增量。
+     *
+     * 同一把账的另一半在 [publishSurfaceLocked]（换代处，正负增量都从那里走），所以
+     * 搬进 / 晋升 / dispose 三条路都不会漏账 —— 与 [poolResidentBytes] 完全对称。
+     */
+    private val poolNativePixels: OffHeapPixels.Quota? = null,
 ) {
 
     /**
@@ -222,6 +234,10 @@ class GraphicsBuffer(
         val old = surface
         surface = next
         poolResidentBytes?.addAndGet(nextBytes - previous)
+        // native 像素账本的**唯一**记账点（与上面那根 Java 账对称）：正负增量都从换代处走，
+        // 于是「搬进 native / 晋升回 Java / dispose / 再降级」四条路自动成对，不给任何一条
+        // 单侧路径留口（额度闸的判据见 OffHeapPixels.Quota）。
+        poolNativePixels?.account(nativeBytesOf(next) - nativeBytesOf(old))
         // 旧代的延迟源若是堆外载荷句柄（OOM-B：mmap PNG），随换代一并释放 ——
         // 晋升 / dispose / 再降级三条路都经这里，不新增单侧释放路径。
         // 堆内闭包不是 AutoCloseable，这个判断对既有各代恒为 false，行为逐字不变。
@@ -939,13 +955,19 @@ class GraphicsBuffer(
      * 当代压在 native 的像素字节数（0 = 不是 native 降级代）。
      *
      * 计算属性、无后备字段（同 [isPixelsDemoted] 的纪律）：[com.eratw.port.l3.StateHash]
-     * 只反射字段，方法不进 aux:gfx 簇。给报告读数用，不参与任何逐出判据。
+     * 只反射字段，方法不进 aux:gfx 簇。
+     *
+     * **它是 native 额度账本的读数面**（不是判据面）：池级在册由
+     * [OffHeapPixels.Quota.residentBytes] 增量维护（见 [publishSurfaceLocked]），
+     * 准入在 [demoteToNativeLocked] 里判。本属性给报告读数、给 census 的逐条明细用，
+     * 也**不**进逐出判据 —— 否则 native 一驻留，池就永远「超预算」，逐出档会去摘名字，
+     * 正好是搬 native 要避免的那件事。
      */
-    val nativePixelBytes: Long
-        get() {
-            val pending = surface?.pendingPixels
-            return if (pending is OffHeapPixels.Closure) pending.bytes else 0L
-        }
+    val nativePixelBytes: Long get() = nativeBytesOf(surface)
+
+    /** 某一代压住的 native 字节数（[Surface] 的派生读数，换代记账与报告共用同一把尺）。 */
+    private fun nativeBytesOf(gen: Surface?): Long =
+        (gen?.pendingPixels as? OffHeapPixels.Closure)?.bytes ?: 0L
 
     /**
      * 提交一次出堆，并保证**同一缓冲同一时刻只有一发在飞**。
@@ -1045,10 +1067,15 @@ class GraphicsBuffer(
 
     /**
      * 把 [cur] 这一代的像素整幅搬进 direct buffer 并换代（**调用方必须持有本实例监视器**）。
-     * 返回省下的像素条数；搬不动（native 贴顶 / 这一代本就没有像素）返回 0 且**不换代**。
+     * 返回省下的像素条数；搬不动（**额度拒单** / native 贴顶 / 这一代本就没有像素）返回 0
+     * 且**不换代** —— 两条拒因都在分配之前判，所以拒单不留半个已分配的 buffer。
      */
     private fun demoteToNativeLocked(cur: Surface): Long {
         if (cur.pendingPixels != null || cur.pixelData.isEmpty()) return 0L
+        // **额度闸在分配之前**（2026-12-08）：native 侧的账本由调用方的池注入（[poolNativePixels]），
+        // 判式与「单张超额放行」的理由见 [OffHeapPixels.Quota] 的类 KDoc。拒 ⇒ 一个字节都不分配。
+        val want = OffHeapPixels.bytesOf(cur.pixelData.size)
+        if (poolNativePixels != null && !poolNativePixels.canAdmit(want)) return 0L
         val buffer = OffHeapPixels.allocate(cur.pixelData)
         return if (buffer == null) {
             0L
@@ -2226,12 +2253,75 @@ class GraphicsPool {
     private val sourceMisses = java.util.concurrent.atomic.AtomicLong(0L)
 
     /**
+     * **native 像素住所的池级额度账本**（2026-12-08 单列一笔：native 额度闸）。
+     *
+     * 与 [residentPixelBytes] 完全对称的另一半账：那根量 Java 堆字节，这根量搬进 direct buffer
+     * 的像素字节。逐条缓冲不各自记账，只由 [GraphicsBuffer.publishSurfaceLocked] 在换代处喂
+     * 有符号增量（搬进 / 晋升 / dispose / 再降级四条路自动成对），准入在
+     * [GraphicsBuffer] 的 `demoteToNativeLocked` 里、分配之前判 —— 判式与取值的依据见
+     * [OffHeapPixels.Quota] 与 [defaultNativePixelBudgetBytes] 的 KDoc。
+     *
+     * 逐条目读数仍走 [GraphicsBuffer.nativePixelBytes]（计算属性、无后备字段），诊断面
+     * （报告行 / census）读 [nativeResidentBytes] 的 O(1) 计数。
+     */
+    private val nativePixels = OffHeapPixels.Quota(sharedNativePixelBudgetBytes())
+
+    /**
      * 跨线程安全的像素驻留字节读数（诊断用，一次原子 get，可任意线程调用）。
      *
      * 与 [stats] 的 `pixelBytes` 同源同值（单线程时逐字相等）；并发换代的一瞬间可能偏一张图
      * 的量级 —— 诊断读数可接受，热路径不为此加锁。
      */
     fun residentBytes(): Long = residentPixelBytes.get()
+
+    /**
+     * 跨线程安全的 **native 像素在册字节**读数（诊断用，一次原子 get）。
+     *
+     * 与 [residentBytes] 分列而不是相加：两者是两种不同的边界（Java 堆上限 vs 进程 native），
+     * 加在一起既不能说「堆还剩多少」也不能说「native 还剩多少」。报告行同时打两个数。
+     */
+    fun nativeResidentBytes(): Long = nativePixels.residentBytes()
+
+    /** 本池当前生效的 native 像素额度（字节），口径见 [defaultNativePixelBudgetBytes]。 */
+    fun nativeBudgetBytes(): Long = nativePixels.budgetBytes()
+
+    /**
+     * 改 native 像素额度（宿主 `onTrimMemory` 收紧 / 装置复刻挡位）。
+     *
+     * 只改判式，**不**迁移已在册的像素：收紧后既有 native 代原样留着（它们仍是「保住的图」），
+     * 只是新的搬运一律拒单，直到在册降到新额度之下。主动把它们搬回 Java 堆是另一件事
+     * （要一次 Java 侧准入 + 整表遍历），本波不做 —— 真机上最紧的时刻堆比 native 更紧，
+     * 反方向兜底救不了人。
+     */
+    fun setNativeBudgetBytes(bytes: Long) {
+        nativePixels.setBudgetBytes(bytes)
+    }
+
+    /**
+     * W3 跨域总账的**实施点**：按进程水位缩比本池 native 像素额度（per-mille，1000 = 原样）。
+     *
+     * 缩比档位由 [MemoryBudget.nativeScaleFor] 给（**只吃进程 PSS**：Java 堆紧的时刻恰恰要把
+     * 像素搬过来，缩它会堵死唯一的降级出口 —— 那正是 0.2.488 映姫 那批闪退的形状）。
+     * 基准取 [sharedNativePixelBudgetBytes]（含 `-D` 覆写），与构造时的初值同源，
+     * 所以缩放**幂等**：给 1000 就回到静态上限，给 250 就是四分之一，来回不漂移。
+     *
+     * 只改判式、不迁移已在册的像素（口径同 [setNativeBudgetBytes]）。
+     *
+     * @return 实际生效的额度（字节），供宿主日志取证
+     */
+    fun applyNativeScale(permille: Int): Long {
+        val p = permille.coerceIn(0, MemoryBudget.NATIVE_SCALE_FULL).toLong()
+        val base = sharedNativePixelBudgetBytes()
+        val scaled = if (base == Long.MAX_VALUE) {
+            Long.MAX_VALUE
+        } else {
+            // 先乘后除（不是先除后乘）：`base` 是 256/384 MiB 这种非 1000 整倍数的字节数，
+            // 先除会把尾巴丢掉 ⇒ `applyNativeScale(1000)` 回不到构造时的初值，来回缩放会向下漂移。
+            base * p / MemoryBudget.NATIVE_SCALE_FULL
+        }
+        nativePixels.setBudgetBytes(scaled)
+        return nativePixels.budgetBytes()
+    }
 
     /**
      * 跨线程安全的条目数读数（`HashMap.size` 是一次普通 int 读，越界不会崩，只可能偏一次增删）。
@@ -2265,6 +2355,12 @@ class GraphicsPool {
         val pixelBytes: Long,
         val demoted: Int,
         val sourceMisses: Long = 0L,
+        /**
+         * 全部条目 [GraphicsBuffer.nativePixelBytes] 之和 —— 搬进 direct buffer 的像素字节。
+         * 与 [pixelBytes] 分列（两种边界，见 [GraphicsPool.nativeResidentBytes]），必须与
+         * `GraphicsPool.nativeResidentBytes()` 恒等（单线程时逐字相等）。
+         */
+        val nativeBytes: Long = 0L,
     )
 
     /**
@@ -2284,7 +2380,9 @@ class GraphicsPool {
      */
     @Synchronized
     fun get(id: Int, payloadStore: PngPayloadStore? = null): GraphicsBuffer {
-        val buffer = buffers.getOrPut(id) { GraphicsBuffer(id, residentPixelBytes, sourceMisses) }
+        val buffer = buffers.getOrPut(id) {
+            GraphicsBuffer(id, residentPixelBytes, sourceMisses, nativePixels)
+        }
         // 预算档自动检查（fix-pixelbudget 车道 → bug-oom lane 扩到进程堆口径）：驻留像素超过
         // Java 堆侧预算就先退「重解必得同一张图」的那一档。判据全部复用 [evictDeferred]，这里
         // 只补它缺的**触发面**；每条 G 语句都经 [get]（`GraphicsMethods.readGraphics`），所以
@@ -2335,15 +2433,19 @@ class GraphicsPool {
     fun stats(): Stats {
         var created = 0
         var pixelBytes = 0L
+        var nativeBytes = 0L
         var demoted = 0
         for (buffer in buffers.values) {
             if (buffer.isCreated) created++
             // 与 residentPixelBytes 同一把尺：降级态的 PNG 载荷仍然占着 Java 堆，
             // 遍历读数不许把它数丢（见 Stats.pixelBytes 与本类 KDoc）。
             pixelBytes += buffer.retainedBytes
+            // native 那半边同尺：搬走的不在 Java 账上，必须在这里算，否则 census 里
+            // 「图形池」只剩一半（与 Stats.nativeBytes 的 KDoc 同一条）。
+            nativeBytes += buffer.nativePixelBytes
             if (buffer.isPixelsDemoted) demoted++
         }
-        return Stats(buffers.size, created, pixelBytes, demoted, sourceMisses.get())
+        return Stats(buffers.size, created, pixelBytes, demoted, sourceMisses.get(), nativeBytes)
     }
 
     @Synchronized
@@ -2814,6 +2916,16 @@ class GraphicsPool {
         const val PIXEL_BUDGET_OVERRIDE_PROPERTY: String = "eratw.graphics.pixelBudgetBytes"
 
         /**
+         * native 像素住所额度的覆写性质（字节）：`-Deratw.graphics.nativePixelBudgetBytes=268435456`
+         * （= 512 MiB 挡的 256 MiB）。装置与定向单测用，生产不设；读法见
+         * [sharedNativePixelBudgetBytes]。
+         *
+         * 与 [PIXEL_BUDGET_OVERRIDE_PROPERTY] 的取值纪律不同：这里 `0` 是**有效值**
+         * （= 把搬 native 这条路整条关掉，退回 PNG / dispose），负数才按「未设」回落。
+         */
+        const val NATIVE_PIXEL_BUDGET_OVERRIDE_PROPERTY: String = "eratw.graphics.nativePixelBudgetBytes"
+
+        /**
          * 默认预算 = 堆上限 ÷ [PIXEL_BUDGET_DIVISOR]（÷4），**不随 [MemoryTier] 放开档抬分母**。
          *
          * 这一档量的是 `IntArray` 像素（Dalvik 堆），不是 `SpriteBitmapSource` 的 native 位图：
@@ -2850,6 +2962,35 @@ class GraphicsPool {
             val override = System.getProperty(PIXEL_BUDGET_OVERRIDE_PROPERTY)?.trim()?.toLongOrNull()
             if (override != null && override > 0L) return override
             return defaultPixelBudgetBytes()
+        }
+
+        /**
+         * native 像素住所额度（字节）：`min(堆上限 ÷ 2, 384 MiB)`，堆上限不可知时
+         * [Long.MAX_VALUE] = 不设上限（桌面装置与既有「预算档不生效」同一条回落）。
+         *
+         * 算式本体在 [MemoryBudget.capsFor] 的 `nativePixelsBytes`（单一供给点），
+         * 取舍依据见 [MemoryBudget.NATIVE_PIXEL_CAP_DIVISOR] / [MemoryBudget.NATIVE_PIXEL_CAP_CEILING]：
+         * 这一档必须装得下「Java 侧刚被迫让出来的那一批」，否则保不住的那几张会回到
+         * dispose + 摘名（映姫 514 张 = 149 MiB，512 MiB 挡给 256 MiB）。
+         *
+         * `maxMemoryBytes` 缺省 = 本进程现取；显式传它只为定向单测复刻设备挡位
+         * （注入点口径同 [defaultPixelBudgetBytes]）。
+         */
+        fun defaultNativePixelBudgetBytes(maxMemoryBytes: Long = Runtime.getRuntime().maxMemory()): Long =
+            MemoryBudget.capsFor(maxMemoryBytes).nativePixelsBytes
+
+        /**
+         * 生效值：覆写性质优先（[NATIVE_PIXEL_BUDGET_OVERRIDE_PROPERTY]），回落
+         * [defaultNativePixelBudgetBytes]。只在 [GraphicsPool] 构造时读一次（额度存进
+         * [OffHeapPixels.Quota]，运行期改额度走 [GraphicsPool.setNativeBudgetBytes]）——
+         * 与像素预算「每读现取」不同，这里**性能面没有那个必要**：搬 native 的判式在
+         * 每次降级分配前跑一次，若每发都读一遍 `System.getProperty`（属性表线性扫），
+         * 映姫 那批 514 张就是 514 次属性表查找，纯浪费。
+         */
+        fun sharedNativePixelBudgetBytes(): Long {
+            val override = System.getProperty(NATIVE_PIXEL_BUDGET_OVERRIDE_PROPERTY)?.trim()?.toLongOrNull()
+            if (override != null && override >= 0L) return override
+            return defaultNativePixelBudgetBytes()
         }
     }
 }

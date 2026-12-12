@@ -113,6 +113,14 @@ internal class DurableInteractionRuntime(
                         host.console.holdFrame()
                         // durable 选择也是输入提交：必须取走本次 keySkip，不能留给下一次普通 INPUT/WAIT。
                         host.input.consumeMesSkip()
+                        // 超时/取消不进选择：清掉等待前持久化的 checkpoint 并中止本段剧情，
+                        // 不能把宿主默认 0 或取消哨兵 -1 当成玩家选了第 0 项（F-K-06）。
+                        // 注意：InputOutcome 目前无 isCanceled 位，无信号的默认 0 与真实首项选择
+                        // 在 mod 层无法区分，需 core/host 增取消位（跨层台账，不在本路文件集合）。
+                        if (outcome.isTimeout || outcome.intValue < 0L) {
+                            storage().putReservedKey(packageId, DURABLE_STORY_STORAGE_KEY, "")
+                            return null
+                        }
                         val choice = outcome.intValue
                         require(choice in node.optionKeys.indices) {
                             "可挂起剧情选择越界：node=${node.id}, choice=$choice"

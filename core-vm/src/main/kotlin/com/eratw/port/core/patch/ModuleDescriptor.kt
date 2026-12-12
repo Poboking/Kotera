@@ -317,6 +317,21 @@ data class ModuleDescriptor(
      */
     val writeGrants: List<WriteGrantDeclaration> = emptyList(),
     /**
+     * 角色变量受控写授权（`RT2MANIFEST/11` 的 `character-write-grants` 可选段，v35 / REQ-2）。
+     *
+     * 与 [writeGrants] 同一载体类型（[WriteGrantDeclaration]）：条目形状逐字相同，
+     * **作用域由段承载**（本段 = 角色量键，写法 `CFLAG:好感度` 或裸变量名 `RELATION`）。
+     * 键存在性 / 角色量形态 / 类型校验归装载相位（`ModDx4WriteGate.build`），本层只保证往返保真。
+     */
+    val characterWriteGrants: List<WriteGrantDeclaration> = emptyList(),
+    /**
+     * 数组元素显式下标写授权（`RT2MANIFEST/11` 的 `array-write-grants` 可选段，v35 / REQ-3）。
+     *
+     * 键 = 非角色数组变量名；授权任意显式下标。装载期额外要求 `SAVEDATA`（非 SAVEDATA 数组
+     * 每次读档重建，写进去下一帧就没了）。
+     */
+    val arrayWriteGrants: List<WriteGrantDeclaration> = emptyList(),
+    /**
      * 屏声明侧车指针（`RT2MANIFEST/9` 的 `screens` 段，v25 渲染开放面）。
      *
      * 非 null = 本包带 `<packageId>.screens` 侧车（`RT2SCREENS/1`）：编码器升 `/9` 并在
@@ -337,6 +352,12 @@ data class ModuleDescriptor(
         }
         require(writeGrants.map { it.canonicalName }.toSet().size == writeGrants.size) {
             "write-grants 键在本包内必须唯一（大写归一后判）：${writeGrants.map { it.name }}"
+        }
+        require(characterWriteGrants.map { it.canonicalName }.toSet().size == characterWriteGrants.size) {
+            "character-write-grants 键在本包内必须唯一（大写归一后判）：${characterWriteGrants.map { it.name }}"
+        }
+        require(arrayWriteGrants.map { it.canonicalName }.toSet().size == arrayWriteGrants.size) {
+            "array-write-grants 键在本包内必须唯一（大写归一后判）：${arrayWriteGrants.map { it.name }}"
         }
         require(screenManifest == null || screenManifest.fileName == "$packageId$SCREENS_SUFFIX") {
             "screens 侧车文件名必须等于包名加 $SCREENS_SUFFIX：${screenManifest?.fileName}（packageId=$packageId）"

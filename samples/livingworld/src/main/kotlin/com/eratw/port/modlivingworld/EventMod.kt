@@ -8,6 +8,7 @@ import com.eratw.port.modapi.EraMod
 import com.eratw.port.modapi.ModContext
 import com.eratw.port.modapi.add
 import com.eratw.port.modapi.get
+import com.eratw.port.modapi.has
 import com.eratw.port.modapi.put
 import com.eratw.port.modapi.query
 import com.eratw.port.modapi.setValue
@@ -171,11 +172,17 @@ class EventMod : EraMod {
         val view = event.of(host)
         view.seen = view.seen + 1L
         if (guest != null && tensionDelta > 0L) {
-            context.relationships.add(host, EventDeclarations.TENSION, guest)
-            context.relationships.setValue(
+            // add 对已存在的边（重复茶会 / 闲话）去重返回 false，故用 add || has 判定「边已就位」；
+            // 边就位后再写累计紧张度。任一环节失败显式抛，不静默丢紧张度增量（参考实现不示范静默半写）。
+            val edgeReady = context.relationships.add(host, EventDeclarations.TENSION, guest) ||
+                context.relationships.has(host, EventDeclarations.TENSION, guest)
+            val valueSet = edgeReady && context.relationships.setValue(
                 host, EventDeclarations.TENSION, guest,
                 tensionOf(host, guest) + tensionDelta,
             )
+            check(edgeReady && valueSet) {
+                "事件紧张度写入失败：TENSION 边或边值被拒（host=$host guest=$guest）"
+            }
         }
     }
 

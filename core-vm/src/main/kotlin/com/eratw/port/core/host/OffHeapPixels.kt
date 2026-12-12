@@ -49,9 +49,13 @@ import java.nio.ByteOrder
  * 这个真机现场才用 native 顶上。这样 native 的增长被两件事同时限住 ——
  * 只在 Java 已经付不出 PNG 时发生，且图片张数由语料自己的 sprite 表上限兜着
  * （`THROW 图像过多`，`GraphicsMiscMethods.kt` 的同源闸）。
- * TODO(verify)：native 侧还没有独立的额度闸（[GraphicsPool] 的账本只量 Java 字节）。
- * 卡点 = 需要一份「长游玩 + 大量 差し替え 包」的真机报告看 native 峰值；
- * 桌面装置造不出 512 MiB 挡的分配形状（`PIXEL_BUDGET_DIVISOR` 的 KDoc 在册 TODO 同源）。
+ *
+ * **native 侧的独立额度闸（2026-12-08 单列一笔）=[Quota]**：池级账本 + 分配前判式，
+ * 额度由 `GraphicsPool.defaultNativePixelBudgetBytes`（`MemoryBudget.capsFor` 的
+ * `nativePixelsBytes`，`heapMax ÷ 2` 封顶 384 MiB）给，`-D` 覆写与宿主 `onTrimMemory`
+ * 收紧都走 `Quota.setBudgetBytes`。上一版这里留的 `TODO(verify)` 是「没有真机 native 峰值
+ * 报告就看不出该给多少」—— 现在不再依赖它：额度取「Java 侧刚让出来的那一批必须装得下」这条
+ * 结构性依据（见 `NATIVE_PIXEL_CAP_DIVISOR` 的 KDoc），真机读数只用于事后校准，不再是开闸前提。
  *
  * ## 线程
  *
@@ -81,7 +85,12 @@ object OffHeapPixels {
     fun allocate(pixels: IntArray): ByteBuffer? {
         if (pixels.isEmpty()) return null
         return try {
-            val buffer = ByteBuffer.allocateDirect(pixels.size * BYTES_PER_PIXEL)
+            // Long 运算：pixels.size * 4 在 size > 2^31/4 时 Int 乘法溢出为负，
+            // allocateDirect(负) 抛 IllegalArgumentException（不被 OOM catch 接住），
+            // 违背「分配失败返回 null、绝不上抛」契约。先按 Long 算并夹到 Int 容量域。
+            val bytes = bytesOf(pixels.size)
+            if (bytes <= 0L || bytes > Int.MAX_VALUE.toLong()) return null
+            val buffer = ByteBuffer.allocateDirect(bytes.toInt())
                 .order(ByteOrder.nativeOrder())
             buffer.asIntBuffer().put(pixels)
             buffer
@@ -135,5 +144,93 @@ object OffHeapPixels {
         val bytes: Long get() = bytesOf(pixelCount)
 
         override fun invoke(): IntArray? = decode(buffer, pixelCount)
+    }
+
+    /**
+     * native 像素住所的**池级额度账本**（2026-12-08 单列一笔：native 额度闸）。
+     *
+     * ## 它治的是什么
+     *
+     * 上一波把「堆贴顶时像素搬 native」接进第三档之后，native 侧是**无账本生长**的：
+     * `GraphicsPool.residentBytes()` 量的是 Java 堆字节（`GraphicsBuffer.retainedBytes` 的口径），
+     * 搬走的那批一分钱都不在账上；`MemoryGovernor` 的预算、水位、逐出判据全看不见它。
+     * 于是「Java 侧保住了、native 侧无上界」—— 而 Android 上 `ByteBuffer.allocateDirect`
+     * 失败抛的是 `OutOfMemoryError`（native `malloc` 交不出来），没有任何自救链接得住：
+     * 进程当场被系统杀掉，比 Java 堆 OOM 更硬。
+     *
+     * 所以额度闸的**位置**必须是「分配之前」，口径必须是「这个池一共能占多少 native」——
+     * 一条与 Java 侧 `GraphicsPool.residentPixelBytes` 完全对称的账。
+     *
+     * ## 记账法：一次换代，一笔增量
+     *
+     * [account] 只接受**有符号增量**，由 `GraphicsBuffer.publishSurfaceLocked` 在换代处调用
+     * （新代 native 字节 − 旧代 native 字节）。与 `accountedBytes` 的 `getAndSet` 差分同一条法则：
+     * 任何路径（搬 native / 晋升回 Java / dispose / 再降级）都经那一个口，
+     * 不存在「搬进去没记」「搬走没扣」的单侧路径。
+     *
+     * ## 拒单是干净的
+     *
+     * [canAdmit] 在 `demoteToNativeLocked` 的**分配之前**问一次；拒 ⇒ 这一张一个字节都不分配、
+     * 返回 0，调用方按「这张搬不走」退回既有的 PNG / dispose 档。不做「先分配再回滚」——
+     * 贴顶相位上一次多余的直接分配本身就是事故（同 `DemoteAdmission` 的口径）。
+     *
+     * ## 单张超额的放行
+     *
+     * 在册为空（`resident == 0`）时无条件放行，含比整个额度还大的单张：这是
+     * `GraphicsPool.get` 那条 `protect = buffer` 的同一条道理 —— 一张图自己就超预算时若不放行，
+     * 「搬不进去 → 退回 dispose → 下一屏重算 → 再搬」会变成永远搬不进去的死循环，
+     * 比没有额度闸更糟。放行只可能是一张的量级，不是无界生长。
+     *
+     * ## 线程
+     * 写侧（[account]）与判侧（[canAdmit]）都只在 VM 线程、且持着目标缓冲的监视器时被调
+     * （`demoteToNativeLocked` 的调用面）；读侧（[residentBytes] / [budgetBytes]）是诊断，
+     * 可任意线程。计数器用 `AtomicLong`，所以「晋升发生在 UI 线程」那一支也不会把增量读丢。
+     *
+     * 无静态可变状态（铁律 4）：额度与在册都是**实例**字段，随 `GraphicsPool` 走。
+     *
+     * @param budgetBytes 初值；`Long.MAX_VALUE` = 不设上限（堆上限不可知时的既有回落），
+     *   `0` = 把这条路彻底关掉（宿主显式收紧；此时搬 native 恒拒、退回 PNG / dispose）
+     */
+    class Quota(
+        budgetBytes: Long,
+        private val resident: java.util.concurrent.atomic.AtomicLong =
+            java.util.concurrent.atomic.AtomicLong(0L),
+        private val budget: java.util.concurrent.atomic.AtomicLong =
+            java.util.concurrent.atomic.AtomicLong(budgetBytes),
+    ) {
+        fun budgetBytes(): Long = budget.get()
+
+        fun residentBytes(): Long = resident.get()
+
+        /** 宿主 / 装置改额度（`onTrimMemory` 收紧、定向单测复刻挡位、`-D` 覆写）。 */
+        fun setBudgetBytes(bytes: Long) {
+            budget.set(if (bytes < 0L) 0L else bytes)
+        }
+
+        /** 这一笔 [bytes] 能不能放进来（**不改账**）。判式见类 KDoc。 */
+        fun canAdmit(bytes: Long): Boolean {
+            if (bytes <= 0L) return false
+            val cap = budget.get()
+            return when {
+                cap <= 0L -> false
+                cap == Long.MAX_VALUE -> true
+                else -> {
+                    val now = resident.get()
+                    // 在册为空 ⇒ 单张放行（含比整个额度还大的单张），理由见类 KDoc。
+                    now <= 0L || bytes <= cap - now
+                }
+            }
+        }
+
+        /** 换代时的增量（正 = 搬进 native，负 = 搬回 Java / dispose）。多扣钳到 0。 */
+        fun account(delta: Long) {
+            if (delta == 0L) return
+            while (true) {
+                val now = resident.get()
+                val next = now + delta
+                val clamped = if (next < 0L) 0L else next
+                if (resident.compareAndSet(now, clamped)) return
+            }
+        }
     }
 }

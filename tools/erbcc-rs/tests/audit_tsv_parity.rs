@@ -83,6 +83,10 @@ fn kotlin_tool_classpath() -> String {
             return t.to_string();
         }
     }
+    // 档 2 缺时自愈补建；classpath 解析仍本文件独立（两腿不共用一个 bug）。
+    if let Err(e) = erbcc_rs::kernel::ensure_install_dist(&repo_root()) {
+        panic!("{e}");
+    }
     let lib = repo_root().join("tools/erbcc/build/install/erbcc/lib");
     assert!(
         lib.is_dir(),

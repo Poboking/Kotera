@@ -19,6 +19,7 @@ import com.eratw.port.core.proc.QueueInputSink
 import com.eratw.port.core.proc.RootedBuiltinHost
 import com.eratw.port.core.proc.StepOutcome
 import com.eratw.port.core.proc.StoreShopHostModel
+import com.eratw.port.core.proc.VmIntrospection
 import com.eratw.port.core.proc.SystemVariableBootstrap
 import com.eratw.port.core.proc.loadConfigOverrides
 import com.eratw.port.core.save.EmSaveSets
@@ -679,14 +680,9 @@ private fun buildOutcome(rig: PlayRig, st: PlayState, roundTrips: Int): BootPlay
     statesVisited = st.states.take(PlayLimits.MAX_STATES),
 )
 
-/** 反射读 ProcessRuntime.vm 的 executedSteps（与 GameBootSmoke 同口径的装置限制）。 */
-private fun executedSteps(rt: ProcessRuntime): Long = runCatching {
-    val f = ProcessRuntime::class.java.getDeclaredField("vm")
-    f.isAccessible = true
-    val vm = f.get(rt) ?: return@runCatching 0L
-    val getter = vm.javaClass.getMethod("getExecutedSteps")
-    (getter.invoke(vm) as Number).toLong()
-}.getOrDefault(0L)
+/** 取本次 run 已执行步数（反射面收口在 [VmIntrospection]；装置限制同 GameBootSmoke）。 */
+private fun executedSteps(rt: ProcessRuntime): Long =
+    VmIntrospection.executedStepsOf(rt) ?: 0L
 
 /**
  * UI 代理（单线程喂队列、串行提交）。

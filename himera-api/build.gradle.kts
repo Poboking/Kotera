@@ -1,7 +1,7 @@
 plugins {
     alias(libs.plugins.kotlin.jvm)
     // 任务 1（Wave 3A）：本地 Maven 发布面。mod 作者要能只写
-    // `implementation("com.eratw.port:mod-api:1.0.0-api31")` 就把 SDK 拉进自己的工程，
+    // `implementation("com.eratw.port:mod-api:1.0.0-api35")` 就把 SDK 拉进自己的工程，
     // 而不是把本仓当源码依赖；发布物只进 ~/.m2（publishToMavenLocal），不推任何远端仓。
     // Kotlin JVM 插件自带 java 插件，故这里直接用 id(...)，不需要额外的插件坐标。
     id("maven-publish")
@@ -38,7 +38,7 @@ java {
  * 本地发布坐标：`com.eratw.port:mod-api:<version>`。
  *
  * 版本号 = `1.0.0-api<N>`，其中 `N` 必须等于 [com.eratw.port.modapi.ModApi.VERSION]
- * （当前 31）。bump `ModApi.VERSION` 时同步改这里的 N：作者工程用 `1.0.0-api31` 依赖，
+ * （当前 35）。bump `ModApi.VERSION` 时同步改这里的 N：作者工程用 `1.0.0-api35` 依赖，
  * 引擎侧装载期再按 `ModApi.VERSION` 做 ABI 闸，两侧靠这串版本号对齐。
  *
  * 只发布到本地 Maven 仓（`./gradlew :himera-api:publishToMavenLocal`），不接任何远端仓库：
@@ -52,7 +52,7 @@ publishing {
             // 刻意保留 `mod-api`：这是作者工程里写死的坐标，属公开 ABI 面（见文件头）。
             // 改它等于让所有作者的 build.gradle.kts 失效，而收益只是「名字好看」。
             artifactId = "mod-api"
-            version = "1.0.0-api31"
+            version = "1.0.0-api35"
         }
     }
 }

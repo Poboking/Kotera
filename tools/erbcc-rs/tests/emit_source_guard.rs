@@ -119,12 +119,12 @@ fn tampered_unit_assembly_fails_against_real_source_bytes() {
 ///  full_timing_probe -- --ignored --nocapture` 可读出 decode / meta-parse /
 /// units-from-model / emit-batch（内层 build / encode-output / same-as-source）各相位读数。
 #[test]
-#[ignore = "全量档：读 rust8-baseline 基线四件套，ERBCC_RS_FULL_EMIT=1 时才跑"]
+#[ignore = "全量档：读 D:/DSH/rust8-baseline 基线四件套，ERBCC_RS_FULL_EMIT=1 时才跑"]
 fn full_timing_probe() {
     if std::env::var("ERBCC_RS_FULL_EMIT").as_deref() != Ok("1") {
         return;
     }
-    let dir = std::path::Path::new("/nonexistent/work-root/rust8-baseline/full/erbc.v1");
+    let dir = std::path::Path::new("D:/DSH/rust8-baseline/full/erbc.v1");
     let erbc = std::fs::read(dir.join("program.erbc")).unwrap();
     let meta = std::fs::read(dir.join("program.meta")).unwrap();
     let native = emit_driver::emit_native(&erbc, &meta).unwrap();

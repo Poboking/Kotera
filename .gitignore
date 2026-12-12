@@ -29,3 +29,6 @@ out/
 # Python 字节码缓存（devtools 本地 py_compile 产物）
 __pycache__/
 *.pyc
+
+# 临时构建日志（本仓调试产物，不入库）
+.tmp-*.log

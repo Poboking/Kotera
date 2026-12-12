@@ -62,9 +62,14 @@ class TestWorld internal constructor(
     /**
      * 给某个包发一个新的 [TestContext]（共享本世界的实体/关系/存储状态；写授权表按包取）。
      *
-     * [faces] 是三个 fail-closed 桩面（roster / actions / functions）的可选注入口（ModDX4-B6，
-     * 见 [BenchFaces]）：缺省不注 = 三面维持桩，行为与注入口引入前逐位一致；注入只跟本次发的
-     * context 走，同一 [TestWorld] 再发的缺省 context 仍是桩（摘注入即回桩）。
+     * [faces] 是 fail-closed 桩面（roster / actions / functions / characterRead / eraCall /
+     * scopedWrite）的可选注入口（ModDX4-B6，见 [BenchFaces]）：缺省不注 = 各面维持桩，行为与
+     * 注入口引入前逐位一致；注入只跟本次发的 context 走，同一 [TestWorld] 再发的缺省 context
+     * 仍是桩（摘注入即回桩）。
+     *
+     * 注意：manifest 的 `character-write-grants` / `array-write-grants` **不**自动接进
+     * [TestScopedWrite]（缺省零授权，角色/数组写当场 IAE）；要跑角色/数组写请经
+     * [BenchFaces.scopedWrite] 手动注入（见 [BenchFaces] KDoc）。
      */
     fun newContext(
         packageId: String = DEFAULT_PACKAGE_ID,
@@ -143,9 +148,12 @@ class TestWorld internal constructor(
         /**
          * manifests → 每包受控写授权表（ModDX4-B1）：`write-grants` 段进 [BenchWriteAuth.grants]、
          * `global-dims` 段进 [BenchWriteAuth.ownDims]（类型位按 [DimType] 折 isStr、
-         * 0/1 维判 addressable）。判据与生产装载相位（`ModDx4WriteGate.build` 消费声明事务
-         * 快照 + manifest 段）同一清单；台架从 mod-api 声明形态直取（不经适配器），
-         * 同包同段的授权结论两路一致。
+         * 0/1 维判 addressable）。
+         *
+         * 台架只折**运行期授权位**（类型位 + 0/1 维可寻址）；生产装载相位的 grant 六检
+         * （键不存在 / 角色变量 / argCount>1 / 常量 / FLOAT / 类型不符，见 core-vm
+         * `ModDx4WriteGrantGate`）与作用域写 grant 装载校验（`ModScopedWriteGate`）不在台架范围，
+         * 坏 grant 由打包/装载闸拦截——台架不复制第二份装载期判据，故不声称「同清单两路一致」。
          */
         private fun writeAuthOf(manifests: List<ModManifest>): Map<String, BenchWriteAuth> =
             manifests.associate { manifest ->

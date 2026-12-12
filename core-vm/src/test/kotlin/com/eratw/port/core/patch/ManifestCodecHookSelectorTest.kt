@@ -350,10 +350,14 @@ class ManifestCodecHookSelectorTest {
     fun `版本拒载文案补上 10 档与升级路径`() {
         val e1 = assertFailsWith<ManifestFormatException> { ManifestCodec.decode(bytes("RT2MANIFEST/1\n")) }
         assertTrue(e1.message!!.contains("RT2MANIFEST/10"), e1.message)
-        assertTrue(e1.message!!.contains("请用 /3 至 /9 的编码器重出 Manifest"), e1.message)
+        assertTrue(e1.message!!.contains("请用 /3 至 /11 的编码器重出 Manifest"), e1.message)
+        // `/11` 是当前最高档，**不再被拒载**：首行过 magic 闸后才在段校验处打回（截断）。
+        // 这一段钉的是「拒载文案只针对被淘汰的旧档」，别写成「所有非 /3 档都拒」。
         val e11 = assertFailsWith<ManifestFormatException> { ManifestCodec.decode(bytes("RT2MANIFEST/11\n")) }
-        assertTrue(e11.message!!.contains("RT2MANIFEST/10"), e11.message)
-        assertTrue(e11.message!!.contains("RT2MANIFEST/11"), e11.message)
+        assertFalse(
+            e11.message!!.contains("已拒载"),
+            "最高档不该报「已拒载」：${e11.message}",
+        )
     }
 
     // ------------------------------------------------------------------ 内部

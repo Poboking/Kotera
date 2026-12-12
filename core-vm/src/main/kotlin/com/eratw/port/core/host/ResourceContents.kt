@@ -69,6 +69,21 @@ interface ResourceFileHost {
 }
 
 /**
+ * 资源相对路径形态闸（F-J-01）：core 装载侧 CSV 第二列与 platform 快通道
+ * （`ResourceCaseFold.resolve`）共用这一份单源判据。
+ *
+ * 只接受**相对、无盘符/冒号、不含 `.`/`..` 段**的路径：`File(gameRoot, path)` 遇到绝对
+ * 路径会忽略 gameRoot，`..` 段可逃出资源根，必须在进文件系统前拦下。合法资源名
+ * （如 `a.b.webp`、`As06MARK-IV/9_com.webp`）按 `/`、`\` 切段后是普通段，不受影响。
+ */
+fun isSafeResourceRelativePath(path: String): Boolean =
+    path.isNotEmpty() &&
+        !path.startsWith('/') &&
+        !path.startsWith('\\') &&
+        !path.contains(':') &&
+        path.split('/', '\\').none { it == "." || it == ".." }
+
+/**
  * `AppContents.LoadContents` 的语义移植（`AppContents.cs:107-178` + `CreateFromCsv` `:232-370`）。
  *
  * ## 为什么必须装
@@ -270,6 +285,12 @@ object ResourceContents {
         }
 
         val fileName = second.replace('\\', '/')
+        // F-J-01：CSV 第二列是玩家可写的不可信输入，`../`、绝对路径、盘符不得拼进资源根。
+        // 形态非法直接 WARN 并跳过本行（不读盘、不登记 sprite），与平台快通道同一判据。
+        if (!isSafeResourceRelativePath(fileName)) {
+            warnings += "$where: 图片路径形态非法（拒绝绝对路径/盘符/.. 穿越）：$second"
+            return null
+        }
         val officialPath = if (dir.isEmpty()) fileName else "$dir/$fileName"
 
         // ERA-A3 覆盖：官方 sprite 名命中侧车映射时，图源改指向 mod 资源（同名换皮）。

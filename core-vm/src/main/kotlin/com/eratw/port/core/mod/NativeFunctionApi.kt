@@ -31,14 +31,14 @@ import com.eratw.port.modapi.Registration
  */
 class NativeFunctionApi(private val registry: NativeMethodRegistry) : FunctionApi {
 
-    override fun register(name: String, function: ModFunction): Registration {
+    override fun registerTracked(name: String, function: ModFunction): Registration {
         require(!registry.has(name)) { "函数 $name 重复注册" }
         val wrapped = wrap(function)
         registry.register(name, wrapped)
         return registration { registry.unregister(name, wrapped) }
     }
 
-    override fun override(name: String, function: ModFunction): Registration {
+    override fun overrideTracked(name: String, function: ModFunction): Registration {
         require(registry.has(name)) {
             "函数 $name 未注册，override 只能替换已存在的注册（新增用 register）"
         }
@@ -46,6 +46,25 @@ class NativeFunctionApi(private val registry: NativeMethodRegistry) : FunctionAp
         val wrapped = wrap(function)
         val previous = registry.replaceReturningPrevious(name, wrapped)
         return registration { registry.restore(name, wrapped, previous, wasOverridden) }
+    }
+
+    // 二进制兼容旧口（v35 恢复 Unit 描述符）：旧预编译 dex 走 (…)V 调用点。内部转调 tracked
+    // 并丢弃回执；生产装配由 ModContextImpl 的包装层把 tracked 回执收进 registrationSink，
+    // 故旧口注册的函数在卸载/失败回滚时同样被撤销，语义不丢。
+    @Deprecated(
+        "二进制兼容保留：dex 描述符必须是 (…)V；新代码用 registerTracked。",
+        level = DeprecationLevel.WARNING,
+    )
+    override fun register(name: String, function: ModFunction) {
+        registerTracked(name, function)
+    }
+
+    @Deprecated(
+        "二进制兼容保留：dex 描述符必须是 (…)V；新代码用 overrideTracked。",
+        level = DeprecationLevel.WARNING,
+    )
+    override fun override(name: String, function: ModFunction) {
+        overrideTracked(name, function)
     }
 
     override fun has(name: String): Boolean = registry.has(name)

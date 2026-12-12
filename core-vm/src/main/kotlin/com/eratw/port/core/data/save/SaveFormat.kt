@@ -10,7 +10,7 @@ import java.util.zip.GZIPInputStream
 /**
  * Emuera 二进制存档编解码（`EraBinaryDataReader1808` / `EraBinaryDataWriter` 的 Kotlin 复刻）。
  *
- * ## 实测结构（`sample-backup/sav-20261018-110513/save00.sav`，60151 字节）
+ * ## 实测结构（`sav-backup/sav-20261018-110513/save00.sav`，60151 字节）
  *
  * | 偏移 | 内容 | 实测值 | 证据 |
  * |---|---|---|---|
@@ -1327,28 +1327,55 @@ object SaveFormat {
      * `CHKDATA` / `CHKCHARADATA` 的 [peekHeader] 只解到头字段够用（[peekGzipHeader]），不走这道闸 ——
      * 它本来就不该为读几个头字段把整份正文解出来。
      *
+     * 堆峰值：旧路径 `ByteArrayOutputStream` 按倍增扩容、末尾 `toByteArray()` 再拷一份，
+     * 8 MiB 正文在扩容到 16 MiB 时峰值约 24 MiB —— 512 MiB 堆贴顶时正是
+     * `LOADDATA` 被 `MES_LOAD_UNEXPECTED` 包住的那批 OOM（上报 28 份）吃的最后一口。
+     * 现在按 gzip 尾 ISIZE（原长 mod 2^32，小端）**一次预分配**，正常档零拷贝返回；
+     * ISIZE 只当提示（可伪造、可截断，且截断流不会先校验 trailer），所以预分配还要夹在
+     * [MAX_GZIP_PREALLOC_BYTES] 内，避免一份坏档把整段 64 MiB 上限一次吃掉；超出提示时按 2× 扩容。
+     *
      * @param maxBytes 只给测试注入更小的预算用；生产调用一律用 [gunzipLimit]
      */
     internal fun gunzip(bytes: ByteArray, off: Int, maxBytes: Long = gunzipLimit(bytes.size)): ByteArray = try {
         GZIPInputStream(ByteArrayInputStream(bytes, off, bytes.size - off)).use { ins ->
-            // 预分配按「压缩体 ×4」的乐观估计，但夹在 64 B..1 MiB：真档约 7 倍压缩，
-            // 而大文件的初始缓冲不该一次吃满（ByteArrayOutputStream 会立刻分配）。
-            val hint = ((bytes.size - off).toLong() * 4).coerceIn(64L, 1L shl 20).toInt()
-            val out = ByteArrayOutputStream(hint)
+            val compressed = bytes.size - off
+            // gzip 尾 ISIZE 字节 = ISIZE；只有压缩体完整才读，坏值由下面的边读边卡兜住。
+            val isize = if (compressed >= GZIP_MIN_BYTES_FOR_ISIZE) {
+                var v = 0L
+                for (k in 0 until GZIP_ISIZE_BYTES) {
+                    v = v or (
+                        (bytes[bytes.size - GZIP_ISIZE_BYTES + k].toLong() and BYTE_MASK)
+                            shl (BITS_PER_BYTE * k)
+                        )
+                }
+                v
+            } else {
+                -1L
+            }
+            val fallback = (compressed.toLong() * GZIP_HINT_FACTOR)
+                .coerceIn(MIN_GZIP_HINT_BYTES, MAX_GZIP_FALLBACK_BYTES)
+            // ISIZE 可伪造：截断流在校验 trailer 之前就已经开始读，别让它把 64 MiB 一次吃掉。
+            val hinted = if (isize in 1..maxBytes) minOf(isize, MAX_GZIP_PREALLOC_BYTES) else -1L
+            val initial = if (hinted > 0) hinted else fallback
+            var out = ByteArray(initial.toInt())
             val buf = ByteArray(DEFLATE_BUFFER_BYTES)
             var total = 0L
             while (true) {
                 val n = ins.read(buf)
                 if (n < 0) break
-                total += n
-                if (total > maxBytes) {
+                if (total + n > maxBytes) {
                     throw SaveFormatException(
-                        "GZip 解压后超过上限 $maxBytes 字节（压缩体 ${bytes.size - off} 字节，疑似解压炸弹）",
+                        "GZip 解压后超过上限 $maxBytes 字节（压缩体 $compressed 字节，疑似解压炸弹）",
                     )
                 }
-                out.write(buf, 0, n)
+                if (total + n > out.size) {
+                    val grown = maxOf(out.size.toLong() * 2L, total + n).coerceAtMost(maxBytes)
+                    out = out.copyOf(grown.toInt())
+                }
+                System.arraycopy(buf, 0, out, total.toInt(), n)
+                total += n
             }
-            out.toByteArray()
+            if (total == out.size.toLong()) out else out.copyOf(total.toInt())
         }
     } catch (e: SaveFormatException) {
         throw e
@@ -1370,6 +1397,17 @@ object SaveFormat {
     /** GZip 解压上限的上下界（理由见 [gunzipLimit]）。 */
     private const val GZIP_MIN_BYTES = 1L * 1024 * 1024
     private const val GZIP_MAX_BYTES = 64L * 1024 * 1024
+
+    /** ISIZE 预分配提示：gzip 尾部原长（小端 U32），坏值/截断时退回压缩比估算。 */
+    private const val GZIP_MIN_BYTES_FOR_ISIZE = 10 + 8
+    private const val GZIP_ISIZE_BYTES = 4
+    private const val BITS_PER_BYTE = 8
+    private const val BYTE_MASK = 0xFFL
+    private const val GZIP_HINT_FACTOR = 4L
+    private const val MIN_GZIP_HINT_BYTES = 64L
+    private const val MAX_GZIP_FALLBACK_BYTES = 1L shl 20
+    /** 超过 16 MiB 的正文走 2× 扩容（多一次拷贝），好过让坏 ISIZE 一次吃掉 64 MiB。 */
+    private const val MAX_GZIP_PREALLOC_BYTES = 16L * 1024 * 1024
 
     /**
      * 与 .NET 8 `GZipStream` 同壳的压缩（头 10 字节 + raw deflate + CRC32 + ISIZE）。

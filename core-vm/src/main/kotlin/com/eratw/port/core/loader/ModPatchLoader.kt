@@ -9,6 +9,7 @@ import com.eratw.port.core.code.ProgramOverlay
 import com.eratw.port.core.expr.Expr
 import com.eratw.port.core.expr.StrLiteral
 import com.eratw.port.core.frontend.Symbols
+import com.eratw.port.core.mod.ErbModuleContainer
 import com.eratw.port.core.patch.FunctionMetaRecord
 import com.eratw.port.core.patch.ModuleContainerFormat
 import com.eratw.port.core.patch.PatchArtifacts
@@ -181,6 +182,11 @@ object ModPatchLoader {
         modsDirectory: Path,
         base: Program,
         baseSha256: String,
+        /**
+         * 单个补丁候选读入堆的字节上界（默认复用 [ErbModuleContainer.MAX_CONTAINER_BYTES]
+         * 512 MiB 额度，F-I-08）。测试可注入小阈值构造超限文件；生产调用走默认值。
+         */
+        maxPatchFileBytes: Long = ErbModuleContainer.MAX_CONTAINER_BYTES.toLong(),
     ): Result {
         val baseIdentity = base.patchBaseIdentity(baseSha256)
         val candidates = try {
@@ -239,6 +245,31 @@ object ModPatchLoader {
 
         for (candidate in candidates) {
             try {
+                // F-I-08：mods 目录是玩家可写的不可信输入，畸形/巨型文件不得 readAllBytes
+                // 一次性进堆（OOM）。读字节前先按文件大小预检；超限走与补丁格式失败同形的
+                // I5 整体回退（不读字节、不抛崩），WARN 留痕，不静默跳过（全或无契约）。
+                val candidateSize = Files.size(candidate)
+                if (candidateSize > maxPatchFileBytes) {
+                    LOGGER.warning(
+                        "mods/${candidate.fileName} 补丁文件 $candidateSize B 超过单文件上界 " +
+                            "$maxPatchFileBytes B（ErbModuleContainer.MAX_CONTAINER_BYTES 同量级）" +
+                            "—— 整体回退，不读入堆",
+                    )
+                    return Result(
+                        program = base,
+                        labels = emptyMap(),
+                        dataSections = emptyMap(),
+                        privateDims = emptyList(),
+                        functionMetas = emptyMap(),
+                        loadedPatches = emptyList(),
+                        failures = listOf(
+                            "${candidate.fileName}: 文件大小 $candidateSize 超过单文件上界 " +
+                                "$maxPatchFileBytes 字节，拒绝装载",
+                        ),
+                        warnings = emptyList(),
+                        rolledBack = true,
+                    )
+                }
                 val bytes = Files.readAllBytes(candidate)
                 // 容器补丁分流（裁定 3，先探后读）：probe 命中 = 四池容器件，跳过 legacy
                 // 解析（容器件归 Mod 链装配消费）。FINE 留痕但不进 failures/warnings ——

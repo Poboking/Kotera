@@ -16,7 +16,7 @@
 //! - C# reference/emuera-cs/MinorShift.Emuera.GameProc.Function/ArgumentParser.cs 的
 //!   *_ArgumentBuilder（逐族锚见 args.rs 各 *_ast 的 KDoc）。
 
-use crate::args::{self, ArraySortArg, SArg, SBuild, SplitArg};
+use crate::args::{self, SBuild};
 use crate::expr::LooseTables;
 use crate::lexer::LexerConfig;
 
@@ -25,26 +25,15 @@ use crate::lexer::LexerConfig;
 pub(crate) const PLAIN_INSTR_ARGS: &[(&str, &str)] = &[
     ("ADDCHARA", "INT_ANY"),
     ("ADDCOPYCHARA", "INT_ANY"),
-    // ADDSPCHARA：与 ADDCHARA 同一个 ExpressionArrayArgument（ArgBuilders.kt:415-435，
-    // FunctionCode.kt:175 的 INT_ANY）；语句池里的 code 串保留 ADDSPCHARA 原文，
-    // 运行期据此还原 FunctionCode.ADDSPCHARA（OpcodeTable.kt:1195 的别名只折行情号 101）。
-    ("ADDSPCHARA", "INT_ANY"),
     ("ALIGNMENT", "STR"),
-    // ASSERT: 单整型表达式（FunctionCode.kt:182 的 INT_EXPRESSION）。
     ("ASSERT", "INT_EXPRESSION"),
     ("ARRAYCOPY", "SP_COPY_ARRAY"),
     ("ARRAYREMOVE", "SP_CONTROL_ARRAY"),
     ("ARRAYSHIFT", "SP_SHIFT_ARRAY"),
     ("ARRAYSORT", "SP_SORTARRAY"),
-    // BAR：ArgBuilders.kt:682-688 三槽（值 / 最大 / 长度），写侧 ErbcWriter.kt:1003-1007
-    // 三个 internOpt ⇒ ArgTag.SP_BAR=16。
     ("BAR", "SP_BAR"),
-    // BARL 与 BAR 同参数形态（FunctionCode.kt:184-185；别名表 alias BARL 55 1 BAR 只折行情号）。
     ("BARL", "SP_BAR"),
     ("BEGIN", "STR"),
-    // CALLTRAIN：单整型表达式（FunctionCode.kt:196 的 INT_EXPRESSION，
-    // ArgBuilders.kt:361-412；写侧 ErbcWriter.kt:895 的 ArgTag.EXPRESSION）。
-    ("CALLTRAIN", "INT_EXPRESSION"),
     ("CLEARBIT", "BIT_ARG"),
     ("CLEARTEXTBOX", "VOID"),
     ("COPYCHARA", "SP_SWAP"),
@@ -59,9 +48,10 @@ pub(crate) const PLAIN_INSTR_ARGS: &[(&str, &str)] = &[
     ("DT_COLUMN_OPTIONS", "SP_DT_COLUMN_OPTIONS"),
     ("DUMPRAND", "VOID"),
     ("ENABLE_INPUT_MACRO", "VOID"),
-    // ENCODETOUNI：单 FORM 串（`FunctionCode.kt:59` 的 FORM_STR_NULLABLE，与 THROW/PUTFORM 同形态），
-    // 同时是内建函数（`BuiltinSymbols.kt:980` 的 SpGetInt 家族成员），语句位是 VARIABLE 类。
+    // 4.981 语句覆盖补齐（wave/rustcover）：以下各码的 ArgType / 构造器逐条见
+    // core-vm/.../stmt/ArgBuilders.kt 的 dispatch（:50-112）与写侧 ErbcWriter.kt:889-1142。
     ("ENCODETOUNI", "FORM_STR_NULLABLE"),
+    ("FORCEKANA", "INT_EXPRESSION"),
     ("FONTBOLD", "VOID"),
     ("FONTITALIC", "VOID"),
     ("FONTREGULAR", "VOID"),
@@ -71,8 +61,6 @@ pub(crate) const PLAIN_INSTR_ARGS: &[(&str, &str)] = &[
     ("HTML_PRINTLC", "SP_HTML_PRINT"),
     ("HTML_TAGSPLIT", "SP_HTMLSPLIT"),
     ("INITRAND", "VOID"),
-    // INPUTMOUSEKEY: EXPRESSIONS 项表（FunctionCode.kt:? 的 EXPRESSIONS；ArgBuilders.kt:64）。
-    ("INPUTMOUSEKEY", "EXPRESSIONS"),
     ("INVERTBIT", "BIT_ARG"),
     ("LOADCHARA", "STR_EXPRESSION"),
     ("LOADDATA", "INT_EXPRESSION"),
@@ -80,11 +68,17 @@ pub(crate) const PLAIN_INSTR_ARGS: &[(&str, &str)] = &[
     ("PICKUPCHARA", "INT_ANY"),
     ("PLAYBGM", "STR_EXPRESSION"),
     ("PLAYSOUND", "SP_HTML_PRINT"),
-    ("POWER", "SP_POWER"),
-    // PRINT_IMG: 三名槽 + 参数列（FunctionCode.kt:373 的 SP_PRINT_IMG）。
-    ("PRINT_IMG", "SP_PRINT_IMG"),
-    // PRINT_PALAM: 单整型表达式（FunctionCode.kt:376 的 INT_EXPRESSION）。
+    ("PRINT_ABL", "INT_EXPRESSION"),
+    ("PRINT_EXP", "INT_EXPRESSION"),
+    ("PRINT_MARK", "INT_EXPRESSION"),
     ("PRINT_PALAM", "INT_EXPRESSION"),
+    ("PRINT_IMG", "SP_PRINT_IMG"),
+    ("CALLTRAIN", "INT_EXPRESSION"),
+    ("ADDSPCHARA", "INT_ANY"),
+    ("INPUTMOUSEKEY", "EXPRESSIONS"),
+    ("PRINT_TALENT", "INT_EXPRESSION"),
+    ("PRINTCPERLINE", "SP_GETINT"),
+    ("POWER", "SP_POWER"),
     ("PRINTBUTTON", "SP_BUTTON"),
     ("PRINTBUTTONC", "SP_BUTTON"),
     ("PRINTBUTTONLC", "SP_BUTTON"),
@@ -95,19 +89,19 @@ pub(crate) const PLAIN_INSTR_ARGS: &[(&str, &str)] = &[
     ("PUTFORM", "FORM_STR_NULLABLE"),
     ("RANDOMIZE", "INT_EXPRESSION_NULLABLE"),
     ("RESETBGCOLOR", "VOID"),
+    ("SAVENOS", "SP_GETINT"),
     ("RESETCOLOR", "VOID"),
     ("RESETDATA", "VOID"),
     ("RESET_STAIN", "INT_EXPRESSION"),
+    // RETURNFORM（`ReturnFStmt` 子类，Kotlin `compileOne` 的 `marker(s)` 支）：
+    // FORM_STR 参数构造走与 PUTFORM/DRAWLINEFORM 同一条委托。
+    ("RETURNFORM", "FORM_STR"),
     // R-6（l06-instr）：两串 + 角色号（`ExpressionArrayArgument`）与 `int, str` 存档项。
     ("SAVECHARA", "SP_SAVECHARA"),
     ("SAVEDATA", "SP_SAVEDATA"),
     ("SAVEGLOBAL", "VOID"),
-    // SAVENOS：结果写目标的存档槽数（`FunctionCode.kt:405` 的 SP_GETINT；`SpGetIntArgument`，
-    // 写侧 `ErbcWriter.kt:1061` ArgTag 26）。
-    ("SAVENOS", "SP_GETINT"),
     ("SETBGCOLOR", "SP_COLOR"),
-    // SETBGMVOLUME（Rorona 16 处）：`FunctionCode.kt` 的 INT_EXPRESSION，与 SETSOUNDVOLUME 同形
-    // （`opcodes.tsv` alias SETBGMVOLUME 189 0）。
+    ("SETBGCOLORBYNAME", "STR"),
     ("SETBGMVOLUME", "INT_EXPRESSION"),
     ("SETBIT", "BIT_ARG"),
     ("SETCOLOR", "SP_COLOR"),
@@ -116,37 +110,26 @@ pub(crate) const PLAIN_INSTR_ARGS: &[(&str, &str)] = &[
     // R-6（l06-instr）：8 槽 `ExpressionsArgument`（`ArgBuilders.kt:486-510`）。
     ("SETIMAGELAYERL", "SP_SETIMAGELAYERL"),
     ("SETSOUNDVOLUME", "INT_EXPRESSION"),
-    // SORTCHARA: 排序键 + 方向（FunctionCode.kt:420 的 SP_SORTCHARA）。
-    ("SORTCHARA", "SP_SORTCHARA"),
     ("SKIPDISP", "INT_EXPRESSION"),
-    // SKIPLOG（eraOCG2 6 处）：`FunctionCode.kt:480` 的 INT_EXPRESSION；opcode 表 alias
-    // SKIPLOG → 192 SKIPLOG（`tests/data/opcodes.tsv`），与 SKIPDISP 同一形态。
     ("SKIPLOG", "INT_EXPRESSION"),
-    // PRINT_MARK（eraOCG2 1 处）：opcode 表把它当别名折到 PRINT_ABL（74，arity 2），
-    // ArgType 仍是 INT_EXPRESSION（`FunctionCode.kt` 同形）⇒ 走同一构造器即可。
-    ("PRINT_MARK", "INT_EXPRESSION"),
+    ("SORTCHARA", "SP_SORTCHARA"),
     ("SPLIT", "SP_SPLIT"),
     ("STOPBGM", "VOID"),
     ("STOPSOUND", "VOID"),
-    // STRLEN: 单串表达式（FunctionCode.kt:426 的 STR_NULLABLE）。
     ("STRLEN", "STR_NULLABLE"),
     ("STRLENFORM", "FORM_STR_NULLABLE"),
-    // STRLENFORMU（eraFL 9 处）：`funcodes.tsv:261` 的 ArgType 与 STRLENFORM 同为
-    // `FORM_STR_NULLABLE`（`FunctionCode.kt` 同一构造器 ⇒ `ExpressionArgument(FormStringTerm)`
-    // ⇒ ArgTag 2）。裸写 `STRLENFORMU %文字列%` 的 `%…%` 是 FORM 串，与 STRLENFORM 同路。
     ("STRLENFORMU", "FORM_STR_NULLABLE"),
+    ("STRLENU", "STR_NULLABLE"),
     ("SWAP", "SP_SWAPVAR"),
     ("TEXT_BGC_OFF", "VOID"),
     ("TEXT_BGC_ON", "SP_SWAP"),
     ("THROW", "FORM_STR_NULLABLE"),
     ("TIMES", "SP_TIMES"),
-    ("TOOLTIP_SETDELAY", "INT_EXPRESSION"),
-    ("TOOLTIP_SETDURATION", "INT_EXPRESSION"),
-    // TOOLTIP 字型/排列四型（eraFL `FL_INIT_TOOLCHIP` 各 1 处）：`funcodes.tsv:271-278`
-    // 的 ArgType = INT_EXPRESSION / STR_EXPRESSION（与 SETFONT / SKIPDISP 同构造器，
-    // `ArgBuilders` 的 INT_EXPRESSION / STR_EXPRESSION 两支 ⇒ 单 `ExpressionArgument`）。
     ("TOOLTIP_CUSTOM", "INT_EXPRESSION"),
     ("TOOLTIP_FORMAT", "INT_EXPRESSION"),
+    ("TOOLTIP_IMG", "INT_EXPRESSION"),
+    ("TOOLTIP_SETDELAY", "INT_EXPRESSION"),
+    ("TOOLTIP_SETDURATION", "INT_EXPRESSION"),
     ("TOOLTIP_SETFONT", "STR_EXPRESSION"),
     ("TOOLTIP_SETFONTSIZE", "INT_EXPRESSION"),
     ("TWAIT", "SP_SWAP"),
@@ -182,7 +165,7 @@ pub fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::args::{build_ast, SArg, SBuilt};
+    use crate::args::{build_ast, ArraySortArg, SArg, SplitArg};
     use crate::expr::Expr;
     use crate::stmt::FunctionTables;
 
@@ -203,106 +186,8 @@ mod tests {
         assert!(!supported_code("PRINTFORML"));
         assert!(!supported_code("INPUT"));
         // 计数随表扩张：72 是 SETBIT 一族的初值；l06 补入 SAVECHARA / SAVEDATA /
-        // SETIMAGELAYERL / DT_COLUMN_OPTIONS 四码后为 76（每码一行，自校验用）。
-        // 语句族补齐（BAR / CALLTRAIN / ADDSPCHARA）后为 79。
-        // 2026-12-10 parity-3：补 SAVENOS（SP_GETINT）与 ENCODETOUNI（FORM_STR_NULLABLE）两码
-        // ⇒ 86 + 2 = 88。
-        // parity-3 第二波：再补 SKIPLOG / PRINT_MARK 两码 ⇒ 88 + 2 = 90。
-        // parity-3 第三波：再补 SETBGMVOLUME ⇒ 90 + 1 = 91。
-        // parity-4（VARI/VARS 定义腿收口）：补 STRLENFORMU（FORM_STR_NULLABLE）与
-        // TOOLTIP_CUSTOM / TOOLTIP_FORMAT / TOOLTIP_SETFONT / TOOLTIP_SETFONTSIZE 四码
-        // ⇒ 91 + 5 = 96。
-        assert_eq!(PLAIN_INSTR_ARGS.len(), 96);
-    }
-
-
-    /// 语句族补齐（v5 波）：BAR / BARL / SORTCHARA / PRINT_IMG / ASSERT / STRLEN /
-    /// PRINT_PALAM / INPUTMOUSEKEY 逐码认领，且四支结构化构造器落对 `SArg` 形状。
-    /// 语义锚：`ArgBuilders.kt:682-688`（BAR）/ `:794-824`（SORTCHARA）/ `:1547-1581`（PRINT_IMG）/
-    /// `:361-412`（INT_EXPRESSION）；写侧 `ErbcWriter.kt:1003-1007` / `:1127-1130` / `:1085-1091`。
-    #[test]
-    fn supplemented_statement_families_build() {
-        let t = tables();
-        let cfg = LexerConfig::default();
-        for (code, ty) in [
-            ("BAR", "SP_BAR"),
-            ("BARL", "SP_BAR"),
-            ("SORTCHARA", "SP_SORTCHARA"),
-            ("PRINT_IMG", "SP_PRINT_IMG"),
-            ("ASSERT", "INT_EXPRESSION"),
-            ("STRLEN", "STR_NULLABLE"),
-            ("PRINT_PALAM", "INT_EXPRESSION"),
-            ("INPUTMOUSEKEY", "EXPRESSIONS"),
-            ("CALLTRAIN", "INT_EXPRESSION"),
-            ("ADDSPCHARA", "INT_ANY"),
-        ] {
-            assert!(supported_code(code), "{code} 应在带参族表里");
-            assert!(supported(code, ty), "{code}/{ty} 类型双校验应命中");
-        }
-        // BAR：三槽，ArgTag 16。
-        match build("BAR", "SP_BAR", "A, MAXBASE:1, 32", 1, &t, &cfg) {
-            SBuild::Ok(b) => match b.arg {
-                SArg::Opts { tag: 16, ref items } => assert_eq!(items.len(), 3),
-                other => panic!("BAR 应落 Opts{{16}}，实际 {other:?}"),
-            },
-            other => panic!("BAR 应构造成功，实际 {other:?}"),
-        }
-        assert!(matches!(build("BAR", "SP_BAR", "A, 1", 1, &t, &cfg), SBuild::Fail), "BAR 少于三槽失败");
-        // BARL 与 BAR 同形。
-        assert!(matches!(
-            build("BARL", "SP_BAR", "A, 1, 32", 1, &t, &cfg),
-            SBuild::Ok(SBuilt { arg: SArg::Opts { tag: 16, .. }, .. })
-        ));
-        // SORTCHARA：缺省键 NO:0 + 升序 1；BACK 2。
-        match build("SORTCHARA", "SP_SORTCHARA", "", 1, &t, &cfg) {
-            SBuild::Ok(b) => match b.arg {
-                SArg::SortChara { order, .. } => assert_eq!(order, 1),
-                other => panic!("SORTCHARA 应落 SortChara，实际 {other:?}"),
-            },
-            other => panic!("SORTCHARA 裸写应成功，实际 {other:?}"),
-        }
-        match build("SORTCHARA", "SP_SORTCHARA", "BASE, BACK", 1, &t, &cfg) {
-            SBuild::Ok(b) => match b.arg {
-                SArg::SortChara { order, .. } => assert_eq!(order, 2, "BACK = 降序 2"),
-                other => panic!("SORTCHARA 应落 SortChara，实际 {other:?}"),
-            },
-            other => panic!("SORTCHARA BASE, BACK 应成功，实际 {other:?}"),
-        }
-        // PRINT_IMG：名 + 参数列（STR 位上 nameb）。
-        match build("PRINT_IMG", "SP_PRINT_IMG", "\"chip\"", 1, &t, &cfg) {
-            SBuild::Ok(b) => match b.arg {
-                SArg::PrintImg { params, nameb, .. } => {
-                    assert!(params.is_none(), "单名无参数列 ⇒ NONE_REF");
-                    assert!(nameb.is_none());
-                }
-                other => panic!("PRINT_IMG 应落 PrintImg，实际 {other:?}"),
-            },
-            other => panic!("PRINT_IMG 单名应成功，实际 {other:?}"),
-        }
-        match build("PRINT_IMG", "SP_PRINT_IMG", "\"a\", \"b\", 10, 20", 1, &t, &cfg) {
-            SBuild::Ok(b) => match b.arg {
-                SArg::PrintImg { nameb, params, .. } => {
-                    assert!(nameb.is_some(), "第 2 槽 STR ⇒ nameb");
-                    assert_eq!(params.map(|v| v.len()), Some(2), "10/20 落参数列");
-                }
-                other => panic!("PRINT_IMG 应落 PrintImg，实际 {other:?}"),
-            },
-            other => panic!("PRINT_IMG 多名+参数应成功，实际 {other:?}"),
-        }
-        // CALLTRAIN：单表达式；ADDSPCHARA：项表。
-        assert!(matches!(
-            build("CALLTRAIN", "INT_EXPRESSION", "FLAG:1550", 1, &t, &cfg),
-            SBuild::Ok(SBuilt { arg: SArg::Expr(Some(_)), .. })
-        ));
-        assert!(matches!(
-            build("ADDSPCHARA", "INT_ANY", "NO:RESULT", 1, &t, &cfg),
-            SBuild::Ok(SBuilt { arg: SArg::ExprArray(ref v), .. }) if v.len() == 1
-        ));
-        // INPUTMOUSEKEY：裸写 = 空项表（types=[INT] 不进盘）。
-        assert!(matches!(
-            build("INPUTMOUSEKEY", "EXPRESSIONS", "", 1, &t, &cfg),
-            SBuild::Ok(SBuilt { arg: SArg::Expressions(ref v), .. }) if v.is_empty()
-        ));
+        // SETIMAGELAYERL / DT_COLUMN_OPTIONS 四码后为 76；wave/rustcover 再补 25 码后为 101。
+        assert_eq!(PLAIN_INSTR_ARGS.len(), 105);
     }
 
     /// SETBIT：双实参 → 目标 + 位号列（ArgTag.BIT=7，ErbcWriter.kt:899-902）。

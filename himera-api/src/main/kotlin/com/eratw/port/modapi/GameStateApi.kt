@@ -45,6 +45,22 @@ interface GameStateApi {
     fun getStrVar(name: String): String
 
     /**
+     * 当前会话**可读全局变量名的全集**（v33，REQ-MODAPI-RW-MOTIVE REQ-7）：字典序稳定、
+     * 独立集合（改它不影响引擎）。真源 = 运行期变量声明表里"按名单值可读"的 0 维全局与
+     * 1 维非角色数组（与 [getIntVar]/[getStrVar] 的寻址域同一判据），随装载的语料 / mod
+     * 声明变化，**不内置静态名单**（静态名单会随语料换代漂移）。
+     *
+     * 未灌源（台架 / 旧装配）时生产实现返回空集 —— 这是 fail-safe「不知道，不猜」，
+     * 与 [hasIntVar]/[hasStrVar] 的空集口径一致，**不等于**本局没有全局变量。
+     * 本接口缺省实现抛 [UnsupportedOperationException]：不认识本方法的旧实现不许静默
+     * 返回空集冒充「已接线但没有变量」。
+     */
+    fun knownGlobals(): Set<String> = throw UnsupportedOperationException(
+        "gameState.knownGlobals() 未接线：当前 GameStateApi 实现没有变量声明表投影" +
+            "（台架镜像 / 旧装配路径）；不猜全集",
+    )
+
+    /**
      * 探测一个整型全局变量是否存在（本视图可读）。
      *
      * 用途 = 拼错变量名的可观测性：[getIntVar] 缺变量静默返回 0 的哨兵语义**不变**（K1 冻结契约），

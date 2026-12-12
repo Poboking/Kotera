@@ -535,6 +535,25 @@ class GameSession(
      * 既有槽位（`GameSession(root, program, meta, consoleWidth = …)` 一族原样可编译）。
      */
     sqlDriver: SqlDriver? = null,
+    /**
+     * CSV 总装的逐槽进度（0..1，两趟装载共用一条 0..1 的曲线；LOADPROGRESS 波 2026-12-09）。
+     *
+     * 只作**读数**用途：宿主把它折算进会话装配的进度条，让「基准 CSV 总装」这一大段在
+     * 慢机上几十秒的静默变成可读的推进。null（缺省，含全部既有装置 / golden / headless）
+     * ⇒ 不回调、不计步，装载结果与引入前逐位一致。
+     *
+     * 位次照 [sqlDriver] 的惯例追加在构造参数末尾，不移动任何既有槽位。
+     */
+    csvProgress: ((Float) -> Unit)? = null,
+    /**
+     * 路径级覆盖表（v2 `FILE` kind，ASSET-OWN-1 L2）：**同一个实例**交给本会话的
+     * [RootedBuiltinHost]（`readFileBytes`）与 app 壳的 `GameImageFiles`（`decodeFileByPath`）。
+     *
+     * null（缺省）= 未接线：VM 侧读字节与 [RootedBuiltinHost] 加入本参数前逐字节相同，
+     * headless / 装置 / golden 零变化。生产由 `GameHost.assetOverlayFor` 唯一装配点传入。
+     * 位次追加在末尾，不移动任何既有槽位。
+     */
+    val assetOverlay: com.eratw.port.core.mod.EraA3AssetOverlay.AssetMap? = null,
 ) {
 
     /**
@@ -721,21 +740,47 @@ class GameSession(
     /**
      * DEBUG-API v1 第 4 项：`SourceMap` 从 `tools/vmdbg` 提升到 `core-vm` 后的会话侧入口。
      *
-     * 惰性构建一次（首次调用时装配），之后同一实例复用；输入 = [runtime] 的**活**程序
+     * 按 [runtime] 的 [ProcessRuntime.engineGeneration] 惰性缓存：同代次复用同一实例，
+     * 热换装（[appendModModule] / [rebuildModViews] → installHotViews）使代数 +1 后重建，
+     * 不再像旧 `by lazy` 那样永久钉住换装前的函数表（F-I-03）。输入 = [runtime] 的**活**程序
      * （含热追加 MOD 的函数尾段）+ 装配期摘出的 position 列（MOD 追加的函数没有侧车
      * position，按 null 计，`audit()` 会如实报 `funcNoPosition`）。行为与 vmdbg 的
      * `srcmap` 逐字节一致（同一个 [SourceMap.of]/[SourceMap.build] 装配路径）。
      */
-    val debugSourceMap: SourceMap by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+    val debugSourceMap: SourceMap
+        get() = debugSourceMapCache.get(runtime.engineGeneration) { buildDebugSourceMap() }
+
+    private fun buildDebugSourceMap(): SourceMap {
         val prog = runtime.program
         val n = prog.functions.size
-        SourceMap.build(
+        return SourceMap.build(
             functionNames = prog.functions.map { it.name },
             entryPcs = prog.functions.map { it.entryPc },
             instructionCount = prog.instructionCount,
             positions = List(n) { i -> debugPositions.getOrNull(i) },
             lineOf = { prog.lineOf(it) },
         )
+    }
+
+    private val debugSourceMapCache = VersionedGenerationCache<SourceMap>()
+
+    /**
+     * 按外部代数失效的惰性缓存（F-I-03）：[get] 记录构建时的 generation，代数一致复用同一
+     * 实例，不一致即重建。热换装成功后 [ProcessRuntime.engineGeneration] 自增，缓存据此失效。
+     */
+    internal class VersionedGenerationCache<T> {
+        private var cached: T? = null
+        private var cachedGeneration: Int = -1
+
+        @Synchronized
+        fun get(generation: Int, build: () -> T): T {
+            val current = cached
+            if (current != null && cachedGeneration == generation) return current
+            val built = build()
+            cached = built
+            cachedGeneration = generation
+            return built
+        }
     }
 
     /**
@@ -876,10 +921,11 @@ class GameSession(
      * Mod 链侧全局 `#DIM` 注册失败清单（`变量名` → 消息，KI-GLOBAL-DIM 波）；
      * 成功条数见 [modGlobalDimDeclared]。基线与 [privateDimFailures] 同：「失败进清单
      * 不打断」，运行到使用点才暴露（明确的重复定义错误，非静默错值）。
+     * 幂等跳过的同名条目（装配期 binder / base 已声明）不进本清单。
      */
     val modGlobalDimFailures: List<String>
 
-    /** Mod 链侧全局 `#DIM` 注册成功条数（第三方口上变量表）。 */
+    /** Mod 链侧全局 `#DIM` 注册成功条数（第三方口上变量表；CONST 项也计入，见 :1408 段 KDoc）。 */
     val modGlobalDimDeclared: Int
 
     /**
@@ -1132,10 +1178,27 @@ class GameSession(
         //    `CharacterTable.blockSize` 都是构造期常量），故这里两趟：先 Base 口径取数据，
         //    有非空计划则按计划重载一次（扩容 + 关键字登记），否则逐字节走原路。
         val csvDir = gameRoot.resolve(CSV_DIR_NAME)
-        val baseGameData = GameDataLoader.load(csvDir)
+        // 注入上下文只吃 modCsvContext（与装载无关），先算出来：它决定两趟装载的进度分界。
         val csvContext = modCsvContext?.takeIf { !it.plan.isEmpty }
+        // 有非空计划时第一趟（Base 口径）占 0..SECOND_PASS_AT，第二趟占其余；否则一趟走满 0..1。
+        val baseSpan = if (csvContext != null) SECOND_PASS_AT else 1f
+        val baseReport: ((Int, Int) -> Unit)? = if (csvProgress == null) {
+            null
+        } else {
+            { done, total -> if (total > 0) csvProgress(baseSpan * (done.toFloat() / total.toFloat())) }
+        }
+        val baseGameData = GameDataLoader.load(csvDir, null, baseReport)
         gameData = if (csvContext != null) {
-            GameDataLoader.load(csvDir, csvContext.plan) ?: baseGameData
+            val planReport: ((Int, Int) -> Unit)? = if (csvProgress == null) {
+                null
+            } else {
+                { done, total ->
+                    if (total > 0) {
+                        csvProgress(baseSpan + (1f - baseSpan) * (done.toFloat() / total.toFloat()))
+                    }
+                }
+            }
+            GameDataLoader.load(csvDir, csvContext.plan, planReport) ?: baseGameData
         } else {
             baseGameData
         }
@@ -1164,6 +1227,8 @@ class GameSession(
             },
             // SQLite 迁移：驱动从会话装配点透传（同一实例，不复制；见构造参数 KDoc）。
             sqlDriver = sqlDriver,
+            // ASSET-OWN-1 L2：路径级覆盖表与绘制侧同一实例（见构造参数 KDoc）。
+            assetOverlay = assetOverlay,
         )
         val config = bootConfig?.rawEntries ?: rooted.configOverrides
         // 会话条目表在这里一次定死（原版 ConfigData.Instance 只在进程启动时装载一次，
@@ -1477,14 +1542,28 @@ class GameSession(
         //     → ModChainRuntimePlan.globalDims 到达这里。逐条 declare 进 VariableStore：
         //     GLOBAL/SAVEDATA/CHARADATA 位由 declareUserVar 自己消费（globalUserVars /
         //     savedUserVars / CharacterTable 列），存档按变量名 key 写出天然兼容，不改存档格式。
-        //     CONST 项在编译期折叠成字面量、运行期无需变量列，跳过；与 base 已有同名变量
-        //     （modChain.globalDims 来自补丁，base 侧车全局声明已于步骤 4 注册）冲突的，
-        //     按「失败进清单不打断」降级（明确的重复定义错误，非静默错值）。
+        //
+        //     **CONST 也必须建变量列**（2026-12-08 改判，原实现「CONST 编译期折成字面量所以跳过」
+        //     被真机报告证伪）：口上包把 `#DIM CONST K12C_1_初见纪念日 = 1230` 这类**下标常量**
+        //     用在变量下标位（`CFLAG:K53C_DAY_FIRST_MET` / `TALENT:...`），而表达式层的常量折叠表
+        //     （ParamConsts）只喂 `#DIM` 尺寸与 `#LOCALSIZE`，**下标位不折** ⇒ 产物里留下按名读的
+        //     VarRef（报错栈实证 `VarRef.getIntValue` → `VariableStore.readInt`）。base 侧
+        //     SystemVariableBootstrap.install 对 CONST 一律 `declareUserVar`（:370-383，并把
+        //     intConstants 的值回写），所以同一句在 base 语料里能读；mod 链侧跳过 CONST 就变成
+        //     「补丁里合法声明的常量名在运行期不存在」= 玩家屏上「未定义的变量 K53C_DAY_FIRST_MET」
+        //     /「未定义的变量 MOE_GREEN」/「未定义的变量 K12C_1_自定义颜色设置」（0.2.486、
+        //     0.2.490 上报端点实证三例）。语义口径与 base 侧对齐：常量名在 VariableStore 里是
+        //     一只带声明初值的变量，写它仍由编译期 isConst 闸拦（ArgBuilders「指定的变量是常量」）。
+        //
+        //     幂等：装配期 ErbGlobalDimBinder（MOD-OWN-1 B，manifest 作者面）或 base 步骤 4 可能
+        //     已声明同名 —— 已存在就跳过，既不重复建列也不记成失败（失败清单只留真冲突）。
+        //     与 base 已有同名**不同形状**的变量仍按「失败进清单不打断」降级（重复定义错误）。
         val patchGlobalDims = modChain?.globalDims ?: emptyList()
         var modGdDeclared = 0
         val modGdFailures = ArrayList<String>()
         for (spec in patchGlobalDims) {
-            if (spec.isConst || spec.isPrivate) continue
+            // 幂等 + 只放全局：私有项属步骤 5 的链路；已存在同名（装配期 binder / base）不重复建列。
+            if (spec.isPrivate || store.userVar(spec.name, null) != null) continue
             runCatching { store.declareUserVar(spec) }
                 .onSuccess { modGdDeclared++ }
                 .onFailure { modGdFailures.add("${spec.name}: ${it.message}") }
@@ -2172,6 +2251,15 @@ class GameSession(
          * 现场逐字不变）。官方没有这条闸这一事实不变（`Process.cs:493-512` 只有墙钟 +
          * YesNo），所以它的正确形态只能是「问玩家」，而不是替玩家按指令数中止。
          */
+        /**
+         * 有非空 mod CSV 注入计划时，第一趟（Base 口径）装载在 `csvProgress` 曲线里占到的终点。
+         *
+         * 按计划重载时 CSV 的成本是两趟之和，所以曲线必须分成两段；没有计划（缺省，
+         * 绝大多数玩家）时一趟走满 0..1，与单趟成本同比例（第二段 0.45..1 的 55% 让位给
+         * 第二趟的容量与关键字登记，量级按 `GameSession.kt` 装载段的实测占比给的估值）。
+         */
+        const val SECOND_PASS_AT = 0.45f
+
         const val PRODUCTION_MAX_STEPS_PER_RUN = 1_000_000_000L
 
         /**

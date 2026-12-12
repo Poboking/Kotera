@@ -93,4 +93,28 @@ enum class ModApiCapability {
 
     /** 实体里程碑面（[ModContext.milestones]）：需要跨日遍历器与投射器接线。v28 新增。 */
     MILESTONES,
+
+    /**
+     * 角色只读面（[ModContext.characterRead]）：需要宿主把角色变量读缝（`VariableStore` 的角色
+     * 寻址）接到 context 上。v32 新增（REQ-MODAPI-RW-MOTIVE REQ-1）。
+     */
+    CHARACTER_READ,
+
+    /**
+     * Kotlin → ERB 函数调用面（[ModContext.eraCall]）：需要宿主把会话 `ProcessRuntime` 包成
+     * [EraCallApi] 接到 context 上。v34 新增（REQ-MODAPI-RW-MOTIVE REQ-4）。
+     */
+    ERA_CALL,
+
+    /**
+     * 角色变量受控写面（[ModContext.characterWrite]）：需要宿主把受控写闸的角色授权表与
+     * `VariableStore` 角色寻址接到 context 上。v35 新增（REQ-MODAPI-RW-MOTIVE REQ-2）。
+     */
+    CHARACTER_WRITE,
+
+    /**
+     * 数组显式下标写面（[ModContext.arrayWrite]）：需要宿主把受控写闸的数组授权表与
+     * `VariableStore` 元素寻址接到 context 上。v35 新增（REQ-MODAPI-RW-MOTIVE REQ-3）。
+     */
+    ARRAY_WRITE,
 }

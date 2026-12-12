@@ -85,7 +85,13 @@ class AiChatPluginMethods(
             return@NativeMethod
         }
         // 每行动作都重新取一次：玩家在设置页改完配置后，下一次行动即生效（无需重开一局）。
-        val config = configProvider()
+        // provider 异常也守「不抛给语料」契约：记诊断后本次 ModelSet 不生效（F-K2-03）。
+        val config = try {
+            configProvider()
+        } catch (t: Throwable) {
+            errorSink(AiChatDiagnostic(AiChatFailure.UNKNOWN, t::class.simpleName.orEmpty()))
+            return@NativeMethod
+        }
         effective = if (config.hasAnyField) {
             // 玩家配置整组优先：不许语料字面值按字段混拼（玩家 key + 作者模型名 = 403 陷阱）。
             config
@@ -149,7 +155,14 @@ class AiChatPluginMethods(
         val prompt = args.getOrNull(0)?.strValue.orEmpty()
         // ModelSet 未先调用（或上次三参为空）时回落 provider 的最新值：玩家刚在设置页填好
         // 配置、这一拍还没走 ModelSet 也能用；provider 只读内存快照，VM 线程调用安全。
-        val cfg = if (effective.isComplete) effective else configProvider()
+        // 配置解析在网络 try 之外，但同样受「不抛异常给语料」契约约束：provider 实现方异常
+        // （设置快照读取/线程问题）必须经 fail 回写空串收口，不能穿出 executeChat（F-K2-03）。
+        val cfg = try {
+            if (effective.isComplete) effective else configProvider()
+        } catch (t: Throwable) {
+            fail(AiChatDiagnostic(AiChatFailure.UNKNOWN, t::class.simpleName.orEmpty()), args)
+            return false
+        }
         if (!cfg.isComplete) {
             fail(AiChatDiagnostic(AiChatFailure.NOT_CONFIGURED), args)
             return false

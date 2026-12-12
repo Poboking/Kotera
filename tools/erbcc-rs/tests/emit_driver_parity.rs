@@ -128,7 +128,7 @@ fn full_artifact_native_assembly_when_enabled() {
     if std::env::var("ERBCC_RS_FULL_EMIT").as_deref() != Ok("1") {
         return;
     }
-    let dir = Path::new("/nonexistent/work-root/eratw-android/tools/erbcc/build/erbc-out/erbc.v1");
+    let dir = Path::new("D:/DSH/eratw-安卓移植计划/eratw-android/tools/erbcc/build/erbc-out/erbc.v1");
     let erbc = std::fs::read(dir.join("program.erbc")).unwrap();
     let meta = std::fs::read(dir.join("program.meta")).unwrap();
     let native = emit_driver::emit_native(&erbc, &meta).unwrap();

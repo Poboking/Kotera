@@ -34,6 +34,128 @@ pub const INSTALL_LIB_REL: &str = "tools/erbcc/build/install/erbcc/lib";
 /// 取不到 classpath 时要写进报红的 Gradle 任务（口径 = CONTRACT-RUST1 §2 档 2）。
 pub const INSTALL_DIST_HINT: &str = "./gradlew --configure-on-demand :tools:erbcc:installDist";
 
+/// 测试前置：缺档 2 时**真的把 `installDist` 建出来**，而不是让 8 条对拍用例在同一个
+/// `assert!(lib.is_dir())` 上齐刷刷报红（2026-12-10 `audit_strict` 那 8 条的根因）。
+///
+/// 产物不入库 ⇒ 每个新 worktree 第一次跑 JVM 腿都要补建一次。旧口径把这个责任推给
+/// 「跑测试的人先手工执行 [INSTALL_DIST_HINT]」，但测试自身并不检查前置条件是否具备，
+/// 于是同一台机器上换个 worktree 就红一遍。这里把前置**自愈**掉：
+///
+/// - 档 1（`ERBCC_CLASSPATH`，文件或直接串）已给 ⇒ 什么都不做；
+/// - 档 2 已存在 ⇒ 什么都不做；
+/// - `ERBCC_NO_BOOTSTRAP=1` ⇒ 明确拒绝自愈（CI / 离线档，保留旧报错）；
+/// - 否则跑一次 [INSTALL_DIST_HINT]，多测试二进制并发时用
+///   `tools/erbcc/build/.install-dist.lock` 目录做互斥（`create_dir` 原子）。
+///
+/// **只 provisioning，不解析 classpath**：各测试仍各自解析 classpath（「两条腿不许共用
+/// 一个 bug」），这里不碰 [resolve_classpath] 的任何分支。
+pub fn ensure_install_dist(repo_root: &Path) -> Result<(), String> {
+    let lib_dir = repo_root.join(INSTALL_LIB_REL);
+    if lib_dir.is_dir() {
+        return Ok(());
+    }
+    if std::env::var(CLASSPATH_ENV)
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+    {
+        return Ok(()); // 档 1 已给，不需要档 2
+    }
+    if std::env::var("ERBCC_NO_BOOTSTRAP")
+        .map(|v| v == "1")
+        .unwrap_or(false)
+    {
+        return Err(format!(
+            "缺 {INSTALL_LIB_REL}，且 ERBCC_NO_BOOTSTRAP=1 禁止自愈；先跑 `{INSTALL_DIST_HINT}`"
+        ));
+    }
+    // 同一测试二进制里的 8 个线程共用一次结果：实测失败后若不缓存，8 条各自重试
+    // Gradle ⇒ 8 次构建、每次抢同一把锁，日志刷 5 遍 bootstrap。锁只负责**跨进程**互斥。
+    static BOOT: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    BOOT.get_or_init(|| do_ensure_install_dist(repo_root)).clone()
+}
+
+fn do_ensure_install_dist(repo_root: &Path) -> Result<(), String> {
+    let lib_dir = repo_root.join(INSTALL_LIB_REL);
+    let lock = repo_root.join("tools/erbcc/build/.install-dist.lock");
+    let _ = std::fs::create_dir_all(lock.parent().ok_or_else(|| "锁路径无父目录".to_string())?);
+
+    // 抢锁；抢不到的进程每 0.5 s 重看一眼 lib 目录，最多等 20 min（installDist 实测 5m40s）。
+    let mut owner = false;
+    for _ in 0..2400 {
+        match std::fs::create_dir(&lock) {
+            Ok(()) => { owner = true; break; }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if lib_dir.is_dir() { return Ok(()); }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            Err(e) => return Err(format!("建 installDist 互斥锁失败：{e}")),
+        }
+    }
+    if !owner {
+        return Err(format!(
+            "等 installDist 锁超时（20 min）；若上次构建被杀，请手工删 {} 后重试",
+            lock.display()
+        ));
+    }
+
+    let result = (|| -> Result<(), String> {
+        if lib_dir.is_dir() { return Ok(()); } // 抢锁期间别人已建好
+        eprintln!(
+            "[erbcc-bootstrap] 缺 {}，自动执行一次 `{INSTALL_DIST_HINT}`（仅首次，约数分钟；\
+             设 ERBCC_NO_BOOTSTRAP=1 可关闭）",
+            lib_dir.display()
+        );
+        let gradlew = repo_root.join(if cfg!(windows) { "gradlew.bat" } else { "gradlew" });
+        if !gradlew.is_file() {
+            return Err(format!("找不到 {}，无法自愈 installDist", gradlew.display()));
+        }
+        let output = if cfg!(windows) {
+            // `cmd /C` 后面必须是**一整条原样命令行**：用普通 `.arg()` 时 Rust 会把
+            // 以 `"` 开头的字符串再包一层引号（实测 cmd 把 `"D:\...\gradlew.bat" --args`
+            // 当成单个命令名 ⇒ `'...gradlew.bat"' 不是内部或外部命令）。`raw_arg` 不做转义。
+            #[cfg(windows)]
+            use std::os::windows::process::CommandExt;
+            let mut c = std::process::Command::new("cmd");
+            c.arg("/C");
+            #[cfg(windows)]
+            c.raw_arg(&format!(
+                "\"{}\" --configure-on-demand :tools:erbcc:installDist",
+                gradlew.display()
+            ));
+            #[cfg(not(windows))]
+            c.arg(gradlew.to_string_lossy().as_ref())
+                .arg("--configure-on-demand")
+                .arg(":tools:erbcc:installDist");
+            c.current_dir(repo_root).output()
+        } else {
+            std::process::Command::new(&gradlew)
+                .args(["--configure-on-demand", ":tools:erbcc:installDist"])
+                .current_dir(repo_root)
+                .output()
+        }
+        .map_err(|e| format!("起 installDist 失败：{e}"))?;
+        if !output.status.success() {
+            let tail = String::from_utf8_lossy(&output.stderr);
+            let tail = tail.chars().rev().take(3000).collect::<Vec<_>>();
+            return Err(format!(
+                "installDist 退出码 {:?}。stderr 尾部：{}",
+                output.status.code(),
+                tail.into_iter().rev().collect::<String>()
+            ));
+        }
+        if !lib_dir.is_dir() {
+            return Err(format!(
+                "installDist 报成功但 {lib_dir:?} 仍不存在（构建脚本落点变了？）"
+            ));
+        }
+        eprintln!("[erbcc-bootstrap] installDist 完成：{}", lib_dir.display());
+        Ok(())
+    })();
+
+    let _ = std::fs::remove_dir(&lock);
+    result
+}
+
 /// 子进程堆上限：与 Gradle 侧 `compileCorpus` 同尺（`tools/erbcc/build.gradle.kts:40`
 /// 的 `maxHeapSize = "6g"`；全量编译峰值堆 ≈3.4 GiB）。
 /// 两侧不同尺导致产物差异是本路闸抓不到的伪差异，所以在这里写死并让测试钉住。

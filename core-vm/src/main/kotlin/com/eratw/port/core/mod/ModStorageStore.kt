@@ -319,6 +319,36 @@ internal fun ModStorageStore.setDataVersion(packageId: String, version: Int) {
 }
 
 /**
+ * 段快照：迁移前深拷贝该包段的全部键值与数据版本，供 [restoreSection] 在 onMigrate 失败时回滚。
+ * 容器不含该包段时返回 null（迁移路径上段必然存在，null 仅作防御）。
+ *
+ * 放成文件级扩展而非成员：类内函数数已抵 detekt `TooManyFunctions` 阈值（与 [setDataVersion] 同取舍）。
+ */
+internal data class ModStorageSectionSnapshot(
+    val entries: LinkedHashMap<String, ModValue?>,
+    val dataVersion: Int?,
+)
+
+/** 迁移前快照该包段（键值深拷贝 + 版本号）；段不存在返回 null。 */
+internal fun ModStorageStore.snapshotSection(packageId: String): ModStorageSectionSnapshot? {
+    val values = sections[packageId] ?: return null
+    return ModStorageSectionSnapshot(LinkedHashMap(values), dataVersionsByPackage[packageId])
+}
+
+/**
+ * 把 [snapshotSection] 取回的段原样恢复（键值 map 与版本号一起）。迁移失败回滚专用；
+ * 不触碰激活集（激活/停用由 [activate]/[deactivate] 另行裁决）。
+ */
+internal fun ModStorageStore.restoreSection(packageId: String, snapshot: ModStorageSectionSnapshot) {
+    sections[packageId] = LinkedHashMap(snapshot.entries)
+    if (snapshot.dataVersion != null) {
+        dataVersionsByPackage[packageId] = snapshot.dataVersion
+    } else {
+        dataVersionsByPackage.remove(packageId)
+    }
+}
+
+/**
  * 释放某包的整段存档数据 —— 卸载 / 换版本后的回收入口（地基，不含持久化清单）。
  *
  * ## 与既有语义的边界
