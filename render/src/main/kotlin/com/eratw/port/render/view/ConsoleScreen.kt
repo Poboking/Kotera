@@ -181,8 +181,8 @@ class ConsoleScreen(
      */
     val logSync: ConsoleLogSync = ConsoleLogSync(log, folder)
 
-    /** 保留显示列表：只装「本次提交窗口」的行，行数上限正好是绘制口径的行数。 */
-    val list: DisplayList = DisplayList(clientWidth, maxRows = heightLines + ConsoleAdapter.DRAW_EXTRA_ABOVE, fontWidth = fontWidth)
+    /** 保留显示列表：只装「本次提交窗口」的行，行数上限 = 可见行 + [DRAW_WINDOW_SLACK]。 */
+    val list: DisplayList = DisplayList(clientWidth, maxRows = heightLines + DRAW_WINDOW_SLACK, fontWidth = fontWidth)
 
     /** 滚动视口：唯一的滚动状态是 `offsetFromEnd`。 */
     val viewport: Viewport = Viewport(heightLines)
@@ -194,6 +194,24 @@ class ConsoleScreen(
     private var hitRowsCached: List<DisplayRow> = emptyList()
     private var visibleRowBaseCached: Int = 0
     private var hitRowBaseCached: Int = 0
+
+    /**
+     * 执行行高（像素）。只用于「绘制窗口自适应上扩」的判据
+     * （[ConsoleAdapter.drawExtraAbove]：窗口外的图形身体是否溢进可视区），不参与任何排版。
+     * 生产侧由 [ConsoleFeed] 从 [CellMetrics] 推下来；纯 JVM 单测没接线时保持 0 = 官方口径 1。
+     */
+    @Volatile
+    private var lineHeightPxCached: Int = 0
+
+    /**
+     * 记下屏上的执行度量（行高像素）。幂等；只在渲染线程（[ConsoleFeed.pump] 的同一消费者）调用。
+     *
+     * 下一次 [refresh] 才会按新行高重算上扩行数 —— 换代路径（`updateLayout` / 换屏 / 首帧）
+     * 都紧跟一次发布，所以不需要在这里自己 [refresh]（那会把脏区丢掉）。
+     */
+    fun updateRowMetrics(fontPixelSizePx: Int, lineHeightPx: Int) {
+        if (lineHeightPx > 0) lineHeightPxCached = lineHeightPx
+    }
 
     /**
      * 提交一批逻辑行（**增量批**喂法）：折行 + 入列全部交 [logSync]（内部即
@@ -231,7 +249,7 @@ class ConsoleScreen(
      * 之后由 `RefreshStrings` 触发重绘，取行区间按新 `Value` 现算（:1805-1812）。
      * 两条取行入口（绘制 / 命中）与行号基准都出自适配层（`ConsoleAdapter.rowsForDraw` /
      * `rowsForHit` 与 `topRowForDraw` / `topRowForHit`），`extraAbove` 的 1 与 0 不在本类。
-     * 两支窗口的可见行逐行相同：`visibleRows().drop(1) == hitRows()`。
+     * 两支窗口的可见行逐行相同：`visibleRows().drop(extraAbove) == hitRows()`。
      */
     /**
      * 供右侧「大按钮」栏枚举的**更宽窗口**：日志尾部最多 [limit] 行，含屏幕外的行。
@@ -338,18 +356,26 @@ class ConsoleScreen(
     private fun refreshAfterSubmit(): List<DirtyRect> {
         stats?.beginFrame()
         viewport.sync(log)
-        visibleRowBaseCached = ConsoleAdapter.topRowForDraw(viewport)
+        // 绘制窗口按「窗口外的图形溢进可视区」自适应上扩（[ConsoleAdapter.drawExtraAbove]）：
+        // 锚行被推出窗口的背景图（eratk 标题页）靠这几排才能产生命令。行高没接线（0）时恒为 1。
+        val extraAbove = ConsoleAdapter.drawExtraAbove(viewport, log, lineHeightPxCached)
+        visibleRowBaseCached = ConsoleAdapter.topRowForDraw(viewport, extraAbove = extraAbove)
         hitRowBaseCached = ConsoleAdapter.topRowForHit(viewport)
-        visibleRowsCached = ConsoleAdapter.rowsForDraw(viewport, log)
+        visibleRowsCached = ConsoleAdapter.rowsForDraw(viewport, log, extraAbove)
         hitRowsCached = ConsoleAdapter.rowsForHit(viewport, log)
         buttons.attach(hitRowsCached)
         return list.submit(visibleRowsCached)
     }
 
     /**
-     * 屏上要画出来的行（绘制入口：`extraAbove = ConsoleAdapter.DRAW_EXTRA_ABOVE`，
-     * EmueraConsole.cs:1805-1807）。行下标 0 对应绝对行号 [visibleRowBase] + `log.firstIndex`；
-     * 下标 0 那一排在画布上完全被裁掉，故 `visibleRows().drop(1) == [hitRows]`。
+     * 屏上要画出来的行（绘制入口：`extraAbove` 由 [ConsoleAdapter.drawExtraAbove] 现算，
+     * 缺省口径是 `ConsoleAdapter.DRAW_EXTRA_ABOVE` = 1，spec: `EmueraConsole.cs:1805-1807`）。
+     * 行下标 0 对应绝对行号 [visibleRowBase] + `log.firstIndex`；
+     * 下标 0 那一排在画布上完全被裁掉，故 `visibleRows().drop(extraAbove) == [hitRows]`。
+     *
+     * `extraAbove` 大于 1 时（锚行被推出窗口、图形身体溢进可视区）多出来的整排同样落在
+     * 画布上方，只把**溢进可视区的图形**画在正文之前（见 `CanvasConsoleView.drawTextPasses`
+     * 的背景趟）；文本像素一个都不多。
      */
     fun visibleRows(): List<DisplayRow> = visibleRowsCached
 
@@ -369,10 +395,11 @@ class ConsoleScreen(
 
     /**
      * 命中行下标 → 快照／[visibleRows] 行下标；不在绘制窗口内返回 null。
-     * 绘制窗口的顶行下标比命中窗口**更靠前**（那一排被画布裁掉的溢出行在它前面），
+     * 绘制窗口的顶行下标比命中窗口**更靠前**（那几排被画布裁掉的溢出行在它前面），
      * 所以偏移是 `hitRowBase - visibleRowBase`：窗口够长、顶行没被夹到 0 时正好是
-     * `ConsoleAdapter.DRAW_EXTRA_ABOVE - ConsoleAdapter.HIT_EXTRA_ABOVE`（见类文档「取行窗口」），
-     * 行数不足一屏时两者同为 0、偏移归 0。
+     * `ConsoleAdapter.DRAW_EXTRA_ABOVE - ConsoleAdapter.HIT_EXTRA_ABOVE`，自适应上扩时
+     * 是 [ConsoleAdapter.drawExtraAbove] 的返回值（见类文档「取行窗口」），
+     * 行数不足一屏时偏移归 0。
      */
     fun hitRowToSnapshotRow(hitRow: Int): Int? {
         if (hitRow < 0 || hitRow >= hitRowsCached.size) {
@@ -668,6 +695,15 @@ class ConsoleScreen(
          * 本类不再自己写 1 与 0；要读那两个数请用适配层常量本身。
          */
         const val EXTRA_ABOVE_ROWS: Int = ConsoleAdapter.DRAW_EXTRA_ABOVE - ConsoleAdapter.HIT_EXTRA_ABOVE
+
+        /**
+         * 绘制窗口**自适应上扩**的行数上限（[ConsoleAdapter.MAX_DRAW_EXTRA_ABOVE]）。
+         *
+         * 保留列表的容量按「可见行 + 本值」建（[list]），`resizeFeedScreen` 的容量夹取也用本值：
+         * 上扩出来的那几排与可见行同一坐标系（[DisplayRow] / `DrawCmd.row` / [visibleRows] 下标），
+         * 容量不够时 `DisplayList.retainTail` 会从**头部**丢行、让整页错位一整段。
+         */
+        const val DRAW_WINDOW_SLACK: Int = ConsoleAdapter.MAX_DRAW_EXTRA_ABOVE
 
         /**
          * 基准窗口高 955（`pc-golden-root.txt:688`）／行高 18（`emuera.config:23`）的命中口径行数。

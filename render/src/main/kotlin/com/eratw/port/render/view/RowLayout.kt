@@ -109,6 +109,11 @@ object RowLayout {
      * @param lineHeightPx 执行行高（`Config.LineHeight` 的落地值）
      * @param minArtRowHeightPx 纯图行压缩的下限（旧 `CanvasConsoleView.MIN_ART_ROW_HEIGHT`）；
      *   允许传大于 [lineHeightPx] 的值（本函数无「必须更小」的前置），那种档位按「不压缩」处理
+     * @param extraRows 表头**落在画布上方**的行数（绘制窗口自适应上扩，见
+     *   `ConsoleAdapter.drawExtraAbove`）：它们不参与压缩的可用高分配，按整行高从可见首行
+     *   往上外推（`tops[i] = tops[extraRows] - (extraRows - i) × lineHeightPx`）。
+     *   这样可见区的像素布局与不扩时**逐值相同**，多出来的行只是负行顶。
+     *   0（缺省）= 与扩容前逐值相同
      */
     fun plan(
         cmds: List<DrawCmd>,
@@ -117,6 +122,7 @@ object RowLayout {
         contentBottom: Float,
         lineHeightPx: Float,
         minArtRowHeightPx: Float,
+        extraRows: Int = 0,
     ): Plan {
         // 行表长度**恒为窗口行数**：零命令行也建行（见类文档；原版 EmueraConsole.cs:1855
         // 的 `num += Config.LineHeight` 与该行有无内容无关）。minRow 这个概念在这里消失。
@@ -127,6 +133,8 @@ object RowLayout {
             "lineHeightPx 必须为有限正数，实到 $lineHeightPx"
         }
         val n = windowRows
+        // 表头这几排整排落在画布上方：不参与压缩分配，按整行高往上外推（见 @param extraRows）。
+        val firstVisible = extraRows.coerceIn(0, (n - 1).coerceAtLeast(0))
         val isText = BooleanArray(n)
         val imageHeight = FloatArray(n) { -1f }
         // 该行是否承载「合并竖带块」的首行（`InlineGraphic.Image.rowSpan > 0`，
@@ -182,11 +190,11 @@ object RowLayout {
         // `drawHeight` 可落到 ≤ 行高）会被压到 `artAdvance`，而它照 `drawHeight` 铺开 ⇒
         // 越过自己那一行 `drawHeight - artAdvance`（最多 `行高 - artAdvance`）压到下一行。
         val compressible = BooleanArray(n) { i ->
-            artOnly[i] && imageHeight[i] <= lineHeightPx && !spansRows[i]
+            i >= firstVisible && artOnly[i] && imageHeight[i] <= lineHeightPx && !spansRows[i]
         }
         var textRows = 0
         var artRows = 0
-        for (i in 0 until n) {
+        for (i in firstVisible until n) {
             // 不可压的纯图行按整行高算进 textRows：它下面那些行的行顶也要照它让位。
             if (compressible[i]) artRows++ else textRows++
         }
@@ -206,16 +214,21 @@ object RowLayout {
         }
         val heights = FloatArray(n) { i ->
             // 只有可压的纯图行吃 artAdvance；高于一行的图（立绘 / 大地图 / 合并竖带块）
-            // 保持整行高，见 `compressible` 的推导。
+            // 保持整行高，见 `compressible` 的推导。画布上方那几排恒为整行高。
             if (compressible[i]) artAdvance else lineHeightPx
         }
         var total = 0f
-        for (h in heights) total += h
+        for (i in firstVisible until n) total += heights[i]
         val tops = FloatArray(n)
         var y = contentBottom - total
-        for (i in 0 until n) {
+        for (i in firstVisible until n) {
             tops[i] = y
             y += heights[i]
+        }
+        // 画布上方的行按整行高往上外推：可见区像素布局与不扩时逐值相同（见 @param extraRows）。
+        val headTop = tops[firstVisible]
+        for (i in firstVisible - 1 downTo 0) {
+            tops[i] = headTop - (firstVisible - i) * lineHeightPx
         }
         return Plan(tops, heights, artOnly)
     }

@@ -617,8 +617,13 @@ class ConsoleFeedGraphicsTest {
      *   `ConsoleScreen.visibleRows()` ⇒ 整张标题图**一条命令都不产生**。
      *   玩家看到的不是「图糊了」，是「不见了，得上滑才看到」。
      *
-     * 判据：同一份内容两装配对照 —— 不开块预算（= 修复前）图形命令 0 条；开了则缩到 648、
-     * 35 行预留塌成 16 行，1 图 + 15 承载 + 12 文字 = 28 行 ≤ 30 行窗口，命令回到屏上。
+     * 判据：同一份内容两装配对照 —— 不开块预算时图按自然高 1435 铺（整页 48 行得靠
+     * 自适应上扩全收进绘制窗口，屏上只看得见它的下半截）；开了块预算则缩到 648、
+     * 35 行预留塌成 16 行，1 图 + 15 承载 + 12 文字 = 28 行 ≤ 30 行窗口，整块落回窗口内。
+     *
+     * 注：2026-12 的「自适应上扩」修好 eratk 同形缺陷后，上面那条对照装配**不再**是
+     * 「图零条命令」（`ConsoleAdapter.drawExtraAbove` 会把 48 行整页收进绘制窗口），
+     * 但自然高的 1435px 仍是一整页铺满、压在正文上；块预算那一支才是正常形态。
      */
     @Test
     fun `4981 单张超高标题图缩到块高上限并落回窗口内`() {
@@ -637,10 +642,21 @@ class ConsoleFeedGraphicsTest {
         assertEquals(48, plainSink.snapshot().size, "前置：1 图行 + 35 预留空行 + 12 文字行")
         val plainScreen = screen(width = 136, heightLines = 30)
         ConsoleFeed(plainSink, plainScreen, GraphicsLayer(), m, sizes, scriptFontPixelSize = 18).pump()
+        val plainImgs = plainScreen.list.render().filter { it.graphic is InlineGraphic.Image }
         assertEquals(
-            0,
-            plainScreen.list.render().count { it.graphic is InlineGraphic.Image },
-            "修复前：48 行的标题块塞不进 30 行窗口 ⇒ 图行整个在绘制窗口外 ⇒ 整张图零条命令",
+            1,
+            plainImgs.size,
+            "自适应上扩把 48 行整页收进绘制窗口 ⇒ 图有命令（自适应上扩之前这里是 0 条）",
+        )
+        assertEquals(
+            1435,
+            (plainImgs.single().graphic as InlineGraphic.Image).heightPx,
+            "没开块预算时按脚本自然高（3500% × 生效字号 41），整页铺满",
+        )
+        assertEquals(
+            48,
+            plainScreen.visibleRows().size,
+            "上扩到整页：48 行全进绘制窗口（可见仍是 30 行，多出来的落在画布上方）",
         )
 
         val sc = screen(width = 136, heightLines = 30)
@@ -667,5 +683,96 @@ class ConsoleFeedGraphicsTest {
         assertEquals(16, g.rowSpan, "整块跨 16 行，绘制侧据此不按单行高压回去")
         assertNull(g.bandResources, "单张图不是竖带块，绘制侧走普通 drawImage 而不是逐片堆叠")
         assertEquals(0, imgCmds.single().row, "图行回到窗口首行")
+    }
+
+    /**
+     * eratk 标题页（`ERB/SYSTEM/NEWGAME.ERB:15`）的标题背景图整张不见 —— 与上一例同源、不同形。
+     *
+     * 现场（与 4.981 的关键差别）：
+     * - `<img src='Title1_v3' height='4200' width='7150' ypos='0'>`，裸数字同样是百分比，
+     *   端口按生效字号 41 折成 **1722px**（比 648 的块高预算高一倍多）；
+     * - 图**后面紧跟的不是空白预留行**，而是 6 行 ASCII art + 第二张 `<img src='Title_K'>`
+     *   + 版本信息 + 菜单按钮 —— 整页约 44 个显示行。
+     *
+     * 脚本注释（`NEWGAME.ERB:8-10`）写明作者意图：「不透明铺满整屏，画在文字下层；
+     * 第1行=图锚点(**在可视区外**)，可视44行」—— PC 窗口容得下 44 行，锚点在窗口内、
+     * 图体向下溢出铺满文字下层；安卓窗口只有 30 行 ⇒ 锚点行被推出绘制窗口
+     * ⇒ `visibleRows()` 不含它 ⇒ 整张图一条命令都不产生。
+     * `collapseOversizedImage` 的「紧跟空白预留行」守卫在此不成立（后面全是非空内容行，
+     * 一行都不能塌）—— 这是该修复没覆盖的形态。
+     *
+     * 修法（2026-12）：绘制窗口按「窗口外的图形身体是否溢进可视区」自适应上扩
+     * （`ConsoleAdapter.drawExtraAbove`，上界 64 排），行表把这几排当 `extraRows` 按整行高
+     * 往上外推 ⇒ 可见区像素布局逐值不变、锚行也重新产生命令。绘制侧这几排走**第一趟**
+     * （正文之前）铺墨：原版 PC 的窗口容得下整页时锚行本来就在行循环里、先于后面那些
+     * 文字行落笔（脚本注释「画在文字下层」）；若按 `escapesLine` 的第二趟画，图会压在
+     * 文字之上、整页菜单被盖掉。
+     */
+    @Test
+    fun `eratk 标题页锚点在窗口外的背景图仍要出命令且落在画布上方`() {
+        val sizes = FakeSizes("Title1_v3" to (1600 to 940), "Title_K" to (180 to 240))
+        val m = CellMetrics(41, 43)
+        fun titleBlock(): LineBufferConsoleSink {
+            val s = sink(width = 136)
+            s.printLine("上分隔线")
+            s.printLine("")
+            // 图锚点行：第 3 行
+            s.printHtml(
+                "<p align='center'><img src='Title1_v3' height='4200' width='7150' ypos='0'></p>",
+                false,
+            )
+            // 6 行 ASCII art 标题字（非空，脚本原文紧跟在图后面）
+            repeat(6) { s.printLine("█████  eratk title art $it") }
+            s.printLine("")
+            s.printHtml(
+                "<p align='left'><img src='Title_K' height='1200' width='900'></p>",
+                false,
+            )
+            repeat(14) { s.printLine("") }
+            repeat(4) { s.printLine("版本信息行$it") }
+            s.printLine("")
+            // 菜单块（约 12 行），把锚点行推出 30 行窗口
+            s.printLine("┏━━━━━━━━━━┓")
+            s.printLine("")
+            for (i in 0 until 4) {
+                s.printLine("[菜单按钮$i]")
+                repeat(2) { s.printLine("") }
+            }
+            s.printLine("┗━━━━━━━━━━┛")
+            return s
+        }
+
+        val sc = screen(width = 136, heightLines = 30)
+        val f = ConsoleFeed(
+            titleBlock(), sc, GraphicsLayer(), m, sizes,
+            bandAvailWidthPx = 2400,
+            bandMaxHeightPx = 648,
+            scriptFontPixelSize = 18,
+        )
+        f.pump()
+
+        val imgs = sc.list.render().filter { it.graphic is InlineGraphic.Image }
+        val anchor = imgs.firstOrNull { (it.graphic as InlineGraphic.Image).resource == "Title1_v3" }
+        assertNotNull(anchor, "锚行被推出窗口，绘制窗口必须自适应上扩把它收回来（此前零条命令 = 整张图不见）")
+        val above = sc.hitRowBase - sc.visibleRowBase
+        assertEquals(
+            sc.heightLines + above, sc.visibleRows().size,
+            "上扩的行数与两条窗口基准之差同一口径",
+        )
+        assertTrue(above > 1, "锚行在 30 行窗口之外 ⇒ 上扩行数大于官方口径的 1 排（实到 $above）")
+        assertTrue(anchor.row < above, "锚行落在画布上方（快照行 ${anchor.row} < 屏外行数 $above）")
+        val imageHeightPx = (anchor.graphic as InlineGraphic.Image).heightPx
+        assertEquals(1722, imageHeightPx, "4200% × 生效字号 41")
+        assertTrue(
+            (above - anchor.row) * 43 < imageHeightPx,
+            "图形身体确实溢进可视区：锚行行顶到画布上沿 ${(above - anchor.row) * 43}px < 图高 ${imageHeightPx}px",
+        )
+        // 命中口径不动：可见行还是那 30 行，正文一行不少
+        assertEquals(sc.heightLines, sc.hitRows().size, "上扩只加画布上方的行，命中窗口不变")
+        assertEquals(sc.heightLines + above, sc.visibleRows().size)
+        assertEquals(
+            sc.heightLines, sc.visibleRows().size - above,
+            "可见部分仍是 30 行（多出来的整排落在画布上方）",
+        )
     }
 }

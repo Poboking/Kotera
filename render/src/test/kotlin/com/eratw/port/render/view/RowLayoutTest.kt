@@ -369,6 +369,67 @@ class RowLayoutTest {
     }
 
     // ------------------------------------------------------------------
+    // extraRows（绘制窗口自适应上扩：表头几排落在画布上方）
+    // ------------------------------------------------------------------
+
+    /**
+     * 上扩 3 排时，**可见区的像素布局与不扩时逐值相同**，多出来的 3 排按整行高往上外推。
+     *
+     * 手推：窗口 10 行、可用高 380 ⇒ 不扩时 `total = 10 × 38`、`tops[i] = 38i`。
+     * 上扩后 `windowRows = 13`，但只有第 3..12 行参与分配（10 行 × 38 = 380）⇒
+     * `tops[3] = 0`，表头按 `tops[i] = tops[3] - (3 - i) × 38` 外推 ⇒ `tops = -114, -76, -38`，
+     * 也就是「整排落在 contentTop 以上」，绘制侧靠 `clipRect` 裁掉、只留图形的溢出部分。
+     */
+    @Test
+    fun `上扩的行落在画布上方且可见区布局不变`() {
+        // 可见区内容按「屏上第几排」写，再整体平移到上扩后的行号
+        val visibleCmds = listOf(text(0), text(1), image(4, heightPx = 100), text(9))
+        val plain = plan(visibleCmds, windowRows = 10, contentBottom = 380f)
+        val extended = RowLayout.plan(
+            visibleCmds.map { it.copy(row = it.row + 3) },
+            13, 0f, 380f, lineHeight, minArt, extraRows = 3,
+        )
+
+        assertEquals(13, extended.tops.size, "行表长度 = 窗口行数（含上扩的 3 排）")
+        for (i in 3 until 13) {
+            assertEquals(plain.tops[i - 3], extended.tops[i], 1e-4f, "可见区第 ${i - 3} 排的行顶不变")
+            assertEquals(plain.heights[i - 3], extended.heights[i], 1e-4f, "可见区行高不变")
+            assertEquals(plain.artOnly[i - 3], extended.artOnly[i], "纯图行标记不变")
+        }
+        for (i in 0 until 3) {
+            assertEquals(lineHeight, extended.heights[i], 1e-4f, "表头整排高 = 执行行高")
+            assertEquals(extended.tops[3] - (3 - i) * lineHeight, extended.tops[i], 1e-4f)
+        }
+        assertTrue(extended.tops[2] < 0f, "表头最后一排整排在画布上方")
+    }
+
+    /**
+     * 上扩的几排**不参与纯图行的压缩分配**：eratw 标题图那种横带页在上扩之后
+     * `artAdvance` 与不扩时逐值相同（多出来的 3 排若被算进 `textRows`，
+     * `remain` 会凭空少掉 3 × 38，整块标题图被多压一道）。
+     */
+    @Test
+    fun `上扩的行不吃压缩的可用高`() {
+        // 可见区：4 条 16px 横带 + 2 条文字行，窗口 6 行、可用 228
+        val visibleCmds = listOf(
+            image(0, heightPx = 16), image(1, heightPx = 16),
+            image(2, heightPx = 16), image(3, heightPx = 16),
+            text(4), text(5),
+        )
+        val plain = plan(visibleCmds, windowRows = 6, contentBottom = 228f)
+        val extended = RowLayout.plan(
+            visibleCmds.map { it.copy(row = it.row + 3) },
+            9, 0f, 228f, lineHeight, minArt, extraRows = 3,
+        )
+        // remain = 228 - 2 × 38 = 152，artRows = 4 ⇒ artAdvance = 152/4 = 38（夹到上限）
+        assertEquals(38f, extended.heights[3], 1e-4f, "横带行高 = 执行行高（不因上扩被多压）")
+        for (i in 3 until 9) {
+            assertEquals(plain.heights[i - 3], extended.heights[i], 1e-4f)
+            assertEquals(plain.tops[i - 3], extended.tops[i], 1e-4f)
+        }
+    }
+
+    // ------------------------------------------------------------------
     // rowIndex（旧 RowMetrics.indexOf 原样搬）
     // ------------------------------------------------------------------
 

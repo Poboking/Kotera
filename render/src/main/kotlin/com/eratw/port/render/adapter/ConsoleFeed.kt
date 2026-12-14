@@ -133,6 +133,9 @@ class ConsoleFeed(
             "ConsoleFeed 的宽度必须一致：sink.clientWidth=${sink.clientWidth}，" +
                 "screen.clientWidth=${screen.clientWidth}"
         }
+        // 行高进屏：绘制窗口的「自适应上扩」判据要用它把图形像素高折成行数
+        // （`ConsoleAdapter.drawExtraAbove`）。不给的话锚行被推出窗口的背景图仍然零命令。
+        currentScreen.updateRowMetrics(metrics.fontPixelSize, metrics.lineHeight)
     }
 
     /** 只有挂了图形层才建展平器（演示路径与全部既有测试的构造点零开销、零行为变化）。 */
@@ -169,6 +172,8 @@ class ConsoleFeed(
         this.metrics = metrics
         this.bandAvailWidthPx = bandAvailWidthPx
         this.bandMaxHeightPx = bandMaxHeightPx
+        // 行高换代 ⇒ 上扩行数也要换代（同一把尺，先落屏再 force 重交）。
+        currentScreen.updateRowMetrics(metrics.fontPixelSize, metrics.lineHeight)
         flattener = graphics?.let { HtmlRunFlatten(metrics, sizeSource, scriptFontPixelSize) }
         force()
         return true
@@ -225,6 +230,8 @@ class ConsoleFeed(
         // 同一只屏 = 没有要重建的东西：早退，不碰水位（返回 false 的合法含义见契约 §1）。
         if (next === currentScreen) return false
         currentScreen = next
+        // 新屏还没见过任何度量：把当前行高补进去（`updateRowMetrics` 幂等，重放时会被用上）。
+        next.updateRowMetrics(metrics.fontPixelSize, metrics.lineHeight)
         adaptCache = ConsoleAdaptCache()
         previousTail = null
         publishedRevision = null

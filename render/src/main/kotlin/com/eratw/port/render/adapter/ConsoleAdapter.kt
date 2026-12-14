@@ -12,6 +12,7 @@ import com.eratw.port.render.RenderLine
 import com.eratw.port.render.RunKind
 import com.eratw.port.render.TextRun
 import com.eratw.port.render.button.ButtonLayer
+import com.eratw.port.render.displaylist.InlineGraphic
 import com.eratw.port.render.grid.LineFolder
 import com.eratw.port.render.scroll.LogBuffer
 import com.eratw.port.render.scroll.Viewport
@@ -166,6 +167,18 @@ object ConsoleAdapter {
 
     /** 命中检测取行的溢出排数（0，spec: `EmueraConsole.cs:2328-2331`；与 C# 的 `num3` 逐值相同）。 */
     const val HIT_EXTRA_ABOVE: Int = 0
+
+    /**
+     * 绘制窗口**自适应上扩**的行数上限（[drawExtraAbove] 的上界）。
+     *
+     * 原版把 `num3..num2` 整段行都当窗口画，行数不够就把**整页之外**的锚行一起丢掉；
+     * 安卓窗口只有 27~34 行，eratk 标题页 44 行里第 1 行就是背景图锚点
+     * （`ERB/SYSTEM/NEWGAME.ERB:15`，`<img src='Title1_v3' height='4200' width='7150'>`）
+     * ⇒ 图一条命令都产生不出来（玩家报的「标题页背景图整张不见」）。上界取 64 行：
+     * 高于它的背景图在脚本里没有先例（语料最大单图 42 行，`Title1_v3`），
+     * 而 64 行的扫描/建行成本是线性可忽略的（每帧最多多算几十个空行）。
+     */
+    const val MAX_DRAW_EXTRA_ABOVE: Int = 64
 
     /** 空行补齐用的单空格（spec: `EmueraConsole.cs:3379-3382`）。 */
     private const val EMPTY_LINE_TEXT = " "
@@ -376,19 +389,23 @@ object ConsoleAdapter {
     }
 
     /**
-     * 绘制取行：官方口径 `extraAbove = 1`（spec: `EmueraConsole.cs:1805-1807`）。
+     * 绘制取行：官方口径 `extraAbove = 1`（spec: `EmueraConsole.cs:1805-1807`），
+     * 由 [drawExtraAbove] 按「窗口外的图形溢进可视区」自适应上扩。
      *
-     * 比 [rowsForHit] **多在最上面一排**，那一排在画布上完全被裁掉
+     * 比 [rowsForHit] **多在最上面几排**，多出来的排整排落在画布上方被裁掉
      * （`view/ScreenComposer.rowTopPx` 的 `top + lineHeight <= 0`），所以两支的**可见行逐行相同**：
-     * `rowsForDraw(..).drop(1) == rowsForHit(..)`（行数不足一屏、顶行夹到 0 时两支整体相同）。
-     * C# 两处的 `num3` 本来就逐值恒等 —— 见类 KDoc 第 4 条的恒等式。
+     * `rowsForDraw(..).drop(extraAbove) == rowsForHit(..)`（行数不足一屏、顶行夹到 0 时两支整体相同）。
+     * C# 两处的 `num3` 本来就逐值恒等 —— 见类 KDoc 第 4 条的恒等式；上扩的默认值 1 就是那条恒等式。
      */
-    fun rowsForDraw(viewport: Viewport, buffer: LogBuffer): List<DisplayRow> =
-        viewport.rows(buffer, DRAW_EXTRA_ABOVE)
+    fun rowsForDraw(
+        viewport: Viewport,
+        buffer: LogBuffer,
+        extraAbove: Int = DRAW_EXTRA_ABOVE,
+    ): List<DisplayRow> = viewport.rows(buffer, extraAbove)
 
     /**
      * 命中取行：官方口径 `extraAbove = 0`（spec: `EmueraConsole.cs:2328-2331`）。
-     * 与 [rowsForDraw] 的差只有最上面那一排被裁掉的行（见 [rowsForDraw]）。
+     * 与 [rowsForDraw] 的差只有最上面那几排被裁掉的行（见 [rowsForDraw]）。
      */
     fun rowsForHit(viewport: Viewport, buffer: LogBuffer): List<DisplayRow> =
         viewport.rows(buffer, HIT_EXTRA_ABOVE)
@@ -396,11 +413,73 @@ object ConsoleAdapter {
     /**
      * 绘制口径的顶行**保留区下标**（官方 `num3 = num2 - ((Height - LineHeight) / LineHeight + 1)`，
      * spec: `EmueraConsole.cs:1805-1807`），与 [rowsForDraw] 是同一批行的行号基准；
-     * 未被夹到 0 时等于 [topRowForHit] 减 1（那一排即被裁掉的那排）。
+     * 未被夹到 0 时等于 [topRowForHit] 减 [extraAbove]（前几排即被裁掉的那几排）。
      * 装配层要「行窗口 + 它的基准」时用这条，`extraAbove` 的字面量不必在调用侧出现。
      */
-    fun topRowForDraw(viewport: Viewport, retainedLines: Int = viewport.retainedLines): Int =
-        viewport.topRingIndex(retainedLines, DRAW_EXTRA_ABOVE)
+    fun topRowForDraw(
+        viewport: Viewport,
+        retainedLines: Int = viewport.retainedLines,
+        extraAbove: Int = DRAW_EXTRA_ABOVE,
+    ): Int = viewport.topRingIndex(retainedLines, extraAbove)
+
+    /**
+     * 绘制窗口要不要**往上多要几排**（自适应上扩；默认口径恒为 [DRAW_EXTRA_ABOVE] = 1）。
+     *
+     * ## 为什么需要
+     *
+     * 原版 `num3..num2` 这个窗口是按**窗口高**算的，锚行落在窗口外时那条 `<img>` 就一条命令都
+     * 产生不出来（`ConsoleButtonString.DrawTo` 只在行循环里被调用）。PC 窗口高 50 行、
+     * eratk 标题页 44 行 ⇒ 锚行（第 1 行）在窗口内，图体向下溢出 42 行铺在文字下层。
+     * 安卓窗口 27~34 行 ⇒ 锚行被推出窗口 ⇒ 玩家看到「标题页该有的背景图整张不见」。
+     *
+     * ## 判据（与绘制几何同式）
+     *
+     * 锚行 [r]（在可见顶行 [hitTop] 之上）的行顶 = `可见顶行顶 - (hitTop - r) × 行高`，
+     * 于是「图形身体是否溢进可视区」就是 `yOffsetPx + heightPx > (hitTop - r) × lineHeightPx`。
+     * 取满足它的最深一排，绘制窗口上扩到它 —— 行距不变、可见行逐行不动（多出来的是
+     * 整排落在画布上方的行，`RowLayout.plan` 的 `extraRows` 把它们按行高外推）。
+     *
+     * 只看**锚行在窗口外**的图形：窗口内的行本来就走 `escapesLine` 的第二趟铺墨（缺陷 B），
+     * 这里再收一遍只会让同一张图被画两次。
+     *
+     * 上界 [MAX_DRAW_EXTRA_ABOVE] 同时是**扫描上界**：锚行比它更远时按原版（锚行不在窗口里
+     * ⇒ 那条图不画）处理，不再为了追一张图把整本日志扫一遍。
+     *
+     * @param lineHeightPx 执行行高（像素）；`<= 0`（纯 JVM 单测没给度量）⇒ 保持官方口径 1
+     * @return `>= DRAW_EXTRA_ABOVE`，`<= MAX_DRAW_EXTRA_ABOVE`
+     */
+    fun drawExtraAbove(viewport: Viewport, buffer: LogBuffer, lineHeightPx: Int): Int {
+        if (lineHeightPx <= 0 || buffer.size <= 0) return DRAW_EXTRA_ABOVE
+        val hitTop = viewport.topRingIndex(buffer.size, HIT_EXTRA_ABOVE)
+        if (hitTop <= 0) return DRAW_EXTRA_ABOVE
+        val from = (hitTop - MAX_DRAW_EXTRA_ABOVE).coerceAtLeast(0)
+        val count = hitTop - from
+        if (count <= 0) return DRAW_EXTRA_ABOVE
+        val rows = buffer.rowsAt(buffer.firstIndex + from, count)
+        var extra = DRAW_EXTRA_ABOVE
+        for (i in rows.indices) {
+            val above = hitTop - (from + i)
+            // 已经收进窗口的行不用再判（它们的图形走第二趟铺墨，见 KDoc）。
+            if (above <= extra) continue
+            if (!spillsIntoCanvas(rows[i], above * lineHeightPx)) continue
+            extra = above
+        }
+        return extra
+    }
+
+    /** [row] 里有没有图形的身体越过 `distancePx`（= 该行行顶到画布上沿的距离）。 */
+    private fun spillsIntoCanvas(row: DisplayRow, distancePx: Int): Boolean {
+        for (run in row.runs) {
+            val g = run.graphic ?: continue
+            val bottom = when (g) {
+                is InlineGraphic.Image -> g.yOffsetPx + g.heightPx
+                is InlineGraphic.Rect -> g.yOffsetPx + g.heightPx
+                is InlineGraphic.Space -> 0
+            }
+            if (bottom > distancePx) return true
+        }
+        return false
+    }
 
     /**
      * 命中口径的顶行**保留区下标**（官方 `num3 = num2 - Height / LineHeight`，spec: `EmueraConsole.cs:2328-2331`）。
