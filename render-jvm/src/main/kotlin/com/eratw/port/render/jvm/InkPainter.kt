@@ -43,6 +43,8 @@ import com.eratw.port.render.view.ScreenScene
  *    或 AltText 降级；这一趟内部再分两小趟（先「不出本行」的、后越出本行的图形段），
  *    与真机 `CanvasConsoleView.drawScreen` 整屏路同序，判式共用
  *    [GraphicGeometry.escapesLine]（理由与原版行号见 [paint] 的第 3 步注释）。
+ *    整页铺底图（[GraphicGeometry.isPageBackdrop]）**不进**第二小趟：它越行但不越层，
+ *    与 PC 一致按行序先落笔。
  *
  * ## 着色通道
  *
@@ -88,13 +90,15 @@ class InkPainter(
         // 一份，在 [GraphicGeometry.escapesLine]（原版 `ConsoleButtonString.cs:165-185`
         // 的 `FilterEscaped`，判式 `:171`；绘制次序出处 `EmueraConsole.cs:1850-1857` 画完行、
         // `:1858-1872` 再铺溢出部件）。单趟铺到底会让立绘/动图后面的字盖在图上（缺陷 B）。
+        // **整页铺底图例外**（[GraphicGeometry.isPageBackdrop]）：它越行无数排、却要给后面的
+        // 文字当底，必须留在第一趟（PC 里按行序先落笔），否则整页文字被盖掉。
         // 趟内保持 commands 原有的行升序 ⇒ 同行内列序不变；不新建列表。
         for (cmd in commands) {
-            if (escapes(cmd)) continue
+            if (escapes(cmd, canvas.height)) continue
             drawInk(canvas, cmd, rowCount)
         }
         for (cmd in commands) {
-            if (!escapes(cmd)) continue
+            if (!escapes(cmd, canvas.height)) continue
             drawInk(canvas, cmd, rowCount)
         }
     }
@@ -103,9 +107,15 @@ class InkPainter(
      * 本条命令的图形段是否越出自己那一行（判式本体见 [GraphicGeometry.escapesLine]，
      * 与真机铺墨次序同源，本工具**不另算一份**）。文本段恒 false —— 原版文本件
      * `Top = 0`、`Bottom = Config.FontSize`（`AConsoleDisplayNode.cs:29,31`）。
+     *
+     * 整页铺底图（[GraphicGeometry.isPageBackdrop]，纵盒 ≥ 画布高一半）**不算**越行：
+     * 它要留在第一趟给文字当底（真机同款判断，`CanvasConsoleView.isPageBackdrop`）。
+     *
+     * @param canvasHeightPx 画布高（`Raster.height`），判背景的尺子
      */
-    private fun escapes(cmd: DrawCmd): Boolean {
+    private fun escapes(cmd: DrawCmd, canvasHeightPx: Int): Boolean {
         val g = cmd.graphic ?: return false
+        if (GraphicGeometry.isPageBackdrop(g, canvasHeightPx.toFloat())) return false
         return GraphicGeometry.escapesLine(g, metrics.fontPixelSize, metrics.lineHeight.toFloat())
     }
 

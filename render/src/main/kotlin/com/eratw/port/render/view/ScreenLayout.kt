@@ -171,6 +171,9 @@ data class ScreenLayout(
          * @param windowHeightPx 客户区容高（设备 px，已折算）；≤0 = 未接线 ⇒ 沿用物理内容高
          * @param contentMarginPx 每侧留白（设备 px）；≤0 = 未开 ⇒ 全部读数与未传时逐值相同。
          *   只修正「物理内容宽/可绘制宽」这两个输入，不引入新的几何真相源
+         * @param fitGameRows 语料窗口的可见行数（`(WindowY - LineHeight) / FONT SIZE` 的脚本读数）；
+         *   >0 = 整页适配：字号压到「这么多行刚好排得下」为止，只压不抬。≤0 = 未开 ⇒
+         *   与本次改动前逐值相同
          */
         fun resolve(
             widthPx: Int,
@@ -184,6 +187,7 @@ data class ScreenLayout(
             windowWidthPx: Int = 0,
             windowHeightPx: Int = 0,
             contentMarginPx: Int = 0,
+            fitGameRows: Int = 0,
         ): ScreenLayout {
             val density = densityDpi.toFloat() / DENSITY_BASE_DPI
             // 行距比与字号都夹在**显式上下界**内：配置损坏/手改出天文数字时，
@@ -204,6 +208,22 @@ data class ScreenLayout(
                 (widthPx - 2 * contentMarginPx).coerceAtLeast(0)
             } else {
                 widthPx
+            }
+            // 2.5 整页适配（`fitGameRows > 0`，eratk 这类「整页排版」语料）：
+            //     语料是照自己的窗口尺寸（`emuera.config` 的 ウィンドウ幅×高さ）画的整页图，
+            //     页高 > 屏上可见行数时，锚在上方的整页图只能露出中间一截（图被切、按钮压不到图上）。
+            //     这里把字号压到「整页刚好排得下」的最大值，只压**不抬**：与列数守护同向，
+            //     两者取更小者（列数守护在第 3 步、只压小）。行高比与字号同源，缩放是等比的
+            //     ⇒ 图（`height%×字号`）与文字一起缩小，页内构图逐值保持原样。
+            if (fitGameRows > 0 && heightPx > 0) {
+                var byRows = (heightPx / (fitGameRows * ratio)).toInt()
+                    .coerceAtLeast(CellMetrics.MIN_FONT_PIXEL_SIZE)
+                while (byRows > CellMetrics.MIN_FONT_PIXEL_SIZE &&
+                    rowsFor(heightPx, byRows, ratio) < fitGameRows
+                ) {
+                    byRows--
+                }
+                if (byRows < font) font = byRows
             }
             if (minColumns > 0 && guardWidth > 0) {
                 // floor 反推：`0.52 × font ≤ width / N` 才保证 floor(width / (0.52 × font)) ≥ N。
@@ -281,6 +301,15 @@ data class ScreenLayout(
         private fun columnsFor(widthPx: Int, fontPx: Int): Int {
             val cellPx = fontPx / 2f * CellMetrics.CELL_PIXEL_FACTOR
             return if (cellPx <= 0f) 1 else (widthPx / cellPx).toInt().coerceAtLeast(1)
+        }
+
+        /**
+         * 整页适配复核用的行数读数：**与实际解算逐值同形**（行高 = `round(font × ratio)`，
+         * 下限 = font），否则 floor 反推出来的字号会在浮点边界上少一行。
+         */
+        private fun rowsFor(heightPx: Int, fontPx: Int, ratio: Float): Int {
+            val line = (fontPx * ratio).roundToInt().coerceAtLeast(fontPx)
+            return if (line <= 0) 1 else (heightPx / line).coerceAtLeast(1)
         }
     }
 }

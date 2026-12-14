@@ -278,6 +278,36 @@ object GraphicGeometry {
         lineBoxTop(graphic) < 0 || lineBoxBottom(graphic, fontSizePx) > lineHeightPx
 
     /**
+     * 这条图形段是不是**整页铺底**的那张图（铺满画布、要给后面的文字当底）。
+     *
+     * 为什么需要单独一刀：[escapesLine] 是**纯行盒几何**判据（纵盒越出自己那一行 ⇒ 溢出部件
+     * ⇒ 原版 `ConsoleEscapedParts` 收进 escaped 列表、铺在可见文字之后）。它对「行内立绘/
+     * 动图」成立，但对「整页背景」不成立 —— 后者在 PC 上锚在窗口内的某一行、按**行序**先
+     * 落笔，文字在后（eratk 标题页 `ERB/SYSTEM/NEWGAME.ERB:15`，脚本注释写明「铺满整屏、
+     * 画在文字下层」）。把它当溢出部件铺最后，就会把整页菜单与版本行一起盖掉。
+     *
+     * 判据只一条：纵盒下沿（`yOffsetPx + heightPx`，与 [lineBoxBottom] 同一份算式）
+     * ≥ 画布高 × [PAGE_BACKDROP_MIN_CANVAS_FRACTION]。eratk 那张是 4200%（≈ 0.86 屏高），
+     * eratw 的口上图/按钮图在一两排到几排（< 0.2 屏高），两簇之间留有半屏余量。
+     *
+     * 只认 [InlineGraphic.Image]：`Rect` / `Space` 不吃位图，不会是「那张整页图」。
+     *
+     * @param canvasHeightPx 画布（内容区）高，像素；`<= 0` 时判否（尺寸还没定）
+     */
+    fun isPageBackdrop(graphic: InlineGraphic, canvasHeightPx: Float): Boolean {
+        if (canvasHeightPx <= 0f) return false
+        if (graphic !is InlineGraphic.Image) return false
+        return lineBoxBottom(graphic, 0).toFloat() >= canvasHeightPx * PAGE_BACKDROP_MIN_CANVAS_FRACTION
+    }
+
+    /**
+     * 「整页铺底图」的阈值：纵盒 ≥ 画布高 × 这个比例。
+     *
+     * 0.5 的取法见 [isPageBackdrop]：语料里整页图 ≳ 0.8 屏，行内图 < 0.2 屏，取中间。
+     */
+    const val PAGE_BACKDROP_MIN_CANVAS_FRACTION = 0.5f
+
+    /**
      * 纵盒上沿（相对行顶）。[escapedLineBox] 与 [escapesLine] 共用这一份算式 ——
      * 判式在每帧的整屏路里**每条命令要跑两遍**（两趟铺墨各一遍），返回数组会让这条 40 ms
      * 一拍的动图路径每帧多出成百上千个 `IntArray`；拆成两个标量函数后热路径零分配，

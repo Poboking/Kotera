@@ -200,4 +200,51 @@ class AnimeEscapePaintOrderTest {
         assertEquals(listOf(0, -100), GraphicGeometry.escapedLineBox(negative, fontSizePx).toList())
         assertFalse(GraphicGeometry.escapesLine(negative, fontSizePx, lineHeightPx))
     }
+
+    // ------------------------------------------------------------------
+    // 整页铺底图：虽然越出自己那一行，但**不能**当溢出部件铺在文字之后
+    // ------------------------------------------------------------------
+
+    /**
+     * eratk 标题页（`ERB/SYSTEM/NEWGAME.ERB:15`，`<img height='4200' width='7150'>`）：
+     * 49 排窗口、行高 22 → 图高 924px（≈ 43 排），画布高 1080px（49×22）；
+     * 它被判「溢出」的同时也必须是「整页背景」（0.86 ≥ 0.5），否则第二趟会把它铺到
+     * 版本行与菜单框之上 —— 就是 12-14 截图里「标题页文字整片消失」的那个形态。
+     */
+    @Test
+    fun `整页标题图是溢出部件但按背景铺（文字在上）`() {
+        val page = InlineGraphic.Image(
+            resource = "Title1_v3", widthPx = 1573, heightPx = 924, yOffsetPx = 0, widthCells = 1,
+        )
+        val canvasH = 49 * 22f
+        assertTrue(GraphicGeometry.escapesLine(page, 22, 22f), "43 排的图当然越出一行")
+        assertTrue(GraphicGeometry.isPageBackdrop(page, canvasH), "924 / 1078 ≈ 0.86 屏 ⇒ 背景")
+    }
+
+    /** 行内立绘/动图（真机档：360px 立绘、24 排 × 38 = 912px 画布）不是背景。 */
+    @Test
+    fun `行内立绘与按钮图不算整页背景`() {
+        val tachie = InlineGraphic.Image(
+            resource = "立绘X", widthPx = 720, heightPx = 360, yOffsetPx = 0, widthCells = 1,
+        )
+        val canvasH = 24 * lineHeightPx
+        assertTrue(GraphicGeometry.escapesLine(tachie, fontSizePx, lineHeightPx))
+        assertFalse(GraphicGeometry.isPageBackdrop(tachie, canvasH), "360 / 912 ≈ 0.39 ⇒ 行内图")
+
+        val button = InlineGraphic.Image(
+            resource = "按钮", widthPx = 120, heightPx = 40, yOffsetPx = 0, widthCells = 1,
+        )
+        assertFalse(GraphicGeometry.isPageBackdrop(button, canvasH))
+    }
+
+    /** 非位图段（`Rect` / `Space`）不吃文件，永不判背景；画布高未定时也判否。 */
+    @Test
+    fun `矩形段与未知画布高不判背景`() {
+        val rect = InlineGraphic.Rect(0, 0, 2000, 2000, 0xFF000000.toInt(), 1)
+        assertFalse(GraphicGeometry.isPageBackdrop(rect, 1080f))
+        val page = InlineGraphic.Image(
+            resource = "Title1_v3", widthPx = 1573, heightPx = 924, yOffsetPx = 0, widthCells = 1,
+        )
+        assertFalse(GraphicGeometry.isPageBackdrop(page, 0f))
+    }
 }

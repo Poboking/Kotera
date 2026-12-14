@@ -112,6 +112,66 @@ class ScreenLayoutTest {
     }
 
     @Test
+    fun `整页适配_eratk 的 49 行窗口把字号压到 20_行高 21_51 行`() {
+        // 语料窗口 1600×900、字号 18、行高 18 ⇒ 客户区高 882 ⇒ 49 行（eratk 的整页排版就是这么画的）。
+        // 不开适配：列数守护把字号压到 33、行高 35 ⇒ 只有 30 行，整页图必然被切。
+        // 开适配：1080 / (49 × 19/18) = 20.87 → 20，行高 21 ⇒ 51 行 ≥ 49 ⇒ 整页排得下。
+        val plain = ScreenLayout.resolve(2400, 1080, 400, 18, 19)
+        val fit = ScreenLayout.resolve(2400, 1080, 400, 18, 19, fitGameRows = 49)
+        assertEquals(33, plain.fontPixelSize, "不开整页适配时仍是守护压出来的 33")
+        assertEquals(30, plain.rows)
+        assertEquals(20, fit.fontPixelSize, "整页 49 行要求字号 ≤ 20")
+        assertEquals(21, fit.lineHeight, "行高随字号同比缩（19/18）")
+        assertTrue(fit.rows >= 49, "整页 49 行必须排得下：实际 ${fit.rows}")
+        assertTrue(fit.rows * fit.lineHeight <= 1080, "行数不得越出可见高")
+        assertTrue(fit.fontPixelSize < plain.fontPixelSize, "整页适配只压不抬")
+        assertTrue(fit.columns > plain.columns, "字号变小 ⇒ 同宽铺得下更多列")
+    }
+
+    @Test
+    fun `整页适配_接了语料窗口宽时版面收回到 PC 的 171 列`() {
+        // k = 20/18 ⇒ 语料窗口 1600 脚本 px 折成 1778 设备 px，居中、左右留黑边。
+        val fit = ScreenLayout.resolve(
+            2400, 1080, 400, 18, 19, contentWidthPx = 2400, windowWidthPx = 1778,
+            fitGameRows = 49,
+        )
+        assertEquals(1778, fit.layoutWidthPx, "客户区宽 = 语料窗口宽的折算值")
+        assertEquals((2400 - 1778) / 2, fit.contentInsetLeftPx, "窄于物理宽时左右均分居中")
+        assertEquals(
+            (1778 / fit.metrics.cellPixelWidth).toInt(),
+            fit.columns,
+            "列数只由客户区宽与半角格宽决定",
+        )
+        assertTrue(fit.columns in 168..172, "应回到 PC 的 ~171 列，实际 ${fit.columns}")
+    }
+
+    @Test
+    fun `整页适配_屏够高时不抬高字号`() {
+        val plain = ScreenLayout.resolve(2400, 800, 400, 18, 19, minColumns = 0)
+        val tall = ScreenLayout.resolve(2400, 800, 400, 18, 19, minColumns = 0, fitGameRows = 10)
+        assertEquals(plain.fontPixelSize, tall.fontPixelSize, "整页适配只压不抬")
+        assertEquals(plain.columns, tall.columns)
+    }
+
+    @Test
+    fun `整页适配_0 与负数等于关闭`() {
+        val off = ScreenLayout.resolve(2400, 1080, 400, 18, 19)
+        assertEquals(
+            off.fontPixelSize,
+            ScreenLayout.resolve(2400, 1080, 400, 18, 19, fitGameRows = 0).fontPixelSize,
+        )
+        assertEquals(
+            off.fontPixelSize,
+            ScreenLayout.resolve(2400, 1080, 400, 18, 19, fitGameRows = -7).fontPixelSize,
+        )
+        assertEquals(
+            off.fontPixelSize to off.lineHeight,
+            ScreenLayout.resolve(2400, 1080, 400, 18, 19, fitGameRows = 0)
+                .let { it.fontPixelSize to it.lineHeight },
+        )
+    }
+
+    @Test
     fun `解算_1080窄屏_列数守护把字号压到15_仍铺得下136列`() {
         // 18 × (440/160) × 0.75 = 37.125，但 1080 宽铺不下 136 列 ⇒ floor 反推到 1080/70.72 = 15.27 → 15
         val layout = ScreenLayout.resolve(1080, 1080, 440, 18, 19)
