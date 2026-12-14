@@ -580,3 +580,16 @@ internal fun langCodecOf(ctx: EvalContext): LangCodec =
 
 /** 语句层 `STRLEN` 一族的入口：码页从执行语境同一条通道取（`ctx.eval` 是 BuiltinContext 时问宿主配置）。 */
 internal fun strLenLang(s: String, codec: LangCodec): Int = codec.strlen(s)
+
+/**
+ * `emuera.config` 覆盖表 → `STRLENS` 折叠用的**码页号**（932/949/936/950）。
+ *
+ * 装载期折叠面（`DimFunctionFolders.pureStatic(langCodepage = …)`）需要的是码页整数而不是
+ * [LangCodec] 实例 —— 后者是 core 内部类型，`tools/erbcc` 跨模块拿不到。这里把
+ * `LangCodec.fromConfig` 的解析口径原样暴露成一个 Int，保证「装载期折叠」与「运行期
+ * `STRLENS`」用的是同一把尺（同一份 `emuera.config` 覆盖表 ⇒ 同一个码页）。
+ *
+ * 缺键 / 写歪 / 无法识别 ⇒ [LangCodec.DEFAULT]（= 932，原版出厂 JAPANESE）。
+ */
+fun langCodepageOf(configOverrides: Map<String, String>): Int =
+    LangCodec.fromConfig(configOverrides).codepage

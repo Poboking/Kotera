@@ -411,10 +411,16 @@ object RealCorpusCompile {
         // 「未定义的变量 C_List」——6db9b14d 只并了 erbcc 与 GameSession 两条腿，
         // 本装置这条腿漏并，OptionPatchPageProbeTest 实测踩中。
         val foldSnapshot = run {
+            // `STRLENS` 折叠码页：装置不持有 `emuera.config` 覆盖表（[RealCorpus] 只带语料根），
+            // 因此按原版出厂 `UseLanguage.JAPANESE` = 932 折。与 erbcc 侧（读真实配置）的
+            // 差异只在「码页外字符」上可见 —— 汉字/假名/全角形在 932/936/949/950 四张码页
+            // 一律 2 字节，语料实形（`MAX_CHARANAME_LENGTH = STRLENS("…") + 1`）两侧同值。
+            val langCodepage = com.eratw.port.core.vars.DEFAULT_LANG_CODEPAGE
             val systemFold = DimFoldSnapshot.load(
                 csvDir,
                 keywordTables = keywordTables,
                 consoleWidth = DimFoldSnapshot.PC_CONSOLE_WIDTH_CELLS,
+                langCodepage = langCodepage,
             )
             DimFoldSnapshot(
                 SystemVariableBootstrap.mergedVarSizes(
@@ -429,9 +435,11 @@ object RealCorpusCompile {
                     ),
                     keywordTables = keywordTables,
                     consoleWidth = DimFoldSnapshot.PC_CONSOLE_WIDTH_CELLS,
+                    langCodepage = langCodepage,
                 ),
                 keywordTables,
                 DimFoldSnapshot.PC_CONSOLE_WIDTH_CELLS,
+                langCodepage = langCodepage,
             )
         }
         val dimCfg = DimParseConfig(
@@ -451,10 +459,15 @@ object RealCorpusCompile {
         // 在原版能注册；装置若用未折叠表就会把整条声明丢成「求值失败」，
         // 运行到 `C_RANK10:RANK`（:42）时报「未定义的变量」。
         val declCfg = foldDeclarationConstants(globalDimDecls, dimCfg)
-        val funcDims = LinkedHashMap(buildFuncDims(allDefs, consts, dimCfg.functionFolder))
+        // 布局/REF 求值用**解析面**常量表（`declCfg.intConstants` = 上面那一轮不动点折出的
+        // 全局 `#DIM CONST`，含 `VARSIZE(...)` / `STRLENS(...)` 一类函数初值），与 erbcc
+        // `CorpusCompile` 的 `resolveConsts` 同口径。用未折叠的 `consts` 时，
+        // `#DIM スキルNO群, SKILL_GENRE_NUM, …`（SKILL_GENRE_NUM = VARSIZE(...)）在布局面
+        // 折不出 ⇒ 装置读数比侧车少一条私有声明（eratk/eraFGOK 实测各 9 条）。
+        val funcDims = LinkedHashMap(buildFuncDims(allDefs, declCfg.intConstants, dimCfg.functionFolder))
         for (d in allDefs) {
             if (d.dimSpecs.isEmpty()) continue
-            val dims = d.dimSpecs.mapNotNull { it.toLocalDim(consts, dimCfg.functionFolder) }
+            val dims = d.dimSpecs.mapNotNull { it.toLocalDim(declCfg.intConstants, dimCfg.functionFolder) }
             if (dims.isNotEmpty()) funcDims["${d.key}#${d.defIndex}"] = dims
         }
         val layout = DimSpecLayout(GlobalNameLayout(), funcDims)

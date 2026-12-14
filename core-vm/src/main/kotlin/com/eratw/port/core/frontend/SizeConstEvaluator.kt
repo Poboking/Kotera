@@ -1,6 +1,7 @@
 package com.eratw.port.core.frontend
 
 import com.eratw.port.core.compile.DimSizeEvaluator
+import com.eratw.port.core.vars.DimFunctionFolder
 
 /**
  * 设备端尺寸求值器（R7-C1，CONTRACT-R7-C §2/C1）：把侧车 `macros` / `constants` 段折成
@@ -77,10 +78,27 @@ fun sizeConsts(
  *
  * @param macros 宏表（宏名 → 展开体原文；空体不进表）。
  * @param dimConsts ERH `#DIM CONST` 声明原文（[LabelTable.erhDimConsts] 的收集物）。
+ * @param folder **装载期可折叠函数回调**（[com.eratw.port.core.vars.DimFunctionFolders.pureStatic]）。
+ *
+ *   **两种入参 = 两个出口，不是一个开关**：
+ *   - `null`（侧车 `constants` 段的口径）：`#DIM CONST X = VARSIZE("Y")` / `STRLENS("…") + 1`
+ *     折不出 ⇒ 不进表。Rust 编译腿 `meta_build.rs::size_consts(..., folder)` 传 `None` 时
+ *     走同一条口径（它另有传 `Some(&dim_ctx)` 的解析面，只喂私有 `#DIM` 解析），
+ *     两腿在这张表上逐字节同解优先于「能折的都折」；
+ *   - 非 null（**解析面**口径：私有 `#DIM` 的尺寸/初值、生产布局的 REF/维度求值）：
+ *     必须接上，否则 `#DIM スキルNO群, SKILL_GENRE_NUM, …`（SKILL_GENRE_NUM =
+ *     `VARSIZE("SKILL_GENRE_ENG")`）在解析面折不出 ⇒ 整条私有声明被丢 ⇒ 侧车
+ *     `private-dims` 少一条 ⇒ 运行到用点报「未定义的变量 スキルNO群」
+ *     （eratk / eraFGOK 实测各 9 条）。
+ *
+ *   侧车 `constants` 只是运行期的**种子**（`SystemVariableBootstrap.install` 会按
+ *   `global-dim` 原文带折叠面重解析一遍），所以「种子少一条」不影响运行期正确性；
+ *   反过来「解析面少一条」是硬缺失（那条声明根本不存在）。两个出口的差异是有意的。
  */
 fun labelTableSizeConsts(
     macros: Map<String, String>,
     dimConsts: List<DimSpec>,
+    folder: DimFunctionFolder? = null,
 ): Map<String, Long> {
     val literals = LinkedHashMap<String, String>()
     for (spec in dimConsts) {
@@ -90,7 +108,7 @@ fun labelTableSizeConsts(
         if (first.isEmpty()) continue
         literals.putIfAbsent(spec.name.uppercase(), first)
     }
-    return foldSizeConstants(macros, literals)
+    return foldSizeConstants(macros, literals, folder)
 }
 
 /**
@@ -104,6 +122,7 @@ fun labelTableSizeConsts(
 private fun foldSizeConstants(
     macros: Map<String, String>,
     presetExpressions: Map<String, String>,
+    folder: DimFunctionFolder? = null,
 ): Map<String, Long> {
     val resolved = LinkedHashMap<String, Long>()
     val pending = LinkedHashMap<String, String>()      // 名字（大写）→ 表达式原文
@@ -114,7 +133,7 @@ private fun foldSizeConstants(
         pending.putIfAbsent(k.uppercase(), expr)
     }
     while (pending.isNotEmpty()) {
-        val evaluator = DimSizeEvaluator(resolved)
+        val evaluator = DimSizeEvaluator(resolved, folder)
         val it = pending.entries.iterator()
         var progressed = false
         while (it.hasNext()) {

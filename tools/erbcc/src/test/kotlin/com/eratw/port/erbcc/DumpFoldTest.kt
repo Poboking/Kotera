@@ -3,6 +3,8 @@ package com.eratw.port.erbcc
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.nio.file.Files
+import java.nio.file.Path
 
 /**
  * `dump-fold` 探针表的形状闸。表本身是 Rust 腿的**行为判据**（同输入同结果），
@@ -24,9 +26,20 @@ class DumpFoldTest {
 
     @Test
     fun covers_every_foldable_branch() {
-        // 折叠器 foldInt 五个分支 + foldStr 两个分支（UserVariables.kt:232-241）
-        val expected = setOf("VARSIZE", "POWER", "COLOR_FROMNAME", "GETNUM", "STRLENSU", "UNICODE", "GETLINESTR")
-        assertEquals(expected, rows().map { it[0] }.toSet(), "七个可折名字必须全覆盖")
+        // 期望集合不再写在测试里：从 `specs/foldable-functions.tsv` 的 supported 行读。
+        // 这份表同时被 core-vm 的 FoldSpecCoverageTest 与 Rust 的 fold_spec_coverage 消费，
+        // 名单漏接/多接在任一侧都会红，不必靠逐语料事故发现。
+        var dir: Path = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize()
+        while (!Files.isRegularFile(dir.resolve("specs/foldable-functions.tsv"))) {
+            dir = dir.parent ?: error("找不到仓库根（specs/foldable-functions.tsv）")
+        }
+        val expected = Files.readAllLines(dir.resolve("specs/foldable-functions.tsv"))
+            .filter { it.isNotBlank() && !it.startsWith('#') }
+            .map { it.split('\t') }
+            .filter { it[2] == "supported" }
+            .map { it[0] }
+            .toSet()
+        assertEquals(expected, rows().map { it[0] }.toSet(), "权威清单里的 supported 名字必须全覆盖")
         assertEquals(4, rows().first().size, "四列：fn/entry/args/result")
     }
 

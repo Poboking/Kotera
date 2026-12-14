@@ -21,6 +21,7 @@ import com.eratw.port.core.data.csv.GameDataLoader
 import com.eratw.port.core.data.csv.UserKeywordTables
 import com.eratw.port.core.debug.SourceMap
 import com.eratw.port.core.expr.Expr
+import com.eratw.port.core.expr.langCodepageOf
 import com.eratw.port.core.frontend.Symbols
 import com.eratw.port.core.fn.BuiltinHost
 import com.eratw.port.core.fn.ConfigMethods
@@ -1507,6 +1508,10 @@ class GameSession(
         //     声明走同一条链，可达面真实。base 口径不变（只吃 VariableSize.csv，见下方
         //     注释），用户全局经 [SystemVariableBootstrap.mergedVarSizes] 不动点并入
         //     （与编译侧同一份实现，不许各抄一份）。
+        // `STRLENS` 的折叠码页：与运行期 `STRLENS`（`langCodecOf` 读同一份 configOverrides）
+        // 同一个 `LangCodec`。`#DIM CONST MAX_CHARANAME_LENGTH = STRLENS("…") + 1`
+        // 靠这一位折出初值；给缺省 932 而运行期是 936/949/950 时，码页外字符的字节数会分叉。
+        val foldLangCodepage = langCodepageOf(config)
         val foldVarSizes = SystemVariableBootstrap.mergedVarSizes(
             base = gameData?.let { DimVarSizes.ofRegistry(it.registry) }
                 ?: DimVarSizes.systemSnapshot(null),
@@ -1514,6 +1519,7 @@ class GameSession(
             config = metadata.dimParseConfig.copy(systemSaveInBinary = saveInBinary),
             keywordTables = foldKeywordTables,
             consoleWidth = console.clientWidth,
+            langCodepage = foldLangCodepage,
         )
         globalDimInstall = SystemVariableBootstrap.install(
             store,
@@ -1532,6 +1538,8 @@ class GameSession(
                     keywordTables = foldKeywordTables,
                     // GETLINESTR：装载期控制台宽度（设备侧按字体度量传入，此处是同一把尺）。
                     consoleWidth = console.clientWidth,
+                    // STRLENS：界面语言码页（原版 LangManager.setEncode 的入参形）。
+                    langCodepage = foldLangCodepage,
                 ),
         )
         stageMark?.invoke("session.dims")

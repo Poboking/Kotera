@@ -60,6 +60,53 @@ fn strlenu_rows_match_utf16_count() {
     }
 }
 
+/// `STRLENS`：界面语言**码页字节数**（Kotlin `LangCodec.strlen`，缺省 CP932）。
+///
+/// 这里是**测试侧的等价类复算**，只覆盖 `tests/data/fold.tsv` 的五条语料实形：纯 ASCII →
+/// UTF-16 长度；否则逐 UTF-16 码元累加宽度，半角形（U+FF61..U+FF9F）与代理半 = 1，
+/// 其余 BMP 码元 = 2。四张码页（932/936/949/950）在汉字、假名、全角形上都是 2 字节，
+/// 半角假名在 932 是 1 字节、在 936/949/950 不可映射也回退 1 字节 ⇒ 对该组实形逐值相同。
+///
+/// **编译产物的权威口径不是这个函数**：2026-12-14 起 `crate::ms932::strlen_lang` 用
+/// `encoding_rs` 做 932/936/949/950 的真码页字节数（含码页外字符按替换字符 1 字节、
+/// 非 BMP 按 Java 代理对两半各 1 字节），与 Kotlin `LangCodec` 同源。本函数保留为
+/// 对拍夹具的独立复算（两边用不同实现算出同值才算钉住），**不要**拿它当实现说明。
+///
+/// 注意西里尔字母**不是**码页外字符：JIS X 0208 收了俄文字母，CP932 下是双字节
+/// （`ms932::tests::strlen_lang_unmappable_counts_one_byte` 钉着）；真正码页外字符取
+/// 天城文 `क`（U+0915）一类。
+fn rust_strlens_932(s: &str) -> i64 {
+    if s.is_ascii() {
+        return s.len() as i64;
+    }
+    s.encode_utf16()
+        .map(|u| {
+            let halfwidth_kana = (0xFF61..=0xFF9F).contains(&u);
+            let surrogate = (0xD800..=0xDFFF).contains(&u);
+            if halfwidth_kana || surrogate {
+                1i64
+            } else {
+                2i64
+            }
+        })
+        .sum()
+}
+
+#[test]
+fn strlens_rows_match_codepage_byte_count() {
+    let rows = fold_rows();
+    for (args, s) in [
+        ("\"abc\"", "abc"),
+        ("\"あいう\"", "あいう"),
+        ("\"スターサファイア\"", "スターサファイア"),
+        ("\"１２３４５６７８９０１２\"", "１２３４５６７８９０１２"),
+        ("\"😀\"", "😀"),
+    ] {
+        let expect = format!("folded:{}", rust_strlens_932(s));
+        assert_eq!(folded(&rows, "STRLENS", args), expect, "STRLENS({args}) 口径不一致");
+    }
+}
+
 #[test]
 fn color_rows_match_rgb_packing() {
     let rows = fold_rows();

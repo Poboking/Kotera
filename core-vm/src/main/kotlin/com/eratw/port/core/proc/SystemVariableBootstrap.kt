@@ -2,6 +2,7 @@ package com.eratw.port.core.proc
 
 import com.eratw.port.core.config.parseBoolLiteral
 import com.eratw.port.core.err.CodeEE
+import com.eratw.port.core.vars.DEFAULT_LANG_CODEPAGE
 import com.eratw.port.core.vars.DimParseConfig
 import com.eratw.port.core.vars.DimParser
 import com.eratw.port.core.vars.DimSpec
@@ -433,12 +434,13 @@ object SystemVariableBootstrap {
         config: DimParseConfig,
         keywordTables: Map<String, Map<String, Int>>,
         consoleWidth: Int,
+        langCodepage: Int = DEFAULT_LANG_CODEPAGE,
         maxRounds: Int = 4,
     ): Map<String, LongArray> {
         if (declarations.isEmpty()) return base
         var sizes = base
         repeat(maxRounds) {
-            val cfg = config.withPureStaticDimFolders(sizes, keywordTables, consoleWidth)
+            val cfg = config.withPureStaticDimFolders(sizes, keywordTables, consoleWidth, langCodepage = langCodepage)
             val result = install(VariableStore(VariableRegistry()), declarations, cfg)
             val merged = DimVarSizes.withUserDecls(base, result.specs)
             if (merged.size == sizes.size) return merged

@@ -15,6 +15,7 @@ import com.eratw.port.core.err.CodeEE
 import com.eratw.port.core.err.erbDisplayLine
 import com.eratw.port.core.frontend.DimKeyword
 import com.eratw.port.core.expr.Expr
+import com.eratw.port.core.expr.langCodepageOf
 import com.eratw.port.core.expr.OperandType
 import com.eratw.port.core.expr.ParserConfig
 import com.eratw.port.core.expr.StrLiteral
@@ -57,6 +58,7 @@ import com.eratw.port.core.stmt.IntAsignArgument
 import com.eratw.port.core.stmt.StrAsignArgument
 import com.eratw.port.core.stmt.VarDeclStmt
 import com.eratw.port.core.vars.ConfigColors
+import com.eratw.port.core.vars.DEFAULT_LANG_CODEPAGE
 import com.eratw.port.core.vars.DimSpec
 import com.eratw.port.core.vars.DimFoldSnapshot
 import com.eratw.port.core.vars.DimFunctionFolders
@@ -76,6 +78,7 @@ import com.eratw.port.erbcc.Symbols
 import com.erbcc.bridge.DimDrop
 import com.erbcc.bridge.buildExprCallTable
 import com.erbcc.bridge.buildFuncDims
+import com.erbcc.bridge.resolveSizeConsts
 import com.erbcc.bridge.sizeConsts
 import java.nio.file.Files
 import java.nio.file.Path
@@ -1175,11 +1178,18 @@ object CorpusCompile {
             consts = consts,
             saveInBinary = saveInBinary,
         )
+        // 码页（`STRLENS` 折叠面）：与运行期 `STRLENS` 同一份 `emuera.config` 覆盖表
+        // ⇒ 同一个 `LangCodec`。只给缺省 932 会让中文语料的 `STRLENS` 折叠值可能与运行期
+        // 分叉（码页外字符的字节数），侧车与运行期就不同值了。
+        val langCodepage = runCatching {
+            langCodepageOf(RootedBuiltinHost(gameRoot).configOverrides)
+        }.getOrDefault(DEFAULT_LANG_CODEPAGE)
         val dimFolder = DimFunctionFolders.pureStatic(
             dimVarSizes,
             foldKeywordTables,
             dimConsoleWidth,
             configColors,
+            langCodepage,
         )
 
         // CMP-25（P0）：REF 形参信息必须进**生产档**布局。
@@ -1204,7 +1214,22 @@ object CorpusCompile {
         // ⇒ 本项不改变 `.erbc` / manifest 字节；丢弃走 [layoutDrops] → dimWarnings
         // （CMP-89「不能静默丢」的 erbcc 留痕面）。
         val layoutDrops = ArrayList<DimDrop>()
-        val funcDims = buildFuncDims(allDefs, consts, dimFolder, layoutDrops)
+        // 解析面常量表（**与侧车 `constants` 段刻意不同**）：`consts` 是无折叠面口径，
+        // `#DIM CONST X = VARSIZE("Y")` / `STRLENS("…") + 1` 这类初值折不出 ⇒ X 不在表里
+        // ⇒ 任何 `#DIM 变量, X, …` 的尺寸段在布局面/私有 dim 收集里都解析不了。
+        // 语料实形：eratk/eraFGOK 的 `SKILL_GENRE_NUM = VARSIZE("SKILL_GENRE_ENG")`
+        // 让 9 条私有 `#DIM`（スキルNO群 / SKILL_ID_SLOT保存 …）整条消失，运行到技能界面
+        // 即「未定义的变量 スキルNO群」；`MAX_CHARANAME_LENGTH = STRLENS(...) + 1` 让
+        // 名字显示处报「未定义的变量 MAX_CHARANAME_LENGTH」。
+        // 侧车 `constants` 段保持无折叠面（Rust 腿 `meta_build.rs::size_consts` 的逐字节
+        // 口径，见 `SizeConstEvaluator.kt` 的两种入参说明）；运行期 install 会按
+        // `global-dim` 原文带折叠面重解析，所以种子少一条不影响运行期正确性。
+        val resolveConsts = if (dimFolder == null) {
+            consts
+        } else {
+            consts + resolveSizeConsts(symbolTable, dimFolder)
+        }
+        val funcDims = buildFuncDims(allDefs, resolveConsts, dimFolder, layoutDrops)
         val layout = DimSpecLayout(GlobalNameLayout(), funcDims)
         reportLayoutDrops(layoutDrops, allDefs, dimWarnings)
         notes.add(
@@ -1576,7 +1601,10 @@ object CorpusCompile {
         // 重算 —— 重算一遍会把 `UserKeywordTables.foldSnapshot` 的 ERD 表漏掉（CMP-59 白做）。
         // 颜色面与 varSizes/keywordTables/consoleWidth 同一条纪律：整面进快照，侧车与装置不分叉
         //（GETDEFCOLOR 一类初值折出后进 privateDims.defaultsInt，运行期不再重解析）。
-        val foldSnapshot = DimFoldSnapshot(dimVarSizes, foldKeywordTables, dimConsoleWidth, configColors)
+        // 码页（`STRLENS` 折叠面）已在尺寸快照之前算好（同一把尺，见上文），这里整面进快照。
+        val foldSnapshot = DimFoldSnapshot(
+            dimVarSizes, foldKeywordTables, dimConsoleWidth, configColors, langCodepage,
+        )
         // `saveInBinary` 已在尺寸快照之前算好（同一把尺，见上文）。
         // 字符串常量同样是私有 `#DIM` 在编译期折叠初值的依据（侧车里的 privateDims 是**已解析**
         // 的 spec，运行期不再重解析），故必须与整型常量一起进 dim-config。
@@ -1612,9 +1640,13 @@ object CorpusCompile {
         )
         // 事件多定义的私有声明在写出侧折并（见 collectPrivateDims KDoc）：被并掉的声明按既有
         // load-warnings 口径留痕（`displayWarningLevel` 闸在下面统一收，位置在 W1 之前）。
+        // 常量表用**解析面**口径（[resolveConsts]，含折叠面折出的 ERH 常量）：侧车里的
+        // `private-dims` 是**已解析**的 spec，运行期不再重解析，所以这里少一条常量就等于
+        // 运行期少一条变量（见 [resolveConsts] 的注释）。`dimCfg` 本身仍是无折叠面口径
+        // ——它要原样落进侧车 `dim-config` 段（Rust 腿同解）。
         val privateDims = collectPrivateDims(
             units,
-            foldSnapshot.apply(dimCfg),
+            foldSnapshot.apply(dimCfg.copy(intConstants = resolveConsts)),
             dimWarnings,
             loadWarnings,
         )

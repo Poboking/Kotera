@@ -470,6 +470,23 @@ interface BuiltinHost {
     val userFunctions: Map<String, UserFunctionKind>? get() = null
 
     /**
+     * 用户**浮点方法**名集合（**大写**，4.981 fork 的 `#FUNCTIONF`）。
+     *
+     * [userFunctions] 只有三态（PLAIN / INT_METHOD / STRING_METHOD），浮点方法在目录里
+     * 与 `#FUNCTION` 同形（返回数值）；本项是它的类型补充面，只给**表达式解析期**用：
+     * `STRFORM` / `GETVAR` 等式中解析要把 `#FUNCTIONF` 解析成 `OperandType.FLOAT`
+     * （fork `StrForm` 按静态类型分派浮点/整型渲染通道，StrForm.cs:231-248）。
+     *
+     * 不改 [UserFunctionKind] 的原因：EXISTFUNCTION / EXISTMETH / GETMETH 的返回值
+     * 与抛错口径由原版 `FunctionLabelLine.MethodType` 一元决定（:8269-8302），浮点方法在
+     * 那些入口与 `#FUNCTION` 同形，多一态会连带改掉既有语义面。
+     *
+     * null = 宿主未接线 ⇒ 式中解析按 `#FUNCTION`（INT）处理；生产链路由
+     * [com.eratw.port.core.proc.ProcessRuntime] 装配时投影 `FuncMeta.returnsFloat`。
+     */
+    val floatUserFunctions: Set<String>? get() = null
+
+    /**
      * 用户函数调用器（GETMETH / GETMETHS 执行用，A5 消费）。
      *
      * 对应原版绑定实参后调用用户 #FUNCTION 函数体（FunctionMethodCreator.cs:8571/8613）。

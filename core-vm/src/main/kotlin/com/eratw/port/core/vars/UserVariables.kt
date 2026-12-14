@@ -11,6 +11,7 @@ import com.eratw.port.core.expr.ExprParser
 import com.eratw.port.core.expr.ExprToken
 import com.eratw.port.core.expr.ExprTokenKind
 import com.eratw.port.core.expr.IdentifierResolver
+import com.eratw.port.core.expr.LangCodec
 import com.eratw.port.core.expr.OperandType
 import com.eratw.port.core.expr.OperatorCode as ExprOperator
 import com.eratw.port.core.expr.ParserConfig
@@ -245,7 +246,11 @@ data class ConfigColors(
 object DimFunctionFolders {
 
     /**
-     * 四个纯静态函数的默认实现；其余名字返回 null（保持失败口径）。
+     * 装载期可折函数的默认实现；其余名字返回 null（保持失败口径）。
+     *
+     * 接哪几支由权威清单 `specs/foldable-functions.tsv` 的 `supported` 行定义，
+     * Kotlin `FoldSpecCoverageTest` 与 Rust `fold_spec_coverage` 读同一份表对拍，
+     * 不再靠「谁记得补一支」。
      *
      * @param varSizes `VARSIZE` 的尺寸表（大写变量名 → 各维长度），对应原版
      *   `GlobalStatic.IdentifierDictionary.GetVariableToken(...).GetLength(n)`
@@ -260,9 +265,22 @@ object DimFunctionFolders {
         consoleWidth: Int = 1800,
         /** 装载期静态颜色面（GETDEFCOLOR/GETDEFBGCOLOR/GETFOCUSCOLOR）；null = 不折。 */
         configColors: ConfigColors? = null,
+        /**
+         * `STRLENS` 的码页（原版 `LangManager.setEncode` 的入参形，spec: LangManager.cs:9-22）。
+         *
+         * 缺省 932 = 原版出厂 `UseLanguage.JAPANESE`（`ConfigData.cs:103`），与运行期
+         * [com.eratw.port.core.expr.langCodecOf] 的回落同值。宿主知道生效配置时必须传
+         * 真值（`LangCodec.fromConfig(configOverrides).codepage`），否则装载期折出的
+         * `STRLENS` 与运行期读到的会分叉（936 与 932 对汉字/假名同值，对「码页外字符」
+         * 不同值 —— 例如西里尔字母在 CP932 是 1 字节替换、在 CP936 是 2 字节）。
+         */
+        langCodepage: Int = DEFAULT_LANG_CODEPAGE,
     ): DimFunctionFolder =
-        PureStaticDimFunctionFolder(varSizes, keywordTables, consoleWidth, configColors)
+        PureStaticDimFunctionFolder(varSizes, keywordTables, consoleWidth, configColors, langCodepage)
 }
+
+/** `STRLENS` 折叠面的缺省码页（原版出厂 `UseLanguage.JAPANESE` = 932，spec: ConfigData.cs:103）。 */
+const val DEFAULT_LANG_CODEPAGE: Int = 932
 
 /** `0xRRGGBB` 的低 24 位掩码：三个取色函数的折叠值都要 `and 0xFFFFFF`（`Color.ToArgb()` 去 alpha）。 */
 private const val RGB_MASK = 0xFFFFFFL
@@ -280,6 +298,12 @@ private const val RGB_MASK = 0xFFFFFFL
  * - `UNICODE`：注册 :5697；`GetStrValue` :5700-5720（0..65535 越界抛 :5703-5705；
  *   控制字符只告警并返回空串 :5707-5717（装载期 `getCurrentLine` 为 null 走
  *   `ParserMediator.Warn` 分支）；否则取低 16 位单 UTF-16 码元 :5719）。
+ * - `STRLENS`：注册 `:9123`；构造器 `:5260-5266` **`CanRestructure = true`**；
+ *   `GetIntValue` `:5268-5271` = `LangManager.GetStrlenLang(s)`（纯 ASCII 取 UTF-16 长度，
+ *   否则取**界面语言码页**的字节数，spec: LangManager.cs:15-22）。码页语义由
+ *   [com.eratw.port.core.expr.LangCodec.strlen] 唯一承接（与运行期 `STRLENS` 同一个实现）。
+ * - `STRLENSU`：注册 `:9124`；构造器 `:5275-5281`（`CanRestructure = true`）、
+ *   `GetIntValue` `:5286-5289` = UTF-16 码元数（与码页无关）。
  * - 位移 `<<`/`>>` 不在本类（它们是运算符，走 [DimParser] 的 Folder，
  *   spec: OperatorMethodManager.cs:523-534 / :509-520）。
  */
@@ -288,13 +312,27 @@ private class PureStaticDimFunctionFolder(
     private val keywordTables: Map<String, Map<String, Int>> = emptyMap(),
     private val consoleWidth: Int = 1800,
     private val configColors: ConfigColors? = null,
+    langCodepage: Int = DEFAULT_LANG_CODEPAGE,
 ) : DimFunctionFolder {
+
+    /**
+     * `STRLENS` 的码页实现（运行期 [com.eratw.port.core.expr.langCodecOf] 的同一把尺）。
+     *
+     * 按需构造：折叠面在每个 `#DIM` 行构造一次，`Charset.forName` 不算便宜；不碰
+     * `STRLENS` 的语料（绝大多数）一次都不解析码页。未知码页回落 [LangCodec.DEFAULT]
+     * （= 932，与 `LangCodec.fromConfig` 的「无法识别 ⇒ 保留默认」同向）。
+     */
+    private val langCodec: LangCodec by lazy {
+        LangCodec.byCodepage(langCodepage) ?: LangCodec.DEFAULT
+    }
+
 
     override fun foldInt(name: String, args: List<DimFoldArg>): Long? = when (name) {
         "VARSIZE" -> varsize(args)
         "POWER" -> power(args)
         "COLOR_FROMNAME" -> colorFromName(args)
         "GETNUM" -> getnum(args)
+        "STRLENS" -> strlens(args)
         "STRLENSU" -> strlenu(args)
         "GETDEFCOLOR" -> configColor(args) { it.defFore }
         "GETDEFBGCOLOR" -> configColor(args) { it.defBack }
@@ -355,6 +393,26 @@ private class PureStaticDimFunctionFolder(
         // 表缺席：内置表在册 ⇒ 原版 TryKeywordToInteger 返回 false，GETNUM 折 -1（:4821-4825）；
         // 连内置表都没有 ⇒ 本层无法确认变量存在，保持「不折叠」的失败方向。
         return if (builtin != null) -1L else null
+    }
+
+    /**
+     * `STRLENS(s)`（spec: `FunctionMethodCreator.cs:5260-5271`，**界面语言码页字节数**）。
+     *
+     * 与运行期 `STRLENS` 走同一个 [LangCodec.strlen]（`PureMethods.kt:1530` 的
+     * `langCodecOf(c).strlen(...)`），故装载期折出的值与运行期读到的值恒等。
+     *
+     * 语料实形（本项缺席时的现场）：eratk/eraFGOK/eraFL 的
+     * `#DIM CONST MAX_CHARANAME_LENGTH = STRLENS("スターサファイア") + 1`
+     * —— 折不出 ⇒ 该 CONST 不注册 ⇒ 运行到名字显示就报「未定义的变量 MAX_CHARANAME_LENGTH」。
+     *
+     * 实参必须是**单个字符串字面量**（`SingleStrTerm`）；标识符形态（`STRLENS(某字符串变量)`）
+     * 在装载期不是 `SingleTerm`，原版同样折不动（`FunctionMethodTerm.cs:35-56` 要求实参全
+     * `SingleTerm`）⇒ 返回 null 保持失败方向。
+     */
+    private fun strlens(args: List<DimFoldArg>): Long? {
+        if (args.size != 1) return null
+        val text = (args[0] as? DimFoldArg.StrArg)?.text ?: return null
+        return langCodec.strlen(text).toLong()
     }
 
     /** `STRLENSU(s)`（spec: `FunctionMethodCreator.cs:5275-5288`，UTF-16 码元数）。 */
@@ -459,8 +517,11 @@ fun DimParseConfig.withPureStaticDimFolders(
     keywordTables: Map<String, Map<String, Int>> = emptyMap(),
     consoleWidth: Int = 1800,
     configColors: ConfigColors? = null,
+    langCodepage: Int = DEFAULT_LANG_CODEPAGE,
 ): DimParseConfig = copy(
-    functionFolder = DimFunctionFolders.pureStatic(varSizes, keywordTables, consoleWidth, configColors),
+    functionFolder = DimFunctionFolders.pureStatic(
+        varSizes, keywordTables, consoleWidth, configColors, langCodepage,
+    ),
     configColors = configColors,
 )
 
@@ -493,10 +554,21 @@ class DimFoldSnapshot(
      * 与 varSizes/keywordTables/consoleWidth 同一条纪律：只喂一部分会让侧车与装置分叉。
      */
     val configColors: ConfigColors? = null,
+    /**
+     * `STRLENS` 的码页（原版 `LangManager.setEncode` 的入参形，spec: LangManager.cs:9-22）。
+     *
+     * 与 varSizes/keywordTables/consoleWidth/configColors 同一条纪律：**必须整面进快照**。
+     * 只让 erbcc 折对、装置吃缺省 932，`#DIM CONST MAX_CHARANAME_LENGTH = STRLENS(...) + 1`
+     * 会在两边折出不同的数（932 与 936 对码页外字符不同值），侧车与装置读数直接分叉。
+     * 缺省 [DEFAULT_LANG_CODEPAGE] = 原版出厂 JAPANESE(932)。
+     */
+    val langCodepage: Int = DEFAULT_LANG_CODEPAGE,
 ) {
     /** 把本快照的折叠面挂到 [cfg]；三处消费点只走这一个入口。 */
     fun apply(cfg: DimParseConfig): DimParseConfig =
-        cfg.withPureStaticDimFolders(varSizes, keywordTables, consoleWidth, configColors)
+        cfg.withPureStaticDimFolders(
+            varSizes, keywordTables, consoleWidth, configColors, langCodepage,
+        )
 
     companion object {
         /**
@@ -517,8 +589,11 @@ class DimFoldSnapshot(
             keywordTables: Map<String, Map<String, Int>> = emptyMap(),
             consoleWidth: Int = PC_CONSOLE_WIDTH_CELLS,
             configColors: ConfigColors? = null,
+            langCodepage: Int = DEFAULT_LANG_CODEPAGE,
         ): DimFoldSnapshot =
-            DimFoldSnapshot(DimVarSizes.systemSnapshot(csvDir), keywordTables, consoleWidth, configColors)
+            DimFoldSnapshot(
+                DimVarSizes.systemSnapshot(csvDir), keywordTables, consoleWidth, configColors, langCodepage,
+            )
     }
 }
 

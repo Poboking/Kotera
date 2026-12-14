@@ -1319,6 +1319,25 @@ class ProcessRuntime(
     }
 
     /**
+     * 用户 **`#FUNCTIONF`（浮点方法）** 名集合（大写）：[BuiltinHost.floatUserFunctions] 的
+     * 生产投影。
+     *
+     * 与 [userFunctionKinds] 同源（同一张函数表、同一套剔除规则：事件与编译器合成节），
+     * 只是筛 `FuncMeta.returnsFloat`。式中解析（`STRFORM`/`GETVAR`）拿它把 `#FUNCTIONF`
+     * 解析成 `OperandType.FLOAT`；4.981 之前的语料没有这一族，集合为空、行为逐位不变。
+     */
+    private val userFloatFunctionNames: Set<String> by lazy {
+        val out = HashSet<String>()
+        for (m in table.all()) {
+            if (m.isEvent) continue
+            if (m.position == "synthetic-event-entry" || m.position == "·event-entry·") continue
+            if ('#' in m.key) continue
+            if (m.isMethod && m.returnsFloat) out.add(m.key.uppercase())
+        }
+        out
+    }
+
+    /**
      * 表达式求值实际使用的宿主：在注入宿主之上补齐用户函数目录与 GETMETH/GETMETHS 的调用通道。
      *
      * 生产装配（[GameSession] → [ProcessRuntime]）原先只传 [BuiltinHost] 的缺省实现，
@@ -1330,6 +1349,7 @@ class ProcessRuntime(
     private val effectiveBuiltinHost: BuiltinHost = userFunctionWiring(
         builtinHost ?: SemConfigHost(semConfig, store),
         { userFunctionKinds },
+        { userFloatFunctionNames },
     ) { name, args -> invokeUserMethod(name, args) }
 
     /**
@@ -6969,9 +6989,13 @@ class ProcessRuntime(
 private open class UserFunctionWiring(
     private val delegate: BuiltinHost,
     private val functions: () -> Map<String, UserFunctionKind>,
+    private val floats: () -> Set<String>,
     private val invoke: (String, List<Value?>) -> Value?,
 ) : BuiltinHost by delegate, GlyphMaskHostProvider {
     override val userFunctions: Map<String, UserFunctionKind> get() = delegate.userFunctions ?: functions()
+
+    /** `#FUNCTIONF` 名集合：宿主显式给出优先（E2E 装置自建表），否则用函数表投影。 */
+    override val floatUserFunctions: Set<String> get() = delegate.floatUserFunctions ?: floats()
 
     override val invokeUserFunction: ((String, List<Value?>) -> Value?)? get() =
         delegate.invokeUserFunction ?: invoke
@@ -6996,19 +7020,21 @@ private open class UserFunctionWiring(
 private class UserFunctionWiringOnChain(
     private val chainSource: ConfigChainSource,
     functions: () -> Map<String, UserFunctionKind>,
+    floats: () -> Set<String>,
     invoke: (String, List<Value?>) -> Value?,
-) : UserFunctionWiring(chainSource as BuiltinHost, functions, invoke),
+) : UserFunctionWiring(chainSource as BuiltinHost, functions, floats, invoke),
     ConfigChainSource by chainSource
 
 /** 装配点：按宿主是否带配置链面选包装类型。 */
 private fun userFunctionWiring(
     delegate: BuiltinHost,
     functions: () -> Map<String, UserFunctionKind>,
+    floats: () -> Set<String>,
     invoke: (String, List<Value?>) -> Value?,
 ): BuiltinHost = if (delegate is ConfigChainSource) {
-    UserFunctionWiringOnChain(delegate, functions, invoke)
+    UserFunctionWiringOnChain(delegate, functions, floats, invoke)
 } else {
-    UserFunctionWiring(delegate, functions, invoke)
+    UserFunctionWiring(delegate, functions, floats, invoke)
 }
 
 /**

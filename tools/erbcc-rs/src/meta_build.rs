@@ -89,6 +89,17 @@ struct GlobalCtx<'a> {
     version: String,
     scan: Scan,
     consts: BTreeMap<String, i64>,
+    /// 解析面常量表（`consts` + 折叠面重折的那一份）。
+    ///
+    /// 与 `consts` 刻意不同：`consts` 是侧车 `constants` 段的口径（**无折叠面**，
+    /// 与 Kotlin `sizeConsts(table)` 逐字节同解）；`resolve_consts` 才带 `VARSIZE` /
+    /// `STRLENS` 这些装载期可折函数，用来解析 `#DIM` 的尺寸段与初值。
+    ///
+    /// 分开的原因（2026-12-14 真机事故）：`#DIM CONST SKILL_GENRE_NUM = VARSIZE(...)`、
+    /// `#DIM CONST MAX_CHARANAME_LENGTH = STRLENS("…") + 1` 这类 ERH 常量在无折叠面口径下
+    /// 折不出 ⇒ 不进表 ⇒ 引用它们的私有 `#DIM` 整条消失（eratk/eraFGOK/eraFL 各 9 条），
+    /// 运行期报「未定义的变量」。Kotlin 侧对应 `CorpusCompile` 的 `resolveConsts`。
+    resolve_consts: BTreeMap<String, i64>,
     str_consts: BTreeMap<String, String>,
     save_in_binary: bool,
     dim_ctx: DimCtx,
@@ -228,14 +239,24 @@ fn build_global_ctx<'a>(inp: &'a MetaInputs<'_>) -> Result<GlobalCtx<'a>, String
     scan.warnings = warnings;
     tm.lap("scan");
 
-    let consts = size_consts(inp.macros, &scan.dim_decls);
-    let str_consts = fold_str_consts(&scan.dim_decls, &consts, &ledger.const_overrides);
+    let consts = size_consts(inp.macros, &scan.dim_decls, None);
     tm.lap("consts");
 
     let save_in_binary = save_in_binary(inp.game_root);
 
     let dim_ctx = build_dim_ctx(inp.game_root, &scan, &consts);
     tm.lap("dim-ctx");
+
+    // 字符串常量表与 Kotlin `foldStringConstants` 同口径：挂折叠面，`#DIMS CONST X = UNICODE(65)`
+    // / `GETLINESTR("=")` 这类初值要折出来，否则私有 `#DIM` 引用它们时整条丢。
+    let str_consts = fold_str_consts(&scan.dim_decls, &consts, &ledger.const_overrides, &dim_ctx);
+    tm.lap("str-consts");
+
+    // 解析面常量表：同一张宏表 + 同一份 `#DIM CONST` 声明，但**带折叠面**重折一遍
+    // （Kotlin `CorpusCompile.kt` 的 `resolveConsts = consts + resolveSizeConsts(table, dimFolder)`）。
+    // 只喂 `#DIM` 的尺寸段/初值解析，不进侧车 `constants` 段。
+    let resolve_consts = size_consts(inp.macros, &scan.dim_decls, Some(&dim_ctx));
+    tm.lap("resolve-consts");
     tm.report();
 
     Ok(GlobalCtx {
@@ -248,6 +269,7 @@ fn build_global_ctx<'a>(inp: &'a MetaInputs<'_>) -> Result<GlobalCtx<'a>, String
         version,
         scan,
         consts,
+        resolve_consts,
         str_consts,
         save_in_binary,
         dim_ctx,
@@ -363,9 +385,15 @@ fn build_unit_rows(uidx: usize, ctx: &GlobalCtx<'_>) -> UnitMetaRows {
                 if let Some(lm) = ctx.scan.labels.get(&uidx) {
                     let mut seen: HashSet<String> = HashSet::new();
                     for raw in &lm.dim_lines {
-                        let Some(spec) =
-                            parse_private_dim(raw, &ctx.consts, &ctx.str_consts, &ctx.dim_ctx)
-                        else {
+                        // 尺寸段/初值走**解析面**常量表（带折叠面）：`#DIM X, SKILL_GENRE_NUM`
+                        // 这类引用 ERH 的 `VARSIZE`/`STRLENS` 常量，用无折叠面的 `ctx.consts`
+                        // 会解析失败 ⇒ 整条声明静默消失（eratk/eraFGOK/eraFL 各 9 条）。
+                        let Some(spec) = parse_private_dim(
+                            raw,
+                            &ctx.resolve_consts,
+                            &ctx.str_consts,
+                            &ctx.dim_ctx,
+                        ) else {
                             continue;
                         };
                         if !seen.insert(spec.name.to_uppercase()) {
@@ -1925,7 +1953,8 @@ struct PrivateDim {
 /// `DimFunctionFolders.pureStatic`（`CorpusCompile.kt:1151`）的数据面：
 /// 变量尺寸快照（`DimVarSizes.systemSnapshot` + 用户全局 `#DIM` 并入，
 /// `mergeGlobalUserDimSizes` `CorpusCompile.kt:1142-1150`）与 CSV/ALS 关键字表。
-/// 只喂装载期可折函数（`POWER` / `VARSIZE` / `GETNUM`）。
+/// 只喂装载期可折函数（名单见 `specs/foldable-functions.tsv` 的 `supported` 行：
+/// int 九支 + str 两支），两侧测试读同一份清单，不再各写一份硬编码。
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct DimCtx {
     var_sizes: BTreeMap<String, Vec<i64>>,
@@ -1934,6 +1963,33 @@ pub(crate) struct DimCtx {
     #[serde(default)]
     def_fore: Option<i64>,
     keywords: BTreeMap<String, BTreeMap<String, i64>>,
+    /// `GETDEFBGCOLOR()` 的装载期静态背景色（`Config.BackColor`，缺省 0）。
+    #[serde(default)]
+    def_back: Option<i64>,
+    /// `GETFOCUSCOLOR()` 的装载期静态选中色（`Config.FocusColor`，缺省 0xFFFF00）。
+    #[serde(default)]
+    focus: Option<i64>,
+    /// `GETLINESTR` 的填充格数（erbcc 侧 = `CorpusCompile.FOLD_CONSOLE_WIDTH_CELLS` = 199）。
+    #[serde(default = "default_console_width")]
+    console_width: i64,
+    /// `STRLENS` 折叠面的码页（Kotlin `pureStatic(..., langCodepage)`，
+    /// 取值 = `LangCodec.fromConfig(configOverrides).codepage`）。
+    ///
+    /// 缺省 932 = 原版出厂 `UseLanguage.JAPANESE`（`ConfigData.cs:103`），与运行期
+    /// `langCodepageOf(emptyMap())` 同值；宿主读到真配置时必须用真值，否则装载期折出的
+    /// `STRLENS` 与运行期读到的会分叉（936 与 932 对汉字/假名同值，对码页外字符不同值）。
+    #[serde(default = "default_lang_codepage")]
+    lang_codepage: i64,
+}
+
+/// `STRLENS` 折叠面的缺省码页（原版出厂 JAPANESE = 932，spec: `ConfigData.cs:103`）。
+fn default_lang_codepage() -> i64 {
+    932
+}
+
+/// erbcc 侧 `GETLINESTR` 的填充格数（`CorpusCompile.FOLD_CONSOLE_WIDTH_CELLS`）。
+fn default_console_width() -> i64 {
+    199
 }
 
 /// `dim-ctx` 缓存的外壳（PERF-13 候选 2b）：键 = CSV/ALS 文件指纹 + 用户全局 `#DIM` 原文 +
@@ -1946,6 +2002,14 @@ struct DimCtxBlob {
     #[serde(default)]
     def_fore: Option<i64>,
     keywords: BTreeMap<String, BTreeMap<String, i64>>,
+    #[serde(default)]
+    def_back: Option<i64>,
+    #[serde(default)]
+    focus: Option<i64>,
+    #[serde(default = "default_console_width")]
+    console_width: i64,
+    #[serde(default = "default_lang_codepage")]
+    lang_codepage: i64,
 }
 
 /// `CSV` 目录探测（`CSV` 优先，退 `csv`）。
@@ -1956,48 +2020,104 @@ fn dim_csv_dir(game_root: &Path) -> PathBuf {
         .unwrap_or_else(|| game_root.join("CSV"))
 }
 
-/// `emuera.config` 的默认前景色（`Config.ForeColor`，`GETDEFCOLOR()` 的装载期折叠值）。
+/// 三个装载期静态颜色（`GETDEFCOLOR` / `GETDEFBGCOLOR` / `GETFOCUSCOLOR`）的取值。
 ///
-/// 行形态 = `<标签>:<值>`（eraFL 实况 `文字色:192,192,192`）；标签按 `ConfigSpec.kt:131`
-/// 的三条（日/英/中）判，值按 `r,g,b` 合成 `r<<16|g<<8|b`。文件缺席、键缺席、值解析失败
-/// 一律回**出厂值** 0xC0C0C0（`ConfigSpec.kt:131` 的 192,192,192）—— 与 Kotlin「配置面
-/// 缺席即用缺省」同口径，不因为读不到配置就放弃折叠。
-fn read_config_fore_color(game_root: &Path) -> Option<i64> {
-    const DEFAULT: i64 = 0x00C0_C0C0;
-    let path = game_root.join("emuera.config");
-    let Ok(bytes) = std::fs::read(&path) else {
-        return Some(DEFAULT);
+/// **统一走 `config::chain_value`**（`CSV/_default.config` → `emuera.config` →
+/// `CSV/_fixed.config`，后层覆盖前层），与 Kotlin `RootedBuiltinHost.configOverrides`
+/// 和本仓 `save_in_binary` 同一份链实现。此前本函数手写只读 `emuera.config` 一层，
+/// 语料把颜色写在 CSV 配置里时就会折出出厂值 —— 与 `save_in_binary` 2026-12-10 修掉的
+/// 是同一个「两处口径漂移」根因，不再留第二份读盘代码。
+///
+/// 键标签三条（`ConfigData.cs:425-440` 的 Name / Text / EngText），出厂值取
+/// `ConfigSpec.kt:131-133`：文字色 192,192,192 / 背景色 0,0,0 / 選択中文字色 255,255,0。
+fn config_rgb(game_root: &Path, keys: &[&str], default: i64) -> i64 {
+    let Some(raw) = crate::config::chain_value(game_root, keys) else {
+        return default;
     };
-    for line in crate::logical::read_all_lines(&bytes) {
-        let t = line.trim_start_matches('\u{feff}').trim();
-        if t.is_empty() || t.starts_with(';') {
-            continue;
-        }
-        let Some((key, value)) = t.split_once(':').or_else(|| t.split_once('=')) else {
-            continue;
-        };
-        let key = key.trim();
-        if !(key.eq_ignore_ascii_case("文字色")
-            || key.eq_ignore_ascii_case("Text color")
-            || key.eq_ignore_ascii_case("文本颜色")
-            || key.eq_ignore_ascii_case("ForeColor"))
-        {
-            continue;
-        }
-        let parts: Vec<&str> = value.split(',').collect();
-        if parts.len() == 3 {
-            let r = parts[0].trim().parse::<i64>().ok();
-            let g = parts[1].trim().parse::<i64>().ok();
-            let b = parts[2].trim().parse::<i64>().ok();
-            if let (Some(r), Some(g), Some(b)) = (r, g, b) {
-                if (0..=255).contains(&r) && (0..=255).contains(&g) && (0..=255).contains(&b) {
-                    return Some((r << 16) | (g << 8) | b);
-                }
+    let parts: Vec<&str> = raw.split(',').collect();
+    // Kotlin `parseColorTriple` 只要求前三项、忽略多余逗号（ConfigItem.cs:256-272）。
+    if parts.len() >= 3 {
+        if let (Ok(r), Ok(g), Ok(b)) = (
+            parts[0].trim().parse::<i64>(),
+            parts[1].trim().parse::<i64>(),
+            parts[2].trim().parse::<i64>(),
+        ) {
+            if (0..=255).contains(&r) && (0..=255).contains(&g) && (0..=255).contains(&b) {
+                return (r << 16) | (g << 8) | b;
             }
         }
-        return Some(DEFAULT);
     }
-    Some(DEFAULT)
+    default
+}
+
+fn def_fore_color(game_root: &Path) -> i64 {
+    config_rgb(
+        game_root,
+        &["ForeColor", "文字色", "Text color", "文本颜色"],
+        0x00C0_C0C0,
+    )
+}
+
+fn def_back_color(game_root: &Path) -> i64 {
+    config_rgb(
+        game_root,
+        &["BackColor", "背景色", "Background color"],
+        0x0000_0000,
+    )
+}
+
+fn focus_color(game_root: &Path) -> i64 {
+    config_rgb(
+        game_root,
+        &["FocusColor", "選択中文字色", "Highlight color"],
+        0x00FF_FF00,
+    )
+}
+
+/// `emuera.config` 的界面语言码页（`LangCodec.fromConfig` 的 Rust 同解）。
+///
+/// 行形态 = `<标签>:<值>`。命中的键形三条（`ConfigSpec.kt:103` 的行定义 + `AConfigItem.cs:22-23`
+/// 的 Text/EngText 大写化）：`USELANGUAGE` / `内部で使用する東アジア言語` / `DEFAULT ANSI ENCODING`。
+/// 值的解析与 Kotlin 逐段对齐（`ConfigItem.cs:196-202` 的 `Enum.TryParse(ignoreCase)`）：
+/// ① 先按 enum 名（大小写不敏感）：JAPANESE/KOREAN/CHINESE_HANS/CHINESE_HANT；
+/// ② 再按 **ASCII 十进制**整数（可带一个前导 `+`/`-`）取 `VALUES` 下标；
+/// ③ 都不中 ⇒ 932（「无法识别 ⇒ 保留默认」，与 `ConfigData.cs:579-586` 的 ConfigWarn 同形）。
+fn read_config_lang_codepage(game_root: &Path) -> i64 {
+    const DEFAULT: i64 = 932;
+    const VALUES: [i64; 4] = [932, 949, 936, 950];
+    // 与三个颜色一样走同一条配置链，不再手读 emuera.config 单层。
+    let Some(raw) = crate::config::chain_value(
+        game_root,
+        &["UseLanguage", "内部で使用する東アジア言語", "DEFAULT ANSI ENCODING"],
+    ) else {
+        return DEFAULT;
+    };
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return DEFAULT;
+    }
+    let by_name = match raw.to_uppercase().as_str() {
+        "JAPANESE" => Some(932),
+        "KOREAN" => Some(949),
+        "CHINESE_HANS" => Some(936),
+        "CHINESE_HANT" => Some(950),
+        _ => None,
+    };
+    if let Some(cp) = by_name {
+        return cp;
+    }
+    // 整数段只认 ASCII 十进制（.NET 的 Int32 解析不接受全角数字）。
+    let body = raw.strip_prefix(['+', '-']).unwrap_or(raw);
+    let signed = raw.len() > body.len() && raw.starts_with('-');
+    if !body.is_empty() && body.bytes().all(|b| b.is_ascii_digit()) {
+        if let Ok(v) = body.parse::<i64>() {
+            let idx = if signed { -v } else { v };
+            if (0..VALUES.len() as i64).contains(&idx) {
+                return VALUES[idx as usize];
+            }
+        }
+    }
+    DEFAULT
 }
 
 /// PERF-13 候选 2b：`build_dim_ctx`（CSV/ALS 名字表 + 变量尺寸快照）的内容寻址缓存。
@@ -2013,7 +2133,11 @@ fn build_dim_ctx(game_root: &Path, scan: &Scan, consts: &BTreeMap<String, i64>) 
         return build_dim_ctx_uncached(game_root, scan, consts);
     }
     let csv_dir = dim_csv_dir(game_root);
-    let mut keyg = String::from("dim-ctx-v1\0");
+    // `STRLENS` 折叠面的码页：参与缓存键（换 `UseLanguage` 必须换掉整张 DimCtx，
+    // 否则会拿旧码页折出的私有 dim 尺寸当命中）。
+    let lang_codepage = read_config_lang_codepage(game_root);
+    let mut keyg = format!("dim-ctx-v4\0{lang_codepage}\0{}\0{}\0",
+        def_fore_color(game_root), focus_color(game_root));
     if let Ok(entries) = std::fs::read_dir(&csv_dir) {
         // 用 `DirEntry::metadata()`（Windows 上取的是目录扫描已带回的元数据，不再逐条
         // 开句柄 stat）。2026-12-09 实测：`fs::metadata(&path)` 在本机 69 个文件要 0.36–0.45 s，
@@ -2057,13 +2181,17 @@ fn build_dim_ctx(game_root: &Path, scan: &Scan, consts: &BTreeMap<String, i64>) 
     let path = crate::corpus_cache::cache_dir(&absolutize(game_root)).join("dim-ctx.bin");
     if let Ok(bytes) = std::fs::read(&path) {
         if let Ok(b) = bincode::deserialize::<DimCtxBlob>(&bytes) {
-            if b.format == "dim-ctx-v2" && b.key == key {
+            if b.format == "dim-ctx-v4" && b.key == key {
                 tm.lap("hit");
                 tm.report();
                 return DimCtx {
                     var_sizes: b.var_sizes,
                     def_fore: b.def_fore,
                     keywords: b.keywords,
+                    def_back: b.def_back,
+                    focus: b.focus,
+                    console_width: b.console_width,
+                    lang_codepage: b.lang_codepage,
                 };
             }
         }
@@ -2071,11 +2199,15 @@ fn build_dim_ctx(game_root: &Path, scan: &Scan, consts: &BTreeMap<String, i64>) 
     tm.lap("miss-read");
     let ctx = build_dim_ctx_uncached(game_root, scan, consts);
     let blob = DimCtxBlob {
-        format: "dim-ctx-v2".to_string(),
+        format: "dim-ctx-v4".to_string(),
         key,
         var_sizes: ctx.var_sizes.clone(),
         def_fore: ctx.def_fore,
         keywords: ctx.keywords.clone(),
+        def_back: ctx.def_back,
+        focus: ctx.focus,
+        console_width: ctx.console_width,
+        lang_codepage: ctx.lang_codepage,
     };
     if let Ok(bytes) = bincode::serialize(&blob) {
         if let Some(dir) = path.parent() {
@@ -2099,12 +2231,9 @@ fn build_dim_ctx_uncached(
         .into_iter()
         .find(|d| d.is_dir())
         .unwrap_or_else(|| game_root.join("CSV"));
-    // 装载期静态颜色面（`Config.ForeColor` ⇒ `GETDEFCOLOR()` 的折叠值）。
-    // `emuera.config` 的**颜色键**（`ConfigSpec.kt:131` 的标签「文字色」/「Text color」，
-    // 出厂值 192,192,192 ⇒ 12632256）按 `r,g,b` 写；没有该行/没有配置 ⇒ 出厂值。
+    // 装载期静态颜色面（Fore/Back/Focus）统一在下面构造 DimCtx 时按三层配置链读；
     // 反例：eraFL 的 `SYSTEM/FUNCTION/_FUNCTION_DESIGN.ERB:429` `#DIM 指定カラー = GETDEFCOLOR()`
     // 折不出初值时整条私有声明消失（侧车 −72 B）。
-    let def_fore = read_config_fore_color(game_root);
     let mut var_sizes: BTreeMap<String, Vec<i64>> = BTreeMap::new();
     // `VariableSize.csv`：`NAME,尺寸[,尺寸…]`（`;` 注释行跳过）。
     for name in ["VariableSize.csv", "VariableSize.CSV"] {
@@ -2150,6 +2279,10 @@ fn build_dim_ctx_uncached(
             var_sizes: user_ctx.clone(),
             def_fore: None,
             keywords: BTreeMap::new(),
+            def_back: None,
+            focus: None,
+            console_width: default_console_width(),
+            lang_codepage: read_config_lang_codepage(game_root),
         };
         for seg in &d.dims {
             match eval_int_ctx(seg, consts, Some(&partial)) {
@@ -2230,7 +2363,11 @@ fn build_dim_ctx_uncached(
     DimCtx {
         var_sizes,
         keywords,
-        def_fore,
+        def_fore: Some(def_fore_color(game_root)),
+        def_back: Some(def_back_color(game_root)),
+        focus: Some(focus_color(game_root)),
+        console_width: default_console_width(),
+        lang_codepage: read_config_lang_codepage(game_root),
     }
 }
 
@@ -2625,9 +2762,20 @@ fn encode_private_dim(key: &str, s: &PrivateDim) -> String {
 // 常量 / 字符串常量折叠
 // ---------------------------------------------------------------------------
 
+/// 常量表：宏表 + ERH 的 `#DIM CONST` 初值，按「能折就折、折不出留待下一轮」迭代到不动点。
+///
+/// `folder` 决定这份表是哪一种口径（与 Kotlin `SizeConstEvaluator` 的两个入参一一对应）：
+/// - `None` ⇒ **侧车 `constants` 段口径**（`sizeConsts(table)`）：不折装载期函数，
+///   Rust 腿与 Kotlin 腿在这份表上必须逐字节同解；
+/// - `Some(&dim_ctx)` ⇒ **解析面口径**（`resolveSizeConsts(table, folder)`）：折 `VARSIZE` /
+///   `STRLENS` / `STRLENSU` / `POWER` / `GETNUM` / `GETDEFCOLOR`，用来解析 `#DIM` 尺寸与初值。
+///
+/// 两种口径必须**同时存在**：侧车 `constants` 段沿用无折叠面口径（改它会动已登记款的
+/// 产物字节），而私有 `#DIM` 的解析必须带折叠面（否则整条声明消失）。
 fn size_consts(
     macros: &BTreeMap<String, String>,
     decls: &[DimDecl],
+    folder: Option<&DimCtx>,
 ) -> BTreeMap<String, i64> {
     let mut pending: Vec<(String, String)> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -2665,7 +2813,7 @@ fn size_consts(
         let mut progressed = false;
         let mut next = Vec::new();
         for (k, expr) in pending {
-            match eval_int(&expr, &resolved) {
+            match eval_int_ctx(&expr, &resolved, folder) {
                 Some(v) => {
                     resolved.insert(k, v);
                     progressed = true;
@@ -2685,6 +2833,7 @@ fn fold_str_consts(
     decls: &[DimDecl],
     consts: &BTreeMap<String, i64>,
     overrides: &[(String, String)],
+    ctx: &DimCtx,
 ) -> BTreeMap<String, String> {
     let mut seeds: BTreeMap<String, String> = BTreeMap::new();
     for (k, v) in overrides {
@@ -2738,7 +2887,7 @@ fn fold_str_consts(
             if resolved.contains_key(&k) {
                 continue;
             }
-            match eval_str(&expr, &resolved, consts) {
+            match eval_str_ctx(&expr, &resolved, consts, Some(ctx)) {
                 Some(v) => {
                     resolved.insert(k, v);
                     progressed = true;
@@ -2763,6 +2912,18 @@ fn eval_str(
     vars: &BTreeMap<String, String>,
     consts: &BTreeMap<String, i64>,
 ) -> Option<String> {
+    eval_str_ctx(expr, vars, consts, None)
+}
+
+/// 字符串常量求值的**带折叠面**版本（`Kotlin foldStringConstants` 用 `foldCfg`，
+/// 其中挂了 `functionFolder`；Rust 此前完全没有这一支，`#DIMS CONST X = UNICODE(65)`
+/// 之类会在 Rust 腿丢掉而 Kotlin 腿折出 —— 与 STRLENS 同一类静默分叉）。
+fn eval_str_ctx(
+    expr: &str,
+    vars: &BTreeMap<String, String>,
+    consts: &BTreeMap<String, i64>,
+    ctx: Option<&DimCtx>,
+) -> Option<String> {
     let t = expr.trim();
     // `@"...{MACRO}..."` 格式化串：`{名}` 用整数常量或已折字符串替换。
     if let Some(body) = t.strip_prefix('@') {
@@ -2772,17 +2933,50 @@ fn eval_str(
         }
         return None;
     }
-    // `"a" + "b" + VAR` 顶层拼接。
+    // `"a" + "b" + VAR` 顶层拼接（函数实参里的加号在括号内，不会被切开）。
     let parts = split_top_level_plus(t);
     if parts.len() > 1 {
         let mut out = String::new();
         for p in parts {
-            out.push_str(&eval_str(&p, vars, consts)?);
+            out.push_str(&eval_str_ctx(&p, vars, consts, ctx)?);
         }
         return Some(out);
     }
     if t.starts_with('"') {
         return parse_str_literal(t);
+    }
+    // 可折字符串函数（与 IntParser::string_operand 同一份语义，名单由
+    // specs/foldable-functions.tsv 的 str/supported 行钉住）。
+    if let Some(open) = t.find('(') {
+        // 与 int 侧同一道闸：无折叠面就一个函数都不折（UNICODE 自身不需要配置，
+        // 漏闸会在侧车 str-constants 段偷偷生效）。
+        let ctx = ctx?;
+        if t.ends_with(')') {
+            let name = t[..open].trim().to_uppercase();
+            let inner = &t[open + 1..t.len() - 1];
+            let args = top_level_commas(inner);
+            match name.as_str() {
+                "UNICODE" if args.len() == 1 => {
+                    let code = eval_int_ctx(args[0].trim(), consts, Some(ctx))?;
+                    if !(0..=65535).contains(&code) {
+                        return None;
+                    }
+                    if (code < 31 && code != 10 && code != 13) || (127..=159).contains(&code) {
+                        return Some(String::new());
+                    }
+                    return Some(char::from_u32(code as u32)?.to_string());
+                }
+                "GETLINESTR" if args.len() == 1 => {
+                    let s = eval_str_ctx(args[0].trim(), vars, consts, Some(ctx))?;
+                    if s.is_empty() {
+                        return None;
+                    }
+                    let width = ctx.console_width;
+                    return Some(if width <= 0 { s } else { pad_to_cells(&s, width) });
+                }
+                _ => {}
+            }
+        }
     }
     let key = t.to_uppercase();
     if key.chars().all(|c| c.is_alphanumeric() || c == '_') {
@@ -3044,6 +3238,52 @@ fn is_ident_break(c: char) -> bool {
     c.is_whitespace() || is_label_sep(c)
 }
 
+/// `CellWidth.displayCodePoint` 的 Rust 同解（`core-vm/.../host/CellWidth.kt:105-109, 801-811`）：
+/// TAB = 8 格、增补平面 = 4 格、CP932 半角四档 = 1 格、其余 = 2 格。
+fn display_cells(s: &str) -> i64 {
+    s.chars()
+        .map(|c| {
+            let cp = c as u32;
+            if cp == 9 {
+                8
+            } else if cp > 0xFFFF {
+                4
+            } else if (0x20..=0x7E).contains(&cp)
+                || (0xFF61..=0xFF9F).contains(&cp)
+                || cp <= 0x1F
+                || cp == 0x7F
+                || cp == 0x80
+                || cp == 0x00A5
+                || cp == 0x203E
+            {
+                1
+            } else {
+                2
+            }
+        })
+        .sum()
+}
+
+/// `GETLINESTR(s)`：把 `s` 重复/裁剪到 `consoleWidth` 个显示格（Kotlin `getLineStr`）。
+fn pad_to_cells(s: &str, width: i64) -> String {
+    let mut cells = display_cells(s);
+    if cells <= 0 {
+        return s.to_string();
+    }
+    let mut out = s.to_string();
+    while cells < width {
+        out.push_str(s);
+        cells += display_cells(s);
+    }
+    while cells > width {
+        if out.pop().is_none() {
+            break;
+        }
+        cells = display_cells(&out);
+    }
+    out
+}
+
 struct IntParser<'a> {
     toks: &'a [ITok],
     pos: usize,
@@ -3151,56 +3391,180 @@ impl<'a> IntParser<'a> {
         }
     }
 
-    /// 装载期可折函数（`DimFunctionFolders.pureStatic`，判据 =
-    /// `CorpusCompile.kt:1168-1170` 的 CMP-40 名单；本波语料只用到前三支）。
+    /// 装载期可折函数 —— 与 Kotlin `PureStaticDimFunctionFolder.foldInt` **逐支对齐**。
+    ///
+    /// 名单由 `specs/foldable-functions.tsv` 的 `supported` 行钉住（两侧测试都读它），
+    /// 任何一侧多一支/少一支都会红。此前两侧各写一份硬编码名单，正是 STRLENS 事故的根因。
     fn call(&mut self, name: &str) -> Option<i64> {
+        // 没有折叠面 = 一个函数都不折（Kotlin `DimParseConfig.functionFolder == null` 的口径）。
+        // 必须放在最前面：COLOR_FROMNAME / POWER / STRLENSU / UNICODE 的实现本身不需要
+        // 配置数据，若漏了这道闸，它们会在侧车 `constants` 段（folder=None）偷偷生效，
+        // 让 Rust 腿偏离「无折叠面」的逐字节口径（2026-12-14 eraTW 红线实测：
+        // LIST_COLOR_DEFAULT 多出一条 ⇒ meta +38 B）。
+        if self.ctx.is_none() {
+            return None;
+        }
         match name.to_uppercase().as_str() {
-            // `POWER(a,b)` = `Math.pow(a,b).toLong()`（截断）。
+            // `POWER(a,b)`：Kotlin 对 NaN / 无穷 / Int64 越界抛 CodeEE ⇒ 折叠层返回 None。
+            // Rust 的 `as i64` 是饱和转换，直接照搬会静默折出 9223372036854775807。
             "POWER" => {
                 let a = self.expr(0)?;
                 self.comma()?;
                 let b = self.expr(0)?;
-                Some((a as f64).powf(b as f64) as i64)
+                let d = (a as f64).powf(b as f64);
+                if d.is_nan() || d.is_infinite()
+                    || d >= 9.223372036854776E18 || d <= -9.223372036854776E18
+                {
+                    return None;
+                }
+                Some(d as i64)
             }
-            // `VARSIZE("X"[,dim])`：快照表的下标 `dim`（缺省 0）。
+            // `VARSIZE("X"[,dim])`：实参必须是字符串字面量（Kotlin 只接 StrArg）；
+            // 下标越界 = 不折叠（Kotlin `dims.getOrNull(n)`），**不得回落第 0 维**。
             "VARSIZE" => {
-                let key = self.var_name_arg()?;
+                let key = match self.peek() {
+                    Some(ITok::Str(s)) => s.clone(),
+                    _ => return None,
+                };
+                self.pos += 1;
                 let mut dim = 0usize;
                 if matches!(self.peek(), Some(ITok::Op(','))) {
                     self.pos += 1;
                     dim = self.expr(0)?.max(0) as usize;
                 }
                 let sizes = self.ctx?.var_sizes.get(&key.to_uppercase())?;
-                sizes.get(dim).or_else(|| sizes.first()).copied()
+                sizes.get(dim).copied()
             }
-            // `GETDEFCOLOR()`：装载期静态颜色面（`Config.ForeColor`）。
-            // Kotlin `UserVariables.kt:299` 的 `configColor { it.defFore }` 折的就是这一位。
-            "GETDEFCOLOR" => {
-                let v = self.ctx?.def_fore?;
+            // 三个装载期取色函数：实参必须**空表**（原版 argumentTypeArray 为空，
+            // 多传一个就是 TooManyArguments）；Kotlin 还统一 `and 0xFFFFFF`。
+            "GETDEFCOLOR" | "GETDEFBGCOLOR" | "GETFOCUSCOLOR" => {
                 if matches!(self.peek(), Some(ITok::Op(','))) {
-                    self.pos += 1;
-                    self.expr(0)?;
+                    return None;
                 }
-                Some(v)
+                let ctx = self.ctx?;
+                let v = match name.to_uppercase().as_str() {
+                    "GETDEFCOLOR" => ctx.def_fore,
+                    "GETDEFBGCOLOR" => ctx.def_back,
+                    _ => ctx.focus,
+                }?;
+                Some(v & 0xFFFFFF)
             }
-            // `GETNUM(TABLE, "名"[,dim])`：CSV 名表 + ALS 别名的反查。
-            "GETNUM" => {
-                let table = self.var_name_arg()?;
-                self.comma()?;
-                let key = match self.peek()? {
-                    ITok::Str(s) => s.clone(),
-                    ITok::Ident(s) => s.clone(),
+            // `COLOR_FROMNAME("名")`：色名表与 Kotlin 同源（specs/color-names.tsv）。
+            // transparent 装载期抛 CodeEE ⇒ None；未知名返回 -1（原版 :3832）。
+            "COLOR_FROMNAME" => {
+                let s = match self.peek() {
+                    Some(ITok::Str(s)) => s.clone(),
                     _ => return None,
                 };
                 self.pos += 1;
-                if matches!(self.peek(), Some(ITok::Op(','))) {
-                    self.pos += 1;
-                    self.expr(0)?;
+                if s.eq_ignore_ascii_case(crate::color_names::TRANSPARENT) {
+                    return None;
                 }
-                self.ctx?.keywords.get(&table.to_uppercase())?.get(&key).copied()
+                Some(crate::color_names::rgb_or_unknown(&s))
+            }
+            // `GETNUM(变量, "名"[,pos])`：第一参必须是裸标识符、第二参必须是字符串字面量
+            // （Kotlin 只接 IdentArg + StrArg）。查表序与原版一致：内置表 → `变量@pos` 的
+            // ERD 表 → 内置表在册但未命中返回 -1 → 表全缺席不折叠。
+            "GETNUM" => {
+                let table = match self.peek() {
+                    Some(ITok::Ident(s)) => s.clone(),
+                    _ => return None,
+                };
+                self.pos += 1;
+                self.comma()?;
+                let key = match self.peek() {
+                    Some(ITok::Str(s)) => s.clone(),
+                    _ => return None,
+                };
+                self.pos += 1;
+                let pos = if matches!(self.peek(), Some(ITok::Op(','))) {
+                    self.pos += 1;
+                    Some(self.expr(0)?)
+                } else {
+                    None
+                };
+                let ctx = self.ctx?;
+                let upper = table.to_uppercase();
+                let builtin = ctx.keywords.get(&upper);
+                if let Some(v) = builtin.and_then(|m| m.get(&key)) {
+                    return Some(*v);
+                }
+                let erd_key = match pos {
+                    Some(p) => format!("{upper}@{p}"),
+                    None => upper.clone(),
+                };
+                if let Some(erd) = ctx.keywords.get(&erd_key) {
+                    return Some(erd.get(&key).copied().unwrap_or(-1));
+                }
+                if builtin.is_some() { Some(-1) } else { None }
+            }
+            // `STRLENS` / `STRLENSU`：实参走**已折字符串段**（字面量拼接、嵌套
+            // `GETLINESTR`/`UNICODE`），与 Kotlin `callArgs` 的 `reduceStr` 同口径。
+            // 语料实形 `STRLENS(GETLINESTR("="))` 在 eramegaten 两处命中。
+            "STRLENS" | "STRLENSU" => {
+                let s = self.string_arg()?;
+                if name.eq_ignore_ascii_case("STRLENSU") {
+                    Some(s.encode_utf16().count() as i64)
+                } else {
+                    Some(crate::ms932::strlen_lang(&s, self.ctx?.lang_codepage) as i64)
+                }
             }
             _ => None,
         }
+    }
+
+    /// 字符串实参段：字面量拼接 + 可折字符串函数（`GETLINESTR` / `UNICODE`）。
+    fn string_arg(&mut self) -> Option<String> {
+        let mut out = self.string_operand()?;
+        while matches!(self.peek(), Some(ITok::Op('+'))) {
+            self.pos += 1;
+            out.push_str(&self.string_operand()?);
+        }
+        Some(out)
+    }
+
+    fn string_operand(&mut self) -> Option<String> {
+        let name = match self.peek()? {
+            ITok::Str(s) => {
+                let s = s.clone();
+                self.pos += 1;
+                return Some(s);
+            }
+            ITok::Ident(n) => n.clone(),
+            _ => return None,
+        };
+        self.pos += 1;
+        if !matches!(self.peek(), Some(ITok::Op('('))) {
+            return None;
+        }
+        self.pos += 1;
+        let out = match name.to_uppercase().as_str() {
+            "GETLINESTR" => {
+                let s = self.string_arg()?;
+                if s.is_empty() {
+                    return None; // 原版空串抛 CodeEE
+                }
+                let width = self.ctx?.console_width;
+                if width <= 0 { s } else { pad_to_cells(&s, width) }
+            }
+            "UNICODE" => {
+                let code = self.expr(0)?;
+                if !(0..=65535).contains(&code) {
+                    return None;
+                }
+                if (code < 31 && code != 10 && code != 13) || (127..=159).contains(&code) {
+                    String::new()
+                } else {
+                    char::from_u32(code as u32)?.to_string()
+                }
+            }
+            _ => return None,
+        };
+        if !matches!(self.peek(), Some(ITok::Op(')'))) {
+            return None;
+        }
+        self.pos += 1;
+        Some(out)
     }
 
     fn var_name_arg(&mut self) -> Option<String> {
@@ -3655,6 +4019,130 @@ fn parse_bool(raw: &str) -> Option<bool> {
 mod tests {
     use super::*;
 
+    /// 与 Kotlin `FoldSpecCoverageTest` 读**同一份** `specs/foldable-functions.tsv`：
+    /// supported 行必须由本侧折叠器真折出，spec-gap 行必须折不出。名单漏接/多接必红。
+    #[test]
+    fn fold_spec_coverage_matches_kotlin() {
+        const SPEC: &str = include_str!("../../../specs/foldable-functions.tsv");
+        let mut ctx = DimCtx {
+            var_sizes: [("CFLAG".to_string(), vec![100i64, 200i64])].into_iter().collect(),
+            keywords: [(
+                "TALENT".to_string(),
+                [("人类".to_string(), 190i64)].into_iter().collect(),
+            )].into_iter().collect(),
+            def_fore: Some(0xC0C0C0),
+            def_back: Some(0),
+            focus: Some(0xFFFF00),
+            console_width: 199,
+            lang_codepage: 932,
+        };
+        let vars = BTreeMap::new();
+        let strs = BTreeMap::new();
+        let supported_int = [
+            "VARSIZE(\"CFLAG\")", "POWER(2,10)", "COLOR_FROMNAME(\"dimgray\")",
+            "GETNUM(TALENT, \"人类\")", "STRLENS(\"abc\")", "STRLENSU(\"abc\")",
+            "GETDEFCOLOR()", "GETDEFBGCOLOR()", "GETFOCUSCOLOR()",
+        ];
+        let supported_str = ["UNICODE(65)", "GETLINESTR(\"=\")"];
+        let mut seen = 0usize;
+        for line in SPEC.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') { continue; }
+            let cols: Vec<&str> = line.split('\t').collect();
+            let (name, ret, status) = (cols[0], cols[1], cols[2]);
+            let expr = format!("{name}()");
+            let got = if ret == "str" {
+                eval_str_ctx(&expr, &strs, &vars, Some(&ctx))
+            } else {
+                eval_int_ctx(&expr, &vars, Some(&ctx)).map(|v| v.to_string())
+            };
+            if status == "supported" {
+                seen += 1;
+                let probe = if ret == "str" {
+                    supported_str.iter().find(|p| p.starts_with(name))
+                } else {
+                    supported_int.iter().find(|p| p.starts_with(name))
+                };
+                let probed = match probe {
+                    Some(p) if ret == "str" => eval_str_ctx(p, &strs, &vars, Some(&ctx)),
+                    Some(p) => eval_int_ctx(p, &vars, Some(&ctx)).map(|v| v.to_string()),
+                    None => None,
+                };
+                assert!(probed.is_some(), "{name} 列在 supported 但 Rust 折不出");
+            } else {
+                assert!(got.is_none(), "{name} 列在 spec-gap 但 Rust 折出了 {got:?}");
+            }
+        }
+        assert_eq!(seen, 11, "supported 必须是 9 支 int + 2 支 str");
+        // 顺带钉住嵌套可折实参（eramegaten 的 STRLENS(GETLINESTR("=")) 现场）。
+        ctx.console_width = 199;
+        let nested = eval_int_ctx("STRLENS(GETLINESTR(\"=\"))", &vars, Some(&ctx));
+        assert_eq!(nested, Some(199), "STRLENS(GETLINESTR(...)) 必须折出 199");
+    }
+
+    /// 「无折叠面 = 一个函数都不折」的闸。2026-12-14 eraTW 红线漂移就是漏了这道闸：
+    /// COLOR_FROMNAME 不需要配置数据，于是在侧车 `constants` 段（folder=None）也折出了
+    /// LIST_COLOR_DEFAULT，meta +38 B。Kotlin 的判据是 functionFolder 是否为 null，
+    /// Rust 必须在 `call()` 入口统一挡住，不能靠各分支自己记得检查 ctx。
+    #[test]
+    fn no_folder_never_folds_any_function() {
+        let vars = BTreeMap::new();
+        let strs = BTreeMap::new();
+        for expr in [
+            "POWER(2,10)", "COLOR_FROMNAME(\"dimgray\")", "STRLENSU(\"abc\")",
+            "STRLENS(\"abc\")", "VARSIZE(\"X\")", "GETNUM(TALENT, \"人类\")",
+            "UNICODE(65)", "GETDEFCOLOR()",
+        ] {
+            assert_eq!(eval_int_ctx(expr, &vars, None), None, "{expr} 在无折叠面时不得折出");
+        }
+        assert_eq!(eval_str_ctx("UNICODE(65)", &strs, &vars, None), None);
+        assert_eq!(eval_str_ctx("GETLINESTR(\"=\")", &strs, &vars, None), None);
+    }
+
+    /// 两张常量表必须**并存且口径不同**（2026-12-14 真机事故的 Rust 侧回归钉）：
+    /// 侧车 `constants` 段不收 VARSIZE/STRLENS 型 ERH 常量（与 Kotlin `sizeConsts(table)`
+    /// 逐字节同解），解析面要折出 `SKILL_GENRE_NUM=6` / `MAX_CHARANAME_LENGTH=17`，
+    /// 否则引用它们的 9 条私有 `#DIM`（スキルNO群 …）会整条消失。
+    #[test]
+    fn size_consts_keeps_sidecar_and_resolved_faces_apart() {
+        let macros = BTreeMap::new();
+        let decls = vec![
+            DimDecl {
+                name: "SKILL_GENRE_NUM".into(),
+                is_str: false,
+                keywords: vec!["CONST".into()],
+                dims: vec![],
+                initializer: Some("VARSIZE(\"SKILL_GENRE_ENG\")".into()),
+            },
+            DimDecl {
+                name: "MAX_CHARANAME_LENGTH".into(),
+                is_str: false,
+                keywords: vec!["CONST".into()],
+                dims: vec![],
+                initializer: Some("STRLENS(\"スターサファイア\") + 1".into()),
+            },
+        ];
+        let ctx = DimCtx {
+            var_sizes: [("SKILL_GENRE_ENG".to_string(), vec![6i64])]
+                .into_iter()
+                .collect(),
+            def_fore: None,
+            keywords: BTreeMap::new(),
+            def_back: None,
+            focus: None,
+            console_width: 199,
+            lang_codepage: 932,
+        };
+
+        let sidecar = size_consts(&macros, &decls, None);
+        assert!(!sidecar.contains_key("SKILL_GENRE_NUM"), "侧车段不得接折叠面");
+        assert!(!sidecar.contains_key("MAX_CHARANAME_LENGTH"), "侧车段不得接折叠面");
+
+        let resolved = size_consts(&macros, &decls, Some(&ctx));
+        assert_eq!(resolved.get("SKILL_GENRE_NUM"), Some(&6));
+        assert_eq!(resolved.get("MAX_CHARANAME_LENGTH"), Some(&17));
+    }
+
     /// 同名事件多定义的私有声明折并（Kotlin `mergePrivateSpec`，锚 `LabelDictionary.cs:87-119`）：
     /// 维数逐维取最大、其余标志取首定义、初值取元素较多的一份。
     #[test]
@@ -3720,7 +4208,15 @@ mod tests {
     fn private_dim_bits_match_fixture() {
         let consts = BTreeMap::new();
         let strs = BTreeMap::new();
-        let ctx = DimCtx { var_sizes: Default::default(), def_fore: None, keywords: Default::default() };
+        let ctx = DimCtx {
+            var_sizes: Default::default(),
+            def_fore: None,
+            keywords: Default::default(),
+            def_back: None,
+            focus: None,
+            console_width: 199,
+            lang_codepage: 932,
+        };
         let d = parse_private_dim("#DIM SC_LOCAL, 2", &consts, &strs, &ctx).unwrap();
         let atom = encode_private_dim("SC_ALPHA", &d);
         assert_eq!(atom, "\"SC_ALPHA\" \"SC_LOCAL\" 0 0 0 0 0 0 1 1 0 2 - -");
@@ -3749,6 +4245,10 @@ mod tests {
             )]
             .into_iter()
             .collect(),
+            def_back: None,
+            focus: None,
+            console_width: 199,
+            lang_codepage: 932,
         };
         // VARSIZE 尺寸段 + POWER/COLOR 函数初值 + `·` 标识符（基线 nLoc / C_G_END 形态）。
         let d = parse_private_dim("#DIM C_List, VARSIZE(\"DLC_Toggle\")", &consts, &strs, &ctx)

@@ -191,6 +191,15 @@ fun sizeConsts(table: LabelTable): Map<String, Long> =
     sizeConsts(table.config.macros, table.erhDimConsts)
 
 /**
+ * 同 [sizeConsts]，但挂上装载期折叠面 —— **解析面口径**（见下方 `folder` 参数说明）。
+ *
+ * 消费点：`CorpusCompile` 的私有 `#DIM` 收集与生产布局（`buildFuncDims`）。
+ * 侧车 `constants` 段仍走无折叠面的 [sizeConsts]（Rust 腿口径）。
+ */
+fun resolveSizeConsts(table: LabelTable, folder: DimFunctionFolder?): Map<String, Long> =
+    sizeConsts(table.config.macros, table.erhDimConsts, folder)
+
+/**
  * erbcc 收集物 → `DimSizeEvaluator` 的常量表（宏名/常量名大写归一 → Long）。
  * erbcc 只收原文（D.8 纪律「erbcc 不做宏求值」），求值全部发生在这里：
  *
@@ -214,8 +223,18 @@ fun sizeConsts(table: LabelTable): Map<String, Long> =
  * `+ - * / %`/括号；`0x` 口径 = spec `LexicalAnalyzer.cs:36-45`）：
  * TODO(verify) 二进制 `0b...`、`名@下标`、VARSIZE/COLOR_FROMNAME 等函数折叠——
  * 原版 ReduceIntegerTerm 支持，移植侧这些声明仍按「不收集」降级（D.8），不报错。
+ *
+ * @param folder 装载期可折叠函数回调。**null = 侧车 `constants` 段口径**（与 Rust 腿
+ *   `meta_build.rs::size_consts` 逐字节同解，见 `SizeConstEvaluator.kt` 的同名说明）；
+ *   非 null = **解析面口径**（私有 `#DIM` 尺寸/初值、生产布局），必须接上才能折
+ *   `#DIM CONST SKILL_GENRE_NUM = VARSIZE("SKILL_GENRE_ENG")` 一类声明。
+ *   设备端孪生实现 = [com.eratw.port.core.frontend.labelTableSizeConsts]，两处改动必须同步。
  */
-fun sizeConsts(macros: Map<String, String>, dimConsts: List<DimSpec>): Map<String, Long> {
+fun sizeConsts(
+    macros: Map<String, String>,
+    dimConsts: List<DimSpec>,
+    folder: DimFunctionFolder? = null,
+): Map<String, Long> {
     val resolved = LinkedHashMap<String, Long>()
     val pending = LinkedHashMap<String, String>()      // 名字（大写）→ 表达式原文
     for ((k, v) in macros) {
@@ -229,7 +248,7 @@ fun sizeConsts(macros: Map<String, String>, dimConsts: List<DimSpec>): Map<Strin
         pending.putIfAbsent(spec.name.uppercase(Locale.ROOT), first)
     }
     while (pending.isNotEmpty()) {
-        val evaluator = DimSizeEvaluator(resolved)
+        val evaluator = DimSizeEvaluator(resolved, folder)
         val it = pending.entries.iterator()
         var progressed = false
         while (it.hasNext()) {

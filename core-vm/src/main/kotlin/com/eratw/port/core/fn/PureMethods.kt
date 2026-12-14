@@ -1786,14 +1786,9 @@ internal fun registerPure(r: BuiltinRegistry) {
     str("STRFORM", 1, 1) { c, a ->
         val format = requiredStrArg(a, 0, "STRFORM")
         try {
-            // :5929 —— 结束符是 FormStrEndWith.EoL（值里的 '"' 是普通字符），trim: false
-            // 词法配置走 VM 条目表：{}/%% 子表达式经 Analyse 吃 SystemAllowFullSpace
-            // （spec: LexicalAnalyzer.cs:748-754 + Config.cs:370）、三连记号吃
-            // SystemIgnoreTripleSymbol（spec: LexicalAnalyzer.cs:1138 + Config.cs:372）。
-            val form = ErbLexer(ConfigMethods.lexerConfig(c)).analyseFormattedString(
-                CharStream(format), FormStrEndWith.EoL, false, 1,
-            )
-            FormStringTerm.fromLexerStrForm(form, storeResolver(c), c.parserConfig, 1, 1).getStrValue(c)
+            // 解析结果按 (作用域, 原文) 缓存，见 [formStringFor]；求值始终用当次 ctx，
+            // 变量改写后下一次调用立刻读到新值。
+            formStringFor(c, format).getStrValue(c)
         } catch (e: CodeEE) {
             // :5931-5934 —— 内部 CodeEE 包成 InvalidFormString（lang.emuera-zhs.xml:930）
             throw CodeEE("STRFORM函数: 字符串\"$format\"展开错误: ${e.message}")
@@ -1844,6 +1839,66 @@ private fun vStrEscape(s: String): String = buildString {
     }
 }
 
+/**
+ * STRFORM 形式串的解析产物（有界 LRU），挂 [RuntimeAux] 槽上。
+ *
+ * 为什么能缓存：[FormStringTerm] 只存部件 AST（文本段 + 子表达式），不持有 resolver 或
+ * 求值上下文 —— 变量/函数引用在 `getStrValue(ctx)` 当次按传入 ctx 求值，与
+ * `ProcessRuntime` 的运行期 FORM 缓存同一前提（`RuntimeFormKey` 的 KDoc）。
+ *
+ * 键为什么带作用域：`storeResolver.resolveVariable` 走
+ * `store.resolveVarInfo(name, currentFunction)`，私有 `#DIM` 只在声明它的函数里可见；
+ * 跨函数复用同一份解析结果会把变量解析成别的帧的槽位。
+ *
+ * 容量与长度上限：形式串绝大多数是短句（R9A 语料最长的一条屈服文案不到 200 字符），
+ * 超长串与超限条目都不进缓存，避免把一次性大字符串钉在堆上（真机 47 MB 包、堆紧张）。
+ */
+private class StrFormParseCache {
+    val lru: LinkedHashMap<String, FormStringTerm> =
+        object : LinkedHashMap<String, FormStringTerm>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FormStringTerm>): Boolean =
+                size > STRFORM_CACHE_MAX_ENTRIES
+        }
+}
+
+/** 槽名（全小写前缀约定，同 `hostExpressionFunctions`）。 */
+private const val STRFORM_FORM_SLOT: String = "strformForm"
+
+/** 条目上限：单条 AST 约数 KB，512 条 ≈ 数 MB 上限。 */
+private const val STRFORM_CACHE_MAX_ENTRIES: Int = 512
+
+/** 参与缓存的原文长度上限（字符）；更长的串按一次性解析处理。 */
+private const val STRFORM_CACHE_MAX_TEXT: Int = 2048
+
+/**
+ * 取（必要时解析并缓存）STRFORM 的形式串 AST。
+ *
+ * 词法配置走 VM 条目表：{}/%% 子表达式经 Analyse 吃 SystemAllowFullSpace
+ * （spec: LexicalAnalyzer.cs:748-754 + Config.cs:370）、三连记号吃
+ * SystemIgnoreTripleSymbol（spec: LexicalAnalyzer.cs:1138 + Config.cs:372）；
+ * 结束符 FormStrEndWith.EoL（值里的 '"' 是普通字符），trim: false（:5929）。
+ *
+ * 解析失败**不**入缓存：异常路径本来就要抛给调用方包装，重复解析的代价可忽略，
+ * 而缓存半成品会把一次性的语法错误变成常驻内存。
+ */
+internal fun formStringFor(c: BuiltinContext, format: String): FormStringTerm {
+    val cache = if (format.length <= STRFORM_CACHE_MAX_TEXT) {
+        // 首次用到才建槽：只跑 PRINTFORM 的语料不付这份内存。
+        c.store.aux.slot(STRFORM_FORM_SLOT) { StrFormParseCache() }
+    } else {
+        null
+    }
+    val key = if (cache != null) "${c.store.currentFunction ?: ""}\u0000$format" else null
+    if (cache != null && key != null) cache.lru[key]?.let { return it }
+
+    val form = ErbLexer(ConfigMethods.lexerConfig(c)).analyseFormattedString(
+        CharStream(format), FormStrEndWith.EoL, false, 1,
+    )
+    val term = FormStringTerm.fromLexerStrForm(form, storeResolver(c), c.parserConfig, 1, 1)
+    if (cache != null && key != null) cache.lru[key] = term
+    return term
+}
+
 /** GETVAR/GETVARS/STRFORM 共用：以变量池 + 内建函数表为后盾的解析期 resolver。 */
 internal fun storeResolver(c: BuiltinContext): IdentifierResolver = object : IdentifierResolver {
     override fun resolveVariable(name: String, subKey: String?): VarInfo? =
@@ -1853,9 +1908,41 @@ internal fun storeResolver(c: BuiltinContext): IdentifierResolver = object : Ide
         Builtins.registry.returnType(name)
             // 宿主表达式函数（lane-07b）：空表 = 一次只读 peek → null，原路径逐位不变。
             ?: hostExpressionFunctionsOrNull(c.store.aux)?.find(name)?.retType
+            // 用户式中函数目录（2026-12-14 修，真机证据：eratohoЯeverse R9A 的 STRFORM(STR:1303)
+            // 展开 "1A___让\@ PENIS(MASTER) ? 阴茎 # 阴蒂 \@…" 时兜底报「展开时发生错误」）。
+            // 原版 STRFORM 走的 FunctionIdentifier 表同时含内建与用户函数
+            // （FunctionMethodCreator.cs:5914-5967 → FunctionMethodTerm.GetFunctionMethod →
+            // IdentifierDictionary.GetFunctionMethod，IdentifierDictionary.cs:538-586），
+            // 本移植此前只查内建 + 宿主，用户 @#FUNCTION 一律解析成“未定义函数” ⇒ Exception。
+            // 目录口径：BuiltinHost.userFunctions（生产链路 = ProcessRuntime 的函数表投影）。
+            // PLAIN（#FUNCTION 之外的普通 CALL 标签）不可作表达式调用，保持 null。
+            // 返回类型按声明面三分（4.981 fork 的 `#FUNCTIONF` → FLOAT，见 BuiltinHost.floatUserFunctions）；
+            // 与运行期 PRINTFORM 通道 ProcessRuntime.runtimeFormResolver 同口径。
+            ?: run {
+                val key = name.uppercase()
+                when (c.host.userFunctions?.get(key)) {
+                    UserFunctionKind.INT_METHOD ->
+                        if (c.host.floatUserFunctions?.contains(key) == true) {
+                            OperandType.FLOAT
+                        } else {
+                            OperandType.INT
+                        }
+                    UserFunctionKind.STRING_METHOD -> OperandType.STR
+                    else -> null
+                }
+            }
 
-    /** `POWER` 一类实参浮点晋升（spec: FunctionMethodTerm.cs:44-56）：与语句层同口径。 */
-    override fun canReturnFloat(name: String): Boolean = BuiltinSymbols.canReturnFloat(name)
+    /**
+     * `POWER` 一类实参浮点晋升（spec: FunctionMethodTerm.cs:44-56）：与语句层同口径。
+     *
+     * 用户函数按**声明面**定类型、不参与晋升（fork 只给内建方法设 `CanReturnFloat`，
+     * spec: FunctionMethodCreator.cs:5418-5436）；被用户 `#FUNCTION` 同名遮蔽的内建
+     * 也不能晋升 —— 否则 `POWER(0.95, X)` 在语料里被用户函数顶替后仍走浮点通道。
+     * 同 `ProcessRuntime.runtimeFormResolver` 的判据。
+     */
+    override fun canReturnFloat(name: String): Boolean =
+        c.host.userFunctions?.containsKey(name.uppercase()) != true &&
+            BuiltinSymbols.canReturnFloat(name)
 }
 
 /** spec: LexicalAnalyzer.cs:167-221 NumericCheck（含前导符号检查；不要求消费到串尾） */

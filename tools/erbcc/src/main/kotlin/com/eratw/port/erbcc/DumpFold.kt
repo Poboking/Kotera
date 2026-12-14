@@ -14,7 +14,7 @@ import com.eratw.port.core.vars.DimFunctionFolders
  * 并把结果记下来：Rust 侧要复刻的是「同一输入折出同一值」。
  *
  * 覆盖折叠器的全部分支（`PureStaticDimFunctionFolder.foldInt/foldStr`）：
- * `VARSIZE` / `POWER` / `COLOR_FROMNAME` / `GETNUM` / `STRLENSU`（int）、`UNICODE` /
+ * `VARSIZE` / `POWER` / `COLOR_FROMNAME` / `GETNUM` / `STRLENS` / `STRLENSU`（int）、`UNICODE` /
  * `GETLINESTR`（str）。运算符 `<<`/`>>` 不在这里（它们在 `DimParser` 的 Folder）。
  *
  * 探针用**缺省参数**的折叠器（`varSizes`/`keywordTables` 空、`consoleWidth` 缺省）：
@@ -71,6 +71,12 @@ private val PROBES: List<FoldProbe> = listOf(
     FoldProbe("STRLENSU", Entry.INT, "s:abc"),
     FoldProbe("STRLENSU", Entry.INT, "s:あいう"),
     FoldProbe("STRLENSU", Entry.INT, "s:😀"), // 代理对 = 2 码元
+    // STRLENS：界面语言码页字节数（:5260-5271 + LangManager.cs:15-22，缺省 932）
+    FoldProbe("STRLENS", Entry.INT, "s:abc"), // 纯 ASCII = UTF-16 长度
+    FoldProbe("STRLENS", Entry.INT, "s:あいう"), // CP932 全角假名 = 2 字节/字
+    FoldProbe("STRLENS", Entry.INT, "s:スターサファイア"), // eratk 语料实形 = 16
+    FoldProbe("STRLENS", Entry.INT, "s:１２３４５６７８９０１２"), // eraFL 语料实形 = 24
+    FoldProbe("STRLENS", Entry.INT, "s:😀"), // 代理对：逐码元不可映射 ⇒ 1+1 = 2
     // VARSIZE：无尺寸表 ⇒ 不折叠（:3441-3473）
     FoldProbe("VARSIZE", Entry.INT, "v:FLAG|i:0"),
     FoldProbe("VARSIZE", Entry.INT, "v:NOSUCHVAR|i:0"),
@@ -83,6 +89,11 @@ private val PROBES: List<FoldProbe> = listOf(
     FoldProbe("UNICODE", Entry.STR, "i:1114112"), // 越界 → 抛
     // GETLINESTR：按 consoleWidth 填充（:3453 口径，缺省宽度）
     FoldProbe("GETLINESTR", Entry.STR, "s:abc"),
+    // 三条取色函数：缺省折叠器没有配置面 ⇒ 一律不折（不得伪造出厂值 0）。
+    // 带配置面的正例由 core-vm 的 FoldSpecCoverageTest 对拍权威表。
+    FoldProbe("GETDEFCOLOR", Entry.INT, ""),
+    FoldProbe("GETDEFBGCOLOR", Entry.INT, ""),
+    FoldProbe("GETFOCUSCOLOR", Entry.INT, ""),
 )
 
 /** 表体（抽成函数供测试直接取）。 */
@@ -93,7 +104,8 @@ internal fun foldProbeTableText(): String {
     sb.append("# 结果列: folded:<值> / null（不折叠）/ throw:<异常类简单名>\n")
     sb.append("# fn\tentry\targs\tresult\n")
     for (p in PROBES) {
-        val toks = p.spec.split('|')
+        // 空串 = 零实参（三条取色函数的 argumentTypeArray 为空）。
+        val toks = if (p.spec.isEmpty()) emptyList() else p.spec.split('|')
         val args = toks.map(::tokToArg)
         val argsText = toks.joinToString(",") { tokToText(it) }
         val result = try {
