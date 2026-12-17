@@ -13,7 +13,7 @@ import kotlin.test.assertTrue
  * 单测全绿、装配期 `Typeface.createFromAsset` 才抛 → 该族整屏回落 `Typeface.DEFAULT`
  * （机型相关字形），而设置页仍报着「覆盖率 99.99%」。
  *
- * 这里按 classpath 逐条验：九个 asset 都在、八份 sidecar 都在且 `#family` 与登记族名逐字相同
+ * 这里按 classpath 逐条验：十个 asset 都在、九份 sidecar 都在且 `#family` 与登记族名逐字相同
  * （sidecar 按族名查表，差一个字就静默退化成网格分档）。美咲与 Saitamaar 的口径：
  * 美咲**故意没有** sidecar（它严格 1:2，缺行即按 Grid 走），Saitamaar 有。
  */
@@ -22,6 +22,7 @@ class BundledFontAssetTest {
     /** 有 sidecar 的族（键 = 登记 id，值 = `<slug>-advance.txt`）。 */
     private val sidecarsByFamilyId = mapOf(
         "sarasa" to "fonts/sarasa-mono-sc-advance.txt",
+        "umeplus" to "fonts/umeplus-gothic-advance.txt",
         "lxgw" to "fonts/lxgw-wenkai-mono-advance.txt",
         "maple" to "fonts/maple-mono-cn-advance.txt",
         "xiaolai" to "fonts/xiaolai-mono-advance.txt",

@@ -99,3 +99,17 @@ sidecar = unifont-advance.txt
 sidecar-sha256 = c9588c235d9f9b05e67b6dc4dea5bcbfc91b401e101469834ebdc208c1018e9a
 occurrence-coverage = 100.000% (108464294/108464789 次), miss 495
 advance-top = [(1024, 7131), (512, 694), (0, 91)]
+
+[umeplus]
+family = UmePlus Gothic
+source = Debian fonts-umeplus 20180604 → umeplus-gothic.ttf（梅フォント/M+ 许可，可再配布）
+source-sha256 = b1578fb18bdc617aef13d0b0511ceacefaf2320bd1a9a1c577c7d6297bb07c3f
+unitsPerEm = 4096
+coverage = 5781/7956 (72.66%), miss 2175
+subset = umeplus-gothic-subset.ttf
+subset-sha256 = 045d72cb734d068239488db1864180aa88f263d2aa704bee5e1e909ad15fc57c
+subset-bytes = 1467572
+sidecar = umeplus-gothic-advance.txt
+sidecar-sha256 = cb76094adc0af38b01e16c38264b8180877926cc35d158e0498a1435d86cb52e
+occurrence-coverage = 96.550% (98825202/102356589 次), miss 3531387
+advance-top = [(4096, 5434), (2048, 352)]

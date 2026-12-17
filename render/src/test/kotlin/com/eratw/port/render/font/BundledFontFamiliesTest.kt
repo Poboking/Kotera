@@ -158,7 +158,62 @@ class BundledFontFamiliesTest {
         assertEquals(
             BundledFontFamilies.ALL.size,
             BundledFontFamilies.SELECTABLE.size,
-            "当前九族全部可选（Saitamaar 也提供选项）",
+            "当前十族全部可选（Saitamaar 也提供选项）",
+        )
+    }
+
+    /**
+     * 每游戏默认族覆盖（SHELL-PROFILE `defaultFont`）：配了 `UmePlus Gothic` 的包
+     * （eratk），语料里写的 `ＭＳ ゴシック` / 未知字体名 / 空名都落到它；登记族自己的名字
+     * 不受影响；列表首项跟着走；传 null / 未知名退回内建默认 Sarasa。
+     *
+     * 全局状态：用 try/finally 复位，别让别的用例（同 JVM）继承这份覆盖。
+     */
+    @Test
+    fun `默认族可按包覆盖且别名跟着默认族走`() {
+        try {
+            BundledFontFamilies.setDefaultFamilyOverride("UmePlus Gothic")
+            assertSame(BundledFontFamilies.UMEPLUS_GOTHIC, BundledFontFamilies.default)
+            // 语料 emuera.config 写的是 `ＭＳ ゴシック`（ConfigSpec 出厂值同）⇒ 折到本游戏默认族
+            assertSame(BundledFontFamilies.UMEPLUS_GOTHIC, BundledFontFamilies.resolve("ＭＳ ゴシック"))
+            assertSame(BundledFontFamilies.UMEPLUS_GOTHIC, BundledFontFamilies.resolve("MS Gothic"))
+            assertSame(BundledFontFamilies.UMEPLUS_GOTHIC, BundledFontFamilies.resolve("黑体"))
+            assertSame(BundledFontFamilies.UMEPLUS_GOTHIC, BundledFontFamilies.resolve(""))
+            assertSame(BundledFontFamilies.UMEPLUS_GOTHIC, BundledFontFamilies.resolve("NoSuchFont"))
+            // 登记族自己的名字仍精确命中
+            assertSame(BundledFontFamilies.SARASA, BundledFontFamilies.resolve("Sarasa Mono SC"))
+            assertSame(BundledFontFamilies.SAITAMAAR, BundledFontFamilies.resolve("Saitamaar"))
+            // 设置页列表：默认族排第一，其余顺序不变
+            assertEquals(BundledFontFamilies.UMEPLUS_GOTHIC, BundledFontFamilies.SELECTABLE.first())
+            assertEquals(
+                BundledFontFamilies.ALL.size,
+                BundledFontFamilies.SELECTABLE.size,
+                "覆盖默认族后选择列表不丢项",
+            )
+            // 覆盖只认登记名 / id；未知名 = 取消覆盖（不抛、不落半边）
+            BundledFontFamilies.setDefaultFamilyOverride("NoSuchFont")
+            assertSame(BundledFontFamilies.SARASA, BundledFontFamilies.default)
+            BundledFontFamilies.setDefaultFamilyOverride("umeplus")
+            assertSame(BundledFontFamilies.UMEPLUS_GOTHIC, BundledFontFamilies.default)
+        } finally {
+            BundledFontFamilies.setDefaultFamilyOverride(null)
+        }
+        assertSame(BundledFontFamilies.SARASA, BundledFontFamilies.default)
+        assertSame(BundledFontFamilies.SARASA, BundledFontFamilies.resolve("ＭＳ ゴシック"))
+        assertEquals(BundledFontFamilies.SARASA, BundledFontFamilies.SELECTABLE.first())
+    }
+
+    @Test
+    fun `UmePlus Gothic 按族名与别名命中且是严格 1 to 2 的 MS Gothic 替身`() {
+        assertSame(BundledFontFamilies.UMEPLUS_GOTHIC, BundledFontFamilies.resolve("UmePlus Gothic"))
+        assertSame(BundledFontFamilies.UMEPLUS_GOTHIC, BundledFontFamilies.resolve("umeplus-gothic"))
+        assertSame(BundledFontFamilies.UMEPLUS_GOTHIC, BundledFontFamilies.resolve("umeplus"))
+        assertEquals("UmePlus Gothic", BundledFontFamilies.UMEPLUS_GOTHIC.family)
+        assertTrue(BundledFontFamilies.UMEPLUS_GOTHIC.selectable, "UmePlus Gothic 必须进选择列表")
+        // 缺字回落：不能落回自己，先兜 Sarasa（简中覆盖最高）再兜 Unifont
+        assertEquals(
+            listOf(BundledFontFamilies.SARASA, BundledFontFamilies.UNIFONT),
+            BundledFontFamilies.fallbacksFor(BundledFontFamilies.UMEPLUS_GOTHIC),
         )
     }
 
@@ -170,6 +225,7 @@ class BundledFontFamiliesTest {
         // 2026-11-05，4.981 语料重扫（闭包 7956 码点，分母 108,464,789 次）
         val expected = mapOf(
             "sarasa" to (7880 to 1056),
+            "umeplus" to (5781 to 3531387),
             "lxgw" to (7651 to 42354),
             "maple" to (7213 to 887528),
             "xiaolai" to (7637 to 6554),

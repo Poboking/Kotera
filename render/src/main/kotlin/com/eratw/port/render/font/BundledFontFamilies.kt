@@ -94,6 +94,20 @@ data class BundledFontFamily(
  * | Ark Pixel 12px | OFL-1.1 | 1200 | 7146/7956 = 89.82% | 99.515% | 600 : 1200 | 备选（像素，点字更全） |
  * | **Saitamaar** | 公有领域 | 1280 | 5169/7956 = 64.97% | 95.300% | 比例 | 字符画族（`SETFONT "Saitamaar"`） |
  * | **MisakiGothic** | 自由使用（門真なむ） | 2048 | 4977/7956 = 62.56% | 95.031% | 严格 1:2 | 观感档 |
+ * | **UmePlus Gothic** | 梅フォント / M+ 许可（可再配布） | 4096 | 5781/7956 = 72.66% | 96.550%※ | 2048 : 4096 | `ＭＳ ゴシック` 同格宽替身（eratk 默认） |
+ *
+ * ※ UmePlus Gothic 的字段数覆盖是在本机 4.981-261017 语料树（`ERATW_GAMEDIR/ERB`，
+ * 102,356,589 次 / 7,929 种）实测的，按 `BundledFontFamily.occurrenceTotal` 逐族登记新分母
+ * （其余九族仍是 261017 快照旧扫描口径的 108,464,789 次），不混算。
+ *
+ * ## 每游戏的默认族（SHELL-PROFILE `defaultFont`）
+ *
+ * 原版 `FONT NAME:ＭＳ ゴシック` 的语料（eratk 等）按 MS Gothic 的全角=2×半角格宽画地图 /
+ * 字符画；MS Gothic 是微软专有字体（name ID 13 禁止再分发，`tools/fontsubset/guard_source`
+ * 硬拒），因此随包给的是**同格宽替身 UmePlus Gothic**（自由许可、严格 1:2）。
+ * 壳层 `profile.json` 的 `defaultFont` 经 Gradle `resValue` → [setDefaultFamilyOverride]
+ * 在 `Application.onCreate` 落定，把「空名 / 未知字体名 / PC 原版字体别名」的落点从
+ * [SARASA] 换成该族；未配的包（eraTW 线）逐字不变。
  *
  * Cubic 11 与 DotGothic16 仍**淘汰**：前者 169 个码点 advance = 1300（upem 1200），
  * 超出一个全角格、屏上会压到下一格；后者是 JIS X 0208 口径，中文简体字大面积缺失。
@@ -115,9 +129,10 @@ data class BundledFontFamily(
  * ## 名称解析
  *
  * ```
- * resolve(requested):  requested 空/未登记 -> DEFAULT（Sarasa Mono SC）
+ * resolve(requested):  requested 空/未登记 -> default（缺省 Sarasa Mono SC；壳层可配置覆盖）
  *                      requested 命中登记族名 -> 该族
- *                      别名表（黑体 / SimHei / ＭＳ ゴシック …）-> DEFAULT
+ *                      PC 原版系统字体名（黑体 / SimHei / ＭＳ ゴシック …）-> default
+ *                      登记族别名（sarasa mono / lxgw-wenkai-mono …）-> 该族
  * ```
  *
  * **永不抛、永不返回 null** —— 与 `FontFactory.GetFont` 的 try/catch → null 同向
@@ -125,7 +140,7 @@ data class BundledFontFamily(
  */
 object BundledFontFamilies {
 
-    /** 默认正文族 —— 原版黑体的合法替身；设置页没选、配置值是未知字体名时都落这里。 */
+    /** 内建默认正文族 —— 原版黑体的合法替身；未配 `defaultFont` 的包一直用它。 */
     const val DEFAULT_FAMILY: String = "Sarasa Mono SC"
 
     /** 字符画族（`SETFONT "Saitamaar"` 的落点，语料里 14 处）。 */
@@ -330,16 +345,90 @@ object BundledFontFamilies {
         note = "GNU Unifont 16px · OFL-1.1 · 兜底族（只差 emoji/私用区）",
     )
 
-    /** 全部登记族（顺序即设置页展示顺序：默认族在最前）。 */
-    val ALL: List<BundledFontFamily> = listOf(
-        SARASA, LXGW_WENKAI, MAPLE_MONO, XIAOLAI_MONO, SAITAMAAR, MISAKI, FUSION_PIXEL, ARK_PIXEL, UNIFONT,
+    /**
+     * UmePlus Gothic（梅フォント＋，`ＭＳ ゴシック` 的**同格宽合法替身**）：eratk 的默认族。
+     *
+     * 来源：Debian `fonts-umeplus` 20180604 的 `umeplus-gothic.ttf`（梅フォント 汉字 + M+ 假名/拉丁，
+     * 两个许可都允许商用/复制/再配布/修改，原文见 `fonts/LICENSE-UmePlus.txt`）。
+     * 源包说明它按 MS Gothic 的格宽设计；实测 upem 4096 下 advance 只有 4096（全角）与 2048（半角）
+     * 两种 —— **严格 1:2**，`ＭＳ ゴシック` 语料的地图 / 字符画按它排不会错格。
+     *
+     * MS Gothic 本身不能随包（微软 name ID 13 禁止子集再分发，`guard_source` 硬拒），
+     * 所以 eratk 的 `profile.json` 把 `defaultFont` 配到本族：语料 `emuera.config` 里的
+     * `フォント名:ＭＳ ゴシック` 经 [DEFAULT_ALIASES] 折到本游戏的默认族 = 本族。
+     *
+     * 读数：种类覆盖 5781/7956 = 72.66%（日文字体缺大量简体字，缺字走随包回落链
+     * `UmePlus Gothic → Sarasa → Unifont`），字数覆盖 96.550%（缺 3,531,387 次 / 102,356,589 次，
+     * 实测语料树 = 本机 4.981-261017；[occurrenceTotal] 按族单独登记，不冒充历史族的旧分母）。
+     */
+    val UMEPLUS_GOTHIC: BundledFontFamily = BundledFontFamily(
+        id = "umeplus",
+        family = "UmePlus Gothic",
+        asset = "fonts/umeplus-gothic-subset.ttf",
+        designPx = 18,
+        coverageHit = 5781,
+        coverageTotal = REQUIRED_CODEPOINTS,
+        occurrenceCoverage = 0.9654991727,
+        occurrenceMissing = 3531387,
+        selectable = true,
+        note = "梅フォント＋ · 梅/M+ 许可 · MS Gothic 同格宽替身 · 严格 1:2",
+        displayName = "UmePlus Gothic（MS Gothic 同格宽替身）",
+        occurrenceTotal = 102_356_589L,
     )
 
-    /** 可进设置页「正文字体」列表的族。 */
-    val SELECTABLE: List<BundledFontFamily> = ALL.filter { it.selectable }
+    /** 全部登记族（顺序即设置页展示顺序；默认族由 [SELECTABLE] 提到首位）。 */
+    val ALL: List<BundledFontFamily> = listOf(
+        SARASA, UMEPLUS_GOTHIC, LXGW_WENKAI, MAPLE_MONO, XIAOLAI_MONO, SAITAMAAR, MISAKI,
+        FUSION_PIXEL, ARK_PIXEL, UNIFONT,
+    )
 
-    /** 默认族实体。 */
-    val default: BundledFontFamily get() = SARASA
+    /**
+     * 壳层配置覆盖的默认族（SHELL-PROFILE `defaultFont`；由 `Application.onCreate` 装配）。
+     * null = 用内建默认 [SARASA]。`@Volatile`：装配在进程入口，读取在 UI / 渲染线程。
+     */
+    @Volatile
+    private var defaultOverride: BundledFontFamily? = null
+
+    /**
+     * 把本进程的默认族改成本包配置的族（如 eratk 的 `UmePlus Gothic`）。
+     *
+     * 传 null / 空白 = 取消覆盖；未登记的名字同样取消覆盖（与 [resolve] 的「永不抛」同纪律：
+     * 壳层配错字体名只该退回内建默认，不该开不了机）。只认登记族名与登记 id，不认别名表。
+     *
+     * **调用时机**：必须在任何界面 / 渲染尺 / 宽度缓存创建之前（`EratwApplication.onCreate`
+     * 早于一切 Activity / View）；之后再改，已经建好的 `ResolvedFontFamilyCache` / 宽度缓存
+     * 里可能还存着旧默认族的解算结果。
+     *
+     * 影响面（全部经 [default] 取值）：空名 / 未知名 / PC 原版字体别名（[DEFAULT_ALIASES]）的落点，
+     * 以及 [SELECTABLE] 的首项。登记族自己的族名（`Sarasa Mono SC` / `Saitamaar` …）不受影响。
+     */
+    fun setDefaultFamilyOverride(requested: String?) {
+        defaultOverride = if (requested.isNullOrBlank()) null else explicitOf(requested)
+    }
+
+    /** 精确查族（登记族名，或登记 id）——不查别名表；不命中返回 null。 */
+    private fun explicitOf(requested: String): BundledFontFamily? {
+        val key = normalize(requested)
+        byNormalizedKey(key)?.let { return it }
+        return ALL.firstOrNull { it.id == key }
+    }
+
+    /**
+     * 可进设置页「正文字体」列表的族，**默认族恒排第一**（其余保持 [ALL] 顺序）。
+     *
+     * 做成 getter 而不是 `val`：默认族可经 [setDefaultFamilyOverride] 按包改
+     * （eratk = UmePlus Gothic），列表首项要跟着走，否则设置页会把「默认」标回 Sarasa。
+     */
+    val SELECTABLE: List<BundledFontFamily>
+        get() {
+            val current = default
+            val base = ALL.filter { it.selectable }
+            if (base.none { it.id == current.id }) return base
+            return listOf(current) + base.filter { it.id != current.id }
+        }
+
+    /** 默认族实体：壳层覆盖优先，缺省 [SARASA]。 */
+    val default: BundledFontFamily get() = defaultOverride ?: SARASA
 
     /**
      * 兜底段（**不含选中族自身**，已去重）—— 只回答「选中族之后试谁」，
@@ -348,7 +437,8 @@ object BundledFontFamilies {
      *
      * 规则只有一条：选中族 → [SARASA] → [UNIFONT]，去掉重复项。
      * 因此默认族 Sarasa 的兜底段是 `[Unifont]`，Unifont 的是 `[Sarasa]`，
-     * 其它族是 `[Sarasa, Unifont]`。整段只含随包族 ⇒ 机型无关。
+     * 其它族（含 UmePlus Gothic：只覆盖 72.66% 码点，缺的简体字走这里）是 `[Sarasa, Unifont]`。
+     * 整段只含随包族 ⇒ 机型无关。
      */
     fun fallbacksFor(family: BundledFontFamily): List<BundledFontFamily> {
         val chain = ArrayList<BundledFontFamily>(2)
@@ -359,24 +449,33 @@ object BundledFontFamilies {
     }
 
     /**
-     * 等价族名（PC 上的真字体名）→ 登记族。
+     * PC 原版系统字体名（`ＭＳ ゴシック` / `黑体` / `SimHei` …）→ **本游戏的默认替身族**。
      *
-     * 为什么要这张别名表：语料里 `SETFONT` / `FONT NAME:` 写的是 PC 字体名
-     * （`ＭＳ ゴシック`、`黑体` …），安卓上没有这些字体。全键**小写去空白**后比对，
-     * 命中即折到默认族 —— 原版那一步是 GDI 通用替换（`FontFactory.cs:33-48`），
-     * 移植侧折到默认族（当前 Sarasa Mono SC），语义等价。
+     * 语料里 `SETFONT` / `FONT NAME:` 写的是 Windows 自带字体名，安卓上没有这些字体；
+     * 原版那一步是 GDI 通用替换（`FontFactory.cs:33-48`），移植侧把这些名字折到 [default]：
+     * 未配 `defaultFont` 时 = Sarasa Mono SC（与引入本配置前逐字相同），
+     * 配了 `defaultFont: UmePlus Gothic` 的 eratk 则折到 UmePlus Gothic（`ＭＳ ゴシック` 的同格宽替身）。
+     *
+     * 全键**小写去空白**后比对；登记族名自己的精确命中优先（见 [resolve]）。
      */
-    private val ALIASES: Map<String, String> = buildMap {
-        // 原版正文（黑体 / SimHei）与 Emuera 默认字体（ConfigSpec.kt:122）的各种写法
+    private val DEFAULT_ALIASES: Set<String> = buildSet {
         for (name in listOf(
             "ｍｓ ゴシック", "ms gothic", "ｍｓ ｐゴシック", "ms p gothic",
             "ｍｓ 明朝", "ms mincho", "黑体", "simhei", "宋体", "simsun",
             "等线", "dengxian",
-            "sarasa gothic sc", "sarasa mono", "更纱黑体", "更纱黑体等宽",
         )) {
+            add(normalize(name))
+        }
+    }
+
+    /**
+     * 登记族的习惯写法（连字符 / 空格差异）→ 登记族 id。
+     * 与 [DEFAULT_ALIASES] 分开：这些指向**具体某族**，不随游戏的默认族覆盖漂移。
+     */
+    private val ALIASES: Map<String, String> = buildMap {
+        for (name in listOf("sarasa gothic sc", "sarasa mono", "更纱黑体", "更纱黑体等宽")) {
             put(normalize(name), SARASA.id)
         }
-        // 新族的习惯写法（连字符 / 空格差异）折到登记族
         for (name in listOf("lxgw wenkai mono", "lxgw-wenkai-mono", "lxgw wenkai", "霞鹜文楷等宽")) {
             put(normalize(name), LXGW_WENKAI.id)
         }
@@ -388,6 +487,9 @@ object BundledFontFamilies {
         }
         for (name in listOf("saitamaar", "saitama ar")) {
             put(normalize(name), SAITAMAAR.id)
+        }
+        for (name in listOf("umeplus-gothic", "umeplus", "梅plusゴシック")) {
+            put(normalize(name), UMEPLUS_GOTHIC.id)
         }
     }
 
@@ -421,7 +523,7 @@ object BundledFontFamilies {
         return null
     }
 
-    /** 按 id 查（`sarasa` / `lxgw` / `maple` / `xiaolai` / `saitamaar` / `misaki` / `fusion` / `ark` / `unifont`）。 */
+    /** 按 id 查（`sarasa` / `umeplus` / `lxgw` / `maple` / `xiaolai` / `saitamaar` / `misaki` / `fusion` / `ark` / `unifont`）。 */
     fun byId(id: String): BundledFontFamily? = ALL.firstOrNull { it.id == id }
 
     /** 按族名精确查（大小写不敏感，空白已归一）。 */
@@ -430,13 +532,14 @@ object BundledFontFamilies {
     /**
      * 配置里的字体名 → 实际使用的族。**永不返回 null、永不抛。**
      *
-     * 优先级：登记族名 > 别名表 > 默认族。
+     * 优先级：登记族名 > PC 原版字体别名（→ [default]）> 登记族别名 > [default]。
      * 请求名只归一一次（旧实现 `byFamily` 与别名表各归一一遍，白做一次）。
      */
     fun resolve(requested: String?): BundledFontFamily {
         if (requested.isNullOrBlank()) return default
         val key = normalize(requested)
         byNormalizedKey(key)?.let { return it }
+        if (key in DEFAULT_ALIASES) return default
         ALIASES[key]?.let { return byId(it) ?: default }
         return default
     }

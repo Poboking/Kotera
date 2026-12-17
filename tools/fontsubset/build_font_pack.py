@@ -20,12 +20,21 @@
 | Fusion Pixel 12px | `@fontpkg/fusion-pixel` 20220405 | OFL-1.1 | 缝合像素字体，upem 1200，半角 600 |
 | Ark Pixel 12px | 仓内 `app/src/main/res/font/ark_pixel.ttf` | OFL-1.1 | 12px 点阵，upem 1200，半角 600 |
 | Unifont 15.0.01 | `@fontpkg/unifont` 15.0.1 | OFL-1.1 / GPLv2+FE | 16px 点阵，upem 1024，半角 512 |
+| **UmePlus Gothic** | Debian `fonts-umeplus` 20180604（梅フォント＋） | 梅フォント / M+ 许可（自由再配布） | MS Gothic 同格宽替身，upem 4096，半角 2048，严格 1:2 |
 
 原版正文用的是 `emuera.config` 的 `FONT NAME:黑体`（Windows 的 SimHei）。SimHei 是
 微软专有字体，name ID 13 没有子集再分发权，**不能随包**；`guard_source` 对
 `msgothic` / `msmincho` / `msyh` / `simhei` / `simsun` / `meiryo` / `yugothic` 硬性拒绝
 （它们只允许本机跑 `probe_metrics.py` 做度量参照）。默认族因此取**观感与格宽最接近
 SimHei 的合法开源替代**：Sarasa Mono SC（Source Han Sans 字形，strict 1:2）。
+
+**UmePlus Gothic**（`umeplus`）是给「`FONT NAME:ＭＳ ゴシック` 的游戏」准备的第二顺位
+替身（eratk 等日文语料的地图/字符画按 MS Gothic 的全角=2×半角格宽排布；eratk 的
+`profile.json` 把 `defaultFont` 指到它）。MS Gothic 本身仍被 `guard_source` 拒绝
+（name ID 13 明令不得再分发），UmePlus Gothic 的许可则明文允许商用/复制/再配布与修改
+（源包 `README.md` 说明它 = 梅フォント 汉字 + M+ 假名/拉丁，两个许可都写了这句话）。
+它只覆盖 7956 码点闭包里的 5781 个（日文字体缺简体字），缺字由随包回落链
+`选中族 → Sarasa → Unifont` 兜住。
 
 ## 两个覆盖率口径（选默认族必须看后者）
 
@@ -144,6 +153,22 @@ CANDIDATES = [
         "source": os.environ.get("ERATW_FONT_UNIFONT", ""),
         "source_note": "npm @fontpkg/unifont 15.0.1 → package/unifont-15.0.01.ttf（OFL-1.1 / GPLv2+FE）",
         "license": "LICENSE-Unifont.txt",
+    },
+    {
+        # ＭＳ ゴシック 的同格宽合法替身：梅フォント（汉字）+ M+（假名/拉丁）拼成的
+        # UmePlus Gothic，advance 严格 1:2（upem 4096：半角 2048 / 全角 4096），
+        # 许可明文允许复制/再配布/修改（见 LICENSE-UmePlus.txt）。
+        # 源字体从 Debian `fonts-umeplus` 的 orig tar 取，解压后的默认位置在
+        # EraPorter/out/font-src/umeplus-fonts-20180604/umeplus-gothic.ttf（不入库）。
+        "id": "umeplus",
+        "family": "UmePlus Gothic",
+        "slug": "umeplus-gothic",
+        "size": 18,
+        "source": os.environ.get("ERATW_FONT_UMEPLUS", "") or os.path.join(
+            os.path.dirname(ANDROID_ROOT), "out", "font-src", "umeplus-fonts-20180604", "umeplus-gothic.ttf"
+        ),
+        "source_note": "Debian fonts-umeplus 20180604 → umeplus-gothic.ttf（梅フォント/M+ 许可，可再配布）",
+        "license": "LICENSE-UmePlus.txt",
     },
 ]
 
