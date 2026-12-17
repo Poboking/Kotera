@@ -27,7 +27,7 @@ import kotlin.test.assertTrue
  * | `height` 缺省 = FontSize 一行高 | `ConsoleImagePart.cs:66` | 无尺寸那条 |
  * | `width` 缺省 = 基图纵横比 `DestBaseSize.Width * h / Height` | `ConsoleImagePart.cs:67-71` | 纵横比推宽那条 |
  * | 带 `px` 用像素、否则按 FontSize 百分比 | `ConsoleImagePart.cs:66,78` | 百分比那条 |
- * | `ypos`：px 按字号、百分比按**行高** | `ConsoleImagePart.cs:81` + 端口行高口径 | ypos 两条 |
+ * | `ypos`：px 与百分比都按字号 | `ConsoleImagePart.cs:81` | ypos 两条 |
  * | `srcb=''` 视作没有 | `FunctionIdentifier.cs:423-426`（PRINT_IMG 侧同式） | srcb 那条 |
  * | `shape type='rect'` 4 参守卫 `x>=0 && w>0 && h>0` | `ConsoleShapePart.cs:56-69` | 负宽不成立那条 |
  * | `shape type='space'` 只有 1 参形态有效 | `ConsoleShapePart.cs:50-55` | space 那条 |
@@ -143,9 +143,8 @@ class HtmlRunFlattenTest {
         val px = flatten("<img src='a' height='30px' ypos='20px'>").single().graphic as InlineGraphic.Image
         assertEquals(20, px.yOffsetPx)
         val pct = flatten("<img src='a' height='30px' ypos='50'>").single().graphic as InlineGraphic.Image
-        // 百分比按**行高**折（`CellMetrics(18)` 的行高 = 19）。本夹具上 50*19/100 与
-        // 50*18/100 同为 9，看不出差别；真机档的差异由下面的「百分比 ypos 按行高折」两例钉住。
-        assertEquals(9, pct.yOffsetPx, "50 * 19 / 100 = 9（整数除）")
+        // 百分比按字号折（`CellMetrics(18)` 的字号 = 18，行高 19）：50 * 18 / 100 = 9。
+        assertEquals(9, pct.yOffsetPx, "50 * 18 / 100 = 9（整数除）")
     }
 
     /** `srcb=''` 等于没给（`FunctionIdentifier.cs:423-426` 的空串置 null）。 */
@@ -208,24 +207,42 @@ class HtmlRunFlattenTest {
     }
 
     /**
-     * 百分比 `ypos` 必须按**行高**折（2026-11-03 立绘压字）。
+     * 百分比 `ypos` 按**字号**折（原版 `ConsoleImagePart.cs:81` 的 `num × Config.FontSize / 100`）。
      *
-     * 语料的 `ypos` 百分比是「几行」的另一种写法（`グラフィック表示.ERB:219`：一行 = 100 点），
-     * 而端口一行 = 行高（41/43 档 43px）≠ 字号（41px）。按字号折每挂一行欠 2px，
-     * 挂 12 行欠 24px —— 图底越进后面的台词行，正是玩家报的「立绘过大遮住字」。
+     * 41/43 夹具：按行高折得 -516，按字号折得 -492。原版从不认 `LINE HEIGHT` ——
+     * eraTW 那类把行数写进 `ypos` 的语料自己乘 `一行の高さ / フォントサイズ`
+     * （`グラフィック表示.ERB:219`），按字号折回去仍得到 `K × 行高`；而直接写百分比定位的
+     * 语料（eraQueenA+ 人外扩展版 `ypos='-950'` / `'-200'`，配置 17/20）在端口按行高折
+     * 会被放大 20/17 倍，标题图被裁、立绘上飘。
      */
     @Test
-    fun `百分比 ypos 按行高折：挂 12 行正好挂回 12 行`() {
+    fun `百分比 ypos 按字号折`() {
         val g = image(deviceFlat(18).flatten(htmlRun("<img src='a' height='180px' ypos='-1200'>")))
-        assertEquals(410, g.heightPx, "height 仍按字号折（不跟着换尺）")
-        assertEquals(-516, g.yOffsetPx, "-1200% = 12 行 × 43px")
+        assertEquals(410, g.heightPx, "height 按字号折")
+        assertEquals(-492, g.yOffsetPx, "-1200% = 12 × 41px（按字号，不按行高）")
     }
 
-    /** 正向下推同尺（`IMAGE2.ERB:604` / X 光叠层）：少推就顶进上一行，即「压上面的字」。 */
+    /** 正向下推同尺（`IMAGE2.ERB:604` / X 光叠层）：同一把字号尺。 */
     @Test
-    fun `百分比 ypos 正向下推也按行高折`() {
+    fun `百分比 ypos 正向下推也按字号折`() {
         val g = image(deviceFlat(18).flatten(htmlRun("<img src='a' height='180px' ypos='500'>")))
-        assertEquals(215, g.yOffsetPx, "500% = 5 行 × 43px")
+        assertEquals(205, g.yOffsetPx, "500% = 5 × 41px")
+    }
+
+    /**
+     * 把行数写进 `ypos` 的语料（eraTW `グラフィック表示.ERB:219`）：
+     * `ypos = 100 × K × (行高 / 字号)`，按字号折回后仍应得到 `K × 行高`（整数除误差 ≤1px）。
+     */
+    @Test
+    fun `语料自带行高换算的 ypos 折回后仍是整数行`() {
+        val k = 12
+        val ypos = -(100 * k * 43 / 41)
+        val g = image(deviceFlat(18).flatten(htmlRun("<img src='a' height='180px' ypos='$ypos'>")))
+        val expected = -k * 43
+        assertTrue(
+            kotlin.math.abs(g.yOffsetPx - expected) <= 1,
+            "允许 1px 整数除误差内应等于 $expected，实际 ${g.yOffsetPx}",
+        )
     }
 
     /** `<shape>` 的两支（1 参宽 / 4 参 x,y,w,h）与 img 同尺，否则色块与立绘各行其是。 */

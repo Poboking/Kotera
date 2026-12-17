@@ -696,21 +696,20 @@ class HtmlRunFlatten(
     /**
      * `<img>`：尺寸换算逐条照 `ConsoleImagePart.cs:66-82`，缺宽时按纵横比推。
      *
-     * ## 竖向：`height` 按字号、百分比 `ypos` 按行高（2026-11-03 立绘压字）
+     * ## 竖向：`height` 与百分比 `ypos` 都按字号（原版 `ConsoleImagePart.cs:66,78,81`）
      *
-     * `height` 两支与 `ypos` 的 `px` 支都按字号折（`ConsoleImagePart.cs:66,78,81`）。
-     * **百分比 `ypos` 是唯一的例外**：语料把它当「几行」写 —— `グラフィック表示.ERB:219` 用
-     * `100 × K × (一行の高さ / フォントサイズ)` 把行数折进百分比（本语料 18/18 ⇒ 一行 = 100 点），
-     * `PRINT_IMAGE` / `IMAGE2.ERB:604` / `INFO.ERB:1305` 的叠层同形。端口一行 = 行高
-     * （字号 × 19/18），不等于字号 ⇒ 照字号折会每挂一行欠 `行高 − 字号`（41/43 档 2px/行），
-     * 叠层或挂图累积后图底越进下面的文字、或被原版补铺语义画在文字之上。
-     * `height` **不能**跟着换尺：`height='180px'` 与 `height='1000'` 必须同高
-     * （`HtmlRunFlattenTest` 的「真机档下 px 与百分比折成同一个高」与
-     * `PortraitRowGapTest` 的空档判据），换尺会把两者拆成 410 / 430 两个数。
+     * `height` 两支、`ypos` 的 `px` 支与百分比支都按字号折，与原版逐式一致：
+     * `top = raw_ypos.isPx ? num : num × Config.FontSize / 100`。
      *
-     * TODO(verify)：百分比 `ypos` 的「行」语义以语料 `FONT SIZE == LINE HEIGHT` 为前提；
-     * 玩家把两键配成不等时这一支会残留 `K × 行高 × (1 − LINE/字体)` 的偏移。要收干净
-     * 得把 `Config.LineHeight` 也报进渲染层（`GameSession` 现在只报字号）。
+     * **百分比 `ypos` 不能按行高折**：原版只认 `Config.FontSize`，从不认 `LINE HEIGHT`。
+     * 把「行」写进 `ypos` 的语料（如 eraTW 的 `グラフィック表示.ERB:219`：
+     * `100 × K × (一行の高さ / フォントサイズ)`）自己会乘 `lineHeight / fontSize` 的比值，
+     * 端口按 `fontPixelSize` 折回去仍精确得到 `K × 端口行高`（端口行高 = 字号 × 语料行高比）。
+     * 而没做这层换算、直接写百分比定位的语料（如 eraQueenA+ 人外扩展版的
+     * `ypos='-950'` 标题图、`ypos='-200'` 人物简介立绘）在 17/20 配置下若按行高折，
+     * 偏移会被放大 `20/17` 倍：标题图被顶出屏幕顶部裁掉、立绘整行上飘。
+     * `height` 同理不换尺（`height='180px'` 与 `height='1000'` 必须同高，见
+     * `HtmlRunFlattenTest` 的「真机档下 px 与百分比折成同一个高」）。
      *
      * **不做任何横向夹取**：原版 `destRect` 就是 `(0, top, Width, num)`（`ConsoleImagePart.cs:82`），
      * 宽度只由 `height` / `width` 两个属性与基图纵横比决定，与窗口宽无关。图比窗口宽时原版
@@ -816,13 +815,14 @@ class HtmlRunFlatten(
         val flipY = heightPx < 0
         val layoutW = kotlin.math.abs(widthPx)
         val layoutH = kotlin.math.abs(heightPx)
-        // 百分比 `ypos` 在语料里是「几行」的另一种写法（见 emitImage 的 KDoc）：
-        // 端口一行 = 行高 ≠ 字号，必须按行高折。Long 中间量与 [CellMetrics.scriptPixels]
-        // 同一条「不许 Int 回绕」的纪律。
+        // 百分比 `ypos` 按字号折（原版 `ConsoleImagePart.cs:81`：`num × Config.FontSize / 100`），
+        // 与 `height` 百分比、`px` 支同一把尺；按行高折会把未自带行高换算的语料整体推偏
+        // （见 emitImage 的 KDoc）。Long 中间量与 [CellMetrics.scriptPixels] 同一条
+        // 「不许 Int 回绕」的纪律。
         val yOffsetPx = when {
             ypos == null -> 0
             ypos.isPx -> scriptPx(ypos.num)
-            else -> (ypos.num.toLong() * metrics.lineHeight / 100)
+            else -> (ypos.num.toLong() * fontPx / PERCENT_DENOMINATOR)
                 .coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong())
                 .toInt()
         }
