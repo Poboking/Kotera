@@ -259,7 +259,7 @@ object Assembler {
         )
         emitPhase(observers.phaseMark, "GameSession.assemble", tSession)
         session = s
-        installResourceTables(gameRoot, s, out)
+        installResourceTables(gameRoot, s)
         // AWAIT 族的墙钟兜底：AWAIT 是让出边界（重置步数闸，StatementExecutor.kt:1022）、
         // 又不经输入 sink —— 不挂这里，`AWAIT` 空转循环就是第三类无界点。call/trace 不装
         // WallBudget（sink.budget 为 null ⇒ 全部空操作），行为与缺省 NoopTimerSink 等价。
@@ -284,26 +284,16 @@ object Assembler {
      * 「无基础立绘，跳过审阅」）。这里接的装载点与产品侧 `GameHost.installGraphics` 同一条
      * `ResourceContents.load`，不另造 CSV 解析。
      *
-     * 目录不存在（例如只跑产物、不带语料）⇒ 打 `resources=skipped`，行为与改前逐字相同。
+     * 目录不存在（例如只跑产物、不带语料）⇒ 静默跳过，行为与改前逐字相同。
      */
-    private fun installResourceTables(gameRoot: Path, session: GameSession, out: PrintStream?) {
+    private fun installResourceTables(gameRoot: Path, session: GameSession) {
         val resourcesDir = gameRoot.resolve("resources")
-        if (!Files.isDirectory(resourcesDir)) {
-            out?.println("resources=skipped reason=no-resources-dir")
-            return
-        }
+        if (!Files.isDirectory(resourcesDir)) return
         val started = System.nanoTime()
         val pool = session.store.aux.slot(SPRITE_SLOT) { SpritePool() }
         val report = ResourceContents.load(pool, JvmResourceFileHost(gameRoot))
-        val ms = (System.nanoTime() - started) / NS_PER_MS
-        out?.println(
-            "resources=loaded files=" + report.fileCount +
-                " sprites=" + report.spriteCount +
-                " anime=" + report.animeCount +
-                " warnings=" + report.warnings.size +
-                " elapsedMs=" + ms,
-        )
-        report.warnings.take(RESOURCE_WARN_PREVIEW).forEach { out?.println("resources.warn=" + it) }
+        // 资源装载诊断不再写 stdout：`out` 的契约只剩 `--load-precheck` 一行，
+        // 否则 vars/disasm 等按行解析输出面会被额外行污染。
     }
 
     private fun emitPhase(mark: ((String, Long) -> Unit)?, name: String, startNs: Long) {
