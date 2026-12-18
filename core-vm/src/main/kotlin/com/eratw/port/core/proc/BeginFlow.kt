@@ -856,6 +856,27 @@ class BeginFlow(
     }
 
     /**
+     * 桌面批量探针（vmdbg probe）的**隔离态**复位：把状态机指针与全部进程内瞬态
+     * （指令菜单表/批次队列交付位/等待与校验标志）还原成出厂态，再由调用方把 [state]
+     * 设回基线锚点。只动状态机自身字段，不触碰变量池（变量与 RNG 由快照还原负责）。
+     */
+    fun resetTransientForProbe(anchor: SystemStateCode) {
+        state = anchor
+        calledWhenNormal = true
+        selectedType = null
+        lastCalledComable = -1
+        lastAddCom = -1
+        comAble.clear()
+        userComDelivered = false
+        doTrainSelectCom = -1L
+        needWaitToEventComEnd = false
+        pendingComEndWait = false
+        needCheck = true
+        endNormalTerminal = false
+        saveTarget = -1
+    }
+
+    /**
      * 执行**一个**系统状态 handler。
      *
      * 开头的挂起 `BEGIN` 分支对应 `ProcessState.cs:352-362`：脚本函数栈清空时若

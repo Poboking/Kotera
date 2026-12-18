@@ -86,6 +86,13 @@ object MiniCorpus {
 @MINI_DB_MAX_CALL
 	SQL_CONNECT "MINI_DB", "Data Source=plugins/mini.db"
 	RESULT = MINI_DB_MAX()
+
+@MINI_MUTATE
+	GLOBAL_TOTAL = 123
+
+@MINI_EXPECT_BASE
+	SIF GLOBAL_TOTAL != 42
+		CALLFORM MINI_NOPE_POISONED
 """
 
     /** 装置产物：游戏根（只读面）+ erbc.v1 目录。 */
