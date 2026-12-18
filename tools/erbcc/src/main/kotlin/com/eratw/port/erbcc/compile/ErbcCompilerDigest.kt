@@ -32,8 +32,8 @@ import java.security.MessageDigest
  *   清单行序、bootMetadata、build-mode 档位、补丁应用都出自它，改驱动不改 core-vm 同样
  *   改变落盘产物与清单的生成方式。
  *
- * 所以本对象取**三棵整树**：`core-vm/src/commonMain/kotlin` + `core-vm/src/jvmMain/kotlin`
- * （编译器与装载器的 KMP 双源集）+ `tools/erbcc/src/main/kotlin`（erbcc CLI 与驱动）。
+ * 所以本对象取**两棵整树**：`core-vm/src/main/kotlin`
+ * （公开仓的单一主源集）+ `tools/erbcc/src/main/kotlin`（erbcc CLI 与驱动）。
  * 任何一处改动都可能进入产物字节或落盘方式；整树哈希的代价只有一次 mb 级读盘 + SHA-256
  * （实测几十毫秒），远比「漏一个包 ⇒ 判据静默失效」便宜。**宁可多不可漏**。（2026-11-09 前
  * 集合只有 core-vm 单根，`CorpusCompile`/`CorpusScan` 不在内 ⇒ 改驱动不重编、旧 `.erbc`
@@ -41,7 +41,7 @@ import java.security.MessageDigest
  *
  * ## digest 口径（确定性）
  *
- * 1. 文件集：[SOURCE_ROOTS_REL] 三棵树各自**递归**的全部 `.kt` 普通文件（不含测试源集）；
+ * 1. 文件集：[SOURCE_ROOTS_REL] 两棵树各自**递归**的全部 `.kt` 普通文件（不含测试源集）；
  * 2. 相对路径 = 相对**仓库根**的路径，`\` 统一成 `/`（清单里的路径口径同 `artifact` 行）；
  * 3. 按相对路径做字典序排序（`String` 自然序，与平台无关）—— 三棵合流后**全局**排序，
  *    不是根内排序后按根拼接；
@@ -57,15 +57,14 @@ import java.security.MessageDigest
 object ErbcCompilerDigest {
 
     /**
-     * 编译器源码根集合（相对仓库根）：core-vm KMP commonMain + jvmMain 两棵整树 +
-     * erbcc 驱动整树。
+     * 编译器源码根集合（相对仓库根）：core-vm 主源集整树 +
+     * erbcc 驱动整树（公开仓布局）。
      *
      * 集合里的每根都必须存在（缺一根 = 判据缺一角，[compute] 直接报错，不许静默降级成
      * 单根继续算）；三根的相对前缀天然互不为前缀，合流后按 [compute] 的口径 3 全局排序。
      */
     val SOURCE_ROOTS_REL: List<String> = listOf(
-        "core-vm/src/commonMain/kotlin",
-        "core-vm/src/jvmMain/kotlin",
+        "core-vm/src/main/kotlin",
         "tools/erbcc/src/main/kotlin",
     )
 
@@ -97,7 +96,7 @@ object ErbcCompilerDigest {
     /**
      * 计算 [repoRoot] 对应的编译器指纹。
      *
-     * @throws IllegalStateException [SOURCE_ROOTS_REL] 里任一根源码树不存在、或三棵合流后
+     * @throws IllegalStateException [SOURCE_ROOTS_REL] 里任一根源码树不存在、或两棵合流后
      *   一个 `.kt` 都没有（不能返回空哈希冒充「一致」—— 那等于把判据关掉）
      */
     fun compute(repoRoot: Path): Result {
