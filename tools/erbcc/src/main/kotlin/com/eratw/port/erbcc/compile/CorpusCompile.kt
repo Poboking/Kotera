@@ -15,6 +15,7 @@ import com.eratw.port.core.err.CodeEE
 import com.eratw.port.core.err.erbDisplayLine
 import com.eratw.port.core.frontend.DimKeyword
 import com.eratw.port.core.expr.Expr
+import com.eratw.port.core.expr.langCodepageOf
 import com.eratw.port.core.expr.OperandType
 import com.eratw.port.core.expr.ParserConfig
 import com.eratw.port.core.expr.StrLiteral
@@ -56,6 +57,8 @@ import com.eratw.port.core.stmt.Statement
 import com.eratw.port.core.stmt.IntAsignArgument
 import com.eratw.port.core.stmt.StrAsignArgument
 import com.eratw.port.core.stmt.VarDeclStmt
+import com.eratw.port.core.vars.ConfigColors
+import com.eratw.port.core.vars.DEFAULT_LANG_CODEPAGE
 import com.eratw.port.core.vars.DimSpec
 import com.eratw.port.core.vars.DimFoldSnapshot
 import com.eratw.port.core.vars.DimFunctionFolders
@@ -70,10 +73,12 @@ import com.eratw.port.erbcc.LoadWarning
 import com.eratw.port.erbcc.EngineProfileView
 import com.eratw.port.erbcc.EngineReportRow
 import com.eratw.port.erbcc.LabelTable
+import com.eratw.port.erbcc.SymbolConfig
 import com.eratw.port.erbcc.Symbols
 import com.erbcc.bridge.DimDrop
 import com.erbcc.bridge.buildExprCallTable
 import com.erbcc.bridge.buildFuncDims
+import com.erbcc.bridge.resolveSizeConsts
 import com.erbcc.bridge.sizeConsts
 import java.nio.file.Files
 import java.nio.file.Path
@@ -570,7 +575,13 @@ object CorpusCompile {
 
         // 1) 全量符号表（装载序 = LabelTable.loadOrder；含 ERH 宏/常量）
         //    `#DIM CONST` 求值留在本模块：注入 `::sizeConsts`（core 侧 `build` 无缺省值，ADR-010）
-        val symbolTable = LabelTable.build(root.toString(), sizeConsts = ::sizeConsts)
+        // lane-17：带 --engine-profile 时把目标档家族注入符号层（#DIM 保留名 / #LOCALFSIZE
+        // 按档门控；null = 零门控，I7）。只做参数转发，名单/判据在 core-vm 生成物里。
+        val symbolTable = LabelTable.build(
+            root.toString(),
+            SymbolConfig(engineFamily = engineProfile?.family),
+            sizeConsts = ::sizeConsts,
+        )
         val allDefs = symbolTable.nameKeys.flatMap { symbolTable.defsOf(it) }.sortedBy { it.defIndex }
 
         // 装载期告警（非致命；段序见 [CompileResult.warnings]）
@@ -655,7 +666,7 @@ object CorpusCompile {
         )
         // 未定义静态 CALL 目标（步骤 7 的空体桩面）→ 首个撞点（文件, 行号），键控唯一。
         val fnfSites = LinkedHashMap<String, Pair<String, Int>>()
-        // A1（2026-10-26 fixcore 波）：同一份 LexerConfig 同时喂下方 LineParser 与
+        // A1（2026-10-26 复核波）：同一份 LexerConfig 同时喂下方 LineParser 与
         // LogicalLineReader —— reader 此前漏接 config，SystemAllowFullSpace=NO 时
         // 行首全角空格的口径会与 LineParser 分叉。
         // ---- 编译期关键字表（解析期 Restructure 的数据面）----
@@ -714,6 +725,22 @@ object CorpusCompile {
             macros = symbolTable.config.macros,
             macroIgnoreCase = symbolTable.config.ignoreCase,
         )
+        // ---- 装载期静态颜色面（GETDEFCOLOR / GETDEFBGCOLOR / GETFOCUSCOLOR）----
+        // 原版这三个取色函数是**装载期可折叠**的（FunctionMethodCreator.cs:3656 / :3672 /
+        // :3689 的 CanRestructure=true，配 :9068 / :9069 / :9071 的注册行），
+        // 于是 `#DIM X = GETDEFCOLOR()` 在装载期折成 SingleLongTerm
+        // （FunctionMethodTerm.cs:35-56 → UserDefinedVariableData.cs:405-411）。
+        // 取值源是**配置链**（ConfigData.cs:479-510 的 _default.config → emuera.config →
+        // _fixed.config；出厂 ConfigData.cs:68-70 = 192,192,192 / 0,0,0 / 255,255,0），
+        // 不是控制台当前态 —— 后者才是 GETCOLOR/GETBGCOLOR 的口径（CanRestructure=false）。
+        // 缺陷原型（eraFGOK 真机，2026-12-10）：`SYSTEM/_FUNCTION_DESIGN.ERB:467`
+        // `#DIM 指定カラー = GETDEFCOLOR()` 因折叠面缺席被整条丢弃 ⇒ 运行到
+        // `RGB_TO_H(指定カラー)` 报「未定义的变量 指定カラー」。
+        val configColors = ConfigColors(
+            defFore = configRgb(compileConfig, ConfigKey.ForeColor),
+            defBack = configRgb(compileConfig, ConfigKey.BackColor),
+            focus = configRgb(compileConfig, ConfigKey.FocusColor),
+        )
         val parser = LineParser(
             CompileResolver(scan),
             config = ParserConfig(constantKeywordLookup = constantKeywordResolver::resolve),
@@ -737,6 +764,9 @@ object CorpusCompile {
                 // 供 `@F(#DIMF 形参 = X)` 的省略位折叠。PC 判词见 ParamConsts.floats 的 KDoc。
                 floats = foldErhFloatConsts(symbolTable.erhDimConsts),
             ),
+            // lane-17：语句层同款按档门控（#DIM/#DIMS/#DIMF 保留名 + #LOCALFSIZE）；
+            // null = 零门控，与门控前逐字节一致（I7）。
+            engineFamily = engineProfile?.family,
         )
         // ENGC-3b：行首预识别的词法器（与 LineParser 内部同款配置；与 parseCodeLine 的分派
         // 同构：trimStart + readSingleIdentifier，识别失败交给 parser 自身既有错误路径）。
@@ -1148,7 +1178,19 @@ object CorpusCompile {
             consts = consts,
             saveInBinary = saveInBinary,
         )
-        val dimFolder = DimFunctionFolders.pureStatic(dimVarSizes, foldKeywordTables, dimConsoleWidth)
+        // 码页（`STRLENS` 折叠面）：与运行期 `STRLENS` 同一份 `emuera.config` 覆盖表
+        // ⇒ 同一个 `LangCodec`。只给缺省 932 会让中文语料的 `STRLENS` 折叠值可能与运行期
+        // 分叉（码页外字符的字节数），侧车与运行期就不同值了。
+        val langCodepage = runCatching {
+            langCodepageOf(RootedBuiltinHost(gameRoot.toString()).configOverrides)
+        }.getOrDefault(DEFAULT_LANG_CODEPAGE)
+        val dimFolder = DimFunctionFolders.pureStatic(
+            dimVarSizes,
+            foldKeywordTables,
+            dimConsoleWidth,
+            configColors,
+            langCodepage,
+        )
 
         // CMP-25（P0）：REF 形参信息必须进**生产档**布局。
         //
@@ -1172,7 +1214,22 @@ object CorpusCompile {
         // ⇒ 本项不改变 `.erbc` / manifest 字节；丢弃走 [layoutDrops] → dimWarnings
         // （CMP-89「不能静默丢」的 erbcc 留痕面）。
         val layoutDrops = ArrayList<DimDrop>()
-        val funcDims = buildFuncDims(allDefs, consts, dimFolder, layoutDrops)
+        // 解析面常量表（**与侧车 `constants` 段刻意不同**）：`consts` 是无折叠面口径，
+        // `#DIM CONST X = VARSIZE("Y")` / `STRLENS("…") + 1` 这类初值折不出 ⇒ X 不在表里
+        // ⇒ 任何 `#DIM 变量, X, …` 的尺寸段在布局面/私有 dim 收集里都解析不了。
+        // 语料实形：eratk/eraFGOK 的 `SKILL_GENRE_NUM = VARSIZE("SKILL_GENRE_ENG")`
+        // 让 9 条私有 `#DIM`（スキルNO群 / SKILL_ID_SLOT保存 …）整条消失，运行到技能界面
+        // 即「未定义的变量 スキルNO群」；`MAX_CHARANAME_LENGTH = STRLENS(...) + 1` 让
+        // 名字显示处报「未定义的变量 MAX_CHARANAME_LENGTH」。
+        // 侧车 `constants` 段保持无折叠面（Rust 腿 `meta_build.rs::size_consts` 的逐字节
+        // 口径，见 `SizeConstEvaluator.kt` 的两种入参说明）；运行期 install 会按
+        // `global-dim` 原文带折叠面重解析，所以种子少一条不影响运行期正确性。
+        val resolveConsts = if (dimFolder == null) {
+            consts
+        } else {
+            consts + resolveSizeConsts(symbolTable, dimFolder)
+        }
+        val funcDims = buildFuncDims(allDefs, resolveConsts, dimFolder, layoutDrops)
         val layout = DimSpecLayout(GlobalNameLayout(), funcDims)
         reportLayoutDrops(layoutDrops, allDefs, dimWarnings)
         notes.add(
@@ -1542,7 +1599,12 @@ object CorpusCompile {
         // 折成 900（默认 1800 格），侧车与装置读数直接分叉。
         // **数据面只有一份**：快照里的表就是步骤 5 那份（含 CMP-59 的 ERD 第二跳），不在这里
         // 重算 —— 重算一遍会把 `UserKeywordTables.foldSnapshot` 的 ERD 表漏掉（CMP-59 白做）。
-        val foldSnapshot = DimFoldSnapshot(dimVarSizes, foldKeywordTables, dimConsoleWidth)
+        // 颜色面与 varSizes/keywordTables/consoleWidth 同一条纪律：整面进快照，侧车与装置不分叉
+        //（GETDEFCOLOR 一类初值折出后进 privateDims.defaultsInt，运行期不再重解析）。
+        // 码页（`STRLENS` 折叠面）已在尺寸快照之前算好（同一把尺，见上文），这里整面进快照。
+        val foldSnapshot = DimFoldSnapshot(
+            dimVarSizes, foldKeywordTables, dimConsoleWidth, configColors, langCodepage,
+        )
         // `saveInBinary` 已在尺寸快照之前算好（同一把尺，见上文）。
         // 字符串常量同样是私有 `#DIM` 在编译期折叠初值的依据（侧车里的 privateDims 是**已解析**
         // 的 spec，运行期不再重解析），故必须与整型常量一起进 dim-config。
@@ -1576,10 +1638,17 @@ object CorpusCompile {
             strConstants = strConsts,
             systemSaveInBinary = saveInBinary,
         )
+        // 事件多定义的私有声明在写出侧折并（见 collectPrivateDims KDoc）：被并掉的声明按既有
+        // load-warnings 口径留痕（`displayWarningLevel` 闸在下面统一收，位置在 W1 之前）。
+        // 常量表用**解析面**口径（[resolveConsts]，含折叠面折出的 ERH 常量）：侧车里的
+        // `private-dims` 是**已解析**的 spec，运行期不再重解析，所以这里少一条常量就等于
+        // 运行期少一条变量（见 [resolveConsts] 的注释）。`dimCfg` 本身仍是无折叠面口径
+        // ——它要原样落进侧车 `dim-config` 段（Rust 腿同解）。
         val privateDims = collectPrivateDims(
             units,
-            foldSnapshot.apply(dimCfg),
+            foldSnapshot.apply(dimCfg.copy(intConstants = resolveConsts)),
             dimWarnings,
+            loadWarnings,
         )
         val dataSections = collectDataSections(slices, program)
 
@@ -2079,14 +2148,54 @@ object CorpusCompile {
         )
 
     /**
-     * 私有 `#DIM`（含 `#DIMF` 浮点声明）：解析后与所属函数键配对。**被遮蔽的非事件重名定义
-     * 不注册**（`VariableStore.declareUserVar` 的「只给胜者注册」口径，spec:
-     * LabelDictionary.cs:60-68）。
+     * 私有 `#DIM`/`#DIMS`/`#DIMF`（以及函数内 VARI/VARS）的侧车登记：**每个
+     * `(函数键, 变量名)` 只发一条**。
      *
-     * 解析口径与 core-vm 装置 `RealCorpusCompile.parseDim` 逐字一致：剥行内注释
+     * ## 为什么写出侧必须自己合并（「重复 private-dim」缺陷的语义锚）
+     *
+     * 侧车的键面就是 `(functionKey, 变量名)`：读侧按这对键严卡重复（`BootMetadata`
+     * 的 `private-dims` 段，CMP-82），装配期 `VariableStore.declareUserVar` 同键即抛
+     * 「重复定义」（`VariableStore.kt:2736-2738`），运行期私有变量实例按**函数键**隔离
+     * （`Eval.kt:270`；`VariableStore.kt:1092` 的 `privateVars[funcKey]`，键 =
+     * `FuncMeta.key` = `LabelDef.key`，同名事件的各条定义共用同一个键）。⇒ 一个函数名只能
+     * 有一份私有变量表，写侧必须把重名压成一条。
+     *
+     * 原版 C# 的处置分两路（旧实现只抄了第一路，这就是本缺陷）：
+     * - **非事件重名 = 覆盖**：`noneventLabelDic.Add(key, list[0])`（LabelDictionary.cs:73/:81；
+     *   `list[0]` = 装载序第一条）⇒ 被遮蔽的定义永不执行，它的 `#DIM` 是死声明。本函数据
+     *   `u.sigKey != u.def.key` 跳过（= `VariableStore` 的「只给胜者注册」口径，
+     *   spec: LabelDictionary.cs:60-68）。
+     * - **事件重名 = 并存**：同名事件全部进 4 桶、按 ONLY→PRI→普通→LATER 依次派发
+     *   （`LabelTable.eventCallOrder`，spec: CalledFunction.cs:228-243）——**每条定义都可能
+     *   被执行**。原版为此把同组各定义的 `LocalLength`/`LocalsLength` 统一取最大值再分回每条
+     *   （LabelDictionary.cs:87-119 的 `localMax`/`localsMax`），即「同组取并集、最宽者胜」。
+     *   本函数照此把同组同名声明折成一条：**维数逐维取最大**（宽的那条不丢量程），
+     *   其余标志与初值形态取装载序首条（= `list[0]` 口径）。
+     *
+     * ## 缺陷实证（eraMegaten，2026-12-10）
+     *
+     * `@EVENTLOAD` 被定义 3 次（SYSTEM.ERB:1491 `#DIM LCOUNT`、不在スキル削除.ERB:4
+     * `#DIM DYNAMIC LCOUNT`、外加一条合成事件入口 `·event-entry·`）；旧实现「只有非事件才
+     * 跳过」⇒ 前两条定义各自照发，侧车出现两行同名 `private-dim "EVENTLOAD" "LCOUNT"`
+     * （常量位 `…1 1 0 1…` vs `…0 1 0 1…`，正是 static 的有无），装载读侧随即
+     * `BootMetaFormatException: private-dim 声明重复`。**合并在写出侧**；读侧那道重复校验
+     * 一格不放宽 —— 它正是抓到本缺陷的闸。
+     *
+     * ## 留痕
+     *
+     * 每条被并掉的声明按既有 load-warnings 口径（`CompileResult.warnings` → 侧车
+     * `load-warnings` 段）记一条 level 1 告警，文案沿用「函数已被定义过」的既有句式
+     * （`Lang.cs:2434` / emuera-zhs.xml:563）并列出与本条基准的差异（同组声明完全相同时
+     * 也留痕，只是不列差异）。同一定义**内部**的重名（同一函数体里 `#DIM X` 之后又 `#DIM X`）
+     * 仍由符号表通道的 `VarNameAlreadyUsed`（Symbols.kt:1137-1145）报，这里用 `seen`
+     * 静默跳过、不重复报。
+     *
+     * ## 解析口径
+     *
+     * 与 core-vm 装置 `RealCorpusCompile.parseDim` 逐字一致：剥行内注释
      * （`LexicalAnalyzer.cs:919-929`）→ 切关键字 → `DimParser.parse(isPrivate = true)`；
-     * 失败的那条不进侧车（运行期用到时按「未定义的变量」暴露，与装置同口径），但**必须
-     * 记 level 2 告警**进 [warnings]——原版函数内 `#DIM` 解析异常走
+     * 失败的那条不进侧车（运行期用到时按「未定义的变量」暴露，与装置同口径），但**必须记
+     * level 2 告警**进 [warnings]——原版函数内 `#DIM` 解析异常走
      * `ParserMediator.Warn(…, 2)`（spec: `LogicalLineParser.cs:303-307`），不再静默吞。
      * 定位只能到函数 `@` 行（[Slice.dimLines] 只存原文、不带各自行号），与既有
      * 「@切片含解析失败行」告警的定位粒度一致。
@@ -2095,16 +2204,23 @@ object CorpusCompile {
         units: List<Unit>,
         cfg: DimParseConfig,
         warnings: MutableList<CompileFailure>,
+        loadWarnings: MutableList<LoadWarning>? = null,
     ): List<BootMetadata.PrivateDim> {
-        val out = ArrayList<BootMetadata.PrivateDim>()
-        for (u in units) {
-            val s = u.slice ?: continue
-            if (s.poisoned) continue
-            // 被遮蔽的非事件重名定义不会被 CALL 到，它的私有变量也不该注册（否则同名键冲突）
-            if (!u.def.isEvent && u.sigKey != u.def.key) continue
-            // 同名私有变量在运行期 `declareUserVar` 会抛「重复定义」（VariableStore.kt:2501），
-            // 而原版 AddPrivateVariable 是先到者胜（spec: FunctionLabelLine.cs:98-111）——
-            // 侧车必须自己去重，且 #DIM 先于 VARI/VARS 收取（跨类重名属病态声明，取先登记的）。
+        // 键 = 函数键 + \u0000 + 变量名大写；LinkedHashMap 的插入序 = units 序 = defIndex 序
+        // ⇒ private-dims 段两次编译逐字节相同（确定性判据）。
+        val acc = LinkedHashMap<String, PrivateDimAcc>()
+        for ((unitIndex, u) in units.withIndex()) {
+            // 三条「这条定义不收私有变量」的判据收成一条跳转（detekt LoopWithTooManyJumpStatements：
+            // 一个循环只留一条 continue）。短路顺序与原三条独立 continue 逐字等价，语义不变：
+            // ① 没有切片（未解析成功）；② 切片 poisoned（解析失败已登记）；
+            // ③ 被遮蔽的非事件重名定义（isShadowedNonEvent —— 判据本身提成谓词，行内条件因此
+            //    只剩两处 || ，不撞 detekt ComplexCondition 的阈值 4）。
+            val s = u.slice
+            if (s == null || s.poisoned || isShadowedNonEvent(u)) continue
+            // 这条定义的「归属」四元组只算一次：函数键用来拼累积器键，`@` 行的文件/行号进告警
+            // （[Slice.dimLines] 不保各行行号，定位粒度只能到 `@` 行，见本函数 KDoc）。
+            val site = PrivateDimSite(u.def.key, unitIndex, u.def.file, u.def.lineNo)
+            // 同一条定义内部：#DIM 先于 VARI/VARS 收取（跨类重名属病态声明，取先登记的）。
             val seen = HashSet<String>()
             for (raw in s.dimLines) {
                 val spec = try {
@@ -2130,8 +2246,8 @@ object CorpusCompile {
                     )
                     continue
                 } ?: continue
-                out.add(BootMetadata.PrivateDim(u.def.key, spec))
-                seen.add(spec.name.uppercase(Locale.ROOT))
+                if (!seen.add(spec.name.uppercase(Locale.ROOT))) continue
+                absorbPrivateDim(acc, spec, site, loadWarnings)
             }
             // VARI/VARS：原版装载期同样走 `parentLine.AddPrivateVariable`（spec:
             // LogicalLineParser.cs:463-471 / 500-508），`Static=false` ⇒ 每次进函数都由
@@ -2159,21 +2275,206 @@ object CorpusCompile {
                     else -> continue
                 }
                 if (!seen.add(name.uppercase(Locale.ROOT))) continue
-                out.add(
-                    BootMetadata.PrivateDim(
-                        u.def.key,
-                        DimSpec(
-                            name = name,
-                            isStr = isStr,
-                            dims = lengths.copyOf(),
-                            isStatic = false,
-                            isPrivate = true,
-                        ),
+                absorbPrivateDim(
+                    acc,
+                    DimSpec(
+                        name = name,
+                        isStr = isStr,
+                        dims = lengths.copyOf(),
+                        isStatic = false,
+                        isPrivate = true,
                     ),
+                    site,
+                    loadWarnings,
                 )
             }
         }
-        return out
+        return acc.values.map { BootMetadata.PrivateDim(it.functionKey, it.spec) }
+    }
+
+    /**
+     * 一个 `(函数键, 变量名)` 的私有声明累积器。
+     *
+     * [ownerUnit] 区分「同一条定义内」与「跨定义」两种重名；[ownerFile]/[ownerLine] 是
+     * **首条（基准）声明**所属定义的位置 —— 只能是 `@` 行，因为 [Slice.dimLines] 不保各行
+     * 行号（见 [collectPrivateDims] 的解析口径段），沿用既有定位粒度、不假装是声明行。
+     */
+    private class PrivateDimAcc(
+        val functionKey: String,
+        var spec: DimSpec,
+        val ownerUnit: Int,
+        val ownerFile: String,
+        val ownerLine: Int,
+    )
+
+    /**
+     * 一条定义在侧车里的归属：函数键 + 定义序号 + **`@` 行**的文件与行号。
+     *
+     * 四件总是一起传（拼累积器键、判「同一条定义内」、写告警定位），打成一个值对象
+     * 比六个平铺实参更不容易错位（detekt LongParameterList）；行号只能到 `@` 行的理由见
+     * [collectPrivateDims] 的「解析口径」段。
+     */
+    private data class PrivateDimSite(
+        val functionKey: String,
+        val unitIndex: Int,
+        val file: String,
+        val line: Int,
+    )
+
+    /**
+     * 被遮蔽的非事件重名定义（sigKey 与 def.key 不等，且不是事件）。
+     *
+     * 它不会被 CALL 到，私有变量也不该注册 —— 否则同名键会与真正会被调用的那条定义冲突。
+     * 提成独立谓词是为了把 [collectPrivateDims] 主循环的条件面压到两处 `||` 以内
+     * （detekt ComplexCondition 的阈值是 4）。
+     */
+    private fun isShadowedNonEvent(u: Unit): Boolean = !u.def.isEvent && u.sigKey != u.def.key
+
+    /**
+     * 布尔标志的差异面：标签 → 取值器。顺序即告警文案里的出场序（历史顺序，别随手排）。
+     *
+     * 合并规则一律「取首定义」，所以每一项都要单独比；写成表 + 循环是为了不再逐个抄 `if`
+     * （detekt CyclomaticComplexMethod：九个标志各一条 `if` 会把本函数推到 20 以上）。
+     */
+    private val privateDimFlags: List<Pair<String, (DimSpec) -> Boolean>> = listOf(
+        "isStr" to { spec: DimSpec -> spec.isStr },
+        "isFloat" to { spec: DimSpec -> spec.isFloat },
+        "isStatic" to { spec: DimSpec -> spec.isStatic },
+        "isConst" to { spec: DimSpec -> spec.isConst },
+        "isRef" to { spec: DimSpec -> spec.isRef },
+        "isGlobal" to { spec: DimSpec -> spec.isGlobal },
+        "isSavedata" to { spec: DimSpec -> spec.isSavedata },
+        "isCharaData" to { spec: DimSpec -> spec.isCharaData },
+        "isPrivate" to { spec: DimSpec -> spec.isPrivate },
+    )
+
+    /** 布尔标志的告警文案（原 [describePrivateSpecDiff] 内的局部函数，提出来给标志表用）。 */
+    private fun bitText(value: Boolean): String = if (value) "是" else "否"
+
+    /**
+     * 把一条私有声明并入 `(函数键, 变量名)` 的累积器。
+     *
+     * - 首次出现：登记为基准（= 装载序最前的那条定义，对应原版 `list[0]`）。
+     * - 跨定义再次出现（同名事件的第 2..N 条定义）：按 [mergePrivateSpec] 折进基准，并按既有
+     *   load-warnings 口径留一条告警（[loadWarnings] 为 null 时只折不留痕，兼容旧调用点）。
+     *   `displayWarningLevel > 1` 的闸由调用方统一收（照旧口径）。
+     *
+     * 参数收成 `(累积器, 声明, 归属, 告警表)`：函数键/定义序号/`@` 行位置四件总是一起传，
+     * 打成一个 [PrivateDimSite] 比六个平铺实参更不容易错位（detekt LongParameterList）。
+     */
+    private fun absorbPrivateDim(
+        acc: LinkedHashMap<String, PrivateDimAcc>,
+        spec: DimSpec,
+        site: PrivateDimSite,
+        loadWarnings: MutableList<LoadWarning>?,
+    ) {
+        val key = "${site.functionKey}\u0000${spec.name.uppercase(Locale.ROOT)}"
+        val base = acc[key]
+        if (base == null) {
+            acc[key] = PrivateDimAcc(site.functionKey, spec, site.unitIndex, site.file, site.line)
+            return
+        }
+        // 同一条定义内部的重复已被调用方的 `seen` 挡住（符号表通道已记 VarNameAlreadyUsed），
+        // 这里不动也不报 —— 两种重名的留痕通道不同，不能混为一谈。
+        if (base.ownerUnit == site.unitIndex) return
+        val diff = describePrivateSpecDiff(base.spec, spec)
+        base.spec = mergePrivateSpec(base.spec, spec)
+        loadWarnings?.add(
+            LoadWarning(
+                site.file,
+                site.line,
+                buildString {
+                    append("函数\"@")
+                    append(base.functionKey)
+                    append("\"已经被定义过(")
+                    append(base.ownerFile).append('的').append(base.ownerLine).append("行)，")
+                    append("私有变量\"").append(spec.name).append("\"的重复声明已折成一条")
+                    append("（同名事件的多条定义共用一份私有变量表：维数逐维取最大、")
+                    append("其余标志取首定义，spec: LabelDictionary.cs:87-119）；")
+                    append("本条定义在 ").append(site.file).append('的').append(site.line).append("行")
+                    if (diff.isEmpty()) append("，声明与首定义相同") else append("，差异: ").append(diff)
+                },
+            ),
+        )
+    }
+
+    /**
+     * 同组（同名事件的多条定义）两条私有声明的合并：**维数逐维取最大** + 其余标志取 [base]。
+     *
+     * 原版依据 `LabelDictionary.cs:87-119`：同组各定义先把 `LocalLength`/`LocalsLength`
+     * 统一放大到组内最大值再分回每条 —— 取小的会把宽定义的量程砍掉，取大的最坏只是多留几格。
+     * 初值形态（`defaultsInt`/`defaultsStr`/`defaultsFloat`）取元素较多的那份：原版初值
+     * 只填前缀，多出来的格子仍是 0，故「宽的初值表」前缀语义不丢。
+     */
+    private fun mergePrivateSpec(base: DimSpec, other: DimSpec): DimSpec {
+        val dims = if (base.dims.size >= other.dims.size) {
+            base.dims.copyOf().also { out -> for (i in other.dims.indices) out[i] = maxOf(out[i], other.dims[i]) }
+        } else {
+            other.dims.copyOf().also { out -> for (i in base.dims.indices) out[i] = maxOf(out[i], base.dims[i]) }
+        }
+        return DimSpec(
+            name = base.name,
+            isStr = base.isStr,
+            dims = dims,
+            isConst = base.isConst,
+            isRef = base.isRef,
+            isGlobal = base.isGlobal,
+            isSavedata = base.isSavedata,
+            isCharaData = base.isCharaData,
+            isStatic = base.isStatic,
+            isPrivate = base.isPrivate,
+            defaultsInt = widerOf(base.defaultsInt, other.defaultsInt),
+            defaultsStr = widerOf(base.defaultsStr, other.defaultsStr),
+            defaultsFloat = base.defaultsFloat ?: other.defaultsFloat,
+            isFloat = base.isFloat,
+        )
+    }
+
+    private fun widerOf(a: LongArray?, b: LongArray?): LongArray? = when {
+        a == null -> b
+        b == null -> a
+        b.size > a.size -> b
+        else -> a
+    }
+
+    private fun widerOf(a: List<String>?, b: List<String>?): List<String>? = when {
+        a == null -> b
+        b == null -> a
+        b.size > a.size -> b
+        else -> a
+    }
+
+    /**
+     * 两条私有声明的逐字段差异（只用于合并告警文案；完全一致返回空串）。
+     *
+     * `dims` 单独比（合并规则就是逐维取最大），其余标志的合并规则是「取首定义」——
+     * 差异必须写进告警，否则「同一函数名只有一份私有变量表」这层折损会静默发生。
+     */
+    private fun describePrivateSpecDiff(base: DimSpec, other: DimSpec): String {
+        val d = ArrayList<String>()
+        // 布尔标志：合并规则一律「取首定义」⇒ 逐项差异都要留痕（表见 [privateDimFlags]）。
+        privateDimFlags.forEach { (label, pick) ->
+            val mine = pick(base)
+            val theirs = pick(other)
+            if (mine != theirs) d.add("$label ${bitText(mine)}≠${bitText(theirs)}")
+        }
+        // 初值（`= 1, 2` 那一段）：合并规则是「取元素较多的那份」，元素数相同就取首定义 ⇒
+        // 值被首定义覆盖时必须留痕，否则「同一函数名只有一份私有变量表」的折损会静默发生。
+        val baseDefaultsInt = base.defaultsInt?.toList()
+        val otherDefaultsInt = other.defaultsInt?.toList()
+        if (baseDefaultsInt != otherDefaultsInt) {
+            d.add("初值(整数) " + (baseDefaultsInt ?: "无") + "≠" + (otherDefaultsInt ?: "无"))
+        }
+        if (base.defaultsStr != other.defaultsStr) {
+            d.add("初值(字符串) " + (base.defaultsStr ?: "无") + "≠" + (other.defaultsStr ?: "无"))
+        }
+        if (base.defaultsFloat != other.defaultsFloat) {
+            d.add("初值(浮点) " + (base.defaultsFloat ?: "无") + "≠" + (other.defaultsFloat ?: "无"))
+        }
+        if (!base.dims.contentEquals(other.dims)) {
+            d.add("dims ${base.dims.joinToString(",")}≠${other.dims.joinToString(",")}")
+        }
+        return d.joinToString("、")
     }
 
     /**
@@ -2206,6 +2507,19 @@ object CorpusCompile {
      */
     private fun splitDimDeclaration(raw: String): Pair<String, String>? =
         SystemVariableBootstrap.splitDeclaration(raw)
+
+    /**
+     * 配置链里的一条颜色 → `0xRRGGBB`（= 原版 `Color.ToArgb() & 0xFFFFFF`，
+     * spec: `FunctionMethodCreator.cs:3662` / `:3695` / `:3677`）。
+     *
+     * 读数口径固定是**配置链**（`ConfigData.cs:479-510`），不掺控制台当前态：
+     * `ConfigStore` 是 [EmueraConfigParser.loadChainFromDisk] 装好的三层链，
+     * 缺文件时条目停留在 [ConfigSpec] 的出厂值（`ConfigData.cs:68-70`）。
+     */
+    private fun configRgb(store: ConfigStore, key: ConfigKey): Long {
+        val c = store.itemOf(key).color()
+        return ConfigColors.rgbLong(c.r, c.g, c.b)
+    }
 
     /**
      * PRINTDATA/STRDATA 数据节：语句实例 → 组列表 → **语句池下标**。

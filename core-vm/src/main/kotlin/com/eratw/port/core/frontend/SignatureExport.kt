@@ -89,7 +89,7 @@ object SignatureExport {
     private const val SECTION_TAG = "signatures"
     private const val RECORD_TAG = "signature"
     private val B64_ENC = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT)
-    private val B64_DEC = Base64.UrlSafe
+    private val B64_DEC = Base64.UrlSafe.withPadding(Base64.PaddingOption.PRESENT_OPTIONAL)
 
     private fun enc(s: String): String = B64_ENC.encode(s.toByteArray(Charsets.UTF_8))
 
