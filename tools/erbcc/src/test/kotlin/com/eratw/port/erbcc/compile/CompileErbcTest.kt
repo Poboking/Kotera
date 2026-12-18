@@ -460,7 +460,7 @@ class CompileErbcTest {
     private fun instanceFields(clazz: Class<*>): List<java.lang.reflect.Field> {
         val out = ArrayList<java.lang.reflect.Field>()
         var c: Class<*>? = clazz
-        while (c != null && c != Any::class.java) {
+        while (c != null && c != Any::class) {
             for (f in c.declaredFields) {
                 if (Modifier.isStatic(f.modifiers)) continue
                 if (f.isSynthetic) continue

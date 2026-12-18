@@ -118,7 +118,7 @@ class SeedQolDbStagingTest {
     @Test
     fun `seed 缺失或为空时判红并提示生成器`() {
         val missing = File(tmp.root, "no-such-qol_data.db")
-        val missingError = assertThrows(GradleException::class.java) {
+        val missingError = assertThrows(GradleException::class) {
             applySeedQolDbOverlay(tmp.newFolder("missing"), missing)
         }
         assertTrue(
@@ -128,7 +128,7 @@ class SeedQolDbStagingTest {
 
         val empty = tmp.newFile("empty.db")
         assertEquals(0L, empty.length())
-        val emptyError = assertThrows(GradleException::class.java) {
+        val emptyError = assertThrows(GradleException::class) {
             applySeedQolDbOverlay(tmp.newFolder("empty"), empty)
         }
         assertTrue(

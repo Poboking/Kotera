@@ -37,6 +37,9 @@ import com.eratw.port.core.host.unsignedArgb
 import com.eratw.port.core.image.PngDecoder
 import com.eratw.port.core.image.PngImage
 import com.eratw.port.core.image.WebpDecoder
+import kotlin.concurrent.Volatile
+import kotlin.math.floor
+import com.eratw.port.core.host.PortChars
 
 /**
  * 图形缓冲 / Sprite / CBG 家族（[registerGraphicsMethods]）。**文件所有者：A4**（M3-B 第二波）。
@@ -531,12 +534,12 @@ internal fun registerGraphicsMethods(r: BuiltinRegistry) {
                     var penX = origin.first.toFloat()
                     var i = 0
                     while (i < line.length) {
-                        val cp = line.codePointAt(i)
-                        i += Character.charCount(cp)
+                        val cp = PortChars.codePointAt(line, i)
+                        i += PortChars.charCount(cp)
                         val step = stepOfCodePoint(chain, cp, sizePx)
                         // 空白与零 advance 不落墨（见 KDoc「替代字形」）——**接了宿主也不查掩码**，
                         // 空格在真字体里本就没有轮廓，零 advance 码位不给出墨权（判据③）。
-                        if (step.pixels > 0f && !Character.isWhitespace(cp) && !Character.isSpaceChar(cp)) {
+                        if (step.pixels > 0f && !PortChars.isWhitespace(cp) && !PortChars.isSpaceChar(cp)) {
                             val mask = glyphHost?.glyphMask(cp, glyphReq)
                             if (mask != null && mask.isSane()) {
                                 // ---- 真字形路径：bearing 原点系见 core/host/GlyphMaskHost.kt ----
@@ -544,15 +547,15 @@ internal fun registerGraphicsMethods(r: BuiltinRegistry) {
                                 // 推进量仍用 §3 步进（mask 不参与 advance）。
                                 compositeGlyphMask(
                                     g,
-                                    Math.floor(penX.toDouble()).toLong() + mask.bearingX.toLong(),
+                                    floor(penX.toDouble()).toLong() + mask.bearingX.toLong(),
                                     lineTop + mask.bearingY.toLong(),
                                     mask, fillColor, outlineColor, outlineWidth,
                                 )
                             } else {
                                 // ---- 推进盒回落（无宿主 / 无此字形 / 掩码不自洽，见 KDoc）----
                                 val lsb = chain.firstNotNullOfOrNull { it.lsbPixels(cp, sizePx) } ?: 0f
-                                val left = Math.floor((penX + lsb).toDouble()).toLong()
-                                val right = Math.floor((penX + lsb + step.pixels).toDouble()).toLong()
+                                val left = floor((penX + lsb).toDouble()).toLong()
+                                val right = floor((penX + lsb + step.pixels).toDouble()).toLong()
                                 val bottom = lineTop + sizePx
                                 // 填充：按 Long 裁到画布（GDI+ 只是裁剪，不报错），宽高必在 Int 内。
                                 val fx0 = maxOf(0L, left)
@@ -1807,7 +1810,7 @@ private fun readImageFile(
         val decoded = try {
             decoder.decode(path, bytes)
         } catch (e: Exception) {
-            trace.reason = "decoder-throw:${e.javaClass.simpleName}"
+            trace.reason = "decoder-throw:${e::class.simpleName}"
             null
         } catch (e: Throwable) {
             trace.reason = "decode-error"
@@ -1845,7 +1848,7 @@ private fun readImageFile(
         val webp = try {
             WebpDecoder.decode(bytes)
         } catch (e: Exception) {
-            trace.reason = "webp-fail:${e.javaClass.simpleName}"
+            trace.reason = "webp-fail:${e::class.simpleName}"
             return null
         } catch (e: Throwable) {
             trace.reason = "webp-error"
@@ -2108,11 +2111,11 @@ private fun isTrimmableTrailingBlank(codePoint: Int): Boolean = codePoint == 0x2
 private fun trimTrailingBlankEnd(line: String): Int {
     var end = line.length
     while (end > 0) {
-        val tail = Character.codePointBefore(line, end)
+        val tail = PortChars.codePointBefore(line, end)
         if (!isTrimmableTrailingBlank(tail)) {
             break
         }
-        end -= Character.charCount(tail)
+        end -= PortChars.charCount(tail)
     }
     return end
 }
@@ -2168,8 +2171,8 @@ private fun stepOfCodePoint(
 private fun isZeroAdvanceMark(codePoint: Int): Boolean {
     // Character.getType 返回 byte，Java 的 NON_SPACING_MARK/ENCLOSING_MARK 常量也是 byte
     // ⇒ 必须先升成 Int 才能与 Int 形参同型比较。
-    val type = Character.getType(codePoint).toInt()
-    return type == Character.NON_SPACING_MARK.toInt() || type == Character.ENCLOSING_MARK.toInt()
+    val type = PortChars.getType(codePoint)
+    return type == PortChars.NON_SPACING_MARK || type == PortChars.ENCLOSING_MARK
 }
 
 /**
@@ -2265,14 +2268,14 @@ private fun measureTextPixels(
         var i = 0
         // 两条通道分开：一行**恰好一个码位**时输入是步进查询，不裁行尾空白
         // （口径与两侧读数见 stepOfCodePoint 的 KDoc）；多码位行才走 GDI+ 的整串裁尾。
-        val end = if (Character.codePointCount(line, 0, line.length) == 1) {
+        val end = if (PortChars.codePointCount(line, 0, line.length) == 1) {
             line.length
         } else {
             trimTrailingBlankEnd(line)
         }
         while (i < end) {
-            val codePoint = line.codePointAt(i)
-            i += Character.charCount(codePoint)
+            val codePoint = PortChars.codePointAt(line, i)
+            i += PortChars.charCount(codePoint)
             val step = stepOfCodePoint(chain, codePoint, sizePx)
             if (step.degraded) {
                 degraded++

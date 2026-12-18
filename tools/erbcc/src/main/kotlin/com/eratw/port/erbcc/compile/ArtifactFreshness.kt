@@ -475,7 +475,7 @@ object ArtifactFreshness {
             )
         } else {
             try {
-                val meta = BootMetadata.read(metaPath)
+                val meta = BootMetadata.read(metaPath.toString())
                 if (meta.programSha256 != artifactEntry.sha256) {
                     issues += FreshnessIssue(
                         FreshnessIssueKind.META_STALE,

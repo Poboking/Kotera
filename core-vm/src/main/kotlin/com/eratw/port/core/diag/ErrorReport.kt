@@ -1,12 +1,10 @@
 package com.eratw.port.core.diag
 
 import com.eratw.port.core.err.CodeEE
+import com.eratw.port.core.host.PortTime
 import com.eratw.port.core.proc.FileReadAttempt
 import com.eratw.port.core.vars.VariableStore
-import java.time.Instant
-import java.time.ZoneId
-import java.time.ZoneOffset
-import java.time.format.DateTimeFormatter
+import com.eratw.port.core.host.typeSimpleName
 
 /**
  * 错误报告的纯渲染层（方案①「本地报告包 + 玩家手动分享」，2026-10-27 定稿）。
@@ -290,17 +288,17 @@ class ErrorReport(
 
         private const val REPORT_BAR_WIDTH = 64
 
-        private val FILE_NAME_FORMAT: DateTimeFormatter =
-            DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
-
         /**
          * 报告文件名：`eratw-report-<yyyyMMdd-HHmmss>.txt`。
          *
-         * 时区由调用方给，缺省 UTC——文件名只承担「唯一 + 人眼可读」，宿主想用本地
-         * 时区就显式传 [ZoneId.systemDefault]；core 缺省值必须确定性（可单测）。
+         * 时区由调用方给偏移秒（UTC+8 = 28800），缺省 0 = UTC——文件名只承担「唯一 +
+         * 人眼可读」，宿主想用本地时区就显式传该瞬间偏移（如
+         * `java.util.TimeZone.getDefault().getOffset(epochMillis) / 1000`）；core 缺省值
+         * 必须确定性（可单测）。字段折算走 [PortTime.formatYmdHmsCompact]，与旧
+         * `DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")` 逐字节一致。
          */
-        fun fileNameAt(epochMillis: Long, zone: ZoneId = ZoneOffset.UTC): String {
-            val text = FILE_NAME_FORMAT.format(Instant.ofEpochMilli(epochMillis).atZone(zone))
+        fun fileNameAt(epochMillis: Long, zoneOffsetSeconds: Int = 0): String {
+            val text = PortTime.formatYmdHmsCompact(epochMillis, zoneOffsetSeconds)
             return "eratw-report-$text.txt"
         }
 
@@ -351,7 +349,7 @@ class ErrorReport(
                 depth++
             }
             if (node === t) return null
-            return node.javaClass.name + (node.message?.let { "：$it" } ?: "")
+            return node.typeSimpleName() + (node.message?.let { "：$it" } ?: "")
         }
     }
 }

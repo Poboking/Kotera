@@ -1,7 +1,5 @@
 package com.eratw.port.core.code
 
-import java.util.AbstractList
-
 /**
  * R7-C2：把补丁 [Program] 拼到 base 之后，产出一个**可交给 VM 直接执行**的 [Program]
  * （CONTRACT-R7-C §2/C2）。补丁是 C1 的 `PatchCompiler` 产物或合成构造：一个带基线的

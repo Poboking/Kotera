@@ -986,7 +986,7 @@ private class RecordSource(
     ): VarRef {
         val e = child(self, index)
         return e as? VarRef
-            ?: throw ErbcDecodeException(0, "节点 $index 应为 VarRef，实为 ${e.javaClass.simpleName}")
+            ?: throw ErbcDecodeException(0, "节点 $index 应为 VarRef，实为 ${e::class.simpleName}")
     }
 
     private fun varRefOpt(
@@ -1489,10 +1489,10 @@ private class RecordSource(
         }
         // 类表与语句身份的一致性校验（派生 code 的类靠这一步兜住）
         if (s.code.name != codeName) {
-            throw ErbcDecodeException(0, "语句 ${s.javaClass.simpleName} 的 code(${s.code.name}) 与记录里的 $codeName 不符")
+            throw ErbcDecodeException(0, "语句 ${s::class.simpleName} 的 code(${s.code.name}) 与记录里的 $codeName 不符")
         }
         if (s.raw != raw) {
-            throw ErbcDecodeException(0, "语句 ${s.javaClass.simpleName} 的 raw 与记录不一致")
+            throw ErbcDecodeException(0, "语句 ${s::class.simpleName} 的 raw 与记录不一致")
         }
         return s
     }

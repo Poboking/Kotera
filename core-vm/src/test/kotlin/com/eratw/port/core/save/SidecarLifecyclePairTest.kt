@@ -115,7 +115,7 @@ class SidecarLifecyclePairTest {
         val store = VariableStore()
         val io = ProbeIo(temp)
         val port = WarnPort()
-        if (withWiring) SidecarSaveWiring.install(store, SidecarSaveWiring(port, temp))
+        if (withWiring) SidecarSaveWiring.install(store, SidecarSaveWiring(port, (temp).toString()))
         if (seedBody) io.put(bodyName)
         for (name in companionNames) io.put(name)
         val fs = FileSystemOps(store, io, SaveConfig(systemSaveInBinary = true, zipSaveData = true))
@@ -245,7 +245,7 @@ class SidecarLifecyclePairTest {
     @Test
     fun `接线晚装 - 语句层现读仍让 DELDATA 成对删除`() {
         val f = fixture(withWiring = false)
-        SidecarSaveWiring.install(f.store, SidecarSaveWiring(f.port, temp))
+        SidecarSaveWiring.install(f.store, SidecarSaveWiring(f.port, (temp).toString()))
         f.fs.delData(0)
         assertCompanions(gone = true)
         assertTrue(f.port.warnings.isEmpty())

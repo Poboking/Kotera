@@ -296,7 +296,7 @@ class EmueraConfigGoldenTest {
     @Test
     fun `真实 replace-csv 的逐行解析与默认值差异`() {
         val (gameDir, _) = corpusRoot()
-        val file = EmueraConfigParser.resolveCsvDir(gameDir).resolve("_Replace.csv")
+        val file = Paths.get(EmueraConfigParser.resolveCsvDir(gameDir.toString())).resolve("_Replace.csv")
         val rawLines = Files.readAllLines(file, Charsets.UTF_8)
         val bomMarked = rawLines[0].isNotEmpty() && rawLines[0][0].code == 0xFEFF
         val lines = rawLines.mapIndexed { i, l -> if (i == 0) ConfigFile.stripBom(l) else l }
@@ -447,7 +447,7 @@ class EmueraConfigGoldenTest {
             "ERATW_GAMEDIR=$env 下没有 $EMUERA_CONFIG_FILE_NAME：它不是语料游戏根",
         )
         // csv 目录走装载链同一个定位器（语料实测拼写是 `CSV`，原版字面量是 `csv`）
-        val csv = EmueraConfigParser.resolveCsvDir(dir)
+        val csv = Paths.get(EmueraConfigParser.resolveCsvDir(dir.toString()))
         assertTrue(
             Files.isRegularFile(csv.resolve("_Replace.csv")),
             "语料缺 $csv/_Replace.csv：Replace 判据无根可对（ERATW_GAMEDIR=$env）",

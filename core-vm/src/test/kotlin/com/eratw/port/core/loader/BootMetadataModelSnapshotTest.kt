@@ -100,7 +100,7 @@ class BootMetadataModelSnapshotTest {
             !writing,
             "ERATW_SNAPSHOT_WRITE=1：本次是落基线写支，入库指纹由写支重落，比对档跳过",
         )
-        val model = BootMetadata.read(meta!!)
+        val model = BootMetadata.read((meta!!).toString())
         val sb = StringBuilder(1 shl 20)
         dump(model, sb)
         val bytes = sb.toString().toByteArray(Charsets.UTF_8)
@@ -148,7 +148,7 @@ class BootMetadataModelSnapshotTest {
         assumeTrue(meta != null, "ERATW_ERBC / ERATW_ERBC_DIR 未指向含 program.meta 的目录：跳过")
         val path = snapshotPath()
         val writing = System.getenv("ERATW_SNAPSHOT_WRITE") != null
-        val model = BootMetadata.read(meta!!)
+        val model = BootMetadata.read((meta!!).toString())
 
         val sb = StringBuilder(1 shl 20)
         dump(model, sb)
@@ -196,7 +196,7 @@ class BootMetadataModelSnapshotTest {
     fun `真侧车模型再编码逐字节闭环`() {
         val meta = realMetaArtifact()
         assumeTrue(meta != null, "缺 program.meta：跳过")
-        val model = BootMetadata.read(meta!!)
+        val model = BootMetadata.read((meta!!).toString())
         val once = model.encodeText()
         val again = BootMetadata.parse(once).encodeText()
         assertEquals(once, again, "文本→模型→文本 必须逐字节闭环")

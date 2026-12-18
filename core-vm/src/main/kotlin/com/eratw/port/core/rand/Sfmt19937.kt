@@ -1,6 +1,7 @@
 package com.eratw.port.core.rand
 
 import com.eratw.port.core.vars.RandProvider
+import kotlin.concurrent.Volatile
 
 /**
  * SFMT19937（原版 MTRandom）。全部 UInt32 语义用 Long 的低 32 位承载。

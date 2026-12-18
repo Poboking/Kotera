@@ -1,3 +1,4 @@
+/** C 档：java.util.concurrent 全套（ConcurrentHashMap、ExecutorService、Executors、Future、ThreadFactory、TimeUnit、atomic 包的 AtomicBoolean/Integer/Long、locks.ReentrantLock，均 JVM 并发原语），commonMain 无等价，待并发端口化。 */
 package com.eratw.port.core.async
 
 import java.util.concurrent.ConcurrentHashMap

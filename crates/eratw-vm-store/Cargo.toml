@@ -1,0 +1,11 @@
+[package]
+name = "eratw-vm-store"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+# 蓝图 §2.2.3：store 依赖 eratw-vm-types（ErbInt/ErbStr/StrId）。兄弟 crate 尚未落盘，
+# 本 crate 内 src/types.rs 按蓝图冻结签名占位；落地后由 lead 接线替换为 crate 依赖。
+# 不依赖 ir/tables（首波不需要表导出面：系统布局常量在本 crate layout.rs）。

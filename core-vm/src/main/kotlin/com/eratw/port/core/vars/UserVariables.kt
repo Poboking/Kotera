@@ -19,6 +19,7 @@ import com.eratw.port.core.expr.TermEndWith
 import com.eratw.port.core.expr.Value
 import com.eratw.port.core.expr.VarInfo
 import com.eratw.port.core.expr.VariableReader
+import com.eratw.port.core.host.TextCase
 import com.eratw.port.core.lexer.CharStream
 import com.eratw.port.core.lexer.CurlyBraceSubWord
 import com.eratw.port.core.lexer.ErbLexer
@@ -32,8 +33,7 @@ import com.eratw.port.core.lexer.SubWord
 import com.eratw.port.core.lexer.Token
 import com.eratw.port.core.lexer.TripleSymbolSubWord
 import com.eratw.port.core.lexer.YenAtSubWord
-import java.nio.file.Path
-import java.util.Locale
+import kotlin.math.pow
 
 /**
  * `#DIM` / `#DIMS` 声明解析结果。
@@ -470,7 +470,7 @@ private class PureStaticDimFunctionFolder(
         if (args.size != 2) return null
         val base = (args[0] as? DimFoldArg.IntArg)?.value ?: return null
         val exp = (args[1] as? DimFoldArg.IntArg)?.value ?: return null
-        val d = Math.pow(base.toDouble(), exp.toDouble())
+        val d = base.toDouble().pow(exp.toDouble())
         if (d.isNaN()) throw CodeEE("函数 POWER 结果为 NaN（原版 FunctionMethodCreator.cs:4177-4179）")
         if (d.isInfinite()) throw CodeEE("函数 POWER 结果为无穷大（原版 FunctionMethodCreator.cs:4181-4183）")
         if (d >= 9.223372036854776E18 || d <= -9.223372036854776E18) {
@@ -585,7 +585,7 @@ class DimFoldSnapshot(
          * @param keywordTables 与运行期同一份 CSV 名字表（`VariableRegistry.systemKeywordTables`）。
          */
         fun load(
-            csvDir: Path?,
+            csvDir: String?,
             keywordTables: Map<String, Map<String, Int>> = emptyMap(),
             consoleWidth: Int = PC_CONSOLE_WIDTH_CELLS,
             configColors: ConfigColors? = null,
@@ -680,12 +680,12 @@ object DimParser {
         // 原版 `UserDefinedVariable.cs:74` 只是把 dimtype 换成 "#DIMF"，关键字循环
         // （`UserDefinedVariableData.cs:44-264`）逐条相同，没有浮点专属限制
         // （spec: variables.yaml 的 float_vars.dimf）。
-        // 关键字归一必须锁 Locale.ROOT：tr/az 默认语言环境下无参 `uppercase()` 会把小写 'i'
-        // 映成带组合点的大写 'İ'（U+0130），于是 `#dimf` 归一成 `#DİMF` ≠ `#DIMF`
-        // ⇒ 命中下面的 else 抛「未知的 #DIM 关键字」，`#DIMF` 静默丢失浮点语义。
+        // 关键字归一必须锁 ROOT（经 TextCase.upper，JVM 显式 Locale.ROOT）：tr/az 默认语言环境下
+        // 按默认 locale 大写会把小写 'i' 映成带组合点的大写 'İ'（U+0130），于是 `#dimf` 归一成
+        // `#DİMF` ≠ `#DIMF` ⇒ 命中下面的 else 抛「未知的 #DIM 关键字」，`#DIMF` 静默丢失浮点语义。
         // 与 SystemVariableBootstrap.splitDeclaration 的 CMP-44 承诺同口径
         //（装载/编译两侧已由 f88d4801 归一，声明层这一处此前未锁；C-FLOAT-AUTHORITY@1 边界 2）。
-        val normKeyword = keyword.uppercase(Locale.ROOT)
+        val normKeyword = TextCase.upper(keyword)
         val isFloat = normKeyword == "#DIMF"
         val isStr = when (normKeyword) {
             "#DIM", "#DIMF" -> false

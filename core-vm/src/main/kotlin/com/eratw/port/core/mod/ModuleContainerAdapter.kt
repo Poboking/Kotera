@@ -14,7 +14,7 @@ import com.eratw.port.core.patch.ModuleDescriptor
 import com.eratw.port.core.patch.ModuleContainer
 import com.eratw.port.core.patch.ZeroBasePools
 import com.eratw.port.core.proc.FuncMeta
-import java.util.Locale
+import com.eratw.port.core.host.TextCase
 
 /**
  * 四池容器补丁（ERBM MODULE 态）→ Mod 链装配器输入形态的适配器
@@ -233,7 +233,7 @@ object ModuleContainerAdapter {
         val out = LinkedHashMap<String, ExportSignature>()
         for (e in container.exports) {
             val signature = BaseSignatureCatalog.decode(e.signature) ?: continue
-            val key = e.name.uppercase(Locale.ROOT)
+            val key = TextCase.upper(e.name)
             val fingerprint = BaseSignatureCatalog.fingerprint(e.signature)
             val previous = out.put(key, ExportSignature(fingerprint, signature.returnChannel))
             require(previous == null) {

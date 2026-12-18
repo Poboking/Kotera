@@ -115,11 +115,11 @@ class PluginSaveSlotFlowTest {
         private fun compileCorpus(): Corpus? {
             val corpus = RealCorpus.load() ?: return null
             val gameRoot = corpus.root.parent ?: corpus.root
-            val overrides = loadConfigOverrides(gameRoot)
+            val overrides = loadConfigOverrides((gameRoot).toString())
             val saveInBinary = SystemVariableBootstrap.systemSaveInBinaryFrom(overrides)
             val parserConfig = RealCorpusCompile.parserConfigFromOverrides(overrides)
             val model = RealCorpusCompile.compile(corpus, null, saveInBinary, parserConfig)
-            val effective = EffectiveConfig.of(EmueraConfigParser.loadChainFromDisk(gameRoot).store)
+            val effective = EffectiveConfig.of(EmueraConfigParser.loadChainFromDisk((gameRoot).toString()).store)
             return Corpus(gameRoot, model, saveInBinary, effective)
         }
 
@@ -291,12 +291,12 @@ class PluginSaveSlotFlowTest {
         // `AndroidSqliteHost.create(seedRoot, writeRoot)`），这里照抄该形态：
         // 两层共用 `saveRooted` 这一只委托、两处注入同一个驱动，不做第二套语义。
         val sqlDriver = RealSqlDriver(saveRoot)
-        val saveRooted = RootedBuiltinHost(saveRoot, sqlDriver = sqlDriver)
+        val saveRooted = RootedBuiltinHost((saveRoot).toString(), sqlDriver = sqlDriver)
 
         val console = LineBufferConsoleSink(clientWidth = 1800, printCWidth = 25, maxLines = 2000)
         val sink = QueueInputSink()
         val beginHost = ConsoleBeginHost(sink, console)
-        val host = ConsoleBuiltinHost(saveRoot, console, saveRooted, sqlDriver = sqlDriver)
+        val host = ConsoleBuiltinHost((saveRoot).toString(), console, saveRooted, sqlDriver = sqlDriver)
         assertTrue(
             host.sqlDriver === sqlDriver,
             "装置没把真实 SQL 驱动接到 Console 宿主：`BuiltinHost by delegate` 会把接口成员转给" +

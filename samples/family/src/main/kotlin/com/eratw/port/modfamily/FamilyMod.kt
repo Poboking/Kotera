@@ -1,9 +1,27 @@
+/**
+ * C 档：引 mod-api jvmMain 的 EraMod（mod-api/src/jvmMain/kotlin/com/eratw/port/modapi/EraMod.kt）；
+ * ModContext（mod-api/src/jvmMain/kotlin/com/eratw/port/modapi/ModContext.kt）；依赖 jvmMain 生成代码
+ * FamilyFacade（samples/family/src/generated/kotlin/com/eratw/port/modfamily/generated/Family.kt；generated 仅经
+ * jvmMain srcDir 接入）；依赖同模块 jvmMain 兄弟
+ * FamilyApi（samples/family/src/jvmMain/kotlin/com/eratw/port/modfamily/FamilyApi.kt）；
+ * advanceOneDay（samples/family/src/jvmMain/kotlin/com/eratw/port/modfamily/FamilyDailyTick.kt）；
+ * FamilyDeclarations（samples/family/src/jvmMain/kotlin/com/eratw/port/modfamily/FamilyDeclarations.kt）；
+ * LineageApi（samples/family/src/jvmMain/kotlin/com/eratw/port/modfamily/LineageApi.kt）；DailyTick、
+ * GrowthLedger（samples/family/src/jvmMain/kotlin/com/eratw/port/modfamily/growth/DailyTick.kt）；
+ * DeathMarker（samples/family/src/jvmMain/kotlin/com/eratw/port/modfamily/growth/DeathMarking.kt）；
+ * Mortality（samples/family/src/jvmMain/kotlin/com/eratw/port/modfamily/growth/Mortality.kt）；
+ * ChildRegistration（samples/family/src/jvmMain/kotlin/com/eratw/port/modfamily/roster/ChildRegistration.kt）；
+ * ChildRoster（samples/family/src/jvmMain/kotlin/com/eratw/port/modfamily/roster/ChildRoster.kt）；
+ * chooseSuccessor（samples/family/src/jvmMain/kotlin/com/eratw/port/modfamily/succession/HeirSelection.kt）；
+ * SuccessionView（samples/family/src/jvmMain/kotlin/com/eratw/port/modfamily/succession/RosterSnapshot.kt）；
+ * runSuccessionSweep（samples/family/src/jvmMain/kotlin/com/eratw/port/modfamily/succession/SuccessionSweep.kt）
+ */
 package com.eratw.port.modfamily
 
 import com.eratw.port.modapi.EntityId
 import com.eratw.port.modapi.EraMod
-import com.eratw.port.modapi.HeirSelectionBridge
-import com.eratw.port.modapi.HeirSelectionCapable
+import com.eratw.port.modapi.SuccessionBridge
+import com.eratw.port.modapi.SuccessionCapable
 import com.eratw.port.modapi.ModContext
 import com.eratw.port.modapi.bind
 import com.eratw.port.modapi.remove
@@ -69,7 +87,7 @@ import com.eratw.port.modfamily.succession.runSuccessionSweep
  * 宿主未在 [onLoad] 前注入按包设置快照时，设置面照其口径整面抛 `UnsupportedOperationException`；
  * 本包**不做默认值兜底**：默认值属于声明/宿主快照，否则「没装配」会被伪装成「按缺省跑」。
  */
-class FamilyMod : EraMod, HeirSelectionCapable {
+class FamilyMod : EraMod, SuccessionCapable {
 
     private lateinit var context: ModContext
     private lateinit var family: FamilyFacade
@@ -114,9 +132,9 @@ class FamilyMod : EraMod, HeirSelectionCapable {
         get() = FamilyApi { successionView }
 
     /**
-     * 壳层继任桥（ADR-015 S3 / 铁律 11）：设置页只经 [HeirSelectionBridge] 的七个纯 JVM 方法
+     * 壳层继任桥（ADR-015 S3 / 铁律 11）：设置页只经 [SuccessionBridge] 的七个纯 JVM 方法
      * 读值与下动作 —— 宿主不再需要认识作者面与声明常量（app 生产源集对业务包 0 import 的物理
-     * 隔断靠这条窄契约成立）。七个方法落在文件级私有类 [FamilyHeirSelectionBridge] 里，本类
+     * 隔断靠这条窄契约成立）。七个方法落在文件级私有类 [FamilySuccessionBridge] 里，本类
      * 函数数不变（类函数阈值贴顶，见 detekt TooManyFunctions）。
      *
      * 两件依赖以取值函数注入：模式原文（设置面未装配 = null）与作者面视图（未 [onLoad] = null）。
@@ -125,7 +143,7 @@ class FamilyMod : EraMod, HeirSelectionCapable {
      * 不能抛；设置面未注入时 `enumName` 自身抛 `UnsupportedOperationException`，这里按「无值」
      * 处理，壳层探测不该把装配期异常带到页边界）。
      */
-    override val heirSelectionBridge: HeirSelectionBridge = FamilyHeirSelectionBridge(
+    override val successionBridge: SuccessionBridge = FamilySuccessionBridge(
         modeReader = {
             if (!::context.isInitialized) {
                 null
@@ -239,10 +257,10 @@ data class FamilyModState(
  * 两件依赖都以取值函数注入 —— 桥不认识 [FamilyMod] 的内部字段，也不在宿主探测期抛异常：
  * 模式原文取不到（设置面未装配）= null；作者面视图未装配 = null ⇒ 读值按「空」口径作答。
  */
-private class FamilyHeirSelectionBridge(
+private class FamilySuccessionBridge(
     private val modeReader: () -> String?,
     private val apiReader: () -> FamilyApi?,
-) : HeirSelectionBridge {
+) : SuccessionBridge {
 
     override fun successionMode(): String? = modeReader()
 

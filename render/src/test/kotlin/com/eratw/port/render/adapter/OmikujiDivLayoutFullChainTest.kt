@@ -165,7 +165,7 @@ class OmikujiDivLayoutFullChainTest {
     /** 真语料全链前半：装配 → 真跑神签打印 → sink → adapt → 展平（真机档尺）。 */
     private fun runChain(erbc: Path, game: Path): Chain {
         val program = ProgramLoader.loadMapped(erbc.resolve("program.erbc"))
-        val metadata = BootMetadata.read(erbc.resolve("program.meta"))
+        val metadata = BootMetadata.read((erbc.resolve("program.meta")).toString())
         val session = GameSession(
             gameRoot = game,
             program = program,

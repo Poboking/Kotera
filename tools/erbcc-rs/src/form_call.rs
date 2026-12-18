@@ -1,6 +1,6 @@
 //! FORM 串表达式位的带参用户方法调用（%USERFUNC(實參)%，P2-4e-3）。
 //!
-//! 缺口样本（D:/DSH/gap-samples-start.tsv，PRINTFORML 共 13,540 条）里最大的一类：
+//! 缺口样本（gap-samples-start.tsv，PRINTFORML 共 13,540 条）里最大的一类：
 //!
 //!   PRINTFORML %NAME_FROM_PLACE(TFLAG:宴会場)%因为宴会变得一片狼藉……
 //!   PRINTFORML %CALLNAME:(FLAG:地主)%的%STR_NOUMIN(FLAG:地主, "田的种类")%里的
@@ -51,17 +51,21 @@ pub struct FuncSigs {
 impl FuncSigs {
     /// 登记一条函数头声明（同名重复以最后一次为准；语料内重复声明本身是装载期错误）。
     pub fn declare(&mut self, label: &str, ty: OperandType) {
-        self.map.insert(label.to_uppercase(), ty);
+        self.map
+            .insert(crate::java_unicode_upper::uppercase_str(label), ty);
     }
 
     /// 查返回类型（大小写不敏感）。
     pub fn get(&self, name: &str) -> Option<OperandType> {
-        self.map.get(&name.to_uppercase()).copied()
+        self.map
+            .get(&crate::java_unicode_upper::uppercase_str(name))
+            .copied()
     }
 
     /// 该名字是否声明过返回类型。
     pub fn contains(&self, name: &str) -> bool {
-        self.map.contains_key(&name.to_uppercase())
+        self.map
+            .contains_key(&crate::java_unicode_upper::uppercase_str(name))
     }
 
     /// 已登记条数（测试与读数用）。
@@ -108,6 +112,9 @@ pub fn scan_into(bytes: &[u8], sigs: &mut FuncSigs) {
 pub fn scan_labels(bytes: &[u8]) -> Vec<(String, OperandType)> {
     let mut out: Vec<(String, OperandType)> = Vec::new();
     let mut cur_label: Option<String> = None;
+    // 本 @ 块是否已接受过一条 #FUNCTION*：与 Kotlin `pendingDeclared` / C# `label.IsMethod`
+    // 同口径，同块内重复声明先到者胜（第二条警告后 return false，不覆盖首条）。
+    let mut declared = false;
     // 首行 BOM 必须先剥：String::from_utf8_lossy 会保留 U+FEFF，而 trim / is_whitespace
     // 都不认它（Cf 格式符，非 White_Space），EF BB BF 40 … 的 @标签会静默失配。
     let text = String::from_utf8_lossy(bytes);
@@ -125,12 +132,14 @@ pub fn scan_labels(bytes: &[u8]) -> Vec<(String, OperandType)> {
                 } else {
                     None
                 };
+                declared = false;
             } else if first != Some('"') {
                 // `@` 行恒开新块：C# `LogicalLineParser.cs:322-329` 先吃掉 '@' 再取一个**新的**
                 // IdentifierWord 作标签名、:351 `new FunctionLabelLine`，属性行只归属这个新块。
                 // 拿不出标签名时也必须清掉上一个标签，否则后面的 `#FUNCTION*` 会回挂到前一个函数。
                 // `@"…"` 是 FORM 串行不是标签行（`CorpusScan.kt:157`），保持原判。
                 cur_label = None;
+                declared = false;
             }
         } else if let Some(body) = t.strip_prefix('#') {
             let kw: String = body
@@ -139,8 +148,11 @@ pub fn scan_labels(bytes: &[u8]) -> Vec<(String, OperandType)> {
                 .take_while(|c| !c.is_whitespace())
                 .collect::<String>()
                 .to_uppercase();
-            if let (Some(label), Some(ty)) = (cur_label.as_deref(), sharp_return_type(&kw)) {
-                out.push((label.to_string(), ty));
+            if !declared {
+                if let (Some(label), Some(ty)) = (cur_label.as_deref(), sharp_return_type(&kw)) {
+                    out.push((label.to_string(), ty));
+                    declared = true;
+                }
             }
         }
     }
@@ -260,18 +272,30 @@ fn load_sigs_cache(dir: &std::path::Path) -> HashMap<String, (String, Vec<(Strin
 ///
 /// PERF-13：按 `rel + sha` 缓存每文件的扫描结果（见 [`SigsFileEntry`]），`root` 用于从
 /// 绝对路径反推相对名。
-pub fn scan_paths(root: &std::path::Path, files: &[PathBuf]) -> FuncSigs {
+///
+/// fail-closed：任一文件读失败累计进 `Err`（路径 + 错误），>0 整轮返回失败点名文件，
+/// 不许把「读不到」当「没函数声明」静默跳过（漏文件会让用户方法返回型整表漏收）。
+pub fn scan_paths(root: &std::path::Path, files: &[PathBuf]) -> Result<FuncSigs, Vec<(PathBuf, String)>> {
     let mut paths: Vec<&PathBuf> = files.iter().collect();
     paths.sort();
     let mut sigs = FuncSigs::default();
+    let mut errs: Vec<(PathBuf, String)> = Vec::new();
     let cache_on = std::env::var("ERBCC_SIGS_CACHE").map_or(true, |v| v != "0");
     if !cache_on || !crate::corpus_cache::root_matches(root) {
         for p in paths {
-            if let Ok(bytes) = crate::corpus_cache::read_cow(p) {
-                scan_into(&bytes, &mut sigs);
-            }
+            let bytes = match crate::corpus_cache::read_cow(p) {
+                Ok(b) => b,
+                Err(e) => {
+                    errs.push((p.clone(), e.to_string()));
+                    continue;
+                }
+            };
+            scan_into(&bytes, &mut sigs);
         }
-        return sigs;
+        if !errs.is_empty() {
+            return Err(errs);
+        }
+        return Ok(sigs);
     }
     let cache_dir = crate::corpus_cache::cache_dir(root);
     let cache = load_sigs_cache(&cache_dir);
@@ -304,11 +328,17 @@ pub fn scan_paths(root: &std::path::Path, files: &[PathBuf]) -> FuncSigs {
                 }
                 labels
             }
-            Err(_) => Vec::new(),
+            Err(e) => {
+                errs.push((p.clone(), e.to_string()));
+                continue;
+            }
         };
         if !sha.is_empty() {
             store.push(SigsFileEntry { rel, sha, labels });
         }
+    }
+    if !errs.is_empty() {
+        return Err(errs);
     }
     if misses > 0 {
         let blob = SigsBlob {
@@ -327,7 +357,7 @@ pub fn scan_paths(root: &std::path::Path, files: &[PathBuf]) -> FuncSigs {
             }
         }
     }
-    sigs
+    Ok(sigs)
 }
 
 fn rel_of(root: &std::path::Path, p: &std::path::Path) -> String {
@@ -502,6 +532,35 @@ mod tests {
         // 无 #FUNCTION* 的普通标签不进表（= Kotlin SymbolTable.funcs 口径）。
         assert_eq!(sigs.get("PLAIN_LABEL"), None);
         assert_eq!(sigs.len(), 4);
+    }
+
+    /// 反证：传入不存在的文件路径，读失败必须上抛 `Err`（点名该路径），不许静默跳过当空表。
+    /// 覆盖非缓存分支（测试根不命中语料缓存，走 277-282 循环）；缓存命中/缓存回填分支
+    /// 由「`Result` 类型 + 全量语料 217 份 ERH / 4300 份 ERB 0 读失败」双重锁定：
+    /// Windows 上无法稳定造一个「目录遍历列出但不可读」的文件（ACL 拒绝读写跨机器不稳），
+    /// 故不另造不可读夹具。
+    #[test]
+    fn scan_paths_read_failure_is_reported_not_skipped() {
+        let root = std::env::temp_dir().join("erbcc_sigs_probe_root");
+        let missing = root.join("__definitely_missing__.erb");
+        let errs = scan_paths(&root, &[missing.clone()])
+            .expect_err("读不存在的文件必须返回 Err，不得静默跳过");
+        assert!(errs.iter().any(|(p, _)| *p == missing));
+    }
+
+    /// 同块重复 `#FUNCTION*` 先到者胜：第二条警告后被拒（Kotlin `pendingDeclared` / C#
+    /// `label.IsMethod`），不覆盖首条。真实语料 4517 文件内同块重复命中 0（纯一致性修复）。
+    #[test]
+    fn duplicate_function_declaration_in_block_first_wins() {
+        let src = "@DUP_BLOCK\n#FUNCTION\nRETURN 1\n#FUNCTIONS\nRETURN \"x\"\n";
+        let mut sigs = FuncSigs::default();
+        scan_into(src.as_bytes(), &mut sigs);
+        assert_eq!(
+            sigs.get("DUP_BLOCK"),
+            Some(OperandType::Int),
+            "第二条 #FUNCTIONS 不得覆盖首条 #FUNCTION"
+        );
+        assert_eq!(sigs.len(), 1);
     }
 
     #[test]

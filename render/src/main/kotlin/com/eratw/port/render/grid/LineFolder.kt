@@ -1,3 +1,4 @@
+/** C 档：依赖 core.host 尚未上移 commonMain */
 package com.eratw.port.render.grid
 
 import com.eratw.port.core.host.FontDisplayWidth
@@ -134,11 +135,13 @@ class LineFolder(
      * @return 折行后的显示行；输入无内容时为空列表
      */
     fun fold(line: RenderLine, noBr: Boolean = false): List<DisplayRow> {
+        // 直通单行快路（B 相）：不拆行（整行各段前缀都不超过屏宽，或 noBr）且无 TAB 展开时，
+        // 不必造 FoldPiece/FoldSegment 中间层——原路径最后 `toRun()` 也复用同一批 skeleton，
+        // 结果的行宽/run 序/首末标志与慢路逐值相同。装不下或有 TAB 就落回下面的通用拆行路。
+        val single = foldSingleRow(line, noBr)
+        if (single != null) return single
         val segments = group(line.runs)
-        if (segments.isEmpty()) {
-            return emptyList()
-        }
-        relayout(segments, from = 0)
+        if (segments.isNotEmpty()) relayout(segments, from = 0)
 
         val rows = ArrayList<DisplayRow>()
         val current = ArrayList<FoldSegment>()
@@ -181,13 +184,48 @@ class LineFolder(
         return rows
     }
 
+    /** 单行直通判式：返回 null 表示必须走通用拆行；空输入与通用路的 `emptyList()` 同值。 */
+    private fun foldSingleRow(line: RenderLine, noBr: Boolean): List<DisplayRow>? {
+        val runs = line.runs
+        if (runs.isEmpty()) return emptyList()
+        var valid = true
+        var total = 0
+        for (run in runs) {
+            val hasTab = run.text.indexOf('\t') >= 0
+            val width = if (hasTab) 0 else run.graphic?.widthCells ?: fontWidth.cells(run.text, run.fontName)
+            val next = total + width
+            if (hasTab || overflowsArithmetic(width, total, next) || exceedsRow(next, noBr)) {
+                valid = false
+                break
+            }
+            total = next
+        }
+        return if (valid) {
+            listOf(
+                DisplayRow(
+                    runs = runs,
+                    cells = total,
+                    isLogicalLine = line.isLogicalLine,
+                    isLineEnd = line.isLineEnd,
+                ),
+            )
+        } else {
+            null
+        }
+    }
+
+    private fun overflowsArithmetic(width: Int, total: Int, next: Int): Boolean =
+        if (width > 0) next < total else width < 0 && next > total
+
+    private fun exceedsRow(next: Int, noBr: Boolean): Boolean = !noBr && next > clientWidth
+
     /**
      * run 列表 → 段列表：按钮 run 独自成段，相邻非按钮 run 合并成一段。
      * TAB 在这里就展开成 8 空格（`StringMeasure.cs:57-62`），后续一律按展开后的文本度量，
      * 落到 [DisplayRow] 的 run 文本也是展开后的（整数网格下游不再处理制表位）。
      */
     private fun group(runs: List<TextRun>): ArrayList<FoldSegment> {
-        val out = ArrayList<FoldSegment>()
+        val out = ArrayList<FoldSegment>(runs.size)
         for (run in runs) {
             // 零复制帧路（2026-10-31 OOM 报告：发布期栈顶 TextRun.copy → FoldPiece.toRun）：
             // skeleton 直接复用入参 run —— FoldPiece 从不读 skeleton.text（文本一律由本件
@@ -200,7 +238,10 @@ class LineFolder(
             val isButton = run.kind == RunKind.BUTTON
             val last = if (out.isEmpty()) null else out[out.size - 1]
             if (isButton || last == null || last.isButton) {
-                out.add(FoldSegment(isButton = isButton, pieces = ArrayList(listOf(piece))))
+                // 预留两槽：单件段与合并段的第一次扩容都不再走默认空表增长（常见段多件）。
+                val pieces = ArrayList<FoldPiece>(2)
+                pieces.add(piece)
+                out.add(FoldSegment(isButton = isButton, pieces = pieces))
             } else {
                 last.pieces.add(piece)
                 // 段宽必须随合并同步增长：FoldSegment.width 的构造期求和只覆盖首件，
@@ -301,7 +342,9 @@ class LineFolder(
 
     /** 收行：段内部件按序落成 run，并累加本行的半角格总数。 */
     private fun rowOf(current: ArrayList<FoldSegment>, line: RenderLine, firstLine: Boolean, last: Boolean): DisplayRow {
-        val out = ArrayList<TextRun>()
+        var runCount = 0
+        for (seg in current) runCount += seg.pieces.size
+        val out = ArrayList<TextRun>(runCount)
         var cells = 0
         for (seg in current) {
             for (p in seg.pieces) {

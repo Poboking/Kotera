@@ -4,7 +4,7 @@ import com.eratw.port.core.diag.DiagnosticDomain
 import com.eratw.port.core.diag.DiagnosticOutcome
 import com.eratw.port.core.diag.RuntimeDiagnostics
 import com.eratw.port.modapi.GameTime
-import java.util.Locale
+import com.eratw.port.core.host.TextCase
 
 /**
  * 游戏节拍驱动器（§20.2，ABI-10 Candidate；纯 JVM，无静态可变全局）。
@@ -52,7 +52,7 @@ class GameTickDriver(
     }
 
     private fun tickTurnOnce(day: Long, phasePlan: List<String>, runJobs: Boolean): GameTickReport {
-        val planned = phasePlan.map { it.trim().uppercase(Locale.ROOT) }.filter { it.isNotEmpty() }.distinct()
+        val planned = phasePlan.map { TextCase.upper(it.trim()) }.filter { it.isNotEmpty() }.distinct()
         val perPhase = planned.map { phase -> phase to phases.dispatch(GameTime(day = day, phase = phase)) }
         val phaseReport = PhaseRegistry.PhaseDispatchReport(
             fired = perPhase.sumOf { it.second.fired },

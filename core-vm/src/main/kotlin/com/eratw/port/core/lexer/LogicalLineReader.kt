@@ -1,9 +1,9 @@
 package com.eratw.port.core.lexer
 
-import java.nio.ByteBuffer
-import java.nio.charset.CharacterCodingException
-import java.nio.charset.CodingErrorAction
-import java.util.Locale
+import com.eratw.port.core.proc.defaultTextCodecPort
+import com.eratw.port.spi.PortIoException
+import com.eratw.port.spi.TextCharset
+import com.eratw.port.spi.TextCodecPort
 
 /**
  * 逻辑行 —— 一个物理行，或 {}/} 行连续块合并后的整体。
@@ -31,7 +31,7 @@ class PreprocessorState(
     private val warn: (String) -> Unit,
 ) {
     /** 归一后的宏名集合（原版 GetMacro 用 `Config.StrComper` = OrdinalIgnoreCase，Config.cs:299-308）。 */
-    private val macroKeys: Set<String> = macroNames.mapTo(HashSet()) { it.uppercase(Locale.ROOT) }
+    private val macroKeys: Set<String> = macroNames.mapTo(HashSet()) { it.uppercase() }
 
     private var skip = false
     private var done = false
@@ -139,7 +139,7 @@ class PreprocessorState(
     }
 
     /** spec: ErbLoader.cs:94/109 —— `IdentifierDictionary.GetMacro(token2) == null`（大小写不敏感）。 */
-    private fun isMacroDefined(token: String): Boolean = token.uppercase(Locale.ROOT) in macroKeys
+    private fun isMacroDefined(token: String): Boolean = token.uppercase() in macroKeys
 
     /** spec: ErbLoader.cs:169-180 FileEnd */
     fun fileEnd() {
@@ -306,6 +306,22 @@ class LogicalLineReader(
         /** spec: EraStreamReader.cs:93 —— regexRenameIdentifer：\[\[.*?\]\]（惰性匹配） */
         private val RENAME_REGEX = Regex("""\[\[.*?\]\]""")
 
+        private const val UTF8_BOM_LENGTH = 3
+        private const val UTF16_BOM_LENGTH = 2
+        private const val UTF32_BOM_LENGTH = 4
+        private const val BYTE_MASK = 0xFF
+        private const val ZERO_BYTE = 0
+        private const val BOM_UTF8_0 = 0xEF
+        private const val BOM_UTF8_1 = 0xBB
+        private const val BOM_UTF8_2 = 0xBF
+        private const val BOM_UTF16LE_0 = 0xFF
+        private const val BOM_UTF16LE_1 = 0xFE
+        private const val BOM_UTF16BE_0 = 0xFE
+        private const val BOM_UTF16BE_1 = 0xFF
+        private const val BOM_FOURTH_INDEX = 3
+
+        private data class Bom(val offset: Int, val charset: TextCharset)
+
         /**
          * 文件字节 → 物理行列表。
          *
@@ -321,48 +337,67 @@ class LogicalLineReader(
          * → **整文件跳过**（`EraStreamReader.cs:50-59`）。本函数无「读失败」回传通道，
          * 回退档仍是 REPLACE；语料 3,818 个 `.ERB` 实测严格 CP932 失败 0 例（不影响读数）。
          */
-        fun readAllLines(bytes: ByteArray): List<String> {
-            val text: String = when {
-                // UTF-8 BOM（EF BB BF）—— EncodingHandler.cs:20-26
-                bytes.size >= 3 &&
-                    bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte() ->
-                    decode(bytes.copyOfRange(3, bytes.size))
-                // UTF-32 LE BOM（FF FE 00 00）—— 必须先于 UTF-16 LE 判（前缀 FF FE 与后者重叠）
-                bytes.size >= 4 &&
-                    bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() &&
-                    bytes[2] == 0x00.toByte() && bytes[3] == 0x00.toByte() ->
-                    String(bytes, 4, bytes.size - 4, charset("UTF-32LE"))
-                // UTF-16 LE BOM（FF FE）
-                bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() ->
-                    String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
-                // UTF-16 BE BOM（FE FF）
-                bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte() ->
-                    String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
-                // UTF-32 BE BOM（00 00 FE FF）
-                bytes.size >= 4 &&
-                    bytes[0] == 0x00.toByte() && bytes[1] == 0x00.toByte() &&
-                    bytes[2] == 0xFE.toByte() && bytes[3] == 0xFF.toByte() ->
-                    String(bytes, 4, bytes.size - 4, charset("UTF-32BE"))
-                else -> decode(bytes)
+        fun readAllLines(
+            bytes: ByteArray,
+            textCodec: TextCodecPort = defaultTextCodecPort(),
+        ): List<String> = splitLines(decodeAllLinesText(bytes, textCodec))
+
+        private fun decodeAllLinesText(bytes: ByteArray, textCodec: TextCodecPort): String {
+            val bom = sniffBom(bytes)
+            if (bom == null) return decode(bytes, textCodec)
+            return if (bom.charset == TextCharset.UTF8) {
+                // UTF-8 BOM（EF BB BF）—— EncodingHandler.cs:20-26：剥 BOM 后走严格 UTF-8 + CP932 回退。
+                decode(bytes.copyOfRange(bom.offset, bytes.size), textCodec)
+            } else {
+                textCodec.decodeLenient(bytes, bom.offset, bom.charset) ?: ""
             }
-            return splitLines(text)
         }
 
-        private fun decode(body: ByteArray): String {
-            return try {
-                val decoder = Charsets.UTF_8.newDecoder()
-                    .onMalformedInput(CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(CodingErrorAction.REPORT)
-                decoder.decode(ByteBuffer.wrap(body)).toString()
-            } catch (e: CharacterCodingException) {
-                // spec: EncodingHandler.cs:37-40 —— 非 UTF-8 回退 CP932；Java 侧用
+        /** BOM 嗅探顺序照 .NET `StreamReader.DetectEncoding`：UTF-32LE 先于 UTF-16LE（前缀重叠）。 */
+        private fun sniffBom(bytes: ByteArray): Bom? = when {
+            isUtf8Bom(bytes) -> Bom(UTF8_BOM_LENGTH, TextCharset.UTF8)
+            isUtf32LeBom(bytes) -> Bom(UTF32_BOM_LENGTH, TextCharset.UTF32_LE)
+            isUtf16LeBom(bytes) -> Bom(UTF16_BOM_LENGTH, TextCharset.UTF16_LE)
+            isUtf32BeBom(bytes) -> Bom(UTF32_BOM_LENGTH, TextCharset.UTF32_BE)
+            isUtf16BeBom(bytes) -> Bom(UTF16_BOM_LENGTH, TextCharset.UTF16_BE)
+            else -> null
+        }
+
+        private fun isUtf8Bom(bytes: ByteArray): Boolean =
+            bytes.size >= UTF8_BOM_LENGTH &&
+                byteAt(bytes, 0) == BOM_UTF8_0 && byteAt(bytes, 1) == BOM_UTF8_1 && byteAt(bytes, 2) == BOM_UTF8_2
+
+        private fun isUtf32LeBom(bytes: ByteArray): Boolean =
+            bytes.size >= UTF32_BOM_LENGTH &&
+                byteAt(bytes, 0) == BOM_UTF16LE_0 && byteAt(bytes, 1) == BOM_UTF16LE_1 &&
+                byteAt(bytes, 2) == ZERO_BYTE && byteAt(bytes, BOM_FOURTH_INDEX) == ZERO_BYTE
+
+        private fun isUtf16LeBom(bytes: ByteArray): Boolean =
+            bytes.size >= UTF16_BOM_LENGTH &&
+                byteAt(bytes, 0) == BOM_UTF16LE_0 && byteAt(bytes, 1) == BOM_UTF16LE_1
+
+        private fun isUtf32BeBom(bytes: ByteArray): Boolean =
+            bytes.size >= UTF32_BOM_LENGTH &&
+                byteAt(bytes, 0) == ZERO_BYTE && byteAt(bytes, 1) == ZERO_BYTE &&
+                byteAt(bytes, 2) == BOM_UTF16BE_0 && byteAt(bytes, BOM_FOURTH_INDEX) == BOM_UTF16BE_1
+
+        private fun isUtf16BeBom(bytes: ByteArray): Boolean =
+            bytes.size >= UTF16_BOM_LENGTH &&
+                byteAt(bytes, 0) == BOM_UTF16BE_0 && byteAt(bytes, 1) == BOM_UTF16BE_1
+
+        private fun byteAt(bytes: ByteArray, index: Int): Int = bytes[index].toInt() and BYTE_MASK
+
+        private fun decode(body: ByteArray, textCodec: TextCodecPort): String =
+            try {
+                textCodec.decodeStrictOrThrow(body, 0, body.size, TextCharset.UTF8)
+            } catch (e: PortIoException) {
+                // spec: EncodingHandler.cs:37-40 —— 非 UTF-8 回退 CP932；JVM 侧用
                 // "windows-31j"（= CP932，NEC 选中区 0x8740-0x879C 不再变 U+FFFD），
                 // 裸 "Shift_JIS" 缺 NEC/IBM 扩展区（2026-10-26 复核波 B1）。
                 // TODO(verify): 原版严格解码回退（坏字节 → 整文件跳过，
                 // EncodingHandler.cs:67-71 + EraStreamReader.cs:50-59）本波未接。
-                String(body, charset("windows-31j"))
+                textCodec.decodeLenient(body, 0, TextCharset.CP932) ?: throw e
             }
-        }
 
         /**
          * 按 CR / LF / CRLF 拆行（对齐 .NET File.ReadAllLines 的行为）：

@@ -77,12 +77,11 @@ class EraA3AssetOverlayTest {
                 assertNotNull(spriteTarget.resolveSafeFile(root)).canonicalFile,
             )
             val soundFile = assertNotNull(
-                SoundResourcePaths.resolveInGameRoot(root, "gamebgm/X.MP3", map),
+                SoundResourcePaths.resolveInGameRoot(root.toString(), "gamebgm/X.MP3", map),
                 "BGM 大小写不敏感命中并过闸",
             )
             assertEquals(
-                File(root, "mods/rt2/mod.a.assets/bgm/x.mp3").canonicalFile,
-                soundFile.canonicalFile,
+                File(root, "mods/rt2/mod.a.assets/bgm/x.mp3").canonicalFile, File(soundFile).canonicalFile,
             )
         }
     }

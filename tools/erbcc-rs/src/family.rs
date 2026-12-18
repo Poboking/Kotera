@@ -85,18 +85,6 @@ pub enum SBody {
     /// 本批只收白名单 [`PLAIN_INSTR_CODES`]（颜色 / 计时 / 变量赋值四种）；`DATA` 族
     /// （`DataStmt` / `DataListStmt` / `EndBlockStmt`）的类字段与文本来源不同，留 d-7b。
     Plain { code: String, arg: SBuilt },
-    /// 作用域私有变量声明（`VarDeclStmt` = `VARI` / `VARS`，`Statement.kt:245-251`）。
-    ///
-    /// 发射 = 单条 marker（`compilePlainInstruction` → `marker(s)`，
-    /// `ErbProgramCompiler.kt:3589-3600`；op 走别名表 `VARI`=130 / `VARS`=131，
-    /// `opcodes.tsv:565`）+ 语句池 tag **10** `VAR_DECL`（`ErbcWriter.kt:1243`
-    /// `stmtHead(out, StmtTag.VAR_DECL, s) { }`，**无类字段**）；参数记录是
-    /// `IntAsignArgument`（ArgTag5）/ `StrAsignArgument`（ArgTag6）。
-    ///
-    /// 与 [`SBody::Plain`] 的差别只有语句池 tag：VARI/VARS 也是 `InstructionStmt` 子类、
-    /// 同样只发一条 marker，但写侧按**具体类**分支（`ErbcWriter.kt:1243` 排在
-    /// `is InstructionStmt` 兜底之前），落池 tag 10 而不是 1。
-    VarDecl { code: String, arg: SBuilt },
     /// 数据节单文本语句（`DataStmt` = `DATA` / `DATAFORM`）：`StmtTag.DATA`=37，类字段是
     /// **语句串池下标**（`ErbcWriter.kt:1146` 的 `str(s.text)`），`text` 取参数 `const_str`
     /// （`LineParser.rawTextOfArg` = `term.constStr()`，非常量表单恒空串）。
@@ -144,17 +132,7 @@ pub enum SBody {
     /// 语句池 tag = `FLOW`(31)（`ErbcWriter.kt:1228` 的 `is FlowStmt`），
     /// marker op = `QUIT`=186（`OpcodeTable.kt:509`）。参数形态恒 `VOID`（`FunctionCode.kt:382`）。
     Quit,
-    /// `QUIT_AND_RESTART`（**入池 + 一条 marker**，与 [`SBody::Quit`] 同形，只有池 code 名不同）：
-    /// eraOCG2 `99.その他（Commonなど）/SYSTEM.ERB:531` 全语料唯一一处。原版是独立
-    /// `FunctionCode.QUIT_AND_RESTART`（`FunctionCode.kt` 的 VOID / 别名
-    /// `opcodes.tsv` alias QUIT_AND_RESTART 187 0），marker op = 187；`marker(s)` 的 else 支
-    /// 与 QUIT 同一处（`ErbProgramCompiler.kt:1306-1309`），语句池 tag = FLOW(31)。
-    QuitAndRestart,
-    /// `FORCE_QUIT`（**入池 + 一条 marker**，与 [`SBody::Quit`] 同形，只有池 code 名不同）：
-    /// Rorona `EVENT/*.ERB` 等 1 处。别名 `opcodes.tsv` alias FORCE_QUIT 179 0；参数形态恒
-    /// `VOID`（`funcodes.tsv` code 75）。`FORCE_QUIT_AND_RESTART` 暂不接（无在册语料命中，
-    /// 接入方式与 [`SBody::QuitAndRestart`] 完全相同：池 code 换名 + 别名 opcode）。
-    ForceQuit,    /// `$标签` 行（`GotoLabelStmt` → `defineLabel:1399-1415`）：零指令零池记录，
+    /// `$标签` 行（`GotoLabelStmt` → `defineLabel:1399-1415`）：零指令零池记录，
     /// 标签 pc = 标签行后第一条语句的 pc（`labels[key] = out.here()`）。重复标签
     /// **首定义生效**（原版 TryAdd 警告不失败，`LabelDictionary.cs:342-350`）。
     GotoLabel { name: String },
@@ -240,7 +218,6 @@ impl SBody {
       }
       SBody::CallSharp { .. } => "CALLSHARP",
       SBody::Plain { code, .. } => code,
-      SBody::VarDecl { code, .. } => code,
       SBody::Data { code, .. }
       | SBody::DataList { code }
       | SBody::EndBlock { code }
@@ -258,9 +235,6 @@ impl SBody {
       // RESTART 进不了池（`backJump` 只发指令），这里只服务诊断名；QUIT 的池 code = "QUIT"。
       SBody::Restart => "RESTART",
       SBody::Quit => "QUIT",
-      // QUIT_AND_RESTART 与 QUIT 同形，只有池 code 名不同（`FunctionCode.QUIT_AND_RESTART`）。
-      SBody::QuitAndRestart => "QUIT_AND_RESTART",
-      SBody::ForceQuit => "FORCE_QUIT",
       SBody::GotoLabel { .. } => "$LABEL",
       SBody::Goto { code, .. } => code,
       SBody::GotoForm { code, .. } => code,
@@ -283,17 +257,12 @@ impl SBody {
         | SBody::Assign { .. }
         | SBody::Return { .. }
         | SBody::Plain { .. }
-        // VARI/VARS：`compilePlainInstruction` → `marker(s)`（同上），池 tag 10。
-        | SBody::VarDecl { .. }
         | SBody::Data { .. }
         | SBody::DataList { .. }
         | SBody::EndBlock { .. }
         | SBody::PrintData { .. }
-        // QUIT / QUIT_AND_RESTART：`marker(s)` 的 else 支（`ErbProgramCompiler.kt:1306-1309`）
-        // ⇒ 入池一条 FLOW 记录。
+        // QUIT：`marker(s)` 的 else 支（`ErbProgramCompiler.kt:1306-1309`）⇒ 入池一条 FLOW 记录。
         | SBody::Quit
-        | SBody::QuitAndRestart
-        | SBody::ForceQuit
         // CALLSHARP 恒一条 tag8 marker（`ErbcWriter.kt:1201`）。
         | SBody::CallSharp { .. }
         // METHOD 三分支都恰发一条 marker：内建/FLOAT = 本条 tag9 marker；用户 INT/STR =
@@ -399,15 +368,184 @@ pub struct Unit {
     pub classes: HashMap<String, usize>,
     /// `CASE` 参数解析失败的样本（行号 + 原文，每函数至多 32 条，供排期定位）。
     pub case_fails: Vec<(i32, String)>,
-    /// 本函数内**解析失败**的逻辑行（0 基行号 + 报错正文，至多 32 条）。
+    /// 函数头形参的**装载期**错误（空 = 合法）。
     ///
-    /// 与 [`Self::classes`]（`unsupported` 计数面）的区别：那条是「本版没实现这条语句」
-    /// （可容忍，只是覆盖不到）；这里是「这行**根本解析不了**」——Kotlin `--mode strict`
-    /// 下等于失败切片、整包拒落盘。两件事一起记：沿用既有 `unsupported` 计数（覆盖读数面
-    /// 口径不变），另把行号 + 正文收进本表，`--engine-profile` 档下由
-    /// [`crate::rustcompile::strict_parse_fail_precheck`] 拿它把整包判死并给出
-    /// `文件:行号` 的精确面（缺省档不消费本表，只留痕）。
-    pub parse_fails: Vec<(i32, String)>,
+    /// 原版 `ErbLoader.cs:644-776` 把 `@F(...)` 的每一段折成 `VariableTerm`：折不出、
+    /// 名字未定义、命中 `IsConst`、下标非常量，各自 `Warn(level 2, isError: true)` 置错标签
+    /// —— 即**整份 ERB 拒载**。JVM 侧同判据（`LineParser.kt:826-905`，直接抛
+    /// `StmtParseException`）。本字段收同一批判据的结论，由 `collect_impl` 聚合判红
+    /// （[`crate::family::collect`] 的 `Err`）。
+    ///
+    /// 旧产物/旧缓存缺本字段时按空处理（`serde(default)`），语义等价于「这一版没有校验」——
+    /// `parse_digest` 已拼校验版本串，旧缓存不会命中。
+    #[serde(default)]
+    pub param_errors: Vec<String>,
+}
+
+/// `collect_jobs_with_options` 的可选协议面（WAVE-18）：
+/// - `disable_rules`：`--erb-disable*` + 账本派生规则（`ErbPatchPolicy` 命中即整文件禁载，零切片）；
+/// - `compat`：`--mode compat`，解析失败切片降级为入口 THROW 桩并收集 `ParseFailure`。
+#[derive(Debug, Clone, Default)]
+pub struct CollectOptions {
+    pub disable_rules: Vec<String>,
+    pub compat: bool,
+}
+
+/// 一条解析/词法失败（`CompileFailure(file, line, message)` 的 Rust 投影）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseFailure {
+    pub file: String,
+    /// 0 基行号（与 Kotlin `CompileFailure.line` 同口径）。
+    pub line: i32,
+    pub message: String,
+}
+
+/// 语料前端的完整产出（协议面消费）。
+#[derive(Debug, Clone, Default)]
+pub struct CollectOutcome {
+    pub units: Vec<Unit>,
+    pub failures: Vec<ParseFailure>,
+    /// 被整体禁载的 ERB 文件（装载序）。
+    pub disabled_files: Vec<String>,
+    /// 桩化 unit 的 (file, line)：poisoned THROW 桩 + 禁载空体桩。
+    /// 形参名按 Kotlin `stubParams` 口径（ARG0..）覆盖。
+    pub stub_units: Vec<(String, i32)>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ParsedFile {
+    units: Vec<Unit>,
+    failures: Vec<ParseFailure>,
+    stub_units: Vec<(String, i32)>,
+}
+
+/// Kotlin `String.take(120)` 口径（UTF-16 code unit）。
+fn utf16_preview(s: &str, n: usize) -> String {
+    let units: Vec<u16> = s.encode_utf16().take(n).collect();
+    String::from_utf16_lossy(&units)
+}
+
+/// 把 unit 清成桩（Kotlin `stubParams` + `degradedBody`/`emptyList` 的公共前置）。
+fn clear_body_for_stub(u: &mut Unit) {
+    u.stmts.clear();
+    u.unsupported = 0;
+    u.form_skips = 0;
+    u.classes.clear();
+    u.case_fails.clear();
+    u.local_vars.clear();
+    u.local_refs.clear();
+    u.defaults.clear();
+    u.param_errors.clear();
+}
+
+/// Kotlin `degradedBody`（兼容档）：入口 THROW，文案 = `LangText CalledFailedFunc` zhs 原文。
+fn push_throw_stub(u: &mut Unit) {
+    u.stmts.push(SStmt {
+        // WAVE-18 对拍：Kotlin `degradedBody(sigKey, def.lineNo)`（CorpusCompile.kt:1358/1428/1431）
+        // 把 LabelDef.lineNo（1 基，ScriptPosition.LineNo = srcLineNo + 1）塞进 InstructionStmt，
+        // 而 Rust `u.line` 是 0 基切片行 ⇒ 桩语句行 = u.line + 1（compat 小样本逐字节对拍 @423/@698）。
+        line: u.line + 1,
+        raw: "THROW".to_string(),
+        body: Some(SBody::Plain {
+            code: "THROW".to_string(),
+            arg: SBuilt {
+                is_const: false,
+                const_str: String::new(),
+                const_int: 0,
+                arg: SArg::Expr(Some(Expr::StrLiteral(
+                    "调用了一个加载时解析失败的函数".to_string(),
+                    -1,
+                    -1,
+                ))),
+            },
+        }),
+    });
+}
+
+/// WAVE-18：编译期（probe/emit）异常的单函数降级桩 —— 对应 Kotlin `CorpusCompile.compileOne`
+/// 的 catch 分支（`CorpusCompile.kt:1334-1372`）：清空函数体，兼容档入口 THROW（调用时抛
+/// `CalledFailedFunc` 文案）、严格档空体（`RETURNF 0`/隐式返回）。形参名由调用方按
+/// `stubParams` 口径（ARG0..）覆盖。
+pub fn degrade_unit_stub(u: &mut Unit, compat: bool) {
+    clear_body_for_stub(u);
+    if compat {
+        push_throw_stub(u);
+    }
+}
+
+/// 只取 `#FUNCTION*` / `#ONLY/#PRI/#LATER` 旗标（桩 unit 不携带 `#DIM` 局部变量）。
+fn apply_sharp_flags(u: &mut Unit, content: &str) {
+    let body = content.trim_start();
+    let Some(rest) = body.strip_prefix('#') else {
+        return;
+    };
+    let kw = rest
+        .split(|c: char| c == ' ' || c == '\t')
+        .next()
+        .unwrap_or("")
+        .to_uppercase();
+    match kw.as_str() {
+        "ONLY" => {
+            u.is_only = true;
+            u.is_pri = false;
+            u.is_later = false;
+        }
+        "PRI" => u.is_pri = true,
+        "LATER" => u.is_later = true,
+        "FUNCTION" => u.is_method = true,
+        "FUNCTIONS" => {
+            u.is_method = true;
+            u.returns_str = true;
+        }
+        "FUNCTIONF" => {
+            u.is_method = true;
+            u.returns_float = true;
+        }
+        _ => {}
+    }
+}
+
+/// 禁载文件的 unit 产出：只扫标签行 + 紧邻的 `#FUNCTION*` 旗标，不解析体（零切片）。
+fn stub_units_from_file(bytes: &[u8], rel: &str, cfg: &LexerConfig) -> ParsedFile {
+    let mut out = ParsedFile::default();
+    let lines = read_all_lines(bytes);
+    let mut reader = LogicalLineReader::with_config(lines, rel, cfg.clone(), Vec::new());
+    let mut cur: Option<Unit> = None;
+    let mut sharp_attach = false;
+    loop {
+        match reader.read_logical_line() {
+            Ok(Some(line)) => match line.kind {
+                LineKind::FunctionLabel => {
+                    if let Some(mut u) = cur.take() {
+                        clear_body_for_stub(&mut u);
+                        out.stub_units.push((u.file.clone(), u.line));
+                        out.units.push(u);
+                    }
+                    let mut u = new_unit(&line.content, line.line_no).with_file(rel);
+                    u.defaults.clear();
+                    cur = Some(u);
+                    sharp_attach = true;
+                }
+                LineKind::Sharp => {
+                    if sharp_attach {
+                        if let Some(u) = cur.as_mut() {
+                            apply_sharp_flags(u, &line.content);
+                        }
+                    }
+                }
+                _ => {
+                    sharp_attach = false;
+                }
+            },
+            _ => break,
+        }
+    }
+    if let Some(mut u) = cur.take() {
+        clear_body_for_stub(&mut u);
+        out.stub_units.push((u.file.clone(), u.line));
+        out.units.push(u);
+    }
+    out
 }
 
 /// 语料级（ERH + 各函数私有之外的）`#DIM` 声明表：只用于 `SELECTCASE` 目标定向，
@@ -453,20 +591,24 @@ static DECL_SCAN_CACHE: std::sync::OnceLock<
 > = std::sync::OnceLock::new();
 
 /// 记忆版 [`DeclTypes::scan`]：同一 `root` 只真扫一次。
-pub fn scan_decl_types_cached(root: &Path) -> std::sync::Arc<DeclTypes> {
+///
+/// 读失败沿 `Err` 返回（fail-closed）：缓存只收扫成功的结果，扫失败不落缓存。
+pub fn scan_decl_types_cached(
+    root: &Path,
+) -> Result<std::sync::Arc<DeclTypes>, Vec<(PathBuf, String)>> {
     let key = crate::types::absolutize(root);
     let cell = DECL_SCAN_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
     if let Ok(g) = cell.lock() {
         if let Some(v) = g.get(&key) {
-            return std::sync::Arc::clone(v);
+            return Ok(std::sync::Arc::clone(v));
         }
     }
     // 竞态下两个线程可能同时扫同一根：结果相同（纯函数），后者覆盖前者，不影响正确性。
-    let v = std::sync::Arc::new(DeclTypes::scan(root));
+    let v = std::sync::Arc::new(DeclTypes::scan(root)?);
     if let Ok(mut g) = cell.lock() {
         g.insert(key, std::sync::Arc::clone(&v));
     }
-    v
+    Ok(v)
 }
 
 /// 最近一次解析用的环境摘要（PERF-13：probe 缓存键的组成部分）。
@@ -505,32 +647,23 @@ impl DeclTypes {
 
     /// 扫语料根下全部 `*.erh` 的 `#DIM` / `#DIMS` 声明（ERH 的作用域是全局）。
     ///
-    /// 收尾多一遍**常量值不动点**（根因 B，见本文件「常量值的数据面」段）：`#DIM CONST` 的
-    /// 初值可以是另一个常量名 / 整数表达式 / `#DEFINE` 宏，Kotlin 在装载期折成值
-    /// （`com.erbcc.bridge.sizeConsts`），这里必须折出同一批，否则 `pad_omitted_args`
-    /// 的常量名默认值补位整族失效。
-    pub fn scan(root: &Path) -> DeclTypes {
+    /// fail-closed：任一 ERH 读失败累计进 `Err`（路径 + 错误），>0 时整轮返回失败点名文件，
+    /// 不许把「读不到」当「没声明」静默跳过（同族假绿：缺 ERH 会让全局 `#DIM/#DIMS/#DIMF`
+    /// 漏收，SELECTCASE 定向与常量名折叠跟着偏）。
+    pub fn scan(root: &Path) -> Result<DeclTypes, Vec<(PathBuf, String)>> {
         let mut out = DeclTypes::default();
         let mut files: Vec<PathBuf> = Vec::new();
         walk_ext(root, &mut files, "erh");
         files.sort();
-        // 不动点的两个来源：ERH `#DEFINE` 宏体（先到者胜）与 `#DIM CONST` 整数初值原文。
-        let mut macro_bodies: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
-        let mut pending_consts: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+        let mut failures: Vec<(PathBuf, String)> = Vec::new();
         for f in &files {
-            let Ok(bytes) = crate::corpus_cache::read_cow(f) else {
-                continue;
+            let bytes = match crate::corpus_cache::read_cow(f) {
+                Ok(b) => b,
+                Err(e) => {
+                    failures.push((f.clone(), e.to_string()));
+                    continue;
+                }
             };
-            // 宏表与常量表读同一份字节：解码一次、切两套行（物理行给 `#DIM` 扫描，
-            // 逻辑行给 `#DEFINE`；`{}` 续行块只在逻辑行侧合并）。
-            {
-                let text = crate::logical::decode_bytes_to_text(&bytes);
-                let logical = crate::logical::erh_logical_lines(&text);
-                let prior = macro_bodies.clone();
-                let mut issues = Vec::new();
-                // `stop_at_chain_error = false`：这里只要宏体，链级错误留给装载面报。
-                crate::logical::collect_define_macros(&logical, &prior, &mut macro_bodies, &mut issues, false);
-            }
             for line in read_all_lines(&bytes) {
                 if let Some(d) = parse_dim_decl_ex(&line) {
                     let (name, ty, dim, chara) = (d.name.clone(), d.ty, d.dim, d.char_data);
@@ -559,37 +692,12 @@ impl DeclTypes {
                     out.const_dims.entry(name.clone()).or_insert(dims);
                     out.consts.entry(name).or_insert(val);
                 }
-                if let Some((name, rhs)) = parse_int_const_rhs(&line) {
-                    pending_consts.entry(name).or_insert(rhs);
-                }
             }
         }
-        // ---- 常量值不动点（`sizeConsts` 同口径）----
-        //
-        // 顺序与 Kotlin 一致：先宏（`pending` 里已按「先到者胜」占位），再 `#DIM CONST`
-        // 以 `putIfAbsent` 语义补位 —— 同名时宏胜（`Compile.kt:221-230`）。
-        let mut pending: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
-        for (k, v) in &macro_bodies {
-            if !v.trim().is_empty() {
-                pending.insert(k.clone(), v.trim().to_string());
-            }
+        if !failures.is_empty() {
+            return Err(failures);
         }
-        let mut const_names: Vec<String> = Vec::with_capacity(pending_consts.len());
-        for (k, v) in pending_consts {
-            if !pending.contains_key(&k) {
-                pending.insert(k.clone(), v);
-            }
-            const_names.push(k);
-        }
-        let resolved = resolve_const_fixpoint(pending);
-        for name in const_names {
-            if let Some(&v) = resolved.get(&name) {
-                // 字面量档已入表的位不覆盖（`or_insert`）：同一常量名可能既有字面量声明
-                // 又有别名声明，先到者胜与 `parse_const_decl` 的既有口径一致。
-                out.consts.entry(name).or_insert(Expr::IntLiteral(v, -1, -1));
-            }
-        }
-        out
+        Ok(out)
     }
 
     pub fn get(&self, name: &str) -> Option<OperandType> {
@@ -635,7 +743,7 @@ impl DeclTypes {
     ///
     /// 与 [`DeclTypes::konst`] 的差别只在**字符串档**：Kotlin 的 `literalBodyOf`
     /// （`CorpusCompile.kt:1897-1901`）还要求 `spec.dims.size == 1`，而
-    /// `Symbols.parseDimSpec`（`core-vm/src/main/kotlin/com/eratw/port/core/frontend/Symbols.kt:1604-1633`）
+    /// `Symbols.parseDimSpec`（`core-vm/src/jvmMain/kotlin/com/eratw/port/core/frontend/Symbols.kt:1604-1633`）
     /// 在尺寸段省略时给的是**空表**：`#DIMS CONST X = "..."` ⇒ `dims = []`，
     /// 只有显式写尺寸段（`#DIMS CONST X, 1 = "..."`）才 == 1。语料里 240 条
     /// `#DIMS CONST` 标量串全部是「省略尺寸」形态 ⇒ 一律折不进 `ParamConsts.strs`
@@ -691,342 +799,10 @@ fn parse_const_decl(line: &str) -> Option<(String, Expr, usize)> {
     Some((name, val, dims))
 }
 
-// ---------------------------------------------------------------------------
-// 常量**值**的数据面（eraFL A/B 收尾 · 根因 B）
-// ---------------------------------------------------------------------------
-//
-// 症状：`@QST_QUEST_16_RECEPTION_PRINTW(S, COLOR = QUEST_16_RECEPTION_MESSAGE_COLOR)`
-// 的缺省实参要折出常量值，而 `QUEST_16_RECEPTION_MESSAGE_COLOR = カラー_パ紫`、
-// `カラー_パ紫 = 0xC070C0`（`ERB/SYSTEM/COLOR.ERH:22`）——**常量名当常量初值**。
-// 旧 `literal_rhs` 只认字面量 ⇒ 整条声明不进 `consts` ⇒ `pad_omitted_args` 折不出值 ⇒
-// 每处省略位少 `_SET_INT` + `_MOV_*` 两条（eraFL −106 条，四个 `QST_QUEST_16_*` 函数）。
-//
-// 判据**不是**「在发射期临时求值」，而是 Kotlin 的**装载期**口径
-// `com.erbcc.bridge.sizeConsts`（`tools/erbcc/.../Compile.kt:218-247`）：
-// - 待解集合 = `#DEFINE` 宏体（先到者胜）∪ 每条 `#DIM CONST` 的初值**首个顶层逗号段**；
-// - 逐轮用 `DimSizeEvaluator` 求值（标识符查已解表、十进制与 `0x`/`0b` 字面量、
-//   四则、一元正负、括号、移位），**整轮无进展才停** = 不动点；
-// - 产出喂 `ParamConsts.ints`（`CorpusCompile.kt:749-750` 的 `symbolTable.config.constValues`），
-//   而形参默认值的常量名折叠走的就是这张表（`LineParser.kt:1000-1005` 的
-//   `foldConstDefault` → `dimSizeEvaluator.eval(raw)`）。
-// 本文件把同一口径落在 `DeclTypes::scan` 的收尾（装载期一次算完，发射期只查表）。
-
-/// `#DIM CONST 名 = 初值` 的**整数初值原文**（不动点求值用）：只收 `#DIM`（非 `#DIMS`/`#DIMF`）
-/// 且带 `CONST` 修饰词的声明，初值取**首个顶层逗号段**。
-///
-/// 为什么必须与 [`literal_rhs`] 分开：后者只收字面量（字符串档还要剥引号），
-/// 而这里要的是「原文」，字符串与 `#DIMS` 一律不收（= `sizeConsts` 的
-/// `if (spec.isStr || CONST !in keywords) continue`）。
-fn parse_int_const_rhs(line: &str) -> Option<(String, String)> {
-    let body = line.trim_start();
-    let rest = body.strip_prefix('#')?;
-    let kw_end = rest.find(|c: char| c == ' ' || c == '\t')?;
-    // 只认 `#DIM`：`#DIMS`/`#DIMF` 不进整数常量表（Kotlin 同判）。
-    if !rest[..kw_end].eq_ignore_ascii_case("DIM") {
-        return None;
-    }
-    let tail = &rest[kw_end..];
-    if !tail.to_uppercase().split(|c: char| c == ' ' || c == '\t').any(|t| t == "CONST") {
-        return None;
-    }
-    let eq = find_unquoted(tail, '=')?;
-    let left = tail[..eq].trim();
-    let name: String = left
-        .rsplit(|c: char| c == ' ' || c == '\t')
-        .next()?
-        .chars()
-        .take_while(|c| !matches!(c, ',' | '=' | '(' | ')'))
-        .collect();
-    if name.is_empty() {
-        return None;
-    }
-    let rhs = &tail[eq + 1..];
-    let first = first_top_level_segment(rhs).trim();
-    if first.is_empty() {
-        return None;
-    }
-    Some((name.to_uppercase(), first.to_string()))
-}
-
-/// 常量表达式的不动点求值（口径 = `com.erbcc.bridge.sizeConsts`，`Compile.kt:218-247`）。
-///
-/// `pending` 里每个名字的表达式逐轮尝试求值；能求出的进 `resolved`，整轮无进展即停
-/// （剩余一律「不可解」= Kotlin 的 `break`，绝不猜 0）。
-fn resolve_const_fixpoint(
-    pending: std::collections::BTreeMap<String, String>,
-) -> std::collections::BTreeMap<String, i64> {
-    let mut resolved: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
-    let mut queue = pending;
-    loop {
-        let mut progressed = false;
-        let keys: Vec<String> = queue.keys().cloned().collect();
-        for k in keys {
-            let Some(expr) = queue.get(&k).cloned() else { continue };
-            if let Some(v) = eval_dim_expr(&expr, &resolved) {
-                resolved.insert(k.clone(), v);
-                queue.remove(&k);
-                progressed = true;
-            }
-        }
-        if !progressed {
-            break;
-        }
-    }
-    resolved
-}
-
-/// 整数常量表达式求值（`DimParser.evalDimExpr` 的 Rust 子集：`UserVariables.kt:917-932`）。
-///
-/// 支持：十进制 / `0x` / `0b` 字面量、标识符（查 `consts`，键已大写）、四则、一元正负、
-/// 括号、`<<` `>>`（C# 优先级：移位低于加减）。其余形态（函数调用、下标、字符串、
-/// `p`/`e` 指数）一律 `None` —— 与 Kotlin「不可解 ⇒ 不纳入」同向，绝不猜。
-fn eval_dim_expr(text: &str, consts: &std::collections::BTreeMap<String, i64>) -> Option<i64> {
-    let toks = lex_dim_expr(text)?;
-    let mut p = DimExprParser { toks: &toks, i: 0, consts };
-    let v = p.shift()?;
-    if p.i == toks.len() {
-        Some(v)
-    } else {
-        None
-    }
-}
-
-/// 整数表达式的记号。
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum DimExprTok {
-    Int(i64),
-    Ident(String),
-    Op(&'static str),
-    LParen,
-    RParen,
-}
-
-/// 词法：空白分隔的整数/标识符/运算符（`DimParser` 的 `lex` 的整数子集）。
-fn lex_dim_expr(text: &str) -> Option<Vec<DimExprTok>> {
-    let cs: Vec<char> = text.chars().collect();
-    let mut out = Vec::new();
-    let mut i = 0usize;
-    while i < cs.len() {
-        let c = cs[i];
-        if c.is_whitespace() {
-            i += 1;
-            continue;
-        }
-        if c == '(' {
-            out.push(DimExprTok::LParen);
-            i += 1;
-            continue;
-        }
-        if c == ')' {
-            out.push(DimExprTok::RParen);
-            i += 1;
-            continue;
-        }
-        if matches!(c, '+' | '-' | '*' | '/' | '%') {
-            let op = match c {
-                '+' => "+",
-                '-' => "-",
-                '*' => "*",
-                '/' => "/",
-                _ => "%",
-            };
-            out.push(DimExprTok::Op(op));
-            i += 1;
-            continue;
-        }
-        if c == '<' && cs.get(i + 1) == Some(&'<') {
-            out.push(DimExprTok::Op("<<"));
-            i += 2;
-            continue;
-        }
-        if c == '>' && cs.get(i + 1) == Some(&'>') {
-            out.push(DimExprTok::Op(">>"));
-            i += 2;
-            continue;
-        }
-        if c.is_ascii_digit() {
-            let mut radix = 10u32;
-            if c == '0' && matches!(cs.get(i + 1), Some('x') | Some('X')) {
-                radix = 16;
-                i += 2;
-            } else if c == '0' && matches!(cs.get(i + 1), Some('b') | Some('B')) {
-                radix = 2;
-                i += 2;
-            }
-            let ds = i;
-            while i < cs.len() && cs[i].is_ascii_alphanumeric() {
-                // 只吃本进制的数字；遇到别的字母（如指数记号的 `p`）直接判不可解。
-                if !cs[i].is_digit(radix) {
-                    return None;
-                }
-                i += 1;
-            }
-            if i == ds {
-                return None;
-            }
-            let s: String = cs[ds..i].iter().collect();
-            out.push(DimExprTok::Int(i64::from_str_radix(&s, radix).ok()?));
-            continue;
-        }
-        // 标识符：字母/下划线/数字，含日文等 > U+2000 的字符（与 `parse_dim_decl_ex` 同口径）。
-        if c.is_alphabetic() || c == '_' || (c as u32) > 0x2000 {
-            let start = i;
-            while i < cs.len() {
-                let d = cs[i];
-                if d.is_alphanumeric() || d == '_' || (d as u32) > 0x2000 {
-                    i += 1;
-                } else {
-                    break;
-                }
-            }
-            out.push(DimExprTok::Ident(cs[start..i].iter().collect()));
-            continue;
-        }
-        return None;
-    }
-    if out.is_empty() {
-        None
-    } else {
-        Some(out)
-    }
-}
-
-/// 递归下降求值器（`shift := add ((<<|>>) add)*` / `add := mul ((+|-) mul)*` /
-/// `mul := unary ((*|/|%) unary)*` / `unary := (+|-) unary | primary`）。
-struct DimExprParser<'a> {
-    toks: &'a [DimExprTok],
-    i: usize,
-    consts: &'a std::collections::BTreeMap<String, i64>,
-}
-
-impl<'a> DimExprParser<'a> {
-    fn peek_op(&self) -> Option<&'static str> {
-        match self.toks.get(self.i) {
-            Some(DimExprTok::Op(o)) => Some(o),
-            _ => None,
-        }
-    }
-
-    fn shift(&mut self) -> Option<i64> {
-        let mut v = self.add()?;
-        while let Some(op) = self.peek_op() {
-            if op != "<<" && op != ">>" {
-                break;
-            }
-            self.i += 1;
-            let r = self.add()?;
-            let sh = u32::try_from(r).ok()?;
-            v = if op == "<<" { v.wrapping_shl(sh) } else { v.wrapping_shr(sh) };
-        }
-        Some(v)
-    }
-
-    fn add(&mut self) -> Option<i64> {
-        let mut v = self.mul()?;
-        while let Some(op) = self.peek_op() {
-            if op != "+" && op != "-" {
-                break;
-            }
-            self.i += 1;
-            let r = self.mul()?;
-            v = if op == "+" { v.wrapping_add(r) } else { v.wrapping_sub(r) };
-        }
-        Some(v)
-    }
-
-    fn mul(&mut self) -> Option<i64> {
-        let mut v = self.unary()?;
-        while let Some(op) = self.peek_op() {
-            if op != "*" && op != "/" && op != "%" {
-                break;
-            }
-            self.i += 1;
-            let r = self.unary()?;
-            v = match op {
-                "*" => v.wrapping_mul(r),
-                "/" => {
-                    if r == 0 {
-                        return None;
-                    }
-                    v.wrapping_div(r)
-                }
-                _ => {
-                    if r == 0 {
-                        return None;
-                    }
-                    v.wrapping_rem(r)
-                }
-            };
-        }
-        Some(v)
-    }
-
-    fn unary(&mut self) -> Option<i64> {
-        if let Some(op) = self.peek_op() {
-            if op == "-" {
-                self.i += 1;
-                return Some(self.unary()?.wrapping_neg());
-            }
-            if op == "+" {
-                self.i += 1;
-                return self.unary();
-            }
-        }
-        self.primary()
-    }
-
-    fn primary(&mut self) -> Option<i64> {
-        match self.toks.get(self.i)? {
-            DimExprTok::Int(v) => {
-                self.i += 1;
-                Some(*v)
-            }
-            DimExprTok::Ident(name) => {
-                self.i += 1;
-                self.consts.get(&name.to_uppercase()).copied()
-            }
-            DimExprTok::LParen => {
-                self.i += 1;
-                let v = self.shift()?;
-                match self.toks.get(self.i) {
-                    Some(DimExprTok::RParen) => {
-                        self.i += 1;
-                        Some(v)
-                    }
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
-    }
-}
-
-/// 顶层（括号外、引号外）第一个逗号之前的文本（`LabelTable.splitTopLevel(init, ',')`）。
-fn first_top_level_segment(s: &str) -> &str {
-    let mut depth = 0i32;
-    let mut in_q: Option<char> = None;
-    for (i, c) in s.char_indices() {
-        if let Some(q) = in_q {
-            if c == q {
-                in_q = None;
-            }
-            continue;
-        }
-        match c {
-            '"' | '\'' => in_q = Some(c),
-            '(' | '[' => depth += 1,
-            ')' | ']' => depth -= 1,
-            ',' if depth == 0 => return &s[..i],
-            _ => {}
-        }
-    }
-    s
-}
-
 /// 声明里**显式写出的尺寸段数**：名字之后、`=` 之前、括号外/引号外的逗号个数
 /// （`#DIMS CONST A = "x"` ⇒ 0、`#DIMS CONST A, 1 = "x"` ⇒ 1）。
 ///
-/// 口径 = `Symbols.parseDimSpec`（`core-vm/src/main/kotlin/com/eratw/port/core/frontend/Symbols.kt:1604-1633`）
+/// 口径 = `Symbols.parseDimSpec`（`core-vm/src/jvmMain/kotlin/com/eratw/port/core/frontend/Symbols.kt:1604-1633`）
 /// 的 `dims`：尺寸段省略 ⇒ 空表（0）；多段 ⇒ 段数 - 1。空段（`A,,3`）与段数 - 1
 /// 的差别本语料无命中，TODO(verify)。
 fn const_decl_dims(left: &str, name: &str) -> usize {
@@ -1184,18 +960,7 @@ fn parse_dim_decl_ex(line: &str) -> Option<DimDecl> {
             continue;
         }
         // 名字后面可能紧跟 `, 10` / `= 3` / `:` 等，按这些分隔符截名字。
-        //
-        // **任意空白也是名字终止符**（Kotlin `CorpusScan.kt:225`
-        // `head.takeWhile { it != ',' && it != '=' && it != ';' && !it.isWhitespace() }`
-        // 与 `Symbols.kt` 的 `scanLabels` 同口径）。本行的切词只按 `' '` / `'\t'` 切，
-        // 全角空格 U+3000 会留在词里 ⇒ `#DIMS 対象文字　`（eraFL `_COM_ONOMATOPE.ERB:322`）
-        // 的名字会带一个尾随 U+3000，引用点 `対象文字 '= ""` 于是查不到、整族 SET 掉出覆盖。
-        // Rust 的 `char::is_whitespace` 按 Unicode White_Space 判（含 U+3000），与 Kotlin
-        // `Char.isWhitespace`（`isWhitespace || isSpaceChar`）在这一族上同集。
-        let name: String = tok
-            .chars()
-            .take_while(|c| !matches!(c, ',' | '=' | ':' | ';' | '\'' | '(') && !c.is_whitespace())
-            .collect();
+        let name: String = tok.chars().take_while(|c| !matches!(c, ',' | '=' | ':' | ';' | '\'' | '(')).collect();
         if name.is_empty() {
             return None;
         }
@@ -1287,7 +1052,7 @@ impl Unit {
 /// 逐行 `值 , 原名`（逗号分隔**恰好两段**才收），`;` 起头的行跳过，解码走 [`read_all_lines`]
 /// 的三档（BOM 五族 / 严格 UTF-8 / CP932 回落），与全量侧 `loadRenameDic` 同源。
 /// 找不到文件 → 空表（= 原版「没有改名表」的同一形态，不抛错）。
-pub(crate) fn load_rename_dic(root: &Path) -> Vec<(String, String)> {
+pub fn load_rename_dic(root: &Path) -> Vec<(String, String)> {
     let mut cands: Vec<PathBuf> = vec![root.join("CSV").join("_Rename.csv")];
     if let Some(parent) = root.parent() {
         cands.push(parent.join("CSV").join("_Rename.csv"));
@@ -1322,11 +1087,15 @@ pub(crate) fn load_rename_dic(root: &Path) -> Vec<(String, String)> {
 ///
 /// 这与产出基线 `program.erbc` 的 Kotlin CLI 一致：`CorpusScan.kt:178` 只把 `#FUNCTION`
 /// 存进 `funcTypes`，**从不** `global.declareMethod`，故 CLI 解析期 `CompileResolver.isUserMethod`
-/// 恒 false（`CorpusScan.kt:452` → 空 `SymbolTable.methods`）。真实语料里 `@HTML_TEXT`/`@TEMP_STR`
-/// 等用户函数名与赋值左值/变量前缀同名（如 `COMMON_HTML.ERB:51` 的 `HTML_TEXT '= ...`），若在
-/// 对拍路径开启 step3b 会把赋值行误判成 METHOD、造成覆盖回退。用户方法支的完整发射（INT/STR/
-/// FLOAT 三态）由单测经 [`collect_with_user_methods`] 显式开启验证；待 Kotlin 腿接通
-/// `declareMethod` 后再在对拍入口默认打开。
+/// 恒 false（`CorpusScan.kt:452` → 空 `SymbolTable.methods`）。
+///
+/// **2026-12-14（P23）起 step3b 已降级为兜底**：命中注入集合时先按赋值两段式试判、成功即
+/// 返回（见 `stmt.rs` 的 `parse_code_line` 与 `with_user_methods` KDoc）。因此真实语料里
+/// `@HTML_TEXT`/`@TEMP_STR` 一类「用户函数名与赋值左值同名」的行（`COMMON_HTML.ERB:51` 的
+/// `HTML_TEXT '= ...`）不再会被误判成 METHOD、造成覆盖回退 —— 开启本路只在真方法语句形态
+/// （名后有分隔符且判不出赋值）多产 `MethodStmt`。默认仍关，只为与 Kotlin CLI 的空方法表
+/// 逐字节可比；用户方法支的完整发射（INT/STR/FLOAT 三态）由单测经
+/// [`collect_with_user_methods`] 显式开启验证，待 Kotlin 腿接通 `declareMethod` 后默认打开。
 pub fn collect(
     root: &Path,
     funcs: &FunctionTables,
@@ -1351,7 +1120,7 @@ pub fn collect_with_user_methods(
     enable_user_methods: bool,
     emit_methods: bool,
 ) -> Result<Vec<Unit>, String> {
-    collect_impl(root, funcs, ops, cfg, enable_user_methods, emit_methods, 1)
+    Ok(collect_impl(root, funcs, ops, cfg, enable_user_methods, emit_methods, 1, &CollectOptions::default())?.units)
 }
 
 /// PERF-08 并行入口（PLAN §8.7）：`jobs = 1` 走 [`collect_with_user_methods`] 的老代码路径
@@ -1366,7 +1135,20 @@ pub fn collect_jobs(
     jobs: usize,
 ) -> Result<Vec<Unit>, String> {
     let emit_methods = std::env::var("ERATW_METHOD_EMIT").map(|v| v != "0").unwrap_or(true);
-    collect_impl(root, funcs, ops, cfg, false, emit_methods, jobs)
+    Ok(collect_impl(root, funcs, ops, cfg, false, emit_methods, jobs, &CollectOptions::default())?.units)
+}
+
+/// WAVE-18 协议面入口：带禁载规则与兼容档（见 [`CollectOptions`]）。
+pub fn collect_jobs_with_options(
+    root: &Path,
+    funcs: &FunctionTables,
+    ops: &OpcodeTable,
+    cfg: &LexerConfig,
+    jobs: usize,
+    opts: &CollectOptions,
+) -> Result<CollectOutcome, String> {
+    let emit_methods = std::env::var("ERATW_METHOD_EMIT").map(|v| v != "0").unwrap_or(true);
+    collect_impl(root, funcs, ops, cfg, false, emit_methods, jobs, opts)
 }
 
 fn collect_impl(
@@ -1377,10 +1159,11 @@ fn collect_impl(
     enable_user_methods: bool,
     emit_methods: bool,
     jobs: usize,
-) -> Result<Vec<Unit>, String> {
+    opts: &CollectOptions,
+) -> Result<CollectOutcome, String> {
     // FORM 子词的语料级符号表（ERH 全局 `#DIM` + 用户 `#FUNCTION[S/F]` 返回类型）：
     // 只在 `args::form_str` 的 FORM 子词解析处挂载，其它语句通道口径不动。
-    crate::form_brace::init(root);
+    crate::form_brace::init(root).map_err(|e| format!("FORM 符号表扫描失败: {e}"))?;
     // 阶段计时（`ERBCC_TIMING=1` 才开）：纯度量，关闭态每次 lap 只是一次布尔判断，
     // 可以长期留在主干。口径与用途见 `crate::timing` 的模块 KDoc。
     let mut tm = crate::timing::Timing::from_env("collect");
@@ -1395,6 +1178,18 @@ fn collect_impl(
     // （合成单文件夹具），保留序数排序以稳；release 严格序由 R9-A fail-closed 冻结键钉死。
     #[cfg(test)]
     files.sort_by(|a, b| rel_of(root, a).cmp(&rel_of(root, b)));
+    // 禁载规则（`ErbPatchPolicy.isExcluded`）：只对 `.erb` 生效，`.ERH` 不排除。
+    let rels: Vec<String> = files.iter().map(|f| rel_of(root, f)).collect();
+    let disabled: Vec<bool> = rels
+        .iter()
+        .map(|rel| crate::erb_policy::is_excluded(rel, &opts.disable_rules))
+        .collect();
+    let disabled_files: Vec<String> = rels
+        .iter()
+        .zip(disabled.iter())
+        .filter(|(_, &d)| d)
+        .map(|(r, _)| r.clone())
+        .collect();
     tm.lap("walk+sort");
     // 用户方法名全集（Kotlin `SymbolTable.methods`，`ParseSupport.kt:157-159/183`）：语句层分派
     // 在 `StmtParser` 构造时就要拿到，而 `@标签` 跨文件前向引用，故先做一次只读预扫。
@@ -1421,13 +1216,32 @@ fn collect_impl(
     let mut prescan_defaults: BTreeMap<String, Vec<Option<Expr>>> = BTreeMap::new();
     // 全局 `#DIM/#DIMS/#DIMF` 声明（ERH 作用域）：预扫默认值折叠常量名要它，主循环后面
     // 的 `loose` 也要它，故提到最前面只扫一次。
-    let gdecls = scan_decl_types_cached(root);
+    let gdecls = scan_decl_types_cached(root).map_err(|fs| {
+        let shown: Vec<String> = fs
+            .iter()
+            .map(|(p, e)| format!("{}: {e}", rel_of(root, p)))
+            .collect();
+        format!(
+            "ERH 全局 #DIM 扫描读失败 {} 个文件（读不到不得按空内容处理）：{}",
+            fs.len(),
+            shown.join("; ")
+        )
+    })?;
     tm.lap("decl-scan");
+    // 采集期读失败不静默跳过：累计失败文件（路径 + 错误），>0 时整轮 fail-closed 点名，
+    // 读不到不得按「没内容」处理（同族假绿：预扫缺文件会让用户方法/返回型/缺省值表漏收）。
+    let mut read_failures: Vec<(PathBuf, String)> = Vec::new();
     if jobs <= 1 {
         // 老代码路径：逐文件串行预扫（与并行化前逐字节一致）。
         for f in &files {
-            let Ok(bytes) = crate::corpus_cache::read_cow(f) else { continue };
-            let local = prescan_one_file(&bytes, enable_user_methods, cfg);
+            let bytes = match crate::corpus_cache::read_cow(f) {
+                Ok(b) => b,
+                Err(e) => {
+                    read_failures.push((f.clone(), e.to_string()));
+                    continue;
+                }
+            };
+            let local = prescan_one_file(&bytes, enable_user_methods);
             merge_prescan_local(&mut user_methods, &mut user_funcs, &mut prescan_defaults, &local);
         }
     } else {
@@ -1435,22 +1249,33 @@ fn collect_impl(
         // 纯文本扫描（`prescan_one_file` 无任何全局/线程局部依赖——串行版此时也未装 SIGS），
         // 跨文件的同名裁决全部留给下方合并循环按 relpath 装载序**回放**：
         // `user_funcs` 先到者胜 / `prescan_defaults` 长者胜、平局先到（审计死结论④：两处
-        // 裁决都吃装载序），合并按序重放 ⇒ 与串行逐字节一致。读失败的文件跳过（= 串行
-        // `let Ok(bytes) = … else { continue }`），由 zip 对位保证。
+        // 裁决都吃装载序），合并按序重放 ⇒ 与串行逐字节一致。读失败不再跳过：错误沿管线
+        // 返回并点名文件，不回退成空内容。
         let per_file: Vec<Option<PrescanLocal>> = crate::pipeline::map_preserving_order(
             &files,
             jobs,
             |_| (),
             |_, f| {
-                Ok(crate::corpus_cache::read_cow(f)
-                    .ok()
-                    .map(|bytes| prescan_one_file(&bytes, enable_user_methods, cfg)))
+                let bytes = crate::corpus_cache::read_cow(f)
+                    .map_err(|e| format!("读 {} 失败: {e}", rel_of(root, f)))?;
+                Ok(Some(prescan_one_file(&bytes, enable_user_methods)))
             },
         )?;
         for item in per_file.into_iter().flatten() {
             let local = item;
             merge_prescan_local(&mut user_methods, &mut user_funcs, &mut prescan_defaults, &local);
         }
+    }
+    if !read_failures.is_empty() {
+        let shown: Vec<String> = read_failures
+            .iter()
+            .map(|(p, e)| format!("{}: {e}", rel_of(root, p)))
+            .collect();
+        return Err(format!(
+            "采集期读失败 {} 个文件（读不到不得按空内容处理）：{}",
+            read_failures.len(),
+            shown.join("; ")
+        ));
     }
     // 默认值折叠：解析期只认可注入字面量（整数/串字面量、折得开的整数常量名），其余位 `None`。
     // 折不开的位不参与补位边界（Kotlin `injectable(i)` 同口径，`ErbProgramCompiler.kt:2128`）。
@@ -1473,29 +1298,7 @@ fn collect_impl(
     let rename = load_rename_dic(root);
     let parse_digest = {
         let mut g = String::with_capacity(1 << 20);
-        // v5：语句族补齐（BAR / BARL / CALLTRAIN / ADDSPCHARA / ASSERT / STRLEN /
-        // PRINT_PALAM / ONEINPUT(S)）改了 InstructionStmt 的分派面 —— `Unit::stmts[].body`
-        // 的形状随本仓代码变，故缓存版本必须跟着前进（本棒实测踩过：只改分派不升版本，
-        // 旧缓存会把「已支持」的语句继续当 unsupported 复用）。
-        g.push_str("erbcc-parse-v5\0");
-        // 更进一步：分派面源码本身进摘要。语句族/参数构造集中在下面这几份文件里，
-        // 任何一处改动都必须让整张缓存作废 —— 靠人工升版本号迟早再踩一次。
-        //
-        // **新增分派面源码必须加进这份哈希**：凡是要改 `Unit::stmts[].body`（语句 → 参数体/发射体）
-        // 或 `Unit::defaults` / `arity`、影响 `Expr` 解析结果的模块，都要在这里登记一行
-        // `include_str!("xxx.rs")`；漏登记 ⇒ 改了分派而摘要不变 ⇒ 旧缓存继续复用旧解析结果，
-        // 表现为「代码明明改了、产物一字节没变」（本轮 BAR / ASSERT / ONEINPUT(S) 连续踩三次）。
-        // 已登记：语句层/发射层（family）、参数构造（args/instr_args/instr_noarg）、语句分派表（stmt）。
-        for src in [
-            include_str!("family.rs"),
-            include_str!("args.rs"),
-            include_str!("instr_args.rs"),
-            include_str!("instr_noarg.rs"),
-            include_str!("stmt.rs"),
-        ] {
-            g.push_str(src);
-            g.push('\0');
-        }
+        g.push_str("erbcc-parse-v3\0");
         g.push_str(&format!(
             "cfg={cfg:?}\0rename={rename:?}\0emit_methods={emit_methods}\0enable_methods={enable_user_methods}\0"
         ));
@@ -1529,6 +1332,9 @@ fn collect_impl(
         g.push_str(include_str!("../tests/data/funcodes.tsv"));
         g.push('\0');
         g.push_str(include_str!("../tests/data/opcodes.tsv"));
+        // 形参校验上线（2026-12-13）：旧缓存里 `Unit.param_errors` 恒为空，
+        // 不加这行就会「缓存命中 → 校验整段被跳过」的假绿。
+        g.push_str("\0param-validate-v1");
         crate::types::sha256_hex(g.as_bytes())
     };
     // 供下游内容寻址缓存（probe 的 maxArgc）拼环境键：解析摘要本身不含发射表，另行拼接。
@@ -1538,9 +1344,6 @@ fn collect_impl(
     // 「变量 X 的下标过多」、`#DIMS` 变量被当 INT 参与算术而报「数值型 + 字符串型」。
     // 声明口径与 Kotlin 预扫描同源（`CorpusScan.kt:188-254` / `UserDefinedVariableData.cs:437`）。
     // 函数私有声明随后用 `with_local_decls` 覆盖同名（原版作用域「私有优先」）。
-    // 档位门控的追加放行集：语料内**全部**用户函数名（Kotlin `CorpusCompile.kt:610-613` 的
-    // `scan.funcTypes.keys`）。`user_funcs` 在下面 `loose` 里被 `into_iter()` 吃掉，故先留名。
-    let user_func_names: BTreeSet<String> = user_funcs.keys().cloned().collect();
     let loose = {
         let g = gdecls.decls();
         let base = if g.is_empty() {
@@ -1567,7 +1370,13 @@ fn collect_impl(
     // PERF-08：表体一次性建成 `Arc<FuncSigs>` —— 主线程装一份，`jobs > 1` 时每个 worker
     // 起手用 `install_shared` 装**同源**一份（thread_local 对新线程不可见，不装则用户函数
     // 返回型整表失效、CALL 族成片折 INT）。
-    let sigs_arc = std::sync::Arc::new(crate::form_call::scan_paths(root, &files));
+    let sigs = crate::form_call::scan_paths(root, &files).map_err(|errs| {
+        errs.iter()
+            .map(|(p, e)| format!("读 {} 失败: {e}", p.display()))
+            .collect::<Vec<_>>()
+            .join("; ")
+    })?;
+    let sigs_arc = std::sync::Arc::new(sigs);
     let _sigs = crate::form_call::install_shared(std::sync::Arc::clone(&sigs_arc));
     // IF 条件族历史上与默认符号器分叉（只带全局声明的另一份表）；统一成一张表后这里只是别名。
     let loose_g = loose.clone();
@@ -1575,11 +1384,8 @@ fn collect_impl(
         StmtParser::new(funcs)
             .with_lexer_config(cfg.clone())
             .with_user_methods(&user_methods)
-            .with_head_extras(&user_func_names)
     } else {
-        StmtParser::new(funcs)
-            .with_lexer_config(cfg.clone())
-            .with_head_extras(&user_func_names)
+        StmtParser::new(funcs).with_lexer_config(cfg.clone())
     };
     tm.lap("setup");
     // ---- PERF-13：内容寻址 parse 缓存（命中 = 该文件 sha 与全局摘要都对上）----
@@ -1588,32 +1394,29 @@ fn collect_impl(
     // 全量墙钟 20.3 s vs 无缓存 23.0 s（同机同负载），峰值工作集两者都在 6.3–7.1 GB
     // （大头是 pack 映射与 400 MB 产物写盘的页缓存，不是 units）。
     // 仍保留 `ERBCC_PARSE_CACHE=0` 逃生门：内存更紧的机器或对拍取证时可显式关掉。
-    // 开了 `--engine-report` 的收集（`engine_report::armed()`）时**强制关缓存**：缓存命中
-    // 的文件不再进 `parse_one_file`，行首门控的命中就收集不到 —— 报告会静默少报
-    // `unknownCommands`（假报告比没有更糟）。代价是命中档那 ~12% 墙钟（20.3 s vs 23.0 s，
-    // 见下），只在真写报告时付。
+    // WAVE-18：兼容档（毒化切片）与禁载规则不走 parse 缓存（缓存里不含 failures / 桩）。
     let cache_on = std::env::var("ERBCC_PARSE_CACHE").map_or(true, |v| v != "0")
-        && !crate::engine_report::armed();
+        && !opts.compat
+        && opts.disable_rules.is_empty();
     let cache_dir = crate::corpus_cache::cache_dir(root);
     let mut pcache = if cache_on {
         Some(crate::parse_cache::ParseCache::load(&cache_dir, &parse_digest, jobs))
     } else {
         None
     };
-    let rels: Vec<String> = files.iter().map(|f| rel_of(root, f)).collect();
     // 文件 sha 直接用语料缓存的读入期结果（未开缓存/未命中才为空 ⇒ 该文件按未命中处理）。
     let shas: Vec<String> = files
         .iter()
         .map(|f| crate::corpus_cache::bytes_and_sha(f).map(|(_, s)| s.to_string()).unwrap_or_default())
         .collect();
-    let mut slots: Vec<Option<Vec<Unit>>> = Vec::with_capacity(files.len());
+    let mut slots: Vec<Option<ParsedFile>> = Vec::with_capacity(files.len());
     let mut hits = 0usize;
     for (i, rel) in rels.iter().enumerate() {
         let got = pcache.as_mut().and_then(|c| c.take(rel, &shas[i]));
         if got.is_some() {
             hits += 1;
         }
-        slots.push(got);
+        slots.push(got.map(|units| ParsedFile { units, failures: Vec::new(), stub_units: Vec::new() }));
     }
     tm.lap("parse-cache");
     let miss_idx: Vec<usize> = (0..files.len()).filter(|&i| slots[i].is_none()).collect();
@@ -1628,9 +1431,15 @@ fn collect_impl(
                 move |_| crate::form_call::install_shared(std::sync::Arc::clone(&sigs))
             },
             |_, f| {
+                let idx = files.iter().position(|p| p.as_path() == f.as_path()).unwrap_or(usize::MAX);
+                if idx != usize::MAX && disabled.get(idx).copied().unwrap_or(false) {
+                    let bytes = crate::corpus_cache::read_cow(f)
+                        .map_err(|e| format!("读 {} 失败: {e}", rel_of(root, f)))?;
+                    return Ok(stub_units_from_file(&bytes, &rels[idx], cfg));
+                }
                 let bytes = crate::corpus_cache::read_cow(f)
                     .map_err(|e| format!("读 {} 失败: {e}", rel_of(root, f)))?;
-                parse_one_file(root, f, &bytes, &rename, &parser, &loose, &loose_g, funcs, ops, cfg, emit_methods)
+                parse_one_file(root, f, &bytes, &rename, &parser, &loose, &loose_g, funcs, ops, cfg, emit_methods, opts.compat)
             },
         )?;
         for (k, us) in parsed.into_iter().enumerate() {
@@ -1645,7 +1454,7 @@ fn collect_impl(
             .iter()
             .enumerate()
             .filter_map(|(i, rel)| {
-                let units = slots[i].as_ref()?;
+                let units = &slots[i].as_ref()?.units;
                 if shas[i].is_empty() {
                     return None;
                 }
@@ -1663,7 +1472,36 @@ fn collect_impl(
         }
     }
     let mut all: Vec<Unit> = Vec::new();
-    all.extend(slots.into_iter().flatten().flatten());
+    let mut failures: Vec<ParseFailure> = Vec::new();
+    let mut stub_units: Vec<(String, i32)> = Vec::new();
+    for slot in slots.into_iter().flatten() {
+        all.extend(slot.units);
+        failures.extend(slot.failures);
+        stub_units.extend(slot.stub_units);
+    }
+    // 函数头形参不合法 = 原版的**装载期拒载**（`ErbLoader.cs:769` Warn level 2 isError:true）：
+    // 这里聚合成 `Err`，与 `fail_closed_on_uncovered` 同一条「unit 面判红」通道，
+    // 不给逃生门（非法 ERB 不该被环境变量放行 —— 那是把缺陷藏起来，不是修掉）。
+    let bad_params: Vec<&str> = all
+        .iter()
+        .flat_map(|u| u.param_errors.iter().map(String::as_str))
+        .collect();
+    if !bad_params.is_empty() {
+        let mut msg = format!(
+            "函数头形参不合法 {} 条（ArgCanOnlyAssignableVar / 未定义的标识符 / ArgHasNotSubscript / \
+             ArgSubscriptOnlyConst / ArgCanOnlyPrivVar，原版 ErbLoader.cs:644-776 拒载，\
+             JVM LineParser.kt:826-905 同口径）：",
+            bad_params.len()
+        );
+        for b in bad_params.iter().take(60) {
+            msg.push_str("\n  ");
+            msg.push_str(b);
+        }
+        if bad_params.len() > 60 {
+            msg.push_str(&format!("\n  …共 {} 条（只列前 60）", bad_params.len()));
+        }
+        return Err(msg);
+    }
     if tm.is_on() {
         tm.report();
         // 规模读数与耗时同批打，避免「耗时对不上规模」的对账来回。
@@ -1675,15 +1513,8 @@ fn collect_impl(
             stmts
         );
     }
-    // 形参默认值的**位置口径**只有一处来源：`new_unit_at`（见那里的 KDoc）。此处不再改写
-    // `u.defaults` —— 同名多处定义时两表的胜者判据不同（`Calls::from_units` = 先到者胜；
-    // 预扫 = 长者胜/平局先到），覆盖会换掉 `Calls::defaults` 里的选行：eraTW 红线实测
-    // `@COLOR_LINE`（`_Design.erb:226` 的 `指定カラー = C_GRAY` 顶掉
-    // `UI_Components_&_Tables.ERB:1707` 的 `L_BASE_C = -1`）与 `@HEART`（2 参退 1 参 ⇒
-    // 帧临时基址 2→1、全语料 −102 条指令）都是这么被打破的。
-    Ok(all)
+    Ok(CollectOutcome { units: all, failures, disabled_files, stub_units })
 }
-
 
 /// 单文件 prescan 的**局部**产出（PERF-08 并行抽出）。
 ///
@@ -1701,7 +1532,7 @@ struct PrescanLocal {
 ///
 /// 纯函数纪律：无任何全局/线程局部状态依赖（`default_of_param` 是纯文本处理——串行版
 /// 预扫时 SIGS 也尚未安装，行为同源）；worker 可安全并发。
-fn prescan_one_file(bytes: &[u8], enable_user_methods: bool, cfg: &LexerConfig) -> PrescanLocal {
+fn prescan_one_file(bytes: &[u8], enable_user_methods: bool) -> PrescanLocal {
     let mut out = PrescanLocal {
         user_funcs: BTreeMap::new(),
         defaults: BTreeMap::new(),
@@ -1739,9 +1570,6 @@ fn prescan_one_file(bytes: &[u8], enable_user_methods: bool, cfg: &LexerConfig) 
                     .map(|b| {
                         split_top_level_segments_offsets(&b)
                             .into_iter()
-                            // 尾逗号产生的空段不是形参（`arity` 同口径），否则 `u.defaults`
-                            // 比形参多一位 `None` ⇒ `param-defaults` 行尾多一个 `-`。
-                            .filter(|(seg, _)| !seg.trim().is_empty())
                             .map(|(seg, off)| {
                                 let seg_lead = (seg.chars().count()
                                     - seg.trim_start().chars().count())
@@ -1755,25 +1583,6 @@ fn prescan_one_file(bytes: &[u8], enable_user_methods: bool, cfg: &LexerConfig) 
                             .collect()
                     })
                     .unwrap_or_default();
-                // 缺省实参表按**标签头**收，不看有没有 `#FUNCTION` 声明：
-                // Kotlin `CorpusCompile.kt:1098-1104` 的 `CallDefaultsCollector` 遍历**全部**
-                // unit（`callDefaults.add(u.def.key, s.paramDefaults)`），而本侧原先只在
-                // `#FUNCTION*` 分支里落表 ⇒ 裸标签（如 eratohoymaem `@acquire_nickname(chara,
-                // index, type = nickname_type_normal)`，无 `#FUNCTION`）的缺省位不补，
-                // `CALL acquire_nickname(TARGET, 0)` 少垫一位实参（实测 19 个函数共 -126 条指令）。
-                if !pending_defaults.is_empty() {
-                    // 同一条宏展开规则也要落在**解析期**缺省表上（FORM 子词里的 `has_nickname(TARGET)`
-                    // 补位发生在解析期，不只发射期）。
-                    expand_default_row(&mut pending_defaults, line_no as i32, cfg);
-                    let key = name.to_uppercase();
-                    let better = match out.defaults.get(&key) {
-                        Some(old) => pending_defaults.len() > old.len(),
-                        None => true,
-                    };
-                    if better {
-                        out.defaults.insert(key, pending_defaults.clone());
-                    }
-                }
                 cur_label = if name.len() >= 2 && !name.chars().next().unwrap().is_ascii_digit() {
                     Some(name)
                 } else {
@@ -1852,188 +1661,6 @@ fn merge_prescan_local(
     user_methods.extend(local.methods.iter().cloned());
 }
 
-// ---------------------------------------------------------------------------
-// 作用域私有变量声明（VARI / VARS）—— 装载相位预扫描 + 单行解析
-// ---------------------------------------------------------------------------
-
-/// 取首个**顶层** `=` 切分（引号 / 括号内的 `=` 不算）—— `LineParser.splitTopLevelEquals`
-/// （`LineParser.kt:545-567`）的逐字移植。
-///
-/// 返回「声明头」与「`=` 之后原文」；无顶层 `=`（或先撞上顶层 `;` 注释）时初值为 `None`。
-/// 判定顺序与 Kotlin 的 `when` 分支序**同**：`"` 恒先切换引号状态（引号内外的 `"` 都切换），
-/// 引号内不数括号；`==` / `<=` / `>=` / `!=` 不当作赋值符；`;` 只在括号外（且必在引号外）
-/// 截断。
-fn split_top_level_equals(text: &str) -> (String, Option<String>) {
-    let chars: Vec<char> = text.chars().collect();
-    let mut quote = false;
-    let mut paren: i32 = 0;
-    let mut i = 0usize;
-    while i < chars.len() {
-        let c = chars[i];
-        if c == '"' {
-            quote = !quote;
-        } else if quote {
-            // 引号内：括号与 `;` 都不生效。
-        } else if c == '(' || c == '[' {
-            paren += 1;
-        } else if c == ')' || c == ']' {
-            paren -= 1;
-        } else if c == '=' && paren == 0 {
-            // 排除 `==` / `<=` / `>=` / `!=`：前一个字符是运算符符号，或后一个字符是 `=`。
-            let prev = if i > 0 { chars[i - 1] } else { ' ' };
-            let next = if i + 1 < chars.len() { chars[i + 1] } else { ' ' };
-            if !matches!(prev, '=' | '<' | '>' | '!') && next != '=' {
-                return (chars[..i].iter().collect(), Some(chars[i + 1..].iter().collect()));
-            }
-        } else if c == ';' && paren == 0 {
-            return (chars[..i].iter().collect(), None);
-        }
-        i += 1;
-    }
-    (text.to_string(), None)
-}
-
-/// 取首尾半角引号之间的正文（`LineParser.extractQuoted`，`LineParser.kt:569-574`）。
-///
-/// 只做「首个 `"` 到最后一个 `"`」切片，**不**还原转义（原版 `StrAsignArgument.value` 收的
-/// 就是这段原文）；没有任何引号、或只有一个引号（`last <= first`）时 `None`。
-/// `""`（空串字面量）落到 `Some("")` —— 与原版 `b <= a` 的取反同口径（两个引号下标 0/1，
-/// `1 <= 0` 不成立 ⇒ 返回 `substring(1, 1)` = 空串，**不是** null）。
-fn extract_quoted(text: &str) -> Option<String> {
-    let a = text.find('"')?;
-    let b = text.rfind('"')?;
-    if b <= a {
-        return None;
-    }
-    Some(text[a + 1..b].to_string())
-}
-
-/// `VARI` / `VARS` 一行的解析结果（`LineParser.parseVarDecl`，`LineParser.kt:470-519`）。
-///
-/// 三个字段分别喂两处消费面：
-/// - `name` / `dim` → 私有变量表（`declarePrivateVariable`，:499-505）；
-/// - `name` / `lengths` / `init` → 参数记录（`IntAsignArgument` / `StrAsignArgument`，:511-517）。
-#[derive(Debug, Clone)]
-struct VarDeclParts {
-    /// 语句码名（`VARI` / `VARS`，规范大写）。
-    code: String,
-    /// 变量名原文（只 `trim`，不归一大小写 —— 基线 `VarRef` 用声明处大小写）。
-    name: String,
-    /// 参数记录里的长度列：**无维时替身 `[1]`**、带维时逐项（:480-491）。
-    lengths: Vec<i32>,
-    /// 私有变量表的维数 = `lengths.len().coerceIn(1,3)`（:492-505）。
-    dim: i32,
-    /// 是否写了维度 —— 写了就丢掉 `=` 之后的初值（:506-510 的 `effInit`）。
-    has_dims: bool,
-    /// `=` 之后的原文（顶层 `=`；没有则 `None`）。
-    init: Option<String>,
-}
-
-/// `VARI` / `VARS` 记录 → `VarDeclParts`。名字 / 长度不合法（原版 `CodeEE`）时 `None`。
-fn parse_var_decl_record(rec: &crate::stmt::StmtRecord) -> Option<VarDeclParts> {
-    let code = rec.code.to_uppercase();
-    if code != "VARI" && code != "VARS" {
-        return None;
-    }
-    let (head, init) = split_top_level_equals(rec.arg_text.as_str());
-    let segs: Vec<&str> = head.split(',').collect();
-    let name = segs[0].trim().to_string();
-    if name.is_empty() {
-        return None;
-    }
-    let mut lengths: Vec<i32> = Vec::new();
-    let has_dims = segs.len() > 1;
-    if has_dims {
-        for s in &segs[1..] {
-            // 原版 `toIntOrNull() ?: throw StmtParseException`：非整数长度整行作废。
-            lengths.push(s.trim().parse::<i32>().ok()?);
-        }
-    } else {
-        lengths.push(1);
-    }
-    let dim = (lengths.len() as i32).clamp(1, 3);
-    Some(VarDeclParts { code, name, lengths, dim, has_dims, init })
-}
-
-/// 预扫描侧的 `VARI`/`VARS` 收集（`CorpusScan.parseScopedVarDecl`，`CorpusScan.kt:310-330`）。
-///
-/// **与语句侧不同源**：这里是原版的「字面切分」—— 先 `;` 截断、再 `=` 截断、按 `,` 盲切，
-/// 不认引号与括号（`LineParser` 侧的 `splitTopLevelEquals` 才认）。两处必须各自照抄，
-/// 否则「预扫描登记了但语句解析失败」或反之会让私有表与语句池各有一套事实。
-///
-/// 返回 `(名原文, 类型, 维数)`；类型 = `VARS`→STR / `VARI`→INT，维数 = 长度个数 clamp(1,3)。
-fn parse_scoped_var_decl(content: &str) -> Option<(String, OperandType, i32)> {
-    let ident: String =
-        content.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-    let kw = ident.to_uppercase();
-    if kw != "VARI" && kw != "VARS" {
-        return None;
-    }
-    let ty = if kw == "VARS" { OperandType::Str } else { OperandType::Int };
-    let arg = &content[ident.len()..];
-    let head = arg.split(';').next().unwrap_or("").split('=').next().unwrap_or("");
-    let segs: Vec<&str> = head.split(',').collect();
-    let name = segs[0].trim().to_string();
-    if name.is_empty() {
-        return None;
-    }
-    let mut n = 1usize;
-    if segs.len() > 1 {
-        for s in &segs[1..] {
-            // 长度非整数 ⇒ 该行在切片侧必然 StmtParseException，预扫描不替它登记半截结果。
-            s.trim().parse::<i32>().ok()?;
-            n += 1;
-        }
-    }
-    Some((name, ty, (n as i32).clamp(1, 3)))
-}
-
-/// 单文件 `VARI`/`VARS` 装载相位预扫描（`CorpusScan.kt:258-276`）。
-///
-/// 原版在**装载期**扫到声明行就 `parentLine.AddPrivateVariable`，而函数体行的实参解析被推到
-/// 整文件扫描之后（`ErbLoader.cs:514-521`）⇒ 声明对**整个函数体**可见、与书写位置无关。
-/// 只登记「本行之后」会把先引用后声明的行判成未定义标识符（eraFL `EQUIP/_FUNCTION_WEAPON.ERB`
-/// 的 `VARS STR_GENRE` 之后整片 `STR_GENRE '= …`）。
-///
-/// 键 = 标签**逻辑行**的物理行号，与 `parse_one_file` 建 `Unit` 时用的 `line.line_no` 同源
-/// （读同一个 `LogicalLineReader`、同一份 `lines`），故查表不会错位。同一函数体内**重名先到者胜**
-/// （`AddPrivateVariable` 对已存在的键返回 false，`FunctionLabelLine.cs:98-111`；
-/// `CorpusScan.kt:273` 的 `getOrPut` 即此口径）。
-fn prescan_scoped_vars(
-    lines: &[String],
-    rel: &str,
-    cfg: &LexerConfig,
-) -> HashMap<i32, Vec<(String, OperandType, i32)>> {
-    let mut out: HashMap<i32, Vec<(String, OperandType, i32)>> = HashMap::new();
-    let mut seen: HashMap<i32, HashSet<String>> = HashMap::new();
-    // 预扫描必须与解析遍用**同一台读取器**（同一份 cfg / 同一空宏表），否则 `{}` 续行、
-    // 预处理区间与行号会各走一套。
-    let mut reader = LogicalLineReader::with_config(lines.to_vec(), rel, cfg.clone(), Vec::new());
-    let mut cur: Option<i32> = None;
-    loop {
-        let line = match reader.read_logical_line() {
-            Ok(Some(l)) => l,
-            Ok(None) => break,
-            // 读取错误在原版是装载期失败；预扫描不负责报错（解析遍会原样复现同一条错误）。
-            Err(_) => break,
-        };
-        match line.kind {
-            LineKind::FunctionLabel => cur = Some(line.line_no),
-            LineKind::Code => {
-                let Some(def) = cur else { continue };
-                let Some((raw_name, ty, dim)) = parse_scoped_var_decl(&line.content) else {
-                    continue;
-                };
-                if seen.entry(def).or_default().insert(raw_name.to_uppercase()) {
-                    out.entry(def).or_default().push((raw_name, ty, dim));
-                }
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
 /// 单文件 parse+lower（PERF-08 抽出）：读行 → rename 替换 → 逻辑行 → 语句/表达式 → AST 降级。
 ///
 /// 纯函数纪律（审计 §2-③ 的并行前提）：只依赖「本文件字节 + 只读表」——`bytes`/
@@ -2052,12 +1679,11 @@ fn parse_one_file(
     ops: &OpcodeTable,
     cfg: &LexerConfig,
     emit_methods: bool,
-) -> Result<Vec<Unit>, String> {
+    compat: bool,
+) -> Result<ParsedFile, String> {
     let rel = rel_of(root, f);
-    // `--engine-report` 的文件维度（线程局部；见 `engine_report::enter_file` 的 KDoc）。
-    // 关闭态只是一次 `RefCell` 写入 + 一次恢复，与解析成本相比可忽略。
-    let _file_scope = crate::engine_report::enter_file(&rel);
-    let mut all: Vec<Unit> = Vec::new();
+    let mut out = ParsedFile::default();
+    let mut cur_poisoned = false;
     let mut lines = read_all_lines(bytes);
     if !rename.is_empty() {
         for l in lines.iter_mut() {
@@ -2070,10 +1696,6 @@ fn parse_one_file(
             }
         }
     }
-    // 装载相位预扫描：本文件所有 `VARI`/`VARS` 声明按**定义行**分组（对齐 Kotlin
-    // `CorpusScan` 的 `AddPrivateVariable`），使声明对整个函数体可见。必须在
-    // `LogicalLineReader` 吃掉 `lines` 之前跑完（它按行 `mem::take`，读完即空）。
-    let scoped_vars = prescan_scoped_vars(&lines, &rel, cfg);
     let mut reader = LogicalLineReader::with_config(lines, &rel, cfg.clone(), Vec::new());
     let mut cur: Option<Unit> = None;
     // `#` 行只归属紧跟在标签行之后的位置（原版 `ErbLoader.cs:415-424`：
@@ -2082,6 +1704,12 @@ fn parse_one_file(
     // 当前函数的私有 `#DIM` 声明（带维数），注入语句层符号器用；`loose_cur` 是它的惰性
     // 物化结果（声明一改就失效重建 —— 语料每函数至多几十条声明，代价可忽略）。
     let mut local_decls: Vec<(String, OperandType, i32, bool)> = Vec::new();
+    // 当前函数的形参项（名字 + `:n` 下标 + 段原文）：标签行切一次，函数收尾时校验
+    // （那时 `local_decls` 才是完整作用域，见 `validate_label_params`）。
+    let mut cur_params = LabelParamItems {
+        items: Vec::new(),
+        head_error: None,
+    };
     let mut loose_cur: Option<LooseTables> = None;
     // 同上的「+全局声明」版（仅 IF 族条件用）。
     let mut loose_cur_g: Option<LooseTables> = None;
@@ -2095,7 +1723,20 @@ fn parse_one_file(
         let mut line = match reader.read_logical_line() {
             Ok(Some(l)) => l,
             Ok(None) => break,
-            Err(e) => return Err(format!("{rel}: {e}")),
+            Err(e) => {
+                if compat {
+                    out.failures.push(ParseFailure {
+                        file: rel.clone(),
+                        line: e.line_no,
+                        message: format!("词法错误 {}", e.message),
+                    });
+                    if cur.is_some() {
+                        cur_poisoned = true;
+                    }
+                    continue;
+                }
+                return Err(format!("{rel}: {e}"));
+            }
         };
         // TRY*LIST 块先行消费：整块不上 push_stmt 的一般分派。
         // 词法预筛：只有行首词形似 `TRY*`（或已在块内）才真正 parse 一遍 ——
@@ -2148,10 +1789,21 @@ fn parse_one_file(
                         // 嵌套 TRY*LIST：Kotlin `compileTryList:3400-3405` 当场抛
                         // CompileException（TRY*LIST 不能嵌套）。fail-closed 同判，
                         // 绝不静默吞块。
-                        return Err(format!(
+                        let nested_msg = format!(
                             "{rel}:{} TRY*LIST 不能嵌套（{} 块内出现 {}，ErbProgramCompiler.kt:3400）",
                             line.line_no, opener, code
-                        ));
+                        );
+                        if compat {
+                            out.failures.push(ParseFailure {
+                                file: rel.clone(),
+                                line: line.line_no,
+                                message: nested_msg,
+                            });
+                            cur_poisoned = true;
+                            try_list = None;
+                            continue;
+                        }
+                        return Err(nested_msg);
                     }
                     try_list = Some((opener, targets));
                     continue;
@@ -2164,21 +1816,29 @@ fn parse_one_file(
         }
         match line.kind {
             LineKind::FunctionLabel => {
-                if let Some(u) = cur.take() {
-                    all.push(u);
+                if let Some(mut u) = cur.take() {
+                    // 形参校验必须在 `local_decls.clear()` **之前**：此刻手上仍是上一个函数的
+                    // 全部私有 `#DIM`（含 `konst` 位），正是原版 `idDic` 的作用域内容。
+                    validate_label_params(&mut u, &local_decls, loose, &cur_params);
+                    if cur_poisoned {
+                        out.failures.push(ParseFailure {
+                            file: u.file.clone(),
+                            line: u.line,
+                            message: format!("@{} 切片含解析失败行（函数不可用）", u.name),
+                        });
+                        clear_body_for_stub(&mut u);
+                        if compat {
+                            push_throw_stub(&mut u);
+                            out.stub_units.push((u.file.clone(), u.line));
+                        }
+                    }
+                    out.units.push(u);
+                    cur_poisoned = false;
                 }
-                let mut nu = new_unit_at(&line.content, line.line_no, line.col).with_file(&rel);
-                // `#DEFINE` 默认值在词法层已展开口径下折成字面量（见 `expand_unit_defaults`）。
-                expand_unit_defaults(&mut nu, cfg);
-                cur = Some(nu);
+                cur = Some(new_unit(&line.content, line.line_no).with_file(&rel));
+                cur_params = label_param_items(&line.content);
                 sharp_attach = true;
-                // 新定义的私有表 = 本行 `VARI`/`VARS` 预扫描结果（先到者胜，与
-                // `AddPrivateVariable` 同口径）；`#DIM` 声明在下面逐行继续追加。
                 local_decls.clear();
-                if let Some(vars) = scoped_vars.get(&line.line_no) {
-                    local_decls
-                        .extend(vars.iter().map(|(n, t, d)| (n.clone(), *t, *d, false)));
-                }
                 loose_cur = None;
                 loose_cur_g = None;
             }
@@ -2213,10 +1873,25 @@ fn parse_one_file(
                     let rec = parser.parse_logical_line(&line.content, line.kind, line.line_no);
                     // 逻辑行原文的所有权直接移交给 push_stmt（SStmt.raw 需要 owned String）；
                     // 原先每行一次 `raw.to_string()` 克隆，3.3M 行白复制一遍。
+                    let preview = utf16_preview(&line.content, 120);
                     let raw = std::mem::take(&mut line.content);
                     match rec {
                         Ok(rec) => push_stmt(u, &rec, raw, line.line_no, lt, lt_g, funcs, ops, cfg, emit_methods),
-                        Err(e) => note_parse_failure(u, &e, line.line_no),
+                        Err(err) => {
+                            if compat {
+                                out.failures.push(ParseFailure {
+                                    file: rel.clone(),
+                                    line: line.line_no,
+                                    message: format!(
+                                        "语句解析错误(行:{},列:{}){}: {} | {preview}",
+                                        err.line + 1, err.col, err.name, err.message
+                                    ),
+                                });
+                                cur_poisoned = true;
+                            } else {
+                                note_unsupported(u, "解析失败", "-");
+                            }
+                        }
                     }
                 }
             }
@@ -2225,46 +1900,53 @@ fn parse_one_file(
                 let Some(u) = cur.as_mut() else {
                     continue;
                 };
-                // 语句层解析是纯结构化（不查变量表），故先解析、再登记本行可能带的私有声明、
-                // 最后才物化符号器 —— 顺序对齐 Kotlin `parseVarDecl` 内部
-                // （先 `declarePrivateVariable`、再返回语句，:499-518）。
-                let rec = parser.parse_logical_line(&line.content, line.kind, line.line_no);
-                // `VARI`/`VARS` 的**行内**登记：只影响本行之后的语句
-                // （整函数可见性由装载相位预扫描 `prescan_scoped_vars` 保证）。同名后定义覆盖
-                // 先定义（Kotlin `CompileResolver.declarePrivateVariable` 走 Map 赋值，
-                // `CorpusScan.kt:414-423`）。
-                if let Ok(r) = &rec {
-                    if r.class == "VarDeclStmt" {
-                        if let Some(p) = parse_var_decl_record(r) {
-                            let ty = if p.code == "VARS" {
-                                OperandType::Str
-                            } else {
-                                OperandType::Int
-                            };
-                            local_decls.push((p.name, ty, p.dim, false));
-                            loose_cur = None;
-                            loose_cur_g = None;
-                        }
-                    }
-                }
                 if !local_decls.is_empty() && loose_cur.is_none() {
                     loose_cur = Some(loose.with_local_decls_konst(&local_decls));
                     loose_cur_g = Some(loose_g.with_local_decls_konst(&local_decls));
                 }
                 let lt = loose_cur.as_ref().unwrap_or(loose);
                 let lt_g = loose_cur_g.as_ref().unwrap_or(loose_g);
+                let rec = parser.parse_logical_line(&line.content, line.kind, line.line_no);
+                let preview = utf16_preview(&line.content, 120);
                 let raw = std::mem::take(&mut line.content);
                 match rec {
                     Ok(rec) => push_stmt(u, &rec, raw, line.line_no, lt, lt_g, funcs, ops, cfg, emit_methods),
-                    Err(e) => note_parse_failure(u, &e, line.line_no),
+                    Err(err) => {
+                        if compat {
+                            out.failures.push(ParseFailure {
+                                file: rel.clone(),
+                                line: line.line_no,
+                                message: format!(
+                                    "语句解析错误(行:{},列:{}){}: {} | {preview}",
+                                    err.line + 1, err.col, err.name, err.message
+                                ),
+                            });
+                            cur_poisoned = true;
+                        } else {
+                            note_unsupported(u, "解析失败", "-");
+                        }
+                    }
                 }
             }
         }
     }
-    if let Some(u) = cur.take() {
-        all.push(u);
+    if let Some(mut u) = cur.take() {
+        validate_label_params(&mut u, &local_decls, loose, &cur_params);
+        if cur_poisoned {
+            out.failures.push(ParseFailure {
+                file: u.file.clone(),
+                line: u.line,
+                message: format!("@{} 切片含解析失败行（函数不可用）", u.name),
+            });
+            clear_body_for_stub(&mut u);
+            if compat {
+                push_throw_stub(&mut u);
+                out.stub_units.push((u.file.clone(), u.line));
+            }
+        }
+        out.units.push(u);
     }
-    Ok(all)
+    Ok(out)
 }
 
 // R9-A：装载序尺子（ja-JP 冻结键 + fail-closed）。用 `#[path]` 内联登记，避免改动
@@ -2373,20 +2055,6 @@ mod r9a_load_order_walk_tests {
 
 /// `@NAME` / `@NAME(A, B$)` → [`Unit`]（名大写、形参个数按顶层逗号段数）。
 fn new_unit(content: &str, line: i32) -> Unit {
-    new_unit_at(content, line, 0)
-}
-
-/// [`new_unit`] 的**带列版**：`col` = 逻辑行首字符在物理行里的 0 基字符列（`LogicalLine.col`，
-/// 即被剥掉的行首空白个数）。
-///
-/// 为什么要它：形参默认值折出的 `IntLiteral`/`StrLiteral` 必须带**真实 token 位置**
-/// （Kotlin `LineParser` 的 `ParamDefault` 就是这样；实测 `@HAS_PENIS(ARG:0, 貞操保護 = 0)`
-/// 的默认值位是 `line=1531, col=25`）。位置是 `Expr` 相等性的一部分 ⇒ 直接决定表达式池里
-/// 补位节点能否与已 intern 的同一节点合并（eraFL 实测：(-1,-1) 会让 `IS_ESTRUS`/
-/// `HAS_PENIS`/`HAS_VAGINA` 的补位节点各多出一份，EXPRESSIONS +285 B）。
-/// 列号公式与预扫 `prescan_one_file` 逐字同源（`after_col + body_start + 段偏移 + 段内前导`）：
-/// 两条路分别服务「解析期的 `Unit::defaults`」与「预扫的 `prescan_defaults`」，口径不许分叉。
-fn new_unit_at(content: &str, line: i32, col: i32) -> Unit {
     let rest = content.trim_start();
     let rest = rest.strip_prefix('@').unwrap_or(rest);
     let mut name_end = 0;
@@ -2403,27 +2071,7 @@ fn new_unit_at(content: &str, line: i32, col: i32) -> Unit {
         .unwrap_or(0);
     let defaults = body
         .as_deref()
-        .map(|b| {
-            // 段偏移 = 段首在 `b`（形参表正文，`(`/`,` 已剥掉）里的字符下标；列号公式与预扫
-            // `prescan_one_file` 同源。**空段**（尾逗号 `@HAS_CLOTH_TAG(..., TAGS:4 = "",)`）
-            // 不是形参 —— `arity` 早已按非空段计数，`defaults` 必须同口径，否则
-            // `param-defaults` 行比形参多一位 `-`（eraFL `HAS_CLOTH_TAG` 实测 +2 B）。
-            let after_trim_len = after.trim_start().chars().count();
-            let body_start = (after.chars().count() - after_trim_len) as i32 + 1;
-            let after_col = col.max(0) + 1 + name.chars().count() as i32;
-            split_top_level_segments_offsets(b)
-                .into_iter()
-                .filter(|(seg, _)| !seg.trim().is_empty())
-                .map(|(seg, off)| {
-                    let seg_lead = (seg.chars().count() - seg.trim_start().chars().count()) as i32;
-                    default_of_param(
-                        seg.trim(),
-                        line,
-                        after_col + body_start + off as i32 + seg_lead,
-                    )
-                })
-                .collect()
-        })
+        .map(|b| split_top_level_segments(b).iter().map(|s| default_of_param(s.trim(), -1, 0)).collect())
         .unwrap_or_default();
     Unit {
         name,
@@ -2444,43 +2092,15 @@ fn new_unit_at(content: &str, line: i32, col: i32) -> Unit {
         local_refs: Vec::new(),
         classes: HashMap::new(),
         case_fails: Vec::new(),
-        parse_fails: Vec::new(),
+        param_errors: Vec::new(),
     }
 }
 
-/// 截断行内注释：首个**引号外**的 `;` 之后全部丢弃（`LogicalLineParser` 的注释口径）。
-///
-/// 只在形参表这一处用：其余语句面的注释由词法层吃，只有这份「原始文本扫描」绕过了词法器。
-fn truncate_at_line_comment(s: &str) -> std::borrow::Cow<'_, str> {
-    let mut quote: Option<char> = None;
-    let mut prev = '\0';
-    for (i, c) in s.char_indices() {
-        if let Some(q) = quote {
-            if c == q && prev != '\\' {
-                quote = None;
-            }
-            prev = c;
-            continue;
-        }
-        match c {
-            '"' | '\'' => quote = Some(c),
-            ';' => return std::borrow::Cow::Borrowed(&s[..i]),
-            _ => {}
-        }
-        prev = c;
-    }
-    std::borrow::Cow::Borrowed(s)
-}
 /// 标签行 → 形参表**正文**（不含括号）。两种声明形态都接：
 /// `@F(A, B)` 的括号式，与 `@F,A,B` 的**逗号式**（`顔絵表示.ERB:78` 的
 /// `@SPTALK,CID,表情="",…` 就没有括号）。
 fn param_body(after: &str) -> Option<String> {
-    // `;` 起行内注释（词法层在 `;` 处截断整行）：形参表必须同样先截断，否则逗号式标签
-    // `@F,A,B;注释` 会把注释文本当成第 N 个形参。判例（eratohoymaem staging，2 个函数）：
-    // Rust 的 `program.meta` 形参名写成 `ARG:1;エピソード表示`，Kotlin 是 `ARG:1`（段 8 PARAM_NAMES
-    // −31 B）。截断只看引号外（默认值 `"x;y"` 不受影响）。
-    let after = truncate_at_line_comment(after.trim_start());
-    let t: &str = after.as_ref();
+    let t = after.trim_start();
     if let Some(rest) = t.strip_prefix('(') {
         let chars: Vec<char> = rest.chars().collect();
         let mut depth = 0i32;
@@ -2597,71 +2217,228 @@ fn split_top_level_segments(body: &str) -> Vec<String> {
     out
 }
 
-/// 缺省实参里的 `#DEFINE` 宏名 → 字面量。
-///
-/// 语料判例（eratohoymaem `MAIN/nickname.ERB:7`）：
-/// `@acquire_nickname(chara, index, type = nickname_type_normal)`，默认值是
-/// `nickname.ERH:7` 的 `#DEFINE nickname_type_normal 0`。Kotlin 侧宏在**词法层**就展开了
-/// （`LexicalAnalyzer.kt:724-765 expandMacros`），于是 `LineParser.parseLabelDefault`
-/// 拿到的 token 正文已是 `0`，`foldConstDefault` 折成 `IntLiteral(0)` ⇒ `padOmittedArgs`
-/// 的补位边界落在第 3 位。本侧 `default_of_param` 工作在**原始文本**上，宏名被折成
-/// `VarRef{is_const}` 后 `injectable_default` 只认字面量与 `#DIM CONST` ⇒ 该位不参与补位，
-/// 调用点 `CALL acquire_nickname(TARGET, 0)` 少垫一位实参（实测 yma staging 19 个函数共 -126 条指令）。
-///
-/// 只展开**整数字面量**形态：其余（串 / 表达式）留给既有判据自然失败，不在这里放宽。
-fn expand_unit_defaults(u: &mut Unit, cfg: &LexerConfig) {
-    let line = u.line;
-    expand_default_row(&mut u.defaults, line, cfg);
-}
-
-/// 行级形态（标签头与预扫两条路共用）：宏默认值折成 `IntLiteral`，位置 = **标签行**（行号 0 基、
-/// 列 0）—— Kotlin `foldConstDefault` 折出的字面量不带默认值 token 的位置（实测基线表达式节点
-/// `IntLiteral(0)` 记 `line=43, col=0`，43 即 `@has_nickname` 的 0 基行号）。
-fn expand_default_row(row: &mut Vec<Option<Expr>>, line: i32, cfg: &LexerConfig) {
-    if row.is_empty() || cfg.macros.is_empty() {
-        return;
-    }
-    let lookup = |name: &str| -> Option<String> {
-        if let Some(v) = cfg.macros.get(name) {
-            return Some(v.clone());
-        }
-        if cfg.macro_ignore_case {
-            if let Some(a) = &cfg.macro_lookup {
-                if let Some(v) = a.get(&name.to_uppercase()) {
-                    return Some(v.clone());
+/// 括号是否**配对覆盖整串**（`(1)` 是、`(1)+(2)` 不是）。
+fn parens_wrap_whole(s: &str) -> bool {
+    let mut depth = 0i32;
+    let last = s.len() - 1;
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 && i != last {
+                    return false;
                 }
             }
-            if let Some(v) = cfg.macros.get(&name.to_uppercase()) {
-                return Some(v.clone());
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
+/// 形参下标段的编译期常量判定（原版 `VariableTerm.cs:34-45` 的 `isAllConst`）。
+///
+/// 原版判据是**构造期**每个下标实参都已折成 `SingleLongTerm`（`VariableTerm.cs:37-44`），
+/// 不是「运行期可求值」。`Restructure` 的折叠面（`OperatorMethodManager.cs:754-766`）：
+/// `(expr)` 返回内层表达式、一元 `Plus` 直接返回操作数 —— 故 `(1)` 与 `+1` 仍是
+/// `SingleLongTerm`（合法）；而 `-1` 经 `unaryDic` 成 `FunctionMethodTerm`、`1+1` 成二元
+/// 节点、`C_INDEX` 是 `VariableTerm` 节点，三者都令 `allArgIsConst=false`
+/// （`ErbLoader.cs:691-693` 报 `ArgSubscriptOnlyConst`）。
+///
+/// 本函数按同一面判定：剥配对括号与一元 `+`，剩下的必须是十进制/`0x` 整数字面量。
+fn is_const_int_literal(s: &str) -> bool {
+    let mut t = s.trim();
+    loop {
+        if t.len() >= 2 && t.starts_with('(') && t.ends_with(')') && parens_wrap_whole(t) {
+            t = t[1..t.len() - 1].trim();
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix('+') {
+            t = rest.trim();
+            continue;
+        }
+        break;
+    }
+    if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        return !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit() || c == '_');
+    }
+    !t.is_empty() && t.chars().all(|c| c.is_ascii_digit() || c == '_')
+}
+
+/// 标签行切出来的形参表 + 切段前就定的整体格式错误。
+///
+/// `head_error` 走 JVM `parseLabelLine` 的两条前置拒载（`LineParser.kt:787-789` 的
+/// `WrongArgFormat`、`:819-821` 的 `CannotOmitFuncArg`），与逐段判定分开：
+/// 整体格式错了就没有「段」可言，报一处即可。
+struct LabelParamItems {
+    items: Vec<(String, Option<String>, String)>,
+    /// `None` = 格式合法；`Some(文案)` = 原版该行在切形参前就拒载。
+    head_error: Option<&'static str>,
+}
+
+/// 标签行 → 形参项 `(名字, 下标原文, 段原文)`。
+///
+/// 只做切分与整体格式判定（逐段语义在 [`validate_label_params`]）：括号式 `@F(A, B = 0)` 与
+/// 逗号式 `@F,A,B` 都经 [`param_body`] 归一，顶层逗号切段后按第一个 `=` 剥掉默认值。
+///
+/// 空段的两种待遇照 JVM 实测（2026-12-13 探针）：首部/中间空段 → `CannotOmitFuncArg`
+/// （`@T(,ARG)`、`@T(ARG,,ARG)` 两侧都拒）；**尾随**空段（`@T(ARG,)`）丢弃，合法。
+fn label_param_items(content: &str) -> LabelParamItems {
+    let mut out = LabelParamItems {
+        items: Vec::new(),
+        head_error: None,
+    };
+    let rest = content.trim_start();
+    let rest = rest.strip_prefix('@').unwrap_or(rest);
+    let mut end = rest.len();
+    for (i, c) in rest.char_indices() {
+        if is_ident_separator(c) {
+            end = i;
+            break;
+        }
+    }
+    let after = &rest[end..];
+    // 行尾注释不算形参正文（上层逻辑行一般已剥 `;` 注释，这里再兜一次，
+    // 避免 `@F ;注` 被误判成 WrongArgFormat）。
+    let after = after.split(';').next().unwrap_or("");
+    let Some(body) = param_body(after) else {
+        // 零形参标签（`@F`）合法；标签后还有别的东西（`@F X` / `@F[…]`）→ WrongArgFormat
+        // （C# `ErbLoader.cs:654-668`，JVM `LineParser.kt:787-789`）。
+        if !after.trim().is_empty() {
+            out.head_error = Some("函数形参格式错误（WrongArgFormat）");
+        }
+        return out;
+    };
+    let segs = split_top_level_segments(&body);
+    let last = segs.len().saturating_sub(1);
+    for (i, seg) in segs.iter().enumerate() {
+        let raw = seg.trim();
+        if raw.is_empty() {
+            if i < last && out.head_error.is_none() {
+                out.head_error = Some("函数形参不能省略（CannotOmitFuncArg）");
+            }
+            continue;
+        }
+        let head = match raw.find('=') {
+            Some(i) => raw[..i].trim(),
+            None => raw,
+        };
+        let mut it = head.split(':');
+        let name = it.next().unwrap_or("").trim().to_string();
+        let subs: Vec<&str> = it.map(str::trim).collect();
+        let subs = if subs.is_empty() { None } else { Some(subs.join(":")) };
+        out.items.push((name, subs, raw.to_string()));
+    }
+    out
+}
+
+/// 函数头形参的装载期校验 —— **与 JVM `LineParser.kt:778-870` 逐格同判**
+/// （2026-12-13 用 26 形态探针两侧实测对拍，见 `label_param_*` 单测与提交说明）。
+///
+/// 拒载面（四条，文案对 C#，判定对 JVM）：
+/// 1. 段首不是标识符 → `ArgCanOnlyAssignableVar`（C# `ErbLoader.cs:652`）；
+/// 2. 名字查不到（函数私有 `#DIM` → 内建基表，查表序同 [`LooseTables::builtin_var`]）
+///    → `未定义的标识符`（C# `:652` 折不出 `VariableTerm` 的同一落点）；
+/// 3. `IsConst`（`#DIM CONST` / 内建常量如 `RAND`）→ `ArgCanOnlyAssignableVar`（C# `:681`）；
+/// 4. 有下标但不是构造期常量 → `ArgSubscriptOnlyConst`（C# `:691-693`）。
+///
+/// 整体格式（在切段之前就定，见 [`LabelParamItems::head_error`]）：
+/// - 标签后跟非 `(` / `,` 的东西（`@F X`、`@F[ARG]`）→ `WrongArgFormat`（C# `:654-668`）；
+/// - 中间或首部空段（`@F(,ARG)`、`@F(ARG,,ARG)`）→ `CannotOmitFuncArg`（C# `:760`）；
+///   尾随逗号 `@F(ARG,)` 两侧都丢弃，合法。
+///
+/// **不判**（C# 有、JVM 未落地的四条 —— 单侧加严会造出 Rust 比 JVM 严的新分叉，
+/// 同一份语料两条链一拒一放行）：
+/// - `ArgHasNotSubscript`（C# `:687-689`，`@F(NAME)` 这类 dim==0 裸名）——
+///   JVM 实测 `@T(NAME)` = OK（`refs=[NAME]`）；
+/// - `ArgCanOnlyPrivVar`（C# `:714-731`，默认值挂非私有非 ARG/ARGS）——
+///   JVM 实测 `@T(DAY = 3)` = OK（`defaults=[3]`）；
+/// - `ArgCanOnlyConst`（C# `:762-764`，默认值折不出 `SingleTerm`）——
+///   JVM `parseLabelDefault` 对折不出一律不注入（`LineParser.kt:899-900`）；
+/// - `NotMatchTypeArgAndInitialValue`（C# `:765-767`，类型不符）——同处 `:902-903` 不注入。
+///
+/// 要改成 C# 全等，必须 JVM 与 Rust **同一波**一起改；单侧改就是分叉。
+///
+/// `ARG`/`ARGS`/`LOCAL`/`RESULT` 的 `dim` 是 1（单槽数组，裸名 = `:0` 简写），
+/// 语料 `@F(ARG)` 19,465 例合法。
+///
+/// `:n` 下标的判据见 [`is_const_int_literal`] —— 与原版构造期的 `SingleLongTerm` 面逐条
+/// 同判（`(1)`/`+1` 过，`-1`/`1+1`/`C_INDEX` 拒）；JVM `constSubscripts`
+/// （`LineParser.kt:1004-1061`）用的就是这一面。
+fn validate_label_params(
+    u: &mut Unit,
+    local_decls: &[(String, OperandType, i32, bool)],
+    base: &LooseTables,
+    params: &LabelParamItems,
+) {
+    if let Some(msg) = params.head_error {
+        u.param_errors.push(format!(
+            "{}:{} 函数 {}：{}",
+            u.file,
+            u.line + 1,
+            u.name,
+            msg
+        ));
+    }
+    let items = &params.items;
+    for (name, subs, raw) in items {
+        let head = name.chars().next();
+        let head_ok = match head {
+            Some(c) => !c.is_ascii_digit() && !is_ident_separator(c),
+            None => false,
+        };
+        if !head_ok {
+            u.param_errors.push(format!(
+                "{}:{} 函数 {}：形参 '{}' 不是变量引用（ArgCanOnlyAssignableVar）",
+                u.file,
+                u.line + 1,
+                u.name,
+                raw
+            ));
+            continue;
+        }
+        let up = name.to_uppercase();
+        // 私有声明优先（原版作用域「函数私有优先」；同名的后声明覆盖先声明）。
+        // 私有声明的 `dim` 口径同 `DimDecl.dim`（标量 = 1，永不 0）。
+        let priv_hit = local_decls
+            .iter()
+            .rev()
+            .find(|(n, _, _, _)| n.to_uppercase() == up)
+            .map(|(_, _, dim, konst)| (*konst, *dim));
+        let hit = priv_hit
+            .map(|(k, dim)| (k, dim, true))
+            .or_else(|| base.builtin_var(name).map(|v| (v.konst, v.dimension, false)));
+        match hit {
+            None => u.param_errors.push(format!(
+                "{}:{} 函数 {}：形参 '{}' 未定义（未定义的标识符）",
+                u.file,
+                u.line + 1,
+                u.name,
+                raw
+            )),
+            Some((true, _, _)) => u.param_errors.push(format!(
+                "{}:{} 函数 {}：形参 '{}' 是常量，不可赋值（ArgCanOnlyAssignableVar）",
+                u.file,
+                u.line + 1,
+                u.name,
+                raw
+            )),
+            Some((false, _, _)) => {
+                // 无下标 + dim==0（C# `ArgHasNotSubscript`）与默认值挂非私有非 ARG/ARGS
+                // （C# `ArgCanOnlyPrivVar`）**刻意不判**：JVM 两处都放行，见本函数 KDoc。
             }
         }
-        None
-    };
-    let mut repl: Vec<(usize, Expr)> = Vec::new();
-    for (i, slot) in row.iter().enumerate() {
-        let Some(Expr::VarRef { name, is_const: true, indices, .. }) = slot else {
-            continue;
-        };
-        if !indices.is_empty() {
-            continue;
+        if let Some(s) = subs {
+            if s.split(':').any(|one| !is_const_int_literal(one)) {
+                u.param_errors.push(format!(
+                    "{}:{} 函数 {}：形参 '{}' 的下标不是编译期常量（ArgSubscriptOnlyConst）",
+                    u.file, u.line + 1, u.name, raw
+                ));
+            }
         }
-        let Some(body) = lookup(name) else {
-            continue;
-        };
-        let body = body.trim();
-        if let Ok(v) = body.parse::<i64>() {
-            repl.push((i, Expr::IntLiteral(v, line, 0)));
-            continue;
-        }
-        // 十六进制 / 一元负号等形态交给同一套字面量判据（`= <body>` 拼成默认值段）。
-        if let Some(e) = default_of_param(&format!("={body}"), -1, 0) {
-            repl.push((i, e));
-        }
-    }
-    for (i, e) in repl {
-        row[i] = Some(e);
     }
 }
+
 /// 形参默认值（`@F(A, B = 0, C$ = "x")`）→ 按形参位的 `Option<Expr>`。
 ///
 /// 只认**可注入字面量**：整数字面量 → `IntLiteral`，引号串 → `StrLiteral`，**常量名**（裸
@@ -2803,23 +2580,6 @@ fn note_unsupported(u: &mut Unit, class: &str, code: &str) {
     u.unsupported += 1;
     let key = if code.is_empty() || code == "__NULL__" { class.to_string() } else { format!("{class}/{code}") };
     *u.classes.entry(key).or_insert(0) += 1;
-}
-
-/// 记一条**解析失败**的逻辑行（与 [`note_unsupported`] 分开：那条是「没实现」，这条是「解析不了」）。
-///
-/// 两件事一起做：沿用既有 `unsupported` 计数（覆盖读数面口径不变 —— 缺省档的失败读数与
-/// 接线前逐字节一致），另把行号 + 正文收进 [`Unit::parse_fails`]（至多 32 条：同一个坑
-/// 通常成片出现，够定位就行，不拿内存换明细）。
-///
-/// 为什么需要它：`--engine-profile` 挡下的行首命令落到赋值两段式后会与 Kotlin 同判决地
-/// 报解析失败，而旧实现把它灌进 `note_unsupported` 静默吞掉 —— 产物少了几条语句、
-/// 退出码却仍是 0（实测 eratohoymaem v24 档下 6 处 `TRYCALLFORMF`/`UPDATECHECK`/`EXISTFUNCTION`
-/// 就是这样消失的）；Kotlin 同语料同档位是**拒落盘**。
-fn note_parse_failure(u: &mut Unit, err: &crate::stmt::StmtError, line_no: i32) {
-    note_unsupported(u, "解析失败", "-");
-    if u.parse_fails.len() < 32 {
-        u.parse_fails.push((line_no, err.message.clone()));
-    }
 }
 
 /// `Symbols.IDENT_TERMINATORS`（标签名遇到即止）。
@@ -3248,10 +3008,7 @@ fn push_stmt(
             "CONTINUE" => Some(SBody::Continue),
             "RESTART" => Some(SBody::Restart),
             "QUIT" => Some(SBody::Quit),
-            // QUIT_AND_RESTART：与 QUIT 同一 marker 支，池 code 名不同（eraOCG2 1 处）。
-            "QUIT_AND_RESTART" => Some(SBody::QuitAndRestart),
-            "FORCE_QUIT" => Some(SBody::ForceQuit),
-            // FORCE_QUIT / FORCE_QUIT_AND_RESTART / STOPCALLTRAIN 不在本棒面内。
+            // QUIT_AND_RESTART / FORCE_QUIT / FORCE_QUIT_AND_RESTART / STOPCALLTRAIN 不在本棒面内。
             _ => None,
         };
         if let Some(body) = body {
@@ -3413,81 +3170,6 @@ fn push_stmt(
             line: line_no,
             raw,
             body: Some(SBody::Method { name, term, builtin }),
-        });
-        return;
-    }
-    // 作用域私有变量声明（`VarDeclStmt` = `VARI` / `VARS`，`LineParser.parseVarDecl:470-519`）。
-    //
-    // 三条 Kotlin 事实，逐条照抄：
-    // 1. 语句 = 一条 marker（`compilePlainInstruction` → `marker(s)`），池记录 tag
-    //    **10**（`StmtTag.VAR_DECL`，`ErbcWriter.kt:1243`，`**无类字段**`）；
-    // 2. 参数 = `IntAsignArgument`（ArgTag5）/ `StrAsignArgument`（ArgTag6），字段序
-    //    「名 → `i32` 长度列 → 尾项」（`ErbcWriter.kt:954-964`）；
-    // 3. 初值**只在不带维时**才吃 —— 带维时 `=` 之后原样丢弃（`LineParser.kt:506-510`）。
-    if rec.class == "VarDeclStmt" {
-        let Some(p) = parse_var_decl_record(rec) else {
-            // 名字为空 / 长度非整数：原版抛 `StmtParseException`（整行作废、变量不登记）。
-            note_unsupported(u, rec.class, &rec.code);
-            u.stmts.push(SStmt { line: line_no, raw, body: None });
-            return;
-        };
-        let arg = if p.code == "VARS" {
-            // `extractQuoted`（:515）：只取首尾引号之间；带维时 `value = null`（`NONE_REF`）。
-            let value = if p.has_dims { None } else { p.init.as_deref().and_then(extract_quoted) };
-            SBuilt {
-                is_const: false,
-                // `StrAsignArgument.init { constStr = name }`（`Argument.kt:90-92`）⇒ header
-                // bit1 置位、preamble 先写名（与体里的 `str(name)` 同一下标）。
-                const_str: p.name.clone(),
-                const_int: 0,
-                arg: SArg::StrAsign(Box::new(crate::args::StrAsignArg {
-                    name: p.name.clone(),
-                    lengths: p.lengths.clone(),
-                    value,
-                })),
-            }
-        } else {
-            let mut exp: Option<Expr> = None;
-            if !p.has_dims {
-                if let Some(t) = p.init.as_deref() {
-                    if !t.trim().is_empty() {
-                        match args::int_expr_ast(t, line_no, loose, cfg) {
-                            Some(e) => exp = Some(e),
-                            None => {
-                                // 原版 `reduceIntegerTerm` 要求整型（`LineParser.kt:521-542`），
-                                // 非整型（`VARI A = \"x\"`）抛 `StmtParseException` ⇒ 整行作废。
-                                note_parse_failure(
-                                    u,
-                                    &crate::stmt::StmtError {
-                                        line: line_no,
-                                        col: -1,
-                                        name: p.code.clone(),
-                                        message: "VARI 初值非法".to_string(),
-                                    },
-                                    line_no,
-                                );
-                                u.stmts.push(SStmt { line: line_no, raw, body: None });
-                                return;
-                            }
-                        }
-                    }
-                }
-            }
-            SBuilt {
-                is_const: false,
-                const_str: p.name.clone(),
-                const_int: 0,
-                arg: SArg::IntAsign(Box::new(crate::args::IntAsignArg {
-                    name: p.name.clone(),
-                    lengths: p.lengths.clone(),
-                    exp,
-                })),
-            }
-        };
-        u.stmts.push(SStmt {
-            line: line_no,
-            raw,
-            body: Some(SBody::VarDecl { code: p.code.clone(), arg }),
         });
         return;
     }
@@ -3852,30 +3534,6 @@ fn build_arg(cb: &mut CodeBuilder, line: i32, b: &SBuilt, use_pos: bool) -> Resu
         }
         // `VoidArgument`（`ErbcWriter.kt:894`）。
         SArg::Void => (1u8, ArgBody::Void),
-        // `IntAsignArgument`（`ArgTag.INT_ASIGN`=5，VARI）：`str(name)` / `intArray(lengths)` /
-        // `internOpt(exp)`（`ErbcWriter.kt:954-958`）。写序 = 名 → 长度列 → 初值项；
-        // 串池因此按「名（`constPreamble` 的 `constStr`，与体里的名同一下标）→ 初值项自己的串」
-        // 增长，与 Kotlin 逐字节同序。
-        SArg::IntAsign(v) => {
-            let crate::args::IntAsignArg { name, lengths, exp } = &**v;
-            let n = cb.seed_stmt_string(name);
-            let tail = match exp {
-                Some(e) => lower_node(cb, e, line, use_pos)?,
-                None => NONE_REF,
-            };
-            (5u8, ArgBody::VarArray { name: n, array: lengths.clone(), tail })
-        }
-        // `StrAsignArgument`（`ArgTag.STR_ASIGN`=6，VARS）：`str(name)` / `intArray(lengths)` /
-        // `strOpt(value)`（`ErbcWriter.kt:960-964`）。`value == None` ⇒ `NONE_REF`（不占串池）。
-        SArg::StrAsign(v) => {
-            let crate::args::StrAsignArg { name, lengths, value } = &**v;
-            let n = cb.seed_stmt_string(name);
-            let tail = match value {
-                Some(v) => cb.seed_stmt_string(v),
-                None => NONE_REF,
-            };
-            (6u8, ArgBody::VarArray { name: n, array: lengths.clone(), tail })
-        }
         // `SpColorArgument`：写侧次序 `r/g/b/rgb`（`ErbcWriter.kt:989-994`），两组互斥。
         SArg::Color(v) => {
             let ColorArg { rgb, r, g, b } = &**v;
@@ -3921,40 +3579,6 @@ fn build_arg(cb: &mut CodeBuilder, line: i32, b: &SBuilt, use_pos: bool) -> Resu
             }
             (7u8, ArgBody::Bit { dest, exprs })
         }
-        // `SpSortcharaArgument`（`ArgTag.SP_SORTCHARA`=38）：排序键 `ref` + `u8` 方向
-        // （`ErbcWriter.kt:1127-1130`）。
-        SArg::SortChara { key, order } => {
-            (38u8, ArgBody::SortChara { key: lower_node(cb, key, line, use_pos)?, order: *order })
-        }
-        // `SpPrintImgArgument`（`ArgTag.SP_PRINT_IMG`=31）：`internOpt ×3` + `NONE_REF | mixedList`
-        // （`ErbcWriter.kt:1085-1091`）。
-        SArg::PrintImg(v) => {
-            let crate::args::PrintImgArg { name, nameb, namem, params } = &**v;
-            let n = lower_node(cb, name, line, use_pos)?;
-            let nb = match nameb {
-                Some(t) => lower_node(cb, t, line, use_pos)?,
-                None => NONE_REF,
-            };
-            let nm = match namem {
-                Some(t) => lower_node(cb, t, line, use_pos)?,
-                None => NONE_REF,
-            };
-            let parts = match params {
-                None => None,
-                Some(v) => {
-                    let mut out = Vec::with_capacity(v.len());
-                    for (t, px) in v {
-                        let x = match t {
-                            Some(x) => lower_node(cb, x, line, use_pos)?,
-                            None => NONE_REF,
-                        };
-                        out.push((x, u8::from(*px)));
-                    }
-                    Some(out)
-                }
-            };
-            (31u8, ArgBody::PrintImg { name: n, nameb: nb, namem: nm, parts })
-        }
         // 连续 internOpt 槽：tag 决定槽数与落盘形状（ErbcWriter.kt:889-1142）。
         SArg::Opts { tag, items } => {
             let mut idx = Vec::with_capacity(items.len());
@@ -3968,8 +3592,6 @@ fn build_arg(cb: &mut CodeBuilder, line: i32, b: &SBuilt, use_pos: bool) -> Resu
                 // 16 = `ArgTag.SP_BAR`：value / max / length 三个 internOpt（`ErbcWriter.kt:964-968`）。
                 (16, 3) => ArgBody::U32x3([idx[0], idx[1], idx[2]]),
                 (13, 3) => ArgBody::U32x3([idx[0], idx[1], idx[2]]),
-                // 16 = `ArgTag.SP_BAR`（`ErbcWriter.kt:1003-1007` 三个 `internOpt`）⇒ BAR 三槽。
-                (16, 3) => ArgBody::U32x3([idx[0], idx[1], idx[2]]),
                 (14, 5) => ArgBody::U32x5([idx[0], idx[1], idx[2], idx[3], idx[4]]),
                 // 34 = `ArgTag.SP_SAVE_DATA`（`ErbcWriter.kt:1056-1059` 两个 `internOpt`），
                 // 与 17/23/27/40/41 同形（`ir.rs` 的 `ArgBody::U32x2` 注释已列它）。
@@ -4026,9 +3648,6 @@ fn build_arg(cb: &mut CodeBuilder, line: i32, b: &SBuilt, use_pos: bool) -> Resu
         ),
         // SpVarsizeArgument（45）：单变量名串（ErbcWriter.kt:1140）。
         SArg::Varsize(name) => (45u8, ArgBody::One(cb.seed_stmt_string(name))),
-        // SpGetIntArgument（26）：单变量引用（`ErbcWriter.kt:1061` 的 `it.u32(ref(a.dest))`）——
-        // 与 tag 2/9/10/12 同形（`ir.rs:605` 与 `:2632` 已把 26 归进 One），槽值是变量 ref。
-        SArg::GetInt { dest } => (26u8, ArgBody::One(lower_node(cb, dest, line, use_pos)?)),
         // `SpInputsArgument`（`ArgTag.SP_INPUTS`=29）：三个 `internOpt`（`ErbcWriter.kt:1034-1038`）。
         SArg::SpInputs(v) => {
             let SpInputsArg { def, mouse, can_skip } = &**v;
@@ -4196,16 +3815,6 @@ pub fn build_stmt(
                 arg: Some(build_arg(cb, s.line, arg, keep)?),
             }
         }
-        // 作用域私有变量声明（`StmtTag.VAR_DECL`=10，**无类字段**，`ErbcWriter.kt:1243`）：
-        // 与 `SBody::Plain` 同形（marker 一条 + 参数记录），只有池 tag 不同。
-        SBody::VarDecl { arg, .. } => Stmt {
-            tag: 10,
-            line: s.line,
-            raw,
-            code,
-            body: StmtBody::NoFields,
-            arg: Some(build_arg(cb, s.line, arg, keep)?),
-        },
         // 普通指令（`StmtTag.INSTRUCTION`，无类字段；参数记录随语句形态，`ErbcWriter.kt:1258`）。
         SBody::Plain { code, arg } => {
             // RETURNFORM 虽走 `marker(s)`，但语句池 tag 是 `StmtTag.RETURN_F`=33（不是
@@ -4238,7 +3847,7 @@ pub fn build_stmt(
         // `FlowStmt`（`StmtTag.FLOW`=31，**无类字段**；`ErbcWriter.kt:1228` 的 `is FlowStmt`
         // 分支排在 `is InstructionStmt` 兜底之前），参数 = `VoidArgument`（`ArgTag.VOID`=1，
         // `ErbcWriter.kt:894`）。`code` 名走 `code_name()` = "QUIT"。
-        SBody::Quit | SBody::QuitAndRestart | SBody::ForceQuit => Stmt {
+        SBody::Quit => Stmt {
             tag: 31,
             line: s.line,
             raw,
@@ -4621,8 +4230,8 @@ impl Calls {
     }
 }
 
-/// 惰性求值位的降级（`padRuntimeCalls`，`ErbProgramCompiler.kt:2308-2420`）—— **形状内联 +
-/// 缺省实参补位 + 结构递归**三件事，与基线逐句对齐。
+/// 惰性求值位的降级（`padRuntimeCalls`，`ErbProgramCompiler.kt:2308-2420`）—— 本侧只做其中的
+/// **形状内联**与结构递归那一半。
 ///
 /// 三目分支 / `&&`·`||`·`!&`·`!|` 右位 / `\@cond?真#假\@` 两分支在原版里是**惰性求值位**：
 /// `lowerExpr` 对这些位置不发射实参求值与 `_CALL`（`:2224-2231` / `:2261-2266` / `:2252-2258`），
@@ -4634,36 +4243,18 @@ impl Calls {
 /// （判例 `GMF_MOVEMENTS.ERB:109` → `GMF_IN_HOME` / `IN_HOME` / `COM626` / `MESSAGE_COM626` /
 /// `GMF_METHOD_UPDATE`）。
 ///
-/// 缺省实参补位（`padOmittedArgs`，`:2336`）**必须落在这一层**，不能落解析期：
-///
-/// * 基线的解析 AST 是**未补位**的（`padRuntimeCalls` 是降级相位的纯 AST 改写，
-///   `:2307-2420`），而语句池写的是语句自己的 `args` 字段 —— `lowerStatementForPool`
-///   只重建它明确降级的那几个位（`ReturnStmt` 只换 `values`、`args` 原样，`:2757-2763`；
-///   `IfStmt`/`WhileStmt`/`SelectCaseStmt` 整条 `else -> s`，`:2779`）。
-///   解析期补位会把「惰性位的省略实参」写进语句池，与基线**池内 AST** 不等
-///   （eraFL 实测：`STATEMENTS` 段 nodeCount 60462 vs 60453、−198 B，三处 `RETURN`
-///   的 `&&` 右位 + 一处 `RETURNF`）。
-/// * 降级相位这一层拿得到 `Calls`/`DeclTypes`（`pad_omitted_args` 的两张表），
-///   解析期只有宽松 `Resolver`，两边折出的默认值位未必逐位一致。
-///
-/// 递归顺序照基线：**先递归实参**（`:2311-2317`）**再 `padOmittedArgs`**（`:2336`）。
-pub fn fold_lazy(calls: &Calls, decls: &DeclTypes, e: &Expr) -> Expr {
+/// 缺省实参补位（`padOmittedArgs`）本侧走解析期通道（`LooseTables::call_defaults`），
+/// 不在这里重做 —— 这里只做形状内联与结构递归。
+pub fn fold_lazy(calls: &Calls, e: &Expr) -> Expr {
     match e {
         Expr::FuncCall { name, args, ty, line, col } => {
             // `tryInlineShape(fc)?.let { return it }`（`:2309`）：命中即整棵折掉、不留 `FuncCall`。
             if let Some(shape) = calls.inline_lazy(name, args, *ty, *line, *col) {
                 return shape;
             }
-            let recursed: Vec<Option<Expr>> = args
-                .iter()
-                .map(|a| a.as_ref().map(|x| fold_lazy(calls, decls, x)))
-                .collect();
-            // 缺省实参补位（`padOmittedArgs(e.name, args)`，`:2336`）：只补节点上的
-            // `FuncCall.args`，内建/未知名在 `defaults_of` 里没有条目 ⇒ 恒等。
-            let padded = pad_omitted_args(name, &recursed, calls, decls);
             Expr::FuncCall {
                 name: name.clone(),
-                args: padded,
+                args: args.iter().map(|a| a.as_ref().map(|x| fold_lazy(calls, x))).collect(),
                 ty: *ty,
                 line: *line,
                 col: *col,
@@ -4671,34 +4262,34 @@ pub fn fold_lazy(calls: &Calls, decls: &DeclTypes, e: &Expr) -> Expr {
         }
         Expr::Binary { op, left, right, ty, line, col } => Expr::Binary {
             op: *op,
-            left: Box::new(fold_lazy(calls, decls, left)),
-            right: Box::new(fold_lazy(calls, decls, right)),
+            left: Box::new(fold_lazy(calls, left)),
+            right: Box::new(fold_lazy(calls, right)),
             ty: *ty,
             line: *line,
             col: *col,
         },
         Expr::Ternary { cond, if_true, if_false, ty, line, col } => Expr::Ternary {
-            cond: Box::new(fold_lazy(calls, decls, cond)),
-            if_true: Box::new(fold_lazy(calls, decls, if_true)),
-            if_false: Box::new(fold_lazy(calls, decls, if_false)),
+            cond: Box::new(fold_lazy(calls, cond)),
+            if_true: Box::new(fold_lazy(calls, if_true)),
+            if_false: Box::new(fold_lazy(calls, if_false)),
             ty: *ty,
             line: *line,
             col: *col,
         },
         Expr::Unary { op, operand, line, col } => {
-            Expr::Unary { op: *op, operand: Box::new(fold_lazy(calls, decls, operand)), line: *line, col: *col }
+            Expr::Unary { op: *op, operand: Box::new(fold_lazy(calls, operand)), line: *line, col: *col }
         }
         Expr::UnaryAfter { op, operand } => {
-            Expr::UnaryAfter { op: *op, operand: Box::new(fold_lazy(calls, decls, operand)) }
+            Expr::UnaryAfter { op: *op, operand: Box::new(fold_lazy(calls, operand)) }
         }
         Expr::KeywordIndexArg { expr, var_name, dim } => Expr::KeywordIndexArg {
-            expr: Box::new(fold_lazy(calls, decls, expr)),
+            expr: Box::new(fold_lazy(calls, expr)),
             var_name: var_name.clone(),
             dim: *dim,
         },
         Expr::VarRef { name, indices, is_no_arg, ty, is_const, sub_key } => Expr::VarRef {
             name: name.clone(),
-            indices: indices.iter().map(|i| fold_lazy(calls, decls, i)).collect(),
+            indices: indices.iter().map(|i| fold_lazy(calls, i)).collect(),
             is_no_arg: *is_no_arg,
             ty: *ty,
             is_const: *is_const,
@@ -4710,19 +4301,19 @@ pub fn fold_lazy(calls: &Calls, decls: &DeclTypes, e: &Expr) -> Expr {
                 .map(|p| match p {
                     FormPart::Text(t) => FormPart::Text(t.clone()),
                     FormPart::Embedded { expr, conv } => FormPart::Embedded {
-                        expr: Box::new(fold_lazy(calls, decls, expr)),
+                        expr: Box::new(fold_lazy(calls, expr)),
                         conv: match conv {
                             FormConv::Curly { width, align_left } => FormConv::Curly {
-                                width: width.as_ref().map(|w| Box::new(fold_lazy(calls, decls, w))),
+                                width: width.as_ref().map(|w| Box::new(fold_lazy(calls, w))),
                                 align_left: *align_left,
                             },
                             FormConv::Percent { width, align_left } => FormConv::Percent {
-                                width: width.as_ref().map(|w| Box::new(fold_lazy(calls, decls, w))),
+                                width: width.as_ref().map(|w| Box::new(fold_lazy(calls, w))),
                                 align_left: *align_left,
                             },
                             FormConv::YenAt { if_true, if_false } => FormConv::YenAt {
-                                if_true: Box::new(fold_lazy(calls, decls, if_true)),
-                                if_false: Box::new(fold_lazy(calls, decls, if_false)),
+                                if_true: Box::new(fold_lazy(calls, if_true)),
+                                if_false: Box::new(fold_lazy(calls, if_false)),
                             },
                         },
                     },
@@ -4867,23 +4458,11 @@ fn body_exprs<'a>(b: &'a SBody, out: &mut Vec<&'a Expr>) {
             }
             SArg::PrintData { dest } => out.extend(dest.iter()),
             SArg::StrData { dest } => out.push(dest),
-            // SpGetIntArgument：目标变量引用是唯一表达式位。
-            SArg::GetInt { dest } => out.push(dest),
             SArg::Bit { dest, bits } => {
                 out.push(dest);
                 out.extend(bits.iter());
             }
             SArg::Opts { items, .. } => out.extend(items.iter().flatten()),
-            SArg::SortChara { key, .. } => out.push(key),
-            SArg::PrintImg(v) => {
-            let crate::args::PrintImgArg { name, nameb, namem, params } = &**v;
-                out.push(name);
-                out.extend(nameb.iter());
-                out.extend(namem.iter());
-                if let Some(v) = params {
-                    out.extend(v.iter().filter_map(|(t, _)| t.as_ref()));
-                }
-            }
             SArg::Split(v) => {
                 let SplitArg { target, split, num, .. } = &**v;
                 out.extend(target.iter());
@@ -4935,16 +4514,12 @@ fn body_exprs<'a>(b: &'a SBody, out: &mut Vec<&'a Expr>) {
             // `SpDtColumnOptions` 落在 `:2602` 的 `else -> {}`，不贡献。
             SArg::Expressions(items) => out.extend(items.iter().filter_map(|(_, e)| e.as_ref())),
             SArg::DtColumn { .. } => {}
-            // VARI 的初值项是表达式根（带维时恒 None）；VARS 的初值是串池里的文本，不是表达式。
-            SArg::IntAsign(v) => out.extend(v.exp.iter()),
-            SArg::StrAsign(_) => {}
         }
     }
     match b {
         SBody::Print { arg: a, .. } => arg(&a.arg, out),
         SBody::Assign { arg: a, .. } => arg(&a.arg, out),
         SBody::Plain { arg: a, .. } => arg(&a.arg, out),
-        SBody::VarDecl { arg: a, .. } => arg(&a.arg, out),
         SBody::Data { arg: a, .. } | SBody::PrintData { arg: a, .. } => arg(&a.arg, out),
         SBody::DataList { .. } | SBody::EndBlock { .. } => {}
         SBody::Return { values, arg: a, .. } => {
@@ -4979,7 +4554,7 @@ fn body_exprs<'a>(b: &'a SBody, out: &mut Vec<&'a Expr>) {
         SBody::Loop { cond } => out.extend(cond.iter()),
         SBody::Next | SBody::Wend | SBody::Do | SBody::Break | SBody::Continue => {}
         // RESTART 的目标是函数入口 pc（常量 0）、QUIT 是 VoidArgument：两者都没有表达式位。
-        SBody::Restart | SBody::Quit | SBody::QuitAndRestart | SBody::ForceQuit => {}
+        SBody::Restart | SBody::Quit => {}
         // d-8b-1：GOTO 目标是常量名快照（非表达式）；`$标签` 行无表达式。
         SBody::GotoLabel { .. } | SBody::Goto { .. } => {}
         // 动态 `$标签`：名字项是表达式（其求值进临时槽后交给 `_JUMP_BY_NAME`）。
@@ -6117,7 +5692,7 @@ pub fn default_entry_function(units: &[Unit]) -> Option<u32> {
 /// 标签名（`$标签` 定义行与 `GOTO` 目标共用）：只取**标识符**，`;` 起为行尾注释。
 ///
 /// Kotlin 侧两条路径都按标识符读：定义行取首个 `Token.Identifier`
-/// （`core-vm/src/main/kotlin/com/eratw/port/core/lexer/LexicalAnalyzer.kt:910-923`，
+/// （`core-vm/src/jvmMain/kotlin/com/eratw/port/core/lexer/LexicalAnalyzer.kt:910-923`，
 /// spec `LogicalLineParser.cs:314-343`，`;` 由词法当注释吞掉）；`GOTO` 目标走
 /// `SP_CALL` 的 `ReadString(StrEndWith.LeftParenthesis_Bracket_Comma_Semicolon)`
 /// （`reference/emuera-cs/MinorShift.Emuera.GameProc.Function/ArgumentParser.cs:730`）
@@ -6219,22 +5794,14 @@ fn run_unit(
 ///   `SQL_P_EXECUTE_NONQUERY` 就是这一支，基线 pc 5384113-5384118 的
 ///   GET_ENTRANCE_FOR_GRAPH 前导 `_CALL`）。
 ///
-/// 名单来源（**表驱动**，不再手抄）：`dump-builtins` 导出的第 8 列 `needsExprArgs`
-/// 就是 Kotlin 活注册面的 `needsExprArgs(name) = map[name]?.evalRef != null`
-/// （`Builtins.kt:982`，`EngineSurface.kt:120-121` 同一条）。Rust 只读那张表
-/// （[`crate::tables::builtin_table`]，与 `funcodes.tsv`/`opcodes.tsv` 同为运行时读盘）。
-///
-/// 历史：此处曾是手抄的 70 名白名单，漏了 `XML_*`（18 名）与 `ENUM*WITH`（9 名）——
-/// 表里 93 名、手抄 70 名，差的 23 名全部落在「实参被过度降级」那一侧，eraFL 因此比
-/// 基线多发前导 `_CALL`（`SAVE_XML_PORTRAIT` +12、`CC_TOKEN_SKILL_TRIGGER_INIT` +10 …）。
-/// 现在改注册面只需重新 `erbcc dump-builtins`，漏导出由 `tests/table_fixtures.rs` 先红。
+/// 名单来源（只读核对，**不是**本侧自定白名单）：`core-vm/.../fn/` 下所有
+/// `BuiltinMethod(..., evalRef = ...)` 注册块与 `VarMethods.kt:51-72` 的
+/// `refInt`/`refStr` 助手（助手内部置 `evalRef`，`:59`/`:70`），与
+/// `stmt/BuiltinSymbols.kt:574-...` 的 `methods` 集合求交 = 70 名。
+/// TODO(verify)：`dump-builtins` 的 TSV 暂不含 evalRef 列（导出面在 Kotlin 侧，本 lane
+/// 不得改），故此处为**手抄名单**；漏名只会让该内建方法的实参被过度降级（预测多发前导
+/// 指令 → 硬差异可见，不会静默放过）。建议组长把 evalRef 并进 `dump-builtins` 由表驱动。
 fn method_needs_expr_args(name: &str) -> bool {
-    crate::tables::builtin_needs_expr_args(name)
-}
-
-/// 旧手抄名单（仅作对照留档，**不参与判定**）——见 [method_needs_expr_args]。
-#[cfg(test)]
-fn method_needs_expr_args_legacy_hand_list(name: &str) -> bool {
     matches!(
         name.to_uppercase().as_str(),
         "ALLSAMES"
@@ -6379,21 +5946,6 @@ fn emit_one(
                 .alias(body2.code_name())
                 .map(|a| a.opcode as i32)
                 .ok_or_else(|| format!("指令表缺语句别名: {}", body2.code_name()))?;
-            let idx = build_stmt(cb, s, &body2, em)?;
-            em.emit(op, idx as i32, 0, NONE);
-            em.drain_rets(mark);
-            Ok(())
-        }
-        // VARI / VARS：与 `SBody::Plain` 同一条 `marker(s)` 通道（`compilePlainInstruction`），
-        // 只有语句池 tag 不同（10 vs 1）。参数记录 ArgTag5/6 无表达式位可降（Kotlin
-        // `lowerArgument` 没有这两族的臂）⇒ 参数原样，只前置 mark / 后置 drain。
-        SBody::VarDecl { code, arg } => {
-            let mark = em.pending.len();
-            let body2 = SBody::VarDecl { code: code.clone(), arg: arg.clone() };
-            let op = ops
-                .alias(code)
-                .map(|a| a.opcode as i32)
-                .ok_or_else(|| format!("指令表缺语句别名: {code}"))?;
             let idx = build_stmt(cb, s, &body2, em)?;
             em.emit(op, idx as i32, 0, NONE);
             em.drain_rets(mark);
@@ -6544,12 +6096,7 @@ fn emit_one(
         SBody::Case { terms } => emit_case(s, terms, cx, em, scopes),
         SBody::CaseElse => emit_case_else(s, cx, em, scopes),
         SBody::EndSelect => emit_end_select(s, cx, em, scopes),
-        // 语句位静态 CALL / CALLF：与 compileJumpLike 同一条静态名路径（Kotlin 的 CallStmt
-        // 也走那里），因此**先过 known 闸**：目标不存在 ⇒ THROW 哨兵（emitStaticTargetNotFound）。
-        SBody::Call { name, args, callf } => {
-            let code = if *callf { "CALLF" } else { "CALL" };
-            emit_call(s, code, name, args, cx, ops, cb, em)
-        }
+        SBody::Call { name, args, .. } => emit_call(s, name, args, cx, em),
         // ---- 循环族（d-8a）-------------------------------------------------
         SBody::For { cnt, start, end, step } => {
             emit_for(s, cnt, start, end, step, cx, ops, cb, em, scopes)
@@ -6594,15 +6141,12 @@ fn emit_one(
         // `QUIT`：`marker(s)`（`ErbProgramCompiler.kt:1306-1309` 的 else 支）——
         // `lowerStatementForPool` 对 VoidArgument 无表达式位可降 ⇒ 与 `SBody::Plain` 同形，
         // 只是池记录 tag = FLOW(31)。
-        // QUIT_AND_RESTART 走同一支：marker op 取各自别名（`opcodes.tsv` 的
-        // `alias QUIT_AND_RESTART 187 0 QUIT_AND_RESTART` / `alias QUIT 186 0 QUIT`）。
-        SBody::Quit | SBody::QuitAndRestart | SBody::ForceQuit => {
-            let name = body.code_name();
+        SBody::Quit => {
             let op = ops
-                .alias(name)
+                .alias("QUIT")
                 .map(|a| a.opcode as i32)
-                .ok_or_else(|| format!("指令表缺语句别名: {name}"))?;
-            let body2 = body.clone();
+                .ok_or_else(|| "指令表缺语句别名: QUIT".to_string())?;
+            let body2 = SBody::Quit;
             let idx = build_stmt(cb, s, &body2, em)?;
             em.emit(op, idx as i32, 0, NONE);
             Ok(())
@@ -6772,7 +6316,7 @@ fn emit_one(
                     // 非 FuncCall 项（仅手写 AST 可达）：Kotlin 旧行为 `emitCall(name,0,line)`，
                     // 不写 RESULT（`compileMethod:3547-3550`）。
                     _ => {
-                        return emit_call(s, "CALL", name, &[], cx, ops, cb, em);
+                        return emit_call(s, name, &[], cx, em);
                     }
                 };
                 let row = pad_omitted_args(name, &args, cx.calls, cx.decls);
@@ -7797,26 +7341,12 @@ fn emit_call_str(
 /// `b`=argc、`c`=NONE）。桶号与临时槽共用同一槽空间，故函数级临时起点必须 ≥ `maxArgc`。
 fn emit_call(
     s: &SStmt,
-    code: &str,
     name: &str,
     args: &[Option<Expr>],
     cx: &Ctx,
-    ops: &OpcodeTable,
-    cb: &mut CodeBuilder,
     em: &mut Emitter,
 ) -> Result<(), String> {
-    // 静态目标缺失（compileJumpLike:3319-3364 的 known 判据）：CALL/CALLF 与 JUMP 同源，
-    // 非 TRY 一律编 THROW 哨兵复刻原版的**行级错误**时序（装载照常完成、执行到该行才抛）——
-    // 原版判据 CALL_Instruction.SetJumpTo（spec: FunctionIdentifier.cs:3532-3535）与
-    // CALLF_Instruction.SetJumpTo（:1133-1143）→ line.IsError = true；
-    // 文案 = Lang.NotDefinedFunc（lang.emuera-zhs.xml:520）。
-    // 语料判例（eraQueenA+）：CALL SET_SLAVE_AFTERWARDS / CALL FREE_MISSION_CHECK /
-    // CALL FREE_MISSION_CONFIRM 三处目标在语料里根本不存在（唯一命中是被注释掉的那行）。
-    let up = name.to_uppercase();
-    if !cx.calls.knows(&up) {
-        let msg = format!("没有找到指定的函数\"@{name}\"");
-        return emit_static_target_not_found(s, code, msg, ops, cb, em);
-    }
+    let _ = s;
     let row = pad_omitted_args(name, args, cx.calls, cx.decls);
     let call_meta = stage_args_into(&row, Some(name), cx, em)?;
     let pc = em.emit(cx.o.call, 0, row.len() as i32, NONE);
@@ -8249,27 +7779,14 @@ fn lower_arg(a: &SArg, cx: &Ctx, em: &mut Emitter) -> Result<SArg, String> {
         // Kotlin `lowerArgument`（`ErbProgramCompiler.kt:2841-3024`）**没有**这些形态的降级臂
         // ⇒ 参数里的表达式位调用不发射前导 `_CALL`（判据：`SETCOLOR CALC_ALPHA_COLOR(...)`
         // 基线整函数只有一条 marker，见 `SBody::Plain` 的发射注释）。故整支原样返回。
-        // `SpSortcharaArgument` 在 Kotlin `lowerArgument` 里**没有**降级臂（排序键是 `VarRef`）⇒ 原样。
-        SArg::Color(_) | SArg::Times { .. } | SArg::Varsize(_) | SArg::SortChara { .. } => Ok(a.clone()),
-        // `IntAsignArgument` / `StrAsignArgument`（VARI / VARS）：Kotlin `lowerArgument`
-        // （`ErbProgramCompiler.kt:2841-3024`）**没有**这两族的降级臂 ⇒ 初值项原样落池。
-        // （VARI 的初值只在不带维时存在，形态是纯常量/算术式；带用户方法调用的写法在语料里
-        // 未出现，真出现也照 Kotlin 原样保留节点，不在这里自造 `_CALL`。）
-        SArg::IntAsign(_) | SArg::StrAsign(_) => Ok(a.clone()),
-        // SpGetIntArgument（SAVENOS / PRINTCPERLINE）：目标恒是 `VarRef`，Kotlin `lowerArgument`
-        // （ErbProgramCompiler.kt:2841-3024）没有该形态的降级臂 ⇒ 原样返回（同上一条口径）。
-        SArg::GetInt { .. } => Ok(a.clone()),
+        SArg::Color(_)
+        | SArg::Times { .. }
+        | SArg::Varsize(_)
+        | SArg::GetInt { .. }
+        | SArg::SortChara { .. } => Ok(a.clone()),
         SArg::VarSet(v) => {
-            // `SpVarSetArgument` 在 Kotlin `lowerArgument`（`ErbProgramCompiler.kt:2925-2929`）
-            // 里**只降 term/start/end，不降 dest**：
-            // `SpVarSetArgument(a.dest, t, st, en)` 原样带回 dest。
-            // 旧实现在这里也 `lower_expr(dest)`，于是 `VARSET COM_FORBIDDEN:(NAME_TO_CHARA(…)):0, 1`
-            // 的下标调用被**多降一次**、多发 `_SET_STR/_MOV_STR/_CALL` 三条
-            // （eraFL `QST_QUEST_57_FINISHED` 等 4 个函数实测 +3 条/函数，指令流整体 +62）。
-            // 赋值语句的左值降级在 `SBody::Assign` 的 `lower_built` → `SArg::Set` 里做（那支与
-            // Kotlin 的 `lowerVarRef(s.dest)` 对应），与 VARSET 无交集。
             let VarSetArg { dest, term, start, end } = &**v;
-            let d = dest.clone();
+            let d = lower_expr(dest, cx, em)?;
             let mut out = [None, None, None];
             for (k, e) in [term, start, end].iter().enumerate() {
                 if let Some(x) = e {
@@ -8384,35 +7901,6 @@ fn lower_arg(a: &SArg, cx: &Ctx, em: &mut Emitter) -> Result<SArg, String> {
                 num2: match num2 { Some(e) => Some(lower_expr(e, cx, em)?), None => None },
             })))
         }
-        // `SpPrintImgArgument`（`ErbProgramCompiler.kt:2976-2984`）：name / nameb / namem /
-        // 参数列逐项降级（px 位保真）。
-        SArg::PrintImg(v) => {
-            let crate::args::PrintImgArg { name, nameb, namem, params } = &**v;
-            let n = lower_expr(name, cx, em)?;
-            let lower_opt = |e: &Option<Expr>, cx: &Ctx, em: &mut Emitter| -> Result<Option<Expr>, String> {
-                match e {
-                    Some(x) => Ok(Some(lower_expr(x, cx, em)?)),
-                    None => Ok(None),
-                }
-            };
-            let nb = lower_opt(nameb, cx, em)?;
-            let nm = lower_opt(namem, cx, em)?;
-            let parts = match params {
-                None => None,
-                Some(v) => {
-                    let mut out = Vec::with_capacity(v.len());
-                    for (t, px) in v {
-                        let x = match t {
-                            Some(x) => Some(lower_expr(x, cx, em)?),
-                            None => None,
-                        };
-                        out.push((x, *px));
-                    }
-                    Some(out)
-                }
-            };
-            Ok(SArg::PrintImg(Box::new(crate::args::PrintImgArg { name: n, nameb: nb, namem: nm, params: parts })))
-        }
         // `SpPrintShapeArgument`（`:2984-2987`）：逐槽降（含 px 位保真）。
         SArg::PrintShape(params) => {
             let mut out = Vec::with_capacity(params.len());
@@ -8526,7 +8014,7 @@ fn lower_expr(e: &Expr, cx: &Ctx, em: &mut Emitter) -> Result<Expr, String> {
             ) {
                 // 短路右位不前移（`:2261-2266`）；形状内联照做（`padRuntimeCalls:2308-2309`）。
                 let l = lower_expr(left, cx, em)?;
-                let r = fold_lazy(cx.calls, cx.decls, right);
+                let r = fold_lazy(cx.calls, right);
                 return Ok(Expr::Binary { op: *op, left: Box::new(l), right: Box::new(r), ty: *ty, line: *line, col: *col });
             }
             let right_first = matches!(op, OperatorCode::Div | OperatorCode::Mod)
@@ -8548,8 +8036,8 @@ fn lower_expr(e: &Expr, cx: &Ctx, em: &mut Emitter) -> Result<Expr, String> {
             let c = lower_expr(cond, cx, em)?;
             Ok(Expr::Ternary {
                 cond: Box::new(c),
-                if_true: Box::new(fold_lazy(cx.calls, cx.decls, if_true)),
-                if_false: Box::new(fold_lazy(cx.calls, cx.decls, if_false)),
+                if_true: Box::new(fold_lazy(cx.calls, if_true)),
+                if_false: Box::new(fold_lazy(cx.calls, if_false)),
                 ty: *ty,
                 line: *line,
                 col: *col,
@@ -8601,8 +8089,8 @@ fn lower_expr(e: &Expr, cx: &Ctx, em: &mut Emitter) -> Result<Expr, String> {
                             },
                             // `\@cond?真#假\@` 两分支是短路位（`:2252-2258`）；形状内联照做。
                             FormConv::YenAt { if_true, if_false } => FormConv::YenAt {
-                                if_true: Box::new(fold_lazy(cx.calls, cx.decls, if_true)),
-                                if_false: Box::new(fold_lazy(cx.calls, cx.decls, if_false)),
+                                if_true: Box::new(fold_lazy(cx.calls, if_true)),
+                                if_false: Box::new(fold_lazy(cx.calls, if_false)),
                             },
                         };
                         FormPart::Embedded { expr: Box::new(x), conv: c }
@@ -8724,7 +8212,7 @@ mod tests {
             local_refs: Vec::new(),
             classes: std::collections::HashMap::new(),
             case_fails: Vec::new(),
-            parse_fails: Vec::new(),
+            param_errors: Vec::new(),
         }
     }
 
@@ -10155,13 +9643,11 @@ mod tests {
             "#DIM CONST K17C_ID\t\t\t\t= 17\n#DIMS CONST tmpTxt = \"/\"\n#DIM CONST 复合 = (1<<3)-1\n",
         )
         .unwrap();
-        let decls = DeclTypes::scan(&root);
+        let decls = DeclTypes::scan(&root).expect("合成夹具 ERH 应可读，不应有读失败");
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(decls.konst("K17C_ID"), Some(&Expr::IntLiteral(17, -1, -1)));
         assert_eq!(decls.konst("TMPTXT"), Some(&Expr::StrLiteral("/".to_string(), -1, -1)));
-        // 常量**值**的不动点（根因 B）：`(1<<3)-1` 在 Kotlin 侧由 `sizeConsts` 折成 7
-        // （`Compile.kt:218-247` 的 `DimSizeEvaluator`），旧实现在此判 `None`（记录为已知缺口）。
-        assert_eq!(decls.konst("复合"), Some(&Expr::IntLiteral(7, -1, -1)), "整数表达式走不动点求值");
+        assert_eq!(decls.konst("复合"), None, "复合表达式不进常量表");
         // 默认值段 → 常量名 → 补位时折成字面量。
         let seg = "ARG:2 = K17C_ID";
         let d = default_of_param(seg, -1, 0).expect("常量名默认值要留成 VarRef");
@@ -10182,69 +9668,6 @@ mod tests {
         assert_eq!(row[2], Some(Expr::IntLiteral(17, -1, -1)), "常量名折成 17");
     }
 
-    /// 常量值不动点（根因 B）：`#DIM CONST` 的初值可以是**另一个常量名**、整数表达式或
-    /// `#DEFINE` 宏 —— Kotlin 在装载期折成值（`com.erbcc.bridge.sizeConsts`，`Compile.kt:218-247`），
-    /// Rust 侧 `pad_omitted_args` 折不出的后果是每个省略位少 `_SET_INT` + `_MOV_*` 两条。
-    ///
-    /// 判例 = eraFL `ERB/QUEST/クエストデータ/QUEST_16_アリーナ/QUEST_16.ERH:130`
-    /// `#DIM CONST QUEST_16_RECEPTION_MESSAGE_COLOR = カラー_パ紫`（再折
-    /// `ERB/SYSTEM/COLOR.ERH:22` 的 `カラー_パ紫 = 0xC070C0`）：不折 ⇒ 四个
-    /// `QST_QUEST_16_RECEPTION_MESSAGE_*` 函数共少 106 条指令。
-    #[test]
-    fn const_value_fixpoint_resolves_alias_and_macro_chain() {
-        let root = std::env::temp_dir().join("eratw_rs_const_fixpoint");
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(
-            root.join("A.ERH"),
-            "#DEFINE 基数 5\n#DIM CONST 色_青 = 0xC070C0\n#DIM CONST 色_紫 = 色_青\n",
-        )
-        .unwrap();
-        std::fs::write(
-            root.join("B.ERH"),
-            "#DIM CONST 倍 = 基数 * 3\n#DIM CONST 别名 = 色_紫\n#DIM CONST 链 = 别名 + 倍\n",
-        )
-        .unwrap();
-        let decls = DeclTypes::scan(&root);
-        let _ = std::fs::remove_dir_all(&root);
-        // 常量名 → 常量名（跨文件、声明顺序在后的名字也能折 = 不动点）。
-        assert_eq!(decls.konst("色_紫"), Some(&Expr::IntLiteral(0xC070C0, -1, -1)), "常量名当初值");
-        // `#DEFINE` 宏参与求值（Kotlin 的 pending 表里宏排在常量名之前）。
-        assert_eq!(decls.konst("倍"), Some(&Expr::IntLiteral(15, -1, -1)), "宏 5 × 3");
-        assert_eq!(decls.konst("链"), Some(&Expr::IntLiteral(0xC070C0 + 15, -1, -1)), "两级别名链");
-        // 缺省实参补位真的用上它（`pad_omitted_args` 的常量名一位）。
-        let mut callee = bare("PRINTW");
-        callee.defaults = vec![None, default_of_param("C = 别名", -1, 0)];
-        let calls = Calls::from_units(&[callee]);
-        let given = vec![Some(Expr::StrLiteral("x".to_string(), -1, -1))];
-        let row = pad_omitted_args("PRINTW", &given, &calls, &decls);
-        assert_eq!(row.len(), 2, "补到最后一位可注入默认值");
-        assert_eq!(row[1], Some(Expr::IntLiteral(0xC070C0, -1, -1)), "常量名折成值");
-    }
-
-    /// 不可解形态**绝不猜 0**（Kotlin 的 `sizeConsts` 整轮无进展即放弃、不纳入）：
-    /// 未定义名 / 函数调用 / 字符串初值 / 除零都不进常量表。
-    #[test]
-    fn const_value_fixpoint_leaves_unresolvable_unknown() {
-        let root = std::env::temp_dir().join("eratw_rs_const_fixpoint_bad");
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(
-            root.join("A.ERH"),
-            "#DIM CONST 循环A = 循环B\n#DIM CONST 循环B = 循环A\n\
-             #DIM CONST 未知名 = 完全没定义的名字\n#DIM CONST 除零 = 1 / 0\n\
-             #DIM CONST 调用 = VARSIZE(\"X\")\n#DIMS CONST 串 = \"s\"\n",
-        )
-        .unwrap();
-        let decls = DeclTypes::scan(&root);
-        let _ = std::fs::remove_dir_all(&root);
-        // `#DIMS CONST 串 = "s"` 走的是**字符串**档（`parse_const_decl` 的字面量支），
-        // 不进整数不动点，也不在本断言范围内（它由 `konst_injectable` 的尺寸闸管）。
-        for name in ["循环A", "循环B", "未知名", "除零", "调用"] {
-            assert_eq!(decls.konst(name), None, "不可解形态不得进常量表：{name}");
-        }
-    }
-
     /// 字符串常量名默认值**不**补位：Kotlin 的 `foldErhStringConsts` 只收
     /// `spec.dims.size == 1` 的项（`CorpusCompile.kt:1897-1901` `literalBodyOf`），而尺寸段
     /// 省略的 `#DIMS CONST X = "..."` 在 `Symbols.parseDimSpec`（`Symbols.kt:1604-1633`）
@@ -10263,7 +9686,7 @@ mod tests {
             "#DIMS CONST nType_Item = \"Item\"\n#DIM CONST K17C_ID = 17\n",
         )
         .unwrap();
-        let decls = DeclTypes::scan(&root);
+        let decls = DeclTypes::scan(&root).expect("合成夹具 ERH 应可读，不应有读失败");
         let _ = std::fs::remove_dir_all(&root);
         // 表达式侧常量表不变：`#DIMS CONST` 仍折出串字面量（IF 族以外的通道照旧）。
         assert_eq!(decls.konst("NTYPE_ITEM"), Some(&Expr::StrLiteral("Item".to_string(), -1, -1)));
@@ -10354,25 +9777,21 @@ mod tests {
     }
 
 
-    /// R-4a 软差异·右值 + **相位**：调用点缺省实参补位（`padOmittedArgs`）既**位置敏感**又
-    /// **相位敏感** —— 基线 `padRuntimeCalls`（`ErbProgramCompiler.kt:2307-2414`）落在**降级相位**，
-    /// 解析出来的 AST 保持源码形态（语句池写的就是这一份：`ReturnStmt` 只换 `values`、`args` 原样，
-    /// `:2757-2763`；`IfStmt`/`WhileStmt`/`SelectCaseStmt` 整条 `else -> s`，`:2779`）。
-    ///
-    /// 本测例钉三件事：
-    /// ① `collect`（解析相位）在四种位置都**不补**（旧实现把补位放在这里，eraFL 的 `STATEMENTS`
-    ///    段因此多出 9 个节点 / −198 B）；
-    /// ② 降级相位（[`fold_lazy`]）对**惰性位载荷**照补 —— 三目分支、短路右位、`\@?#\@` 分支；
-    /// ③ 无可注入默认值时任何相位都不动实参表。
+    /// R-4a 软差异·右值：调用点缺省实参补位（`padOmittedArgs`，`ErbProgramCompiler.kt:2123-2140`）
+    /// 是**位置敏感**的（`padRuntimeCalls`，同文件 `:2307-2414`）：只有惰性求值位
+    /// （三目两分支 `:2227-2228`、短路右位 `:2264`、`\@?#\@` 分支 `:2441-2442`）作为根，
+    /// 普通实参位保持源码里写的省略形态。断言的是这三处口径 + 无可注入默认值时不动实参表。
     #[test]
     fn r4a_call_defaults_padded_only_in_lazy_positions() {
         let units = collect_all_named(
             "calldef",
-            "@F_DEF(A = 1, B = 2)\n#FUNCTION\nRETURN 0\n\n@F_NODEF(A, B)\n#FUNCTION\nRETURN 0\n\n@MAIN\nX = F_DEF()\nY = 1 ? F_DEF() # 0\nZ = (0 && F_DEF())\nW = F_NODEF(7)\n",
+            // 形参名必须是已声明变量（`ErbLoader.cs:644-776`）：本夹具给 `A`/`B` 补上私有
+            // `#DIM`，只保留「默认值补位」这一被测量，不拿非法形参当输入。
+            "@F_DEF(A = 1, B = 2)\n#FUNCTION\n#DIM A\n#DIM B\nRETURN 0\n\n\
+             @F_NODEF(A, B)\n#FUNCTION\n#DIM A\n#DIM B\nRETURN 0\n\n\
+             @MAIN\nX = F_DEF()\nY = 1 ? F_DEF() # 0\nZ = (0 && F_DEF())\nW = F_NODEF(7)\n",
         );
         let u = units.iter().find(|u| u.name == "MAIN").expect("应有 MAIN");
-        let calls = Calls::from_units(&units);
-        let decls = DeclTypes::default();
         let set_term = |i: usize| -> Expr {
             match u.stmts[i].body.as_ref().expect("语句应结构化") {
                 SBody::Assign { arg, .. } => match &arg.arg {
@@ -10382,28 +9801,13 @@ mod tests {
                 other => panic!("第 {i} 条应为 Assign，实际 {other:?}"),
             }
         };
-        // ① 解析相位：四种位置一律保持源码形态。
+        // ① 普通实参位（`X = F_DEF()`）：**不补**（基线 `padRuntimeCalls` 不从这里进入）。
         match set_term(0) {
-            Expr::FuncCall { args, .. } => assert!(args.is_empty(), "解析期不补位：{args:?}"),
+            Expr::FuncCall { args, .. } => assert!(args.is_empty(), "普通实参位不该补位：{args:?}"),
             other => panic!("第 0 条应为 FuncCall，实际 {other:?}"),
         }
+        // ② 三目分支（`ErbProgramCompiler.kt:2227-2228`）：补到最后一个可注入默认位（形参 B）。
         match set_term(1) {
-            Expr::Ternary { if_true, .. } => match *if_true {
-                Expr::FuncCall { args, .. } => assert!(args.is_empty(), "三目分支解析期不补位：{args:?}"),
-                other => panic!("三目真分支应为 FuncCall，实际 {other:?}"),
-            },
-            other => panic!("第 1 条应为 Ternary，实际 {other:?}"),
-        }
-        match set_term(2) {
-            Expr::Binary { right, .. } => match *right {
-                Expr::FuncCall { args, .. } => assert!(args.is_empty(), "短路右位解析期不补位：{args:?}"),
-                other => panic!("短路右位应为 FuncCall，实际 {other:?}"),
-            },
-            other => panic!("第 2 条应为 Binary，实际 {other:?}"),
-        }
-        // ② 降级相位：惰性位载荷经 [`fold_lazy`] 补到最后一个可注入默认位（形参 B）。
-        let padded = |e: &Expr| -> Expr { fold_lazy(&calls, &decls, e) };
-        match padded(&set_term(1)) {
             Expr::Ternary { if_true, .. } => match *if_true {
                 Expr::FuncCall { args, .. } => {
                     assert_eq!(args.len(), 2, "三目分支补到形参 B：{args:?}");
@@ -10414,15 +9818,16 @@ mod tests {
             },
             other => panic!("第 1 条应为 Ternary，实际 {other:?}"),
         }
-        match padded(&set_term(2)) {
+        // ③ 短路右位（`:2264`）：同样补位。
+        match set_term(2) {
             Expr::Binary { right, .. } => match *right {
                 Expr::FuncCall { args, .. } => assert_eq!(args.len(), 2, "短路右位补位：{args:?}"),
                 other => panic!("短路右位应为 FuncCall，实际 {other:?}"),
             },
             other => panic!("第 2 条应为 Binary，实际 {other:?}"),
         }
-        // ③ 无可注入默认值（`F_NODEF(A, B)`）：补位相位也不动实参表。
-        match padded(&set_term(3)) {
+        // ④ 无可注入默认值（`F_NODEF(A, B)`）：任何位置都不动实参表。
+        match set_term(3) {
             Expr::FuncCall { args, .. } => assert_eq!(args.len(), 1, "无默认值不补位：{args:?}"),
             other => panic!("第 3 条应为 FuncCall，实际 {other:?}"),
         }
@@ -10446,6 +9851,140 @@ mod tests {
     }
 
     /// 端到端 collect 全部函数单元（用户方法支需要 callee + caller 同批进 `Calls`）。
+    /// 合成单文件语料 → `collect` 的 `Result`（形参校验用例要看 **Err**，不能像
+    /// [`collect_all_named`] 那样 panic 掉错误信息）。
+    fn collect_all_named_result(tag: &str, src: &str) -> Result<Vec<Unit>, String> {
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "eratw_rs_pcheck_{tag}_{}_{seq}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("t.ERB"), src).unwrap();
+        let fts = FunctionTables::from_tsv(
+            &std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/funcodes.tsv")).unwrap(),
+        )
+        .unwrap();
+        let ops = opcodes();
+        let mut tries = 0;
+        let out = loop {
+            match collect_with_user_methods(&dir, &fts, &ops, &LexerConfig::default(), true, true) {
+                Ok(u) => break Ok(u),
+                Err(e) if tries < 5 && e.contains("os error 5") => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(e) => break Err(e),
+            }
+        };
+        let _ = std::fs::remove_dir_all(&dir);
+        out
+    }
+
+    /// 函数头形参必须**可赋值变量**（C# `ErbLoader.cs:644-776` / JVM `LineParser.kt:826-905`）：
+    /// 新名字形参是原版的装载期拒载，Rust 前端此前会放行（判例 `@F(IDX)`，`IDX` 未声明）。
+    #[test]
+    fn label_param_new_name_rejected() {
+        let e = collect_all_named_result("badname", "@T(IDX)\nRETURN 1\n")
+            .expect_err("新名字形参必须拒载");
+        assert!(e.contains("IDX") && e.contains("未定义"), "错误应点名 IDX 且是未定义：{e}");
+    }
+
+    /// `#DIM CONST X` 作形参 → `ArgCanOnlyAssignableVar`（C# `:681`，常量不可赋值）。
+    #[test]
+    fn label_param_const_rejected() {
+        let e = collect_all_named_result("constp", "@T(X)\n#DIM CONST X = 3\nRETURN 1\n")
+            .expect_err("常量形参必须拒载");
+        assert!(e.contains("常量"), "错误应点明常量不可赋值：{e}");
+    }
+
+    /// 下标必须是编译期常量（C# `:691-693` `ArgSubscriptOnlyConst`）。
+    #[test]
+    fn label_param_subscript_must_be_const() {
+        let e = collect_all_named_result("subvar", "@T(FLAG:COUNT)\nRETURN 1\n")
+            .expect_err("非恒定下标必须拒载");
+        assert!(e.contains("下标"), "错误应点明下标非常量：{e}");
+        // 原版构造期 `isAllConst` 只认 `SingleLongTerm`（`VariableTerm.cs:37-44`）：
+        // `-1` 经一元运算符成 `FunctionMethodTerm`、`1+1` 成二元节点 —— 两者原版也拒
+        // （`ErbLoader.cs:691-693`），这里同判。
+        for bad in ["FLAG:-1", "FLAG:1+1", "FLAG:(1)+(2)"] {
+            let src = format!("@T({bad})\nRETURN 1\n");
+            assert!(
+                collect_all_named_result("subneg", &src).is_err(),
+                "{bad} 必须拒载（原版 isAllConst 只认 SingleLongTerm）"
+            );
+        }
+    }
+
+    /// 原版 `Restructure` 把 `(expr)` 折成内层、一元 `+` 直接返回操作数
+    /// （`OperatorMethodManager.cs:754-766`）⇒ `(2)` / `+2` / `((2))` 仍是
+    /// `SingleLongTerm`，原版与 JVM 都放行，Rust 也必须放行。
+    #[test]
+    fn label_param_subscript_paren_and_unary_plus_accepted() {
+        for good in ["FLAG:(2)", "FLAG:+2", "FLAG:((2))", "FLAG:0x10"] {
+            let src = format!("@T({good})\nRETURN 1\n");
+            collect_all_named_result("subok", &src)
+                .unwrap_or_else(|e| panic!("{good} 是原版合法形态，不得拒载：{e}"));
+        }
+    }
+
+    /// 合法形态全过：内建裸名（`ARG`/`LOCAL`，语料 19,465 例）、内建下标（`FLAG:2`）、
+    /// 私有 `#DIM REF` 形参（`ANOTHER_TALK_SET_TALKER` 的写法）、私有变量 + 默认值、
+    /// 尾随逗号与逗号式声明（JVM 同判合法）。
+    #[test]
+    fn label_param_legal_forms_accepted() {
+        let units = collect_all_named_result(
+            "okp",
+            "@A(ARG, ARG:1, LOCAL)\nRETURN 1\n\n\
+             @B(TALKER)\n#DIM REF TALKER\nRETURN 1\n\n\
+             @C(FLAG:2, DAY)\nRETURN 1\n\n\
+             @D(X, Y = 3)\n#DIM X\n#DIM Y\nRETURN 1\n\n\
+             @E(ARG,)\nRETURN 1\n\n\
+             @F,ARG, ARG:1\nRETURN 1\n",
+        )
+        .expect("合法形参不得拒载");
+        assert_eq!(units.len(), 6, "六个函数都应保留：{:?}", units.iter().map(|u| u.name.as_str()).collect::<Vec<_>>());
+    }
+
+    /// 原版 `VariableNoArgTerm`（`ArgHasNotSubscript`）与 `ArgCanOnlyPrivVar`
+    /// （默认值只许私有/ARG/ARGS）是 C# `ErbLoader.cs:687-731` 的两条拒载，但 **JVM 两处都放行**
+    /// （2026-12-13 探针实测：`@T(NAME)` → `refs=[NAME]`、`@T(DAY = 3)` → `defaults=[3]`）。
+    /// 本侧跟 JVM：单侧照 C# 加严会造出「Rust 拒、JVM 放行」的新分叉。
+    #[test]
+    fn label_param_jvm_lenient_forms_accepted() {
+        for ok in [
+            "@T(NAME)\nRETURN 1\n",
+            "@T(CALLNAME)\nRETURN 1\n",
+            "@T(FLAG:0 = 1)\nRETURN 1\n",
+            "@T(DAY = 3)\nRETURN 1\n",
+            "@T(LOCAL = 1)\nRETURN 1\n",
+            "@T(ARG = 1, ARGS = \"x\")\nRETURN 1\n",
+        ] {
+            collect_all_named_result("lenient", ok)
+                .unwrap_or_else(|e| panic!("JVM 放行的形态本侧也不得拒：{ok:?} → {e}"));
+        }
+        // 常量面仍与 JVM 同判（在「无下标」之前命中）：
+        collect_all_named_result("lenient_const", "@T(CHARANUM)\nRETURN 1\n")
+            .expect_err("CHARANUM 是常量，IsConst 先命中 ArgCanOnlyAssignableVar");
+    }
+
+    /// 整体格式与空段（JVM `LineParser.kt:787-789` / `:819-821`，2026-12-13 探针实测）：
+    /// 标签后非 `(`/`,` → `WrongArgFormat`；首部/中间空段 → `CannotOmitFuncArg`；
+    /// **尾随**空段（`@T(ARG,)`）与逗号式（`@T,ARG`）合法。
+    #[test]
+    fn label_param_omitted_and_bad_format_rejected() {
+        for (src, want) in [
+            ("@T X\nRETURN 1\n", "WrongArgFormat"),
+            ("@T[ARG]\nRETURN 1\n", "WrongArgFormat"),
+            ("@T(,ARG)\nRETURN 1\n", "CannotOmitFuncArg"),
+            ("@T(ARG,,ARG)\nRETURN 1\n", "CannotOmitFuncArg"),
+        ] {
+            let e = collect_all_named_result("fmt", src).expect_err("JVM 拒载的形态不得放行");
+            assert!(e.contains(want), "{src:?} 应为 {want}：{e}");
+        }
+    }
+
     fn collect_all_named(tag: &str, src: &str) -> Vec<Unit> {
         static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -10525,66 +10064,6 @@ mod tests {
         assert_eq!(sa.arg.as_ref().map(|a| a.tag), Some(9));
         assert!(matches!(&sa.arg.as_ref().unwrap().body, ArgBody::One(_)));
     }
-
-    /// 表驱动闸（根因 A）：`method_needs_expr_args` 只准读 `builtins.tsv` 第 8 列，
-    /// **不准再手抄名单**。这里钉三条关系：
-    /// 1. 旧手抄的 70 名必须全部命中（表只可能多，不可能少）—— 少了就是导出面漏列；
-    /// 2. 表里 `needsExprArgs=1` 的每个名字都必须在 `funcodes.tsv` 的 `method` 段出现
-    ///    （否则那一列在 METHOD 腿上根本不可达 = 导出面与语句层口径分叉）；
-    /// 3. 判据来源是活注册面：`builtin_table().get(name).needs_expr_args`。
-    ///
-    /// 判例读数（2026-12-11）：表 93 名 / 旧手抄 70 名，差集 = 18 个 `XML_*` + 9 个
-    /// `ENUM*WITH`；那 23 名原本被判成「实参要降级」，eraFL 因此多发前导 `_CALL`。
-    #[test]
-    fn method_needs_expr_args_is_table_driven() {
-        let t = crate::tables::builtin_table();
-        let expr1: Vec<String> = t
-            .rows()
-            .iter()
-            .filter(|r| r.needs_expr_args)
-            .map(|r| r.name.to_uppercase())
-            .collect();
-        assert!(expr1.len() > 70, "注册面 needsExprArgs 名字应多于旧手抄名单，实际 {}", expr1.len());
-        for name in &expr1 {
-            assert!(method_needs_expr_args(name), "表里 expr=1 的名字必须判真：{name}");
-            assert!(
-                method_needs_expr_args_legacy_hand_list(name) || !LEGACY_HAND_LIST_TOO_SHORT.contains(&name.as_str()),
-                "旧名单里有的名字表里也必须有：{name}"
-            );
-        }
-        // 旧手抄名单 ⊆ 表（方向一：表只能更全）。
-        for name in LEGACY_HAND_LIST_TOO_SHORT {
-            assert!(method_needs_expr_args(name), "旧手抄名单的名字表里缺席（导出漏列）：{name}");
-        }
-        // 表里多出来的 23 名必须都是 METHOD 腿可达的内建（方向二：不多出幽灵）。
-        let funcodes = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/funcodes.tsv"),
-        )
-        .expect("读 funcodes.tsv");
-        let methods: std::collections::HashSet<String> = funcodes
-            .lines()
-            .filter_map(|l| l.strip_prefix("method "))
-            .map(|s| s.trim().to_uppercase())
-            .collect();
-        for name in &expr1 {
-            assert!(methods.contains(name), "needsExprArgs=1 但不在 funcodes 的 method 段：{name}");
-        }
-    }
-
-    /// 旧手抄名单的**抽样**（完整 70 名在 `method_needs_expr_args_legacy_hand_list` 里）：
-    /// 这里只列「曾经最容易漏」的几族，给上面那条闸做方向一的锚。
-    const LEGACY_HAND_LIST_TOO_SHORT: [&str; 10] = [
-        "ALLSAMES",
-        "DT_ROW_ADD",
-        "FINDELEMENT",
-        "MAP_GET",
-        "REPLACE",
-        "SETVAR",
-        "STRJOIN",
-        "SUMARRAY",
-        "VARSETEX",
-        "GETMETH",
-    ];
 
     /// 方法族形态 2b「evalRef 判据」：声明了 `evalRef` 的内建方法（`REPLACE`，`Builtins.kt:982`
     /// 的 `needsExprArgs`）**实参不降级** —— 基线只有一条 tag9 marker、没有前导 `_CALL`；
@@ -10860,29 +10339,6 @@ mod tests {
         assert_eq!(cb2.stmt_string(pool2.stmts[0].code), Some("THROW"));
     }
 
-    /// 语句族补齐（v5 波）：未定义的**静态** CALL / CALLF 编 THROW 哨兵（`emitStaticTargetNotFound`，
-    /// `ErbProgramCompiler.kt:1986-1988`），池 raw = 语句码名、code = "THROW"。
-    /// 原版判据：`CALL_Instruction.SetJumpTo`（spec: FunctionIdentifier.cs:3532-3535）→ `line.IsError`，
-    /// 执行到该行才抛 CodeEE（`Process.cs:1017-1019`）。语料判例：eraQueenA+ 三处（
-    /// `CALL SET_SLAVE_AFTERWARDS` 等目标只出现在注释里）。
-    #[test]
-    fn undefined_static_call_emits_throw_sentinel() {
-        let u = collect_one_named("undefcall", "@F\nCALL NO_SUCH_FUNC\nRETURN\n");
-        assert_eq!(u.unsupported, 0, "CALL 不判未覆盖");
-        // 不能用 `emit_ok`（它喂 `Calls::from_units(&[])`，空表走「旧装置特权」= 一律按已知），
-        // 本判据要的是**非空** known 表：只登记本单元的函数名。
-        let calls = Calls::from_units(std::slice::from_ref(&u));
-        let mut cb = CodeBuilder::new();
-        let (p, _) = emit_unit(&u, &opcodes(), &calls, &DeclTypes::default(), &mut cb).unwrap();
-        assert!(
-            p.iter().any(|x| x.inst.op == 196),
-            "未定义静态 CALL ⇒ THROW marker（op=196），实际流 {:?}",
-            p.iter().map(|x| x.inst.op).collect::<Vec<_>>()
-        );
-        let pool = cb.stmt_pool_snapshot();
-        assert_eq!(cb.stmt_string(pool.stmts[0].raw), Some("CALL"), "池 raw = 触发语句码名");
-        assert_eq!(cb.stmt_string(pool.stmts[0].code), Some("THROW"));
-    }
     /// `SIF cond / BREAK` 合法（BREAK 不在 BlockTable ⇒ role=NONE，不判块）。
     #[test]
     fn sif_then_break_is_legal() {
@@ -11258,5 +10714,94 @@ $TOP
         assert!(f.covered(), "FORM 子词可测后应进判红面");
         let (p, _) = emit_ok(&f);
         assert!(p.iter().any(|x| x.inst.op == op_by_name("_EVAL_STR")), "FORM 串必须走 _EVAL_STR");
+    }
+
+    /// WAVE-18：禁载规则按路径前缀整体清掉 `.ERB` 的函数体（空体桩，不生成 THROW），
+    /// `.ERH` 不受禁载影响（Kotlin `CorpusCompile.kt:783-800`）。
+    #[test]
+    fn w18_disable_rules_clear_erb_body_only() {
+        let out = collect_opts_fixture(
+            "w18_dis",
+            &[
+                ("t.ERB", "@A\nPRINT 1\nRETURN\n"),
+                ("keep.ERH", "#DIM GLOBAL_G, 1\n"),
+            ],
+            &CollectOptions {
+                disable_rules: vec!["t.erb".to_string()],
+                ..CollectOptions::default()
+            },
+        );
+        assert_eq!(out.disabled_files, vec!["t.ERB".to_string()]);
+        let a = out.units.iter().find(|u| u.name == "A").expect("标签仍注册");
+        assert!(a.stmts.is_empty(), "禁载文件整文件空体（空体桩，不生成 THROW）");
+        // stub_units = 走桩体的 unit（禁载文件 + 兼容档毒化/编译降级），与 failures（degraded-slices）分开。
+        assert!(out.failures.is_empty(), "禁载文件不进 degraded-slices 失败清单");
+        assert!(out.stub_units.contains(&("t.ERB".to_string(), 0)), "禁载 unit 走桩体（形参名按 stubParams）");
+    }
+
+    /// WAVE-18：兼容档下，含解析失败行的切片被毒化并替换为入口 THROW 桩
+    /// （Kotlin `CorpusCompile.kt:833-867,1408-1431`）。
+    #[test]
+    fn w18_compat_poisoned_slice_becomes_throw_stub() {
+        let out = collect_opts_fixture(
+            "w18_compat",
+            &[("t.ERB", "@BAD\n)oops\n@OK\nRETURN 0\n")],
+            &CollectOptions {
+                compat: true,
+                ..CollectOptions::default()
+            },
+        );
+        let bad = out.units.iter().find(|u| u.name == "BAD").expect("BAD 单元");
+        assert_eq!(bad.stmts.len(), 1, "兼容档毒化切片 = 单条 THROW 桩");
+        assert_eq!(bad.stmts[0].raw, "THROW");
+        // Kotlin degradedBody 传 def.lineNo（1 基 LabelDef 行）⇒ 桩语句行 = 0 基切片行 + 1。
+        assert_eq!(bad.stmts[0].line, 1, "THROW 桩语句行按 Kotlin def.lineNo（1 基）");
+        assert!(out.failures.iter().any(|f| f.file == "t.ERB"
+            && f.message == "@BAD 切片含解析失败行（函数不可用）"), "切片级失败入 degraded-slices");
+        assert!(out.stub_units.contains(&("t.ERB".to_string(), 0)), "降级切片记入 stub_units：{:?}", out.stub_units);
+        let ok = out.units.iter().find(|u| u.name == "OK").expect("OK 单元");
+        assert!(!ok.stmts.is_empty(), "无毒化切片照常编译");
+    }
+
+    /// WAVE-18 反向证明：同一样本走严格档（compat=false）时失败不记入 degraded-slices，
+    /// 也不生成 THROW 桩。
+    #[test]
+    fn w18_strict_has_no_degraded_slices_or_throw_stub() {
+        let out = collect_opts_fixture(
+            "w18_strict",
+            &[("t.ERB", "@BAD\n)oops\n@OK\nRETURN 0\n")],
+            &CollectOptions::default(),
+        );
+        assert!(out.failures.is_empty(), "严格档不产 degraded-slices 条目");
+        assert!(out.stub_units.is_empty(), "严格档不产降级切片");
+        let bad = out.units.iter().find(|u| u.name == "BAD").expect("BAD 单元");
+        assert!(!bad.stmts.iter().any(|s| s.raw == "THROW"), "严格档不植入 THROW 桩");
+    }
+
+    /// WAVE-18 测试夹具：临时语料目录 + 指定 CollectOptions 走 collect_impl。
+    fn collect_opts_fixture(tag: &str, files: &[(&str, &str)], opts: &CollectOptions) -> CollectOutcome {
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "eratw_rs_w18_{tag}_{}_{seq}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (rel, src) in files {
+            let p = dir.join(rel);
+            if let Some(parent) = p.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(&p, src).unwrap();
+        }
+        let fts = FunctionTables::from_tsv(
+            &std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/funcodes.tsv")).unwrap(),
+        )
+        .unwrap();
+        let ops = opcodes();
+        let out = collect_impl(&dir, &fts, &ops, &LexerConfig::default(), false, true, 1, opts)
+            .unwrap_or_else(|e| panic!("collect_impl 失败: {e}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        out
     }
 }

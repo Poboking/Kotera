@@ -1,7 +1,6 @@
 package com.eratw.port.core.save
 
 import com.eratw.port.core.vars.VariableStore
-import java.nio.file.Path
 
 /**
  * global.rt2 侧车的宿主端口（RT2 C-RES1，era-arch-v61u.md §8 持久化域矩阵 GLOBAL 行）。
@@ -77,10 +76,15 @@ interface GlobalSidecarStoragePort {
  * @property transactionRoot 配对事务（journal/目标/.part/.bak）的磁盘根；生产 = 游戏根，
  *   与槽档 `SidecarSaveWiring.transactionRoot` 同根：`config.globalPath()` 是相对路径，
  *   `NioSaveTransactionIo` 与 `RootedSaveFileIo` 各自从它解析，落点一致
+ *
+ * C 档（M5）：`transactionRoot: Path`（第 83 行）暂留 jvmMain。阻断符号：app 装配侧
+ * `ModRuntimeAssembly` 直接 `new GlobalSidecarSaveWiring(port, transactionRoot)`（app 禁改），
+ * 公开构造器形参为 `java.nio.file.Path`；FileSystemPort 路径面是 String，需集成波同步改
+ * app 装配签名后才能迁。
  */
 class GlobalSidecarSaveWiring(
     val port: GlobalSidecarStoragePort,
-    val transactionRoot: Path,
+    val transactionRoot: String,
 ) {
 
     companion object {

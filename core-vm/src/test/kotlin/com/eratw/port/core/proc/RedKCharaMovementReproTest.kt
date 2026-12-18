@@ -56,7 +56,7 @@ class RedKCharaMovementReproTest {
         val save = Path.of("..", "fixtures", "saves", "save03.sav").normalize()
         assumeTrue(gameRoot != null && erbcDir != null && Files.exists(save), "缺 ERATW_GAMEDIR / ERATW_ERBC_DIR / save03，跳过")
         val program = ProgramLoader.loadMapped(erbcDir!!.resolve("program.erbc")) { }
-        val metadata = BootMetadata.read(erbcDir.resolve("program.meta"))
+        val metadata = BootMetadata.read((erbcDir.resolve("program.meta")).toString())
         val cap = System.getenv("ERATW_REDK_CAP")?.toLongOrNull() ?: GameSession.DEFAULT_MAX_STEPS_PER_RUN
         val session = GameSession(
             gameRoot = gameRoot!!,

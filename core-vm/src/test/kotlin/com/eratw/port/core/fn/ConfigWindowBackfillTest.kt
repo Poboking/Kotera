@@ -47,7 +47,7 @@ class ConfigWindowBackfillTest {
     }
 
     private fun hostOf(root: Path, windowWidthScriptPx: Long): ConsoleBuiltinHost = ConsoleBuiltinHost(
-        root,
+        (root).toString(),
         clientWidth = 2400L,
         clientHeight = 900L,
         fontSize = 18L,

@@ -1,0 +1,14 @@
+[package]
+name = "eratw-vm-exec"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+eratw-vm-types = { path = "../eratw-vm-types" }
+eratw-vm-ports = { path = "../eratw-vm-ports" }
+eratw-vm-tables = { path = "../eratw-vm-tables" }
+eratw-vm-text = { path = "../eratw-vm-text" }
+eratw-vm-rng = { path = "../eratw-vm-rng" }
+eratw-vm-builtins = { path = "../eratw-vm-builtins" }

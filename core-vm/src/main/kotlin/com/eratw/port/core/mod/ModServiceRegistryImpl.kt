@@ -1,6 +1,8 @@
 package com.eratw.port.core.mod
 
 import com.eratw.port.modapi.ModServiceRegistry
+import kotlin.jvm.internal.ClassReference
+import kotlin.reflect.KClass
 
 /**
  * 会话级服务注册表实现（RT2 P1 工程契约的引擎侧半边）。
@@ -14,6 +16,11 @@ import com.eratw.port.modapi.ModServiceRegistry
  *
  * 撤销面（[revokePackage]）只对宿主开放、不进作者面：单个作者无从「撤销别人发布的同类型服务」，
  * 卸载与安装失败回滚由宿主统一调。
+ *
+ * v37：作者面类型键从 `Class<T>` 迁到跨平台 [KClass]；本实现仍在 jvmMain，内部表键也用 [KClass]，
+ * 取 JVM 类名 / 强转时经 stdlib 内部 [ClassReference.jClass] 回到 `Class`（不引 kotlin-reflect），
+ * 故 `publishedTypes()` 的字符串口径与旧实现 `Class.name` 逐字一致（嵌套类分隔符仍是 `$`，
+ * 不会变成 `KClass.qualifiedName` 的 `.`）。
  */
 class ModServiceRegistryImpl {
 
@@ -21,10 +28,10 @@ class ModServiceRegistryImpl {
     internal class Entry(val owner: String, val service: Any)
 
     /** 接口类型 → 该类型的发布记录（同包同类型已就地替换，故每类型 owner 唯一）。 */
-    private val byType = LinkedHashMap<Class<*>, MutableList<Entry>>()
+    private val byType = LinkedHashMap<KClass<*>, MutableList<Entry>>()
 
     /** 发布 [owner] 包的服务；同包同类型重复发布 = 替换旧绑定（幂等重注册）。 */
-    fun <T : Any> publish(type: Class<T>, service: T, owner: String) {
+    fun <T : Any> publish(type: KClass<out T>, service: T, owner: String) {
         require(owner.isNotBlank()) { "服务发布的 owner（packageId）不得为空" }
         val entries = byType.getOrPut(type) { ArrayList(1) }
         val existing = entries.indexOfFirst { it.owner == owner }
@@ -41,20 +48,21 @@ class ModServiceRegistryImpl {
      * 无人发布 ⇒ null（契约边界 2：不等待、不抛错）；多包发布 ⇒ [IllegalStateException] 点名双方
      * packageId（契约边界 3：不静默取先注册的）。
      */
-    fun <T : Any> find(type: Class<T>): T? {
+    @Suppress("UNCHECKED_CAST")
+    fun <T : Any> find(type: KClass<T>): T? {
         val entries = byType[type]
         return when {
             entries == null -> null
             entries.size > 1 -> throw IllegalStateException(conflictMessage(type, entries))
-            else -> type.cast(entries.single().service)
+            else -> type.jvmClass().cast(entries.single().service) as T
         }
     }
 
     /** 该类型的发布方 packageId（按发布序）；无人发布返回空表。 */
-    fun <T : Any> owners(type: Class<T>): List<String> = byType[type].orEmpty().map { it.owner }
+    fun <T : Any> owners(type: KClass<T>): List<String> = byType[type].orEmpty().map { it.owner }
 
-    /** 已发布类型的全限定名集合（按首次发布序）。 */
-    fun publishedTypes(): Set<String> = byType.keys.mapTo(LinkedHashSet()) { it.name }
+    /** 已发布类型的全限定名集合（按首次发布序）；经 JVM `Class.name` 保持旧口径（嵌套类 `$` 不变）。 */
+    fun publishedTypes(): Set<String> = byType.keys.mapTo(LinkedHashSet()) { it.jvmClass().name }
 
     /** 诊断只读：本包已发布的服务条数（同类型替换不增条；未知包 0）。 */
     internal fun publishedCountOf(packageId: String): Int {
@@ -92,12 +100,20 @@ class ModServiceRegistryImpl {
     fun forPackage(packageId: String): ModServiceRegistry = PackageServiceRegistry(this, packageId)
 
     /** 多包冲突的错误文案：点名双方，便于作者一眼看出该改哪个 Manifest 的 loadAfter。 */
-    private fun conflictMessage(type: Class<*>, entries: List<Entry>): String {
+    private fun conflictMessage(type: KClass<*>, entries: List<Entry>): String {
         val owners = entries.joinToString("、") { it.owner }
-        return "服务类型 ${type.name} 被多个 mod 发布（$owners）：同类型只许一个发布方，" +
+        return "服务类型 ${type.jvmClass().name} 被多个 mod 发布（$owners）：同类型只许一个发布方，" +
             "请改掉其中一个的发布或经 Manifest loadAfter 消解装载顺序"
     }
 }
+
+/**
+ * 取 [KClass] 对应的 JVM [Class]。v37 作者面类型键迁到跨平台 [KClass] 后，jvmMain 实现仍需
+ * JVM `Class` 来按旧口径取 `Class.name`（嵌套类分隔符 `$` 原样保留）与 `Class.cast`；服务接口
+ * 类型在 JVM 上的 `KClass` 运行时即 [ClassReference]，其 `jClass` 就是对应 `Class`。
+ * 不引入 kotlin-reflect（本模块 main 源集不依赖它）。
+ */
+private fun KClass<*>.jvmClass(): Class<*> = (this as ClassReference).jClass
 
 /**
  * 作者面 [ModServiceRegistry] → 会话级 [ModServiceRegistryImpl] 的薄适配器：`publish` 校验 [owner]
@@ -111,16 +127,16 @@ internal class PackageServiceRegistry(
     private val registry: ModServiceRegistryImpl,
     private val packageId: String,
 ) : ModServiceRegistry {
-    override fun <T : Any> publish(type: Class<T>, service: T, owner: String) {
+    override fun <T : Any> publish(type: KClass<out T>, service: T, owner: String) {
         require(owner == packageId) {
             "服务发布 owner 必须是本包 packageId（本包 $packageId，实际传入 $owner）：不允许冒名发布"
         }
         registry.publish(type, service, packageId)
     }
 
-    override fun <T : Any> find(type: Class<T>): T? = registry.find(type)
+    override fun <T : Any> find(type: KClass<T>): T? = registry.find(type)
 
-    override fun <T : Any> owners(type: Class<T>): List<String> = registry.owners(type)
+    override fun <T : Any> owners(type: KClass<T>): List<String> = registry.owners(type)
 
     override fun publishedTypes(): Set<String> = registry.publishedTypes()
 }
@@ -153,11 +169,11 @@ internal class FailClosedServices(private val packageId: String) : ModServiceReg
         "服务注册面未装配（$packageId）：宿主应在 onLoad 之前注入会话级 ModServiceRegistry",
     )
 
-    override fun <T : Any> publish(type: Class<T>, service: T, owner: String): Unit = fail()
+    override fun <T : Any> publish(type: KClass<out T>, service: T, owner: String): Unit = fail()
 
-    override fun <T : Any> find(type: Class<T>): T? = fail()
+    override fun <T : Any> find(type: KClass<T>): T? = fail()
 
-    override fun <T : Any> owners(type: Class<T>): List<String> = fail()
+    override fun <T : Any> owners(type: KClass<T>): List<String> = fail()
 
     override fun publishedTypes(): Set<String> = fail()
 }

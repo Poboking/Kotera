@@ -1,12 +1,13 @@
 package com.eratw.port.core.data.csv
 
+import com.eratw.port.core.proc.defaultFileSystemPort
 import com.eratw.port.core.vars.CharacterTemplate
 import com.eratw.port.core.vars.GameBaseData
 import com.eratw.port.core.vars.ModCsvInjectionPlan
 import com.eratw.port.core.vars.SystemLayout
 import com.eratw.port.core.vars.VariableRegistry
 import com.eratw.port.core.vars.VariableSizes
-import java.nio.file.Path
+import com.eratw.port.spi.FileSystemPort
 
 /**
  * 游戏数据总装：一次装载 = VariableSize → 29 槽名字表 → GAMEBASE → 角色模板。
@@ -91,7 +92,8 @@ object GameDataLoader {
      * 超出 MaxDataList 的下标由 [CsvLoader.loadNameTable] 的越界跳过承接。
      * （2026-10-22 移除了此前的 autoGrowByCsvExtent 试探性扩容——与官方口径不符且在本语料是死代码。）
      */
-    fun load(csvDir: Path): GameData? = load(csvDir, null)
+    /** 过渡兼容：app / tools / core-vm-testkit / core-vm 测试仍传 java.nio.file.Path；收口后删。 */
+    fun load(csvDir: java.nio.file.Path): GameData? = load(csvDir.toString())
 
     /**
      * **Base 口径的轻量装载**（M1-4 阶段二装载相位）：`VariableSize → GAMEBASE → registry → 29 槽名字表`，
@@ -101,20 +103,26 @@ object GameDataLoader {
      * 供唯一一次 `ManifestLoader.load` 使用；随后 `GameSession` 会带计划再装一次完整数据。
      * 缺目录 → null（与 [load] 同口径）。
      */
-    fun loadBase(csvDir: Path): GameData? {
-        if (!java.nio.file.Files.isDirectory(csvDir)) return null
+    fun loadBase(
+        csvDir: String,
+        files: FileSystemPort = defaultFileSystemPort(),
+    ): GameData? {
+        if (!files.isDirectory(csvDir)) return null
         val warnings = ArrayList<String>()
         val sizes = VariableSizes()
-        VariableSizeLoader.load(csvDir, sizes, warnings)
-        val gameBase = GameBaseLoader.load(csvDir, warnings)
+        VariableSizeLoader.load(csvDir, sizes, warnings, files)
+        val gameBase = GameBaseLoader.load(csvDir, warnings, files)
         val registry = VariableRegistry(sizes, gameBase)
         val itemPrices = LongArray(sizes.maxDataList[6])
         for (slot in SLOT_FILES.indices) {
             val prices = if (slot == 6) itemPrices else null
-            CsvLoader.loadNameTable(csvDir, SLOT_FILES[slot], slot, registry.csvTables[slot], prices, warnings)
+            CsvLoader.loadNameTable(csvDir, SLOT_FILES[slot], slot, registry.csvTables[slot], prices, warnings, files)
         }
         return GameData(gameBase, registry, emptyList(), warnings, itemPrices)
     }
+
+    /** 过渡兼容：app（ModRuntimeAssembly）仍传 java.nio.file.Path；收口后删。 */
+    fun loadBase(csvDir: java.nio.file.Path): GameData? = loadBase(csvDir.toString())
 
     /**
      * 装载全部游戏数据；[plan] 非空时**在 `VariableRegistry` 定型之前**并入 Mod 注入位
@@ -130,8 +138,8 @@ object GameDataLoader {
      * ⇒ 与原 [load] 逐字节等价（Base-only 零变化）。
      */
     fun load(
-        csvDir: Path,
-        plan: ModCsvInjectionPlan?,
+        csvDir: String,
+        plan: ModCsvInjectionPlan? = null,
         /**
          * 逐槽装载进度（`done` / `total`，槽 = 上面 [SLOT_FILES] 一类的单个数据单元）。
          *
@@ -141,8 +149,9 @@ object GameDataLoader {
          * （与 `LoadTrace.onSample` 同一条纪律）。
          */
         onStep: ((done: Int, total: Int) -> Unit)? = null,
+        files: FileSystemPort = defaultFileSystemPort(),
     ): GameData? {
-        if (!java.nio.file.Files.isDirectory(csvDir)) return null
+        if (!files.isDirectory(csvDir)) return null
         val totalSteps = SLOT_FILES.size + FIXED_STEPS
         var doneSteps = 0
         fun step() {
@@ -151,23 +160,23 @@ object GameDataLoader {
         }
         val warnings = ArrayList<String>()
         val sizes = VariableSizes()
-        VariableSizeLoader.load(csvDir, sizes, warnings)
+        VariableSizeLoader.load(csvDir, sizes, warnings, files)
         step()
         // 扩容 must be before registry：CsvNameTable.capacity 与 CharacterTable.blockSize 都吃 sizes。
         if (plan != null && !plan.isEmpty) expandForInjection(sizes, plan, warnings)
         // GameBase 先读：registry 的 gameBase 是构造期只读字段（VariableRegistry.kt:58）
-        val gameBase = GameBaseLoader.load(csvDir, warnings)
+        val gameBase = GameBaseLoader.load(csvDir, warnings, files)
         step()
         val registry = VariableRegistry(sizes, gameBase)
         val itemPrices = LongArray(sizes.maxDataList[6])
         for (slot in SLOT_FILES.indices) {
             val prices = if (slot == 6) itemPrices else null
-            CsvLoader.loadNameTable(csvDir, SLOT_FILES[slot], slot, registry.csvTables[slot], prices, warnings)
+            CsvLoader.loadNameTable(csvDir, SLOT_FILES[slot], slot, registry.csvTables[slot], prices, warnings, files)
             step()
         }
         // 名字表建好后才能登记注入关键字（CsvNameTable.set 有容量闸）。
         if (plan != null && !plan.isEmpty) registerInjectedKeywords(registry, plan, warnings)
-        val templates = CharaCsvLoader.load(csvDir, registry, warnings)
+        val templates = CharaCsvLoader.load(csvDir, registry, warnings, files)
         step()
         return GameData(gameBase, registry, templates, warnings, itemPrices)
     }

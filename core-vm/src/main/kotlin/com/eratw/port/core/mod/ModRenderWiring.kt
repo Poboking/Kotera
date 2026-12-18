@@ -69,6 +69,6 @@ internal class BoundRenderApi(
  * 放同包扩展而非 [ModContextImpl] 成员函数：本类成员函数数已抵 detekt
  * `TooManyFunctions` 阈值，装配细节收在本文件。
  */
-internal fun ModContextImpl.adoptRender(api: RenderApi) {
+internal fun ModContextImpl.applyRender(api: RenderApi) {
     renderApi.target = api
 }

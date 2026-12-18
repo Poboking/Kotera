@@ -81,8 +81,8 @@ internal class ConsoleBridge(
     /** 当前行对齐转发（CURRENTALIGN；delegate 缺席时按出厂态 LEFT，与接口缺省一致）。 */
     override val alignment: Alignment get() = delegate?.alignment ?: Alignment.LEFT
 
-    /** 当前重绘状态转发（CURRENTREDRAW；已折减两态；delegate 缺席时 0 = None）。 */
-    override val redraw: Int get() = delegate?.redraw ?: 0
+    /** 当前重绘状态转发（CURRENTREDRAW；已折减两态；delegate 缺席时按出厂态 1 = Normal，EmueraConsole.cs:1762）。 */
+    override val redraw: Int get() = delegate?.redraw ?: 1
 
     /**
      * 镜像的唯一写入口：未到 [maxMirrorChars] 上限时追加，超限后一次性停写。

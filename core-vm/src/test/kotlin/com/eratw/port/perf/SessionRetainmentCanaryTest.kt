@@ -166,7 +166,7 @@ class SessionRetainmentCanaryTest {
         // 设备口径：compat=false、flatStatements=false（与 `GameHost` 装载同一参数面）、
         // systemOps=NoSaveSystemOps（不碰盘）、randSeed 固定 ⇒ 读数与 phaseHeapLadder 可比。
         var program: Program? = ProgramLoader.loadMapped(programFile!!, compat = false, flatStatements = false)
-        var metadata: BootMetadata? = BootMetadata.read(metaFile!!)
+        var metadata: BootMetadata? = BootMetadata.read((metaFile!!).toString())
         var session: GameSession? = GameSession(
             gameRoot = gameRoot!!,
             program = program!!,
@@ -589,7 +589,7 @@ class SessionRetainmentCanaryTest {
             return
         }
         var c: Class<*>? = o.javaClass
-        while (c != null && c != Any::class.java && !isJdkPackage(c.name)) {
+        while (c != null && c != Any::class && !isJdkPackage(c.name)) {
             val fields = runCatching { c.declaredFields }.getOrNull()
             fields?.forEach { f ->
                 if (Modifier.isStatic(f.modifiers)) return@forEach

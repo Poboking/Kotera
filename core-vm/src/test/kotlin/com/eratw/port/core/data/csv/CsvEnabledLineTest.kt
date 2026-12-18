@@ -34,7 +34,7 @@ class CsvEnabledLineTest {
         )
         assertEquals(
             listOf("0,a", "1,b", "2,c"),
-            CsvLoader.readEnabledLines(p),
+            CsvLoader.readEnabledLines((p).toString()),
             ";!;1,b 剥掉标记后是正文（LexicalAnalyzer.cs:664-670）",
         )
     }
@@ -42,19 +42,19 @@ class CsvEnabledLineTest {
     @Test
     fun `行首 分号脱字符分号 同样按正文处理`() {
         val p = write(";^;1,b")
-        assertEquals(listOf("1,b"), CsvLoader.readEnabledLines(p))
+        assertEquals(listOf("1,b"), CsvLoader.readEnabledLines((p).toString()))
     }
 
     @Test
     fun `标记前的空白不影响识别`() {
         val p = write("   ;!;1,b")
-        assertEquals(listOf("1,b"), CsvLoader.readEnabledLines(p))
+        assertEquals(listOf("1,b"), CsvLoader.readEnabledLines((p).toString()))
     }
 
     @Test
     fun `标记之后仍有空白也一并跳过`() {
         val p = write(";!; 1,b")
-        assertEquals(listOf("1,b"), CsvLoader.readEnabledLines(p))
+        assertEquals(listOf("1,b"), CsvLoader.readEnabledLines((p).toString()))
     }
 
     @Test
@@ -67,7 +67,7 @@ class CsvEnabledLineTest {
             1,b
             """.trimIndent(),
         )
-        assertEquals(listOf("0,a", "1,b"), CsvLoader.readEnabledLines(p))
+        assertEquals(listOf("0,a", "1,b"), CsvLoader.readEnabledLines((p).toString()))
     }
 
     @Test
@@ -80,7 +80,7 @@ class CsvEnabledLineTest {
             1,b
             """.trimIndent(),
         )
-        assertEquals(listOf("0,a", "1,b"), CsvLoader.readEnabledLines(p))
+        assertEquals(listOf("0,a", "1,b"), CsvLoader.readEnabledLines((p).toString()))
     }
 
     @Test
@@ -92,7 +92,7 @@ class CsvEnabledLineTest {
             1,b
             """.trimIndent(),
         )
-        assertEquals(listOf("0,a", "1,b"), CsvLoader.readEnabledLines(p))
+        assertEquals(listOf("0,a", "1,b"), CsvLoader.readEnabledLines((p).toString()))
     }
 
     @Test
@@ -100,7 +100,7 @@ class CsvEnabledLineTest {
         val p = write("0,a;!;b")
         assertEquals(
             listOf("0,a;!;b"),
-            CsvLoader.readEnabledLines(p),
+            CsvLoader.readEnabledLines((p).toString()),
             "标记只在行首空白集里生效，字段内部原样（Split(',') 之后是内容）",
         )
     }

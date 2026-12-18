@@ -127,7 +127,7 @@ class SaveFolderWiringTest {
             "USE SAV FOLDER:" + (if (useSaveFolder) "YES" else "NO") + "\n",
             StandardCharsets.UTF_8,
         )
-        return RootedBuiltinHost(root)
+        return RootedBuiltinHost((root).toString())
     }
 
     // ------------------------------------------------------------------
@@ -136,7 +136,7 @@ class SaveFolderWiringTest {
 
     @Test
     fun `开关为真时普通档与全局档只探 sav 一条`(@TempDir root: Path) {
-        val host = RootedBuiltinHost(root)
+        val host = RootedBuiltinHost((root).toString())
         // Config.cs:471-477 ⇒ SavDir = ExeDir + "sav" + sep；
         // VariableEvaluator.cs:2027-2031（save{index:00}.sav）与 :2020（global.sav）拼在同一条 SavDir 上。
         assertEquals(
@@ -154,7 +154,7 @@ class SaveFolderWiringTest {
 
     @Test
     fun `开关为假时普通档与全局档只探根目录一条`(@TempDir root: Path) {
-        val host = RootedBuiltinHost(root)
+        val host = RootedBuiltinHost((root).toString())
         // Config.cs:478-481 ⇒ SavDir = Program.ExeDir（ExeDir 的定义 = Program.cs:206）；
         // ConfigData.cs:97 出厂默认即此分支。
         assertEquals(
@@ -170,7 +170,7 @@ class SaveFolderWiringTest {
         // 契约 §2.9 要求 2：调用方没交出口径时**保持现口径**，不新增报红。
         // 这条是移植侧自造的保守读法，原版没有对应物（Config.cs:471-481 的分支互斥），
         // 因此只在「会话没装 SaveWiring」的装置场合可达 —— 生产路径见 SaveMethods.kt:54。
-        val host = RootedBuiltinHost(root)
+        val host = RootedBuiltinHost((root).toString())
         assertEquals(
             listOf("save03.sav", "sav/save03.sav"),
             SaveDataProbe.candidatePaths(host, SaveFileKind.NORMAL, 3L, null),
@@ -182,7 +182,7 @@ class SaveFolderWiringTest {
     fun `变量档与角色档的候选不吃开关`(@TempDir root: Path) {
         // VariableEvaluator.cs:2039-2047 拼的是 Program.DatDir（Program.cs:216-218 = ExeDir\dat\），
         // 与 Config.SavDir 无关 ⇒ 三条分支下候选集合完全相同。
-        val host = RootedBuiltinHost(root)
+        val host = RootedBuiltinHost((root).toString())
         for (flag in listOf(true, false, null)) {
             assertEquals(
                 listOf("dat/var_02.dat"),
@@ -204,7 +204,7 @@ class SaveFolderWiringTest {
         // 等于落盘目录，否则「写得出去、读不回来」或反之。
         for (flag in listOf(true, false)) {
             val cfg = SaveConfig(useSaveFolder = flag)
-            val host = RootedBuiltinHost(root)
+            val host = RootedBuiltinHost((root).toString())
             for (no in listOf(0L, 3L, 79L)) {
                 assertEquals(
                     listOf(cfg.normalPath(no.toInt())),
@@ -227,7 +227,7 @@ class SaveFolderWiringTest {
     @Test
     fun `开关为真时根目录的同名档按不存在处理`(@TempDir root: Path) {
         // 「另一侧的文件不算存在」的官方实现是迁移而不是双读（Config.cs:482-485 + :551-590）。
-        val host = RootedBuiltinHost(root)
+        val host = RootedBuiltinHost((root).toString())
         write(root, SaveDataProbe.saveName(5), binarySave(SaveFileKind.NORMAL, "根目录的假槽"))
         val r = SaveDataProbe.check(host, SaveFileKind.NORMAL, 5L, GameBaseData(), true)
         assertNotNull(r)
@@ -238,7 +238,7 @@ class SaveFolderWiringTest {
 
     @Test
     fun `开关为假时 sav 子目录的同名档按不存在处理`(@TempDir root: Path) {
-        val host = RootedBuiltinHost(root)
+        val host = RootedBuiltinHost((root).toString())
         write(root, "sav/" + SaveDataProbe.saveName(6), binarySave(SaveFileKind.NORMAL, "sav 里的假槽"))
         val r = SaveDataProbe.check(host, SaveFileKind.NORMAL, 6L, GameBaseData(), false)
         assertNotNull(r)
@@ -260,7 +260,7 @@ class SaveFolderWiringTest {
         // ConfigMethods.useSaveFolder 是条目现值的唯一取值点（Config.cs:147 字段 + :367 取值），
         // RootedBuiltinHost.useSaveFolder 是它的宿主侧交出面（BootHosts.kt:188-197）。
         // 三层配置文件全缺失时，条目表保持注册默认 false（ConfigData.cs:97）⇒ SavDir = ExeDir。
-        val bare = RootedBuiltinHost(root.resolve("bare").also { Files.createDirectories(it) })
+        val bare = RootedBuiltinHost((root.resolve("bare").also { Files.createDirectories(it) }).toString())
         assertEquals(false, bare.useSaveFolder, "缺省条目表 ⇒ 注册默认 false（ConfigData.cs:97）")
         assertEquals(listOf("save01.sav"), SaveDataProbe.candidatePaths(bare, SaveFileKind.NORMAL, 1L, bare.useSaveFolder))
 
@@ -333,7 +333,7 @@ class SaveFolderWiringTest {
             sav00 != null && Files.isRegularFile(sav00),
             "缺 ERATW_GAMEDIR/ERATW_CORPUS 或 sav/save00.sav，跳过语料判据",
         )
-        val host = RootedBuiltinHost(dir!!)
+        val host = RootedBuiltinHost((dir!!).toString())
 
         // emuera.config:51 与 CSV/_default.config:17 都是 YES ⇒ Config.cs:471-477 的分支
         assertTrue(host.useSaveFolder, "语料条目现值必须是 YES（emuera.config 第 51 行）")

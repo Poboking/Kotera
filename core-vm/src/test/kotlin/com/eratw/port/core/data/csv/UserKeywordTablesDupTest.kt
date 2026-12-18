@@ -62,7 +62,7 @@ class UserKeywordTablesDupTest {
      */
     private fun installWarn(s: VariableStore, root: java.nio.file.Path): String? {
         val w = ArrayList<String>()
-        UserKeywordTables.install(s, root, w)
+        UserKeywordTables.install(s, (root).toString(), w)
         return w.singleOrNull()?.substringAfter(": ")
     }
 
@@ -91,7 +91,7 @@ class UserKeywordTablesDupTest {
                 "CSV/EKW01.csv" to "2,B\r\n",
             ),
         )
-        val group = UserKeywordTables.discover(root).getValue("EKW01")
+        val group = UserKeywordTables.discover((root).toString()).getValue("EKW01")
         assertEquals(2, group.size, "同名多份要全部收进清单（ErhLoader.cs:363-386）")
         assertTrue(group[0].toString().endsWith(".erd", ignoreCase = true), group[0].toString())
         assertTrue(group[1].toString().endsWith(".csv", ignoreCase = true), group[1].toString())
@@ -111,7 +111,7 @@ class UserKeywordTablesDupTest {
                 "CSV/EKW02.csv" to "2,A\r\n",
             ),
         )
-        val group = UserKeywordTables.discover(root).getValue("EKW02")
+        val group = UserKeywordTables.discover((root).toString()).getValue("EKW02")
         val s = store()
         s.declareUserVar(dim("EKW02, 10"))
         val e = installWarn(s, root)
@@ -132,7 +132,7 @@ class UserKeywordTablesDupTest {
     @Test
     fun `表内同关键字落在两个下标报 DuplicateErdKey`() {
         val root = gameRoot(mapOf("CSV/EKW03.csv" to "1,A\r\n2,A\r\n"))
-        val file = UserKeywordTables.discover(root).getValue("EKW03").single()
+        val file = UserKeywordTables.discover((root).toString()).getValue("EKW03").single()
         val s = store()
         s.declareUserVar(dim("EKW03, 10"))
         val e = installWarn(s, root)
@@ -192,7 +192,7 @@ class UserKeywordTablesDupTest {
     @Test
     fun `数组长度为零只丢表不报错`() {
         val root = gameRoot(mapOf("CSV/EKW08.csv" to "1,A\r\n2,A\r\n"))
-        val group = UserKeywordTables.discover(root).getValue("EKW08")
+        val group = UserKeywordTables.discover((root).toString()).getValue("EKW08")
         // 声明层不允许 `#DIM EKW08, 0`（UserVariables.kt:620-622 的总元素数 1..1000000 校验），
         // 所以这里直接钉装载层：长度 0 ⇒ 一个下标都扫不到 ⇒ 空表、不抛 CodeEE
         // （原版 :1786-1790 的 ProhibitedArrayName 是 level 2 告警 + 终止本文件，不抛）。
@@ -269,7 +269,7 @@ class UserKeywordTablesDupTest {
         s.declareUserVar(dim("EKW13, 10"))
         s.declareUserVar(dim("EKW14, 10"))
         val w = ArrayList<String>()
-        UserKeywordTables.install(s, root, w)
+        UserKeywordTables.install(s, (root).toString(), w)
         assertEquals(1, w.size, "坏一条、其余照常：$w")
         assertTrue("EKW13" in w.single(), w.single())
         assertNull(s.userKeywordTable("EKW13", 0), "重键的那张不登记")

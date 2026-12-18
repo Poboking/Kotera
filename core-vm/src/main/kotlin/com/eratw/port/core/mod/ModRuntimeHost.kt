@@ -587,7 +587,7 @@ class ModRuntimeHost(
                 adoptPreLoadFaces(this, context, packageId, randomSeed)
                 // 渲染面（v25）：onLoad 之前下发绑定 RenderApi；未注入 sink 时保持 context 内
                 // 的 fail-closed 桩（不覆盖，避免把桩换成另一个桩还丢掉点名信息）。
-                renderSink?.let { context.adoptRender(BoundRenderApi(packageId, it)) }
+                renderSink?.let { context.applyRender(BoundRenderApi(packageId, it)) }
                 // 函数目录透传（MODDX4-B3，与 knownEventKeys → eventHandlers 同款灌缝；作者在 onLoad
                 // 里就可能 register hook）：归一收在 context 写入侧（ModContextImpl.knownFunctionKeys
                 // setter），缺省空集 = 不校验，与加闸前逐位一致。
@@ -607,7 +607,7 @@ class ModRuntimeHost(
                 // 构造段失败时 entry 可能已在上面登记（adopt 阶段抛错）：onLoad 未跑，先对称撤销
                 // 已收集的注册项/服务/文案/渲染面（onLoad 前通常为空，revoke 幂等），再从 entries 摘除，
                 // 避免僵尸 entry 被 shutdown 误发 onDisable/onUnload、并因 failure==null 挡住同会话重装（F-K-01）。
-                // 注意：adoptPreLoadFaces 内 adoptErbGlobalDims 已声明进共享 VariableStore 的全局维度
+                // 注意：adoptPreLoadFaces 内 applyErbGlobalDims 已声明进共享 VariableStore 的全局维度
                 // 无法对称撤销（引擎无 undeclare，见 ErbGlobalDimBinder KDoc），仅留空变量、无注册面。
                 entry?.let { zombie ->
                     // revokeEntry 内单个注册项 unregister 已隔离，但包级 revoke（services/render/strings）
@@ -617,12 +617,12 @@ class ModRuntimeHost(
                         revokeEntry(zombie, "构造段失败回滚", RevokeFaces(services, strings, renderSink))
                     }.onFailure { cleanup ->
                         logSink("[$packageId][WARN] 构造段失败回滚的共享面撤销异常（entry 仍摘除）：" +
-                            "${cleanup::class.java.simpleName}:${cleanup.message}")
+                            "${cleanup::class.simpleName}:${cleanup.message}")
                     }
                     entries.remove(packageId)
                 }
                 logSink("[$packageId][ERROR] 装配失败（构造段），本 mod 不进入生命周期 " +
-                    "cause=${t::class.java.simpleName}:${t.message}")
+                    "cause=${t::class.simpleName}:${t.message}")
                 report += ModRuntimeState(packageId, active = false, failure = t)
                 continue
             }
@@ -705,14 +705,14 @@ class ModRuntimeHost(
                     runMeasured(timing, packageId, "lifecycle.onDisable") { entry.mod.onDisable() }
                 } catch (t: Throwable) {
                     entry.context.logger.warn(
-                        "onDisable 异常已隔离（不二次抛）：${t::class.java.simpleName}: ${t.message}",
+                        "onDisable 异常已隔离（不二次抛）：${t::class.simpleName}: ${t.message}",
                     )
                 }
                 try {
                     runMeasured(timing, packageId, "lifecycle.onUnload") { entry.mod.onUnload() }
                 } catch (t: Throwable) {
                     entry.context.logger.warn(
-                        "onUnload 异常已隔离（不二次抛）：${t::class.java.simpleName}: ${t.message}",
+                        "onUnload 异常已隔离（不二次抛）：${t::class.simpleName}: ${t.message}",
                     )
                 }
                 entry.shutDown = true
@@ -815,7 +815,7 @@ class ModRuntimeHost(
             try {
                 entry.context.resumeDurableInteraction(entry.mod.dataVersion)
             } catch (t: Throwable) {
-                logSink("mod.durable resume pkg=$packageId 失败已隔离：${t.javaClass.simpleName}: ${t.message}")
+                logSink("mod.durable resume pkg=$packageId 失败已隔离：${t::class.simpleName}: ${t.message}")
                 diagnostics?.record(
                     day = 0,
                     phase = "SAVE_LOAD",
@@ -824,7 +824,7 @@ class ModRuntimeHost(
                     key = DURABLE_STORY_STORAGE_KEY,
                     outcome = DiagnosticOutcome.FAILED,
                     reasonCode = "DURABLE_RESUME_FAILED",
-                    detail = { "${t.javaClass.simpleName}: ${t.message}" },
+                    detail = { "${t::class.simpleName}: ${t.message}" },
                 )
             }
         }
@@ -992,7 +992,7 @@ class ModRuntimeHost(
             installedContexts.firstOrNull { it.packageId == packageId }?.recentLogLines().orEmpty()
         }.getOrElse { error ->
             readoutWarningSink(
-                "mod 日志读数失败（packageId=$packageId）：${error.javaClass.simpleName}: ${error.message}",
+                "mod 日志读数失败（packageId=$packageId）：${error::class.simpleName}: ${error.message}",
             )
             emptyList()
         }

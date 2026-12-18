@@ -37,7 +37,7 @@ class SymbolsTest {
     @Test
     fun goldenFixture() {
         val corpus = repoRoot().resolve("fixtures/golden")
-        val table = LabelTable.build(corpus, sizeConsts = ::sizeConsts)
+        val table = LabelTable.build((corpus).toString(), sizeConsts = ::sizeConsts)
         val st = table.stats()
 
         // 4 组重名：G12_FUNC(2) / G12_PLAIN(3) 为同文件非事件重复；EVENTTURNEND(3) 为事件；
@@ -82,7 +82,7 @@ class SymbolsTest {
      * spec: 4.981 `LabelDictionary.cs:228-235` 四个平行 if（`:233` 原注「#PRIかつ#LATERなら
      * 二重に登録する。eramakerの仕様」）；1.824 同形 `LabelDictionary.cs:90-105`。
      * PC 装载期原话：「同时使用#PRI和#LATER是重复的(这个函数会被调用2次)」
-     * （`docs/agent/PC-CMP-VERDICT.md` 5.1）。夹具喂临时目录，不依赖也不改 fixtures/golden。
+     * （`docs/PC-CMP-VERDICT.md` 5.1）。夹具喂临时目录，不依赖也不改 fixtures/golden。
      */
     @Test
     fun `双旗标事件成员投两桶且执行序出现两次`(@TempDir dir: Path) {
@@ -100,7 +100,7 @@ class SymbolsTest {
             	RETURN
             """.trimIndent(),
         )
-        val table = LabelTable.build(dir, sizeConsts = { _, _ -> emptyMap() })
+        val table = LabelTable.build((dir).toString(), sizeConsts = { _, _ -> emptyMap() })
         val dual = assertNotNull(table.eventBuckets("EVENTTURNEND"))
         assertEquals(4, dual.size, "四桶结构不变（eventLabels[0..3] = only/prilist/normal/laterlist）")
         assertEquals(0, dual[0].size)
@@ -435,7 +435,7 @@ class SymbolsTest {
         val corpus = Path.of(raw!!)
         assumeTrue(corpus.isDirectory(), "语料目录不存在: $corpus")
 
-        val table = LabelTable.build(corpus, sizeConsts = ::sizeConsts)
+        val table = LabelTable.build((corpus).toString(), sizeConsts = ::sizeConsts)
 
         // 基线口径（2026-10-17，specs/loader.md 附录 D.3）只覆盖游戏本体文件；
         // E2E 线（2026-10-18 起）把 fixtures/golden 的 13 个 GOLDEN_*.ERB 复制进了语料目录，

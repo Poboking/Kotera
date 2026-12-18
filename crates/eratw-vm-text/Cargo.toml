@@ -1,0 +1,9 @@
+[package]
+name = "eratw-vm-text"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "eratw VM UTF-16 code-unit text semantics: units, case, width, trim, CP932, PortNumberFormat"
+
+[dependencies]

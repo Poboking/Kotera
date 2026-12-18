@@ -112,8 +112,8 @@ class ErbcArtifactsSignatureSectionTest {
     @Test
     fun `带段产物经 BootMetadata 读回 模型与无段版本一致`(@TempDir dir: Path) {
         val result = compile(dir)
-        val withSection = BootMetadata.read(writeArtifacts(dir, result, result.signatures, "with").metaPath!!)
-        val without = BootMetadata.read(writeArtifacts(dir, result, emptyMap(), "without").metaPath!!)
+        val withSection = BootMetadata.read((writeArtifacts(dir, result, result.signatures, "with").metaPath!!).toString())
+        val without = BootMetadata.read((writeArtifacts(dir, result, emptyMap(), "without").metaPath!!).toString())
         assertEquals(without.encodeText(), withSection.encodeText(), "旁路块不进模型：读回重编码与无段一致")
     }
 

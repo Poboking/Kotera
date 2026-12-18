@@ -3,7 +3,8 @@ package com.eratw.port.core.patch
 import com.eratw.port.core.code.Opcode
 import com.eratw.port.core.code.OpcodeRelocation
 import com.eratw.port.core.code.PoolRef
-import java.io.ByteArrayOutputStream
+import com.eratw.port.spi.ByteOrder
+import com.eratw.port.spi.ByteWriter
 
 /**
  * ERBM Module 容器读写（RT2 自研格式，M2-2；关闭 era-arch-v61u.md 12.1 缺口「Module 容器读写不存在」）。
@@ -687,21 +688,22 @@ object ModuleContainerCodec {
 // ======================================================================
 
 private class Sink {
-    private val out = ByteArrayOutputStream()
+    // 小端定长原语走 SPI ByteWriter（内部可增长缓冲，等价原 ByteArrayOutputStream 语义）。
+    private val out = ByteWriter(ByteOrder.LITTLE_ENDIAN)
 
-    fun u8(v: Int) { out.write(v and 0xFF) }
-    fun u16(v: Int) { u8(v); u8(v shr 8) }
-    fun u32(v: Int) { u8(v); u8(v shr 8); u8(v shr 16); u8(v shr 24) }
+    fun u8(v: Int) { out.writeByte(v) }
+    fun u16(v: Int) { out.writeShort(v) }
+    fun u32(v: Int) { out.writeInt(v) }
     fun i32(v: Int) = u32(v)
-    fun bytes(b: ByteArray) { out.write(b) }
+    fun bytes(b: ByteArray) { out.writeBytes(b) }
     fun str(s: String) {
         val b = s.toByteArray(Charsets.UTF_8)
         u16(b.size)
-        out.write(b)
+        out.writeBytes(b)
     }
     fun blob(data: List<Byte>) {
         u32(data.size)
-        data.forEach { u8(it.toInt() and 0xFF) }
+        out.writeBytes(data.toByteArray())
     }
     fun toByteArray(): ByteArray = out.toByteArray()
 }

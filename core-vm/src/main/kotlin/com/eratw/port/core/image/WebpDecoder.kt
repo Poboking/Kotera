@@ -28,45 +28,38 @@ class WebpImage(val width: Int, val height: Int, val pixels: IntArray, val hasAl
 /**
  * 最小 webp 解码器（纯 JVM：不用 Android API、不用 `javax.imageio`、不用 libwebp）。
  *
- * ## 支持子集（2026-10-21 语料全量普查：`.webp` 共 2548 个，其中 resources 目录下 2547 个）
+ * ## 支持子集（2026-12-18 语料全量复核：`.webp` 共 2924 个，解出 692、有损报错 2232）
  *
- * | 形态 | 语料条数 | 容器层 | 位流层实测 |
- * |---|---|---|---|
- * | `VP8L` 裸容器（无损） | 569 | 支持 | **125 个解通**（见下「已知缺口」） |
- * | `VP8X` + `VP8L` | 77 | 支持（画布与位流尺寸必须一致） | **2 个解通** |
- * | `VP8X` + `ALPH` + `VP8L` | 0 | 代码就位，语料无实例，仅合成用例自证（TODO(verify)） | — |
- * | `VP8X` + `ANIM`/`ANMF`（动画） | 9 | 复刻原版：给画布尺寸的**空白图**（见下） | 9/9 |
- * | `VP8 ` 裸容器（有损） | 831 | 明确不支持 → [WebpDecodeException] → 函数层 0 | — |
- * | `VP8X` + `VP8 ` + `ALPH`（有损 + 独立 alpha） | 1036 | 同上 | — |
- * | `VP8X` + `VP8 `（有损、无 `ALPH`） | 26 | 同上 | — |
+ * | 形态 | 容器层 | 位流层实测 |
+ * |---|---|---|
+ * | `VP8L` 裸容器（无损） | 支持 | 全部解出（含 13..15 位 Huffman 长码，见下「2026-12-18 修复记」） |
+ * | `VP8X` + `VP8L` | 支持（画布与位流尺寸必须一致） | 全部解出 |
+ * | `VP8X` + `ALPH` + `VP8L` | 代码就位，语料无实例，仅合成用例自证（TODO(verify)） | — |
+ * | `VP8X` + `ANIM`/`ANMF`（动画） | 复刻原版：给画布尺寸的**空白图**（见下） | 按解出计 |
+ * | `VP8 ` 裸容器（有损） | 明确不支持 → [WebpDecodeException] → 函数层 0 | — |
+ * | `VP8X` + `VP8 ` + `ALPH`（有损 + 独立 alpha） | 同上 | — |
+ * | `VP8X` + `VP8 `（有损、无 `ALPH`） | 同上 | — |
  *
- * 合计：有损 831 + 1036 + 26 = **1893**；无损 569 + 77 = **646**；`VP8X` 容器 1036 + 26 + 77 + 9 = **1148**。
- * 顶层 `ALPH` 段共 1036 个，实测**全部**与有损位流配对（无损 + alpha 组合零实例）。
- * 其它顶层段计数（同一文件可多段）：`ICCP` 201、`EXIF` 75、`XMP ` 94、`PSAI` 321、`ANIM` 9、`ANMF` 9；
- * `RIFF` 声明长度与实际文件大小不符的文件 0 个。尺寸分布 315 种取值，最大 8192 x 4000
- * （上限正好卡在函数层的 8192，没有超限文件），最常见的五档：704x744（484）、1080x540（266）、
- * 752x752（168）、704x734（160）、540x360（146）。
+ * 语料复核读数（2026-12-18，`eratw-sub-modding/resources`）：2924 个 webp 解出 692 个（含动画），
+ * 失败 2232 个全部是 `WEBP-UNSUPPORTED-LOSSY`；同口径修复前只解出 150 个（538 `WEBP-BADCODE` +
+ * 4 `WEBP-TRUNCATED` + 2232 有损）。`RIFF` 声明长度与实际文件大小不符的文件 0 个；
+ * 尺寸最大 8192 x 4000（卡在函数层的 8192 上限，没有超限文件）。
  *
- * ## 已知缺口（本路实测，不是设计目标）
+ * ## 2026-12-18 修复记：无损 Huffman 长码（> 12 位）未推进游标
  *
- * 无损分支目前 **646 个里解通 127 个**（2026-10-22 复核读数）：515 个报 `WEBP-BADCODE`（几乎都是
- * LZ77 距离越界，首差常出现在第 1~2 个符号，说明**位流在读完变换/meta 子层之后与 libwebp 不同步**），
- * 4 个报 `WEBP-TRUNCATED`。上一版登记的是 28/646；差出来的 99 个全部是
- * `color indexing` 变换把**整个 ARGB 字**当调色板索引（`bits == 0` 分支）造成的假失败 ——
- * 那些文件的像素层其实已经解通，只是在最后的逆变换里被判成越界；索引取绿字节后一并转绿。
- * 逐段核对过 libwebp v1.1.0 的
- * `VP8LBuildHuffmanTable`（`src/utils/huffman_utils.c:84-206`）、`ReadHuffmanCode`
- * （`vp8l_dec.c:309-356`）、`ReadHuffmanCodeLengths`（:248-305）、`ReadTransform`（:1292-1343）、
- * `ExpandColorMap`（:1267-1290）、`DecodeImageData`（:1110-1255）、`PlaneCodeToDistance`（:167-177）、
- * `VP8LColorCacheInsert`（`src/utils/color_cache_utils.h:50-54`：`(argb * 0x1e35a7bd) >> (32 - bits)`），
- * 语义都对得上，卡点是**没有 libwebp 的逐层比特位置参照**，需要下一步给每层打印 `bit_pos`
- * 并与真库（游戏带的 `libwebp_x64.dll`，或本机 ctypes 调用）对拍才能定位。
- * 这里登记的读数与 [WebpDecoderTest] 的「语料全量成败清单」断言一致，修好后两侧都要上调。
+ * 根因：`Huffman.read` 的 `QUICK_TABLE_BITS = 12` 快表只覆盖 12 位以内的码字；命中
+ * `bits[v] == -1` 的长码时先 `peekBits(12)` 窥视（**不推进读游标**），却紧接着 `readBits(1)`
+ * 去读第 13 位——实际从第 0 位重读，码字拼错、首符号读错，整条位流错位成
+ * `WEBP-BADCODE`（LZ77 距离越界）或 `WEBP-TRUNCATED`。修法：长码分支先 `skip(depth)` 消费
+ * 窥视的 `depth` 位，再从第 `depth` 位起逐位补全（`acc = acc or (readBits(1) shl curLen)`），
+ * 与 libwebp `BuildHuffmanTable` 二级表整码消费的语义一致。合成位流用例见
+ * [WebpDecoderTest.huffmanCodesLongerThanTwelveBitsDecodeWithoutDesync]；语料复测后
+ * 538 `WEBP-BADCODE` + 4 `WEBP-TRUNCATED` 全部消失，无损 692/692 解出。
  *
  * 有损不做的理由不是「没时间」：原版的像素值是 libwebp `WebPDecodeBGR(A)Into` 那套整数
  * IDCT / 环内滤波 / fancy 上采样的**实现定义**结果（`WebP.cs:41-48`），不是 VP8 规范的唯一解；
  * 逐字节复刻要把 `src/dec/{webp,frame,layer,tree,vp8}_dec.c` 与 `src/dsp/{yuv,upsampling}.c`
- * 整套搬进 core。语料 1893 个有损文件因此统一登记为「不支持 → 0」。
+ * 整套搬进 core。语料 2232 个有损文件因此统一登记为「不支持 → 0」。
  *
  * ## 动画 webp 的原版口径（本类复刻，ADR-005）
  *
@@ -102,8 +95,8 @@ class WebpImage(val width: Int, val height: Int, val pixels: IntArray, val hasAl
  * - `ALPH` 段：语料里 1036 个 ALPH 全部配 `VP8 ` 有损位流，无损 + alpha 的组合零实例，
  *   只有合成用例自证；接上有损解码后需真机对拍。
  * - 变换条数 > 4：libwebp v1.1.0 只有 `assert`（`vp8l_dec.c:1311`），Release 下是越界写；
- *   本实现直接判失败。语料无损文件的变换条数**未逐条统计**（要完整解析位流才能数，
- *   而位流层本身还没解通），所以「全部 ≤ 4 条」这句没有普查支撑，别当结论用。
+ *   本实现直接判失败。语料 692 个解出文件均未触发该上限（解出即说明读到的变换条数 ≤ 4），
+ *   但未逐条统计分布。
  * - `ReadHuffmanCodes` 的组号重映射阈值本实现照 `vp8l_dec.c:400`（`> 1000 || > xsize * ysize`，
  *   注意右值是**整层**尺寸不是子采样后的尺寸），并且照 :447-460 把未用到的组也读完码表
  *   （只是不存），否则位流会少读 5 棵 Huffman 码而整体错位。
@@ -545,7 +538,10 @@ object WebpDecoder {
                 return syms[v]
             }
             if (len == 0) throw WebpDecodeException("WEBP-BADCODE：Huffman 查表命中空洞（索引 $v）")
-            // 长码：从 depth 位继续逐位补全。
+            // 长码（长度 > depth）：libwebp 的二级表总消耗仍是整条码长。
+            // 先前 `peekBits(depth)` 不推进游标，直接 readBits(1) 会重读已窥视的第 0 位并把首符号读错；
+            // 先 skip(depth) 再逐位补全（第 i 位落在 acc 的第 depth+i 位）。
+            br.skip(depth)
             var acc = v
             var curLen = depth
             while (curLen < MAX_ALLOWED_CODE_LENGTH) {
@@ -946,7 +942,7 @@ object WebpDecoder {
                         throw WebpDecodeException("WEBP-BADCODE：逆变换行宽不符（$curWidth vs ${t.xsize}）")
                     }
                     if (current !== out) {
-                        System.arraycopy(current, 0, out, 0, curWidth * rows)
+                        current.copyInto(out, 0, 0, curWidth * rows)
                         current = out
                     }
                     when (t.type) {
@@ -1021,7 +1017,7 @@ object WebpDecoder {
         if (outStride > img.size || inStride > outStride) {
             throw WebpDecodeException("WEBP-BADCODE：调色板展开的缓冲尺寸不符")
         }
-        System.arraycopy(img, 0, img, outStride - inStride, inStride)
+        img.copyInto(img, outStride - inStride, 0, inStride)
         val bitsPerPixel = 8 shr t.bits
         val perWord = 1 shl t.bits
         val bitMask = (1 shl bitsPerPixel) - 1

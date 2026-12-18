@@ -2,8 +2,10 @@ package com.eratw.port.core.host.async
 
 import com.eratw.port.core.fn.NativeParam
 import com.eratw.port.core.host.ConsoleSink
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.TimeUnit
+import com.eratw.port.spi.LockCondition
+import com.eratw.port.spi.LockInterruptedException
+import com.eratw.port.spi.LockPort
+import com.eratw.port.spi.jvm.JvmLockPort
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
@@ -105,8 +107,17 @@ object AsyncWait {
     ): AsyncWaitOutcome {
         val effectiveTimeout = if (timeoutMs > 0L) timeoutMs else method.defaultTimeoutMs
         val token = SessionCancellationToken()
-        val events = LinkedBlockingQueue<AsyncEvent>()
-        val sink = AsyncEventSink { event -> events.offer(event) }
+        // 事件邮箱：本地 ArrayDeque + LockPort 条件等待（KMP-IOS-3 §7.1），随本次 run 同寿命；
+        // 工作线程经 sink 入队并 signalAll，VM 线程在 eventLoop 里限时等待。
+        val lockPort: LockPort = JvmLockPort()
+        val condition = lockPort.newCondition()
+        val events = ArrayDeque<AsyncEvent>()
+        val sink = AsyncEventSink { event ->
+            lockPort.withLock {
+                events.addLast(event)
+                condition.signalAll()
+            }
+        }
         // 墙钟截止：派发器契约里的 deadlineMs 就是墙钟（[EngineScope.deadlineMs] 同源）。
         val deadlineMs = System.currentTimeMillis() + effectiveTimeout.coerceAtLeast(1L)
         // 单调截止：只作本循环的**兜底闸**。墙钟会被 NTP/用户改表往回拨，往回拨期间
@@ -145,6 +156,8 @@ object AsyncWait {
                 console = console,
                 dispatcher = dispatcher,
                 token = token,
+                lockPort = lockPort,
+                condition = condition,
                 events = events,
                 deadlineMs = deadlineMs,
                 monotonicDeadlineNanos = monotonicDeadlineNanos,
@@ -168,7 +181,9 @@ object AsyncWait {
         console: ConsoleSink,
         dispatcher: AsyncDispatcher,
         token: SessionCancellationToken,
-        events: LinkedBlockingQueue<AsyncEvent>,
+        lockPort: LockPort,
+        condition: LockCondition,
+        events: ArrayDeque<AsyncEvent>,
         deadlineMs: Long,
         monotonicDeadlineNanos: Long,
         timeoutMs: Long,
@@ -183,8 +198,13 @@ object AsyncWait {
 
             // 3) 取事件（最多等 16ms，保证取消/超时及时响应）。
             val event = try {
-                events.poll(POLL_MS, TimeUnit.MILLISECONDS)
-            } catch (ie: InterruptedException) {
+                lockPort.withLock {
+                    if (events.isEmpty()) {
+                        condition.awaitNanos(POLL_MS * NANOS_PER_MS)
+                    }
+                    events.removeFirstOrNull()
+                }
+            } catch (ie: LockInterruptedException) {
                 // VM 线程被中断（装配/关停信号）：恢复中断标志并按取消静默收口，绝不把异常抛给语料。
                 Thread.currentThread().interrupt()
                 console.clearLiveLine()

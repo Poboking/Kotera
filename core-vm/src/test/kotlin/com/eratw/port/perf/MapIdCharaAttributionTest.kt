@@ -41,7 +41,7 @@ class MapIdCharaAttributionTest {
 
         fun run(dir: Path): Run {
             val program = ProgramLoader.loadMapped(dir.resolve("program.erbc"), flatStatements = true) { }
-            val metadata = BootMetadata.read(dir.resolve("program.meta"))
+            val metadata = BootMetadata.read((dir.resolve("program.meta")).toString())
             val session = GameSession(
                 gameRoot = gameRoot!!,
                 program = program,

@@ -20,7 +20,7 @@ package com.eratw.port.core.vars
  * 加角色走 `List.Add` 的自然扩容，spec: VariableEvaluator.cs:1241-1249 的 RemoveAt 同表），
  * 本层的 [ensureCapacity] 按 2 倍扩容，与 `ArrayList` 同形 —— 从 1 起步只是把「预支 16 格」
  * 换成「用到才长」，可观测状态（`0 直到 count` 的格子值）一个都不动。
- * 翻倍的**空尾**另有上限（[RESERVE_TAIL_FLOOR_ROWS]）：原版翻倍只预留引用位，本层一次给满
+ * 翻倍的**空尾**另有上限（[RESERVE_TAIL_BUDGET_BYTES]，字节口径）：原版翻倍只预留引用位，本层一次给满
  * 五族列的整行，「为不存在的角色预留整行」是移植侧多出的一笔，钳掉它对脚本与存档不可见。
  * 容量本身属分配性副产品：`l3/StateHash` 的口径把它和「超出 count 的尾部」一起排除在
  * 状态哈希之外（`StateHash.kt` 类 KDoc 第 6 条）。
@@ -216,11 +216,36 @@ class CharacterTable(
     /** 把 [from]..[last] 整体左移一格（覆盖 [from]）。 */
     private fun shiftBlock(from: Int, last: Int) {
         val len = last - from
-        for (col in int0) System.arraycopy(col.data, (from + 1) * col.blockSize, col.data, from * col.blockSize, len * col.blockSize)
-        for (col in str0) System.arraycopy(col.data, (from + 1) * col.blockSize, col.data, from * col.blockSize, len * col.blockSize)
-        for (col in int1) System.arraycopy(col.data, (from + 1) * col.blockSize, col.data, from * col.blockSize, len * col.blockSize)
-        for (col in str1) System.arraycopy(col.data, (from + 1) * col.blockSize, col.data, from * col.blockSize, len * col.blockSize)
-        for (col in int2) System.arraycopy(col.data, (from + 1) * col.blockSize, col.data, from * col.blockSize, len * col.blockSize)
+        for (col in int0) col.data.copyInto(
+            col.data,
+            from * col.blockSize,
+            (from + 1) * col.blockSize,
+            (from + 1) * col.blockSize + len * col.blockSize,
+        )
+        for (col in str0) col.data.copyInto(
+            col.data,
+            from * col.blockSize,
+            (from + 1) * col.blockSize,
+            (from + 1) * col.blockSize + len * col.blockSize,
+        )
+        for (col in int1) col.data.copyInto(
+            col.data,
+            from * col.blockSize,
+            (from + 1) * col.blockSize,
+            (from + 1) * col.blockSize + len * col.blockSize,
+        )
+        for (col in str1) col.data.copyInto(
+            col.data,
+            from * col.blockSize,
+            (from + 1) * col.blockSize,
+            (from + 1) * col.blockSize + len * col.blockSize,
+        )
+        for (col in int2) col.data.copyInto(
+            col.data,
+            from * col.blockSize,
+            (from + 1) * col.blockSize,
+            (from + 1) * col.blockSize + len * col.blockSize,
+        )
     }
 
     /**
@@ -329,9 +354,14 @@ class CharacterTable(
      * [ensureCapacity] 的自然 2 倍扩容在「逐块 addBare 到 168 行」时，最后一步要同时驻留
      * 旧容量数组（约 96 行 ≈ 70 MiB）与新容量数组（约 193 行 ≈ 135 MiB）；512 MiB 档上这一瞬
      * 就是压穿堆的那一下。流式读档已知总行数，先一次性到位即可把「旧+新两代同驻留」消掉。
+     *
+     * 行数已知 ⇒ **精确到 [rows] 行**，不留空尾：空尾是按「未来还会加人」赌的余量，而这里
+     * 已经知道这一局要多少行；mod 的宽 `CHARADATA` 列会让每行涨到兆字节级，多预留的 64 行
+     * 空尾（旧口径 `ensureCapacity` 的钳制下限）就是白白多占数十 MiB（玩家上报：168 角色
+     * 宽行约 1.09 MiB/行 × 64 行 ≈ 70 MiB，读档这一步正好压穿 512 MiB 档）。
      */
     fun reserve(rows: Int) {
-        if (rows > 0) ensureCapacity(rows)
+        if (rows > capacity) growAll(rows)
     }
 
     private fun ensureCapacity(needed: Int) {
@@ -342,9 +372,12 @@ class CharacterTable(
             next = if (next > Int.MAX_VALUE / 2) needed else next shl 1
         }
         // 预留尾部钳制（fix-varcapacity）：翻倍仍是增长主形，但「为不存在的角色预留的空尾」
-        // 钳到 max(RESERVE_TAIL_FLOOR_ROWS, needed shr RESERVE_TAIL_SHIFT) 行。依据与口径见
-        // companion 的 [RESERVE_TAIL_FLOOR_ROWS] KDoc。
+        // 按**字节预算**钳制（见 companion 的 [RESERVE_TAIL_BUDGET_BYTES] KDoc）。
         next = clampReserveTail(needed, next)
+        growAll(next)
+    }
+
+    private fun growAll(next: Int) {
         for (col in int0) col.grow(next, count)
         for (col in str0) col.grow(next, count)
         for (col in int1) col.grow(next, count)
@@ -353,9 +386,20 @@ class CharacterTable(
         capacity = next
     }
 
-    /** 把翻倍目标 [doubled] 的空尾钳制到上限内（钳制后仍 ≥ needed，翻倍在尾部预算内原样保留）。 */
+    /**
+     * 把翻倍目标 [doubled] 的空尾钳制到字节预算内：空尾行数 ≤ [RESERVE_TAIL_BUDGET_BYTES] / 每行字节。
+     *
+     * 预算按 [rowBytes]（含用户 `#DIM CHARADATA` 追加列）折算成**当前表**的行数上限，而不是
+     * 固定行数：原版 `List<CharacterData>` 空尾只占引用位（8 B/行），移植侧列式存储一行是
+     * 「列宽」字节，行数口径在小列宽（stock 223,716 B/行）看似有界，遇到 mod 的宽列
+     * （玩家上报 1,137,980 B/行 ≈ 1.09 MiB/行）时同一条「64 行」会变成 70 MiB。
+     */
     private fun clampReserveTail(needed: Int, doubled: Int): Int {
-        val maxTail = maxOf(RESERVE_TAIL_FLOOR_ROWS, needed shr RESERVE_TAIL_SHIFT)
+        val bytesPerRow = rowBytes().coerceAtLeast(1L)
+        // 预算折行数至少留 1 行（保证扩容有进展），但不得超过 Int.MAX_VALUE - needed（防加法溢出）。
+        val budgetRows = (RESERVE_TAIL_BUDGET_BYTES / bytesPerRow).coerceAtLeast(1L)
+        val room = (Int.MAX_VALUE - needed).toLong().coerceAtLeast(0L)
+        val maxTail = minOf(budgetRows, room).toInt()
         return if (doubled - needed > maxTail) needed + maxTail else doubled
     }
 
@@ -386,35 +430,34 @@ class CharacterTable(
 
     companion object {
         /**
-         * 翻倍预留的**空尾下限**（行）。fix-varcapacity，判性在册 obs-varpool「乙·次要」那条。
+         * 翻倍预留空尾的**字节预算**（16 MiB）。fix-varcapacity，判性在册 obs-varpool「乙·次要」条；
+         * 2026-12-16 玩家 OOM 上报（0.2.490，168 角色 + mod 宽 `CHARADATA` 列，容量冗余 27 MiB，
+         * 读档 `LOADDATA` 压穿 512 MiB）把旧的行数口径改成字节口径。
          *
          * 为什么要钳：原版是 `List<CharacterData>`，翻倍翻倍的是**引用数组**——每个空槽只预留
-         * 一个引用位（对象本体在 `new CharacterData` 时才逐字段分配，spec: CharacterData.cs:55-126，
+         * 一个引用位（8 B；对象本体在 `new CharacterData` 时才逐字段分配，spec: CharacterData.cs:55-126，
          * 建角色点 spec: VariableEvaluator.cs:1201-1239）。本层列式存储一次 `shl 1` 给五族列同时
-         * 预留**整行**（约 200 KiB/行，见 [rowBytes]），「为根本不存在的角色预留整行」是移植侧
-         * 多出原版的一笔 —— 收掉它**不违反 ADR-005**（原版本来就没有这一笔）。
+         * 预留**整行**（stock 223,716 B/行，见 [rowBytes]），「为根本不存在的角色预留整行」是
+         * 移植侧多出原版的一笔 —— 收掉它**不违反 ADR-005**（原版本来就没有这一笔）。
          *
-         * 钳制口径：`2× 翻倍仍是增长主形`（从起步档起逐次翻倍，读 1→2→4→…→128 阶梯可证，
-         * `CharacterTableReserveTest` 钉住）；只有当翻倍得到的空尾超过
-         * `max(RESERVE_TAIL_FLOOR_ROWS, needed shr RESERVE_TAIL_SHIFT)` 时才截到 `needed + 该上限`。
-         * 下限取 64 行：让「容量 ≤ 128 的完整翻倍阶梯」一个字节都不被钳（65→128 的空尾至多 63
-         * 行 < 64），钳制只在大表（P3 实测 角色168/容量256、空尾 88 行 ≈ 17.8 MiB）上生效，
-         * 该处容量 256→193，收掉 ≈ 12–13 MiB 预留。
+         * 钳制口径：`2× 翻倍仍是增长主形`；翻倍后的空尾超过 `[预算字节] / rowBytes()` 行时截到
+         * `needed + maxTail`（至少留 1 行，保证每次扩容有进展）。预算取 16 MiB：
+         * - stock（223,716 B/行）→ 预算 74 行：n≤128 的完整翻倍阶梯一个字节都不被钳；n=129 起
+         *   容量 129+74=203（旧口径 193），n=168 稳态空尾 35 行 ≈ 7.5 MiB（旧口径 25 行 ≈ 5.3 MiB）；
+         *   读档 [reserve] 精确到 168 行（旧口径 232 行）。
+         * - mod 宽行（玩家上报：1,137,980 B/行 ≈ 1.09 MiB/行）→ 预算 14 行：n=168 容量 173
+         *   （空尾 5 行 ≈ 5.4 MiB，旧口径 193 = 空尾 25 行 ≈ 27 MiB）；读档 [reserve] 精确到
+         *   168 行（旧口径 232 行，空尾 64 行 ≈ 70 MiB）。
          *
          * 安全性（为什么脚本/存档看不见）：容量是分配性副产品，`l3/StateHash` 的「不纳入项 6」
          * 把 `allocatedCapacity` 与「超出 count 的尾部」一起排除在状态哈希之外
          * （spec: StateHash.kt 类 KDoc；对照原版无此维度）；列访问一律按 `count` 判界
          * （[requireIndex]/[checkElement] 口径），空尾从不被任何读写路径触达。
-         * `CharacterTableReserveTest` 另跑**真哈希对照**：同一可观测终态经不同扩容历史
-         * （容量不同）求 `StateHash.digest` 必须逐值相等。
          *
-         * 代价（登记，不隐蔽）：越过钳制点后每 ~64 行才整列搬一次（而非每 128 行），
-         * 复制总量从 O(n) 摊到 O(n²/64)·行字节；n=168 实测增量 ≈ 3 次整列搬，n≤1000 内可忽略。
+         * 代价（登记，不隐蔽）：宽行表越过钳制点后每 ~maxTail 行整列搬一次（stock n≤128 无额外搬），
+         * 复制总量 O(n·行字节·n/maxTail) 的常数在 n≤数百、16 MiB 预算下可忽略（宽行 n=168 多搬 ~2 次）。
          */
-        const val RESERVE_TAIL_FLOOR_ROWS: Int = 64
-
-        /** 空尾的**比例上限**：`needed shr RESERVE_TAIL_SHIFT`（1/8），与下限取大者后参与钳制。 */
-        const val RESERVE_TAIL_SHIFT: Int = 3
+        const val RESERVE_TAIL_BUDGET_BYTES: Long = 16L * 1024 * 1024
     }
 }
 

@@ -1,3 +1,8 @@
+/**
+ * C 档：引 mod-api jvmMain 的 EraMod（mod-api/src/jvmMain/kotlin/com/eratw/port/modapi/EraMod.kt）；ModCarrier、
+ * ModCarrierDeclaration（mod-api/src/jvmMain/kotlin/com/eratw/port/modapi/ModCarrier.kt）；依赖同模块 jvmMain 兄弟
+ * TemplateMod（samples/template/src/jvmMain/kotlin/com/eratw/port/modtemplate/TemplateMod.kt）
+ */
 package com.eratw.port.modtemplate
 
 import com.eratw.port.modapi.EraMod
@@ -15,9 +20,9 @@ import com.eratw.port.modapi.modDeclarations
 /**
  * 载体声明对象：**一个 mod 只此一份**。
  *
- * `@ModCarrier` 由 `:himera-runtime` 在构建期扫描、生成唯一的 `ModRegistry`，所以不需要像旧流程那样
+ * `@ModCarrier` 由 `:mod-runtime` 在构建期扫描、生成唯一的 `ModRegistry`，所以不需要像旧流程那样
  * 在「构建期资产生产者」和「设备侧装配」两处各登记一行 —— 漏一处只会静默不生效。
- * （本模板模块被 `:himera-runtime` 的载体扫描显式排除：它是给人抄的骨架，不是要装进 APK 的 mod。）
+ * （本模板模块被 `:mod-runtime` 的载体扫描显式排除：它是给人抄的骨架，不是要装进 APK 的 mod。）
  *
  * ## 抄写模板时改这里
  *

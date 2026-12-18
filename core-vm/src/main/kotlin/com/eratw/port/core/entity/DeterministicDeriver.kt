@@ -1,7 +1,6 @@
 package com.eratw.port.core.entity
 
 import com.eratw.port.modapi.EntityId
-import java.nio.charset.StandardCharsets
 
 /**
  * 按实体身份派生确定性整数（M4-5，era-arch-v61u.md §7 / §16；K5「子嗣 / ENTITY_RAND 遗传派生」的引擎侧地基）。
@@ -80,7 +79,7 @@ object DeterministicDeriver {
      */
     internal fun fnv1a64(text: String): Long {
         var hash = FNV_OFFSET
-        for (byte in text.toByteArray(StandardCharsets.UTF_8)) {
+        for (byte in text.encodeToByteArray()) {
             hash = hash xor (byte.toInt() and 0xFF).toLong()
             hash *= FNV_PRIME
         }

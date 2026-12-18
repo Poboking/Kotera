@@ -2,8 +2,9 @@ package com.eratw.port.core.save
 
 import com.eratw.port.core.data.text.DetectedTextDecoder
 import com.eratw.port.core.fn.EmDataNames
-import java.nio.file.Files
-import java.nio.file.Path
+import com.eratw.port.core.proc.defaultFileSystemPort
+import com.eratw.port.spi.FileSystemPort
+import com.eratw.port.spi.PortIoException
 
 /**
  * 存档扩展段（Map/Xml/DT）的**名字表**：`VarExt*.csv` 的九条指令按存档种类分组。
@@ -112,18 +113,59 @@ data class EmSaveSets(
          * 近似登记：Kotlin 的 `equals(ignoreCase = true)` 走 Unicode 大小写折叠，与 .NET
          * `OrdinalIgnoreCase`（ASCII ToUpperInvariant 口径）在非 ASCII 指令名上可能不同；
          * 九条指令名全为 ASCII ⇒ 本语料无差异可观测。TODO(verify)：非 ASCII 情形未验证。
+         *
+         * C 档（M5）：`parse(csvDir: Path)` 暂留 jvmMain。阻断符号：`Files.walk(csvDir)` 递归遍历
+         * （第 119 行，原版 AllDirectories）+ `Files.isRegularFile` / `Files.readAllBytes`
+         * （第 120、143 行）与公开 `Path` 形参；FileSystemPort.list 仅平铺非递归、无递归 walk，路径面为 String。
          */
-        fun parse(csvDir: Path, ignoreCase: Boolean = true): EmSaveSets {
-            if (!Files.isDirectory(csvDir)) return EMPTY
-            val files = try {
-                Files.walk(csvDir).use { s ->
-                    s.filter { Files.isRegularFile(it) && matchesPattern(it) }
-                        .sorted()
-                        .collect(java.util.stream.Collectors.toList())
-                }
-            } catch (_: Exception) {
-                return EMPTY
+        fun parse(
+            csvDir: String,
+            ignoreCase: Boolean = true,
+            files: FileSystemPort = defaultFileSystemPort(),
+        ): EmSaveSets {
+            val csvFiles = if (files.isDirectory(csvDir)) listCsvFiles(files, csvDir) else null
+            if (csvFiles == null) return EMPTY
+            val pools = EmSavePools()
+            for (f in csvFiles) {
+                // 打开/解码失败 ⇒ 放弃**全部剩余文件**（不是跳过这一个）：原版
+                // `if (!eraStreamReader.Open(path)) { PrintError; break; }`
+                // （spec: ConstantData.cs:1320-1326，`EraStreamReader.Open` 的 false 来自
+                // 严格解码失败，spec: EraStreamReader.cs:50-59）。继续读会在移植侧多收后续
+                // 文件的容器名 ⇒ SAVE/SAVEGLOBAL 写出原版不写的扩展段，破逐字节幂等。
+                val text = readDecoded(files, f) ?: break
+                ingestLines(text, ignoreCase, pools)
             }
+            return pools.toEmSaveSets()
+        }
+
+        /** 递归列出 `<csvDir>/VarExt*.csv`（已按名排序、只含普通文件）；IO 失败折成 null。 */
+        private fun listCsvFiles(files: FileSystemPort, csvDir: String): List<String>? =
+            try {
+                files.walkFiles(csvDir).filter { matchesPattern(files.baseName(it)) }
+            } catch (_: PortIoException) {
+                null
+            }
+
+        /** 读单文件并按原版编码链解码；端口读失败折成 null（调用方据此 break 全量放弃）。 */
+        private fun readDecoded(files: FileSystemPort, path: String): String? =
+            try {
+                DetectedTextDecoder.decode(files.readBytes(path))
+            } catch (_: PortIoException) {
+                null
+            }
+
+        /** 逐行解析九条指令并累加进 [pools]；行级非法直接跳过（不中断其余行）。 */
+        private fun ingestLines(text: String, ignoreCase: Boolean, pools: EmSavePools) {
+            splitLines(text).forEach { raw ->
+                val body = lineBody(raw) ?: return@forEach
+                val parts = body.split(',')
+                if (parts.size < 2 || parts[0].isEmpty()) return@forEach
+                pools.applyDirective(parts[0], parts.drop(1).map { it.trim() }, ignoreCase)
+            }
+        }
+
+        /** 九张指令名集合的累加器（SAVE_、GLOBAL_、STATIC_ 三组前缀），解析完一次性转 [EmSaveSets]。 */
+        private class EmSavePools {
             val saveMaps = LinkedHashSet<String>()
             val saveXmls = LinkedHashSet<String>()
             val saveDts = LinkedHashSet<String>()
@@ -133,40 +175,24 @@ data class EmSaveSets(
             val staticMaps = LinkedHashSet<String>()
             val staticXmls = LinkedHashSet<String>()
             val staticDts = LinkedHashSet<String>()
-            for (f in files) {
-                // 打开/解码失败 ⇒ 放弃**全部剩余文件**（不是跳过这一个）：原版
-                // `if (!eraStreamReader.Open(path)) { PrintError; break; }`
-                // （spec: ConstantData.cs:1320-1326，`EraStreamReader.Open` 的 false 来自
-                // 严格解码失败，spec: EraStreamReader.cs:50-59）。继续读会在移植侧多收后续
-                // 文件的容器名 ⇒ SAVE/SAVEGLOBAL 写出原版不写的扩展段，破逐字节幂等。
-                val text = try {
-                    DetectedTextDecoder.decode(Files.readAllBytes(f))
-                } catch (_: Exception) {
-                    null
-                } ?: break
-                for (raw in splitLines(text)) {
-                    val body = lineBody(raw) ?: continue
-                    val parts = body.split(',')
-                    if (parts.size < 2) continue
-                    val directive = parts[0]
-                    if (directive.isEmpty()) continue
-                    val names = parts.drop(1).map { it.trim() }
-                    when {
-                        directive.equals("SAVE_MAPS", ignoreCase) -> saveMaps.addAll(names)
-                        directive.equals("SAVE_XMLS", ignoreCase) -> saveXmls.addAll(names)
-                        directive.equals("SAVE_DTS", ignoreCase) -> saveDts.addAll(names)
-                        directive.equals("GLOBAL_MAPS", ignoreCase) -> globalMaps.addAll(names)
-                        directive.equals("GLOBAL_XMLS", ignoreCase) -> globalXmls.addAll(names)
-                        directive.equals("GLOBAL_DTS", ignoreCase) -> globalDts.addAll(names)
-                        // :1388-1408（次序照原版：XMLS → MAPS → DTS）；只服务 RESETGLOBAL
-                        directive.equals("STATIC_XMLS", ignoreCase) -> staticXmls.addAll(names)
-                        directive.equals("STATIC_MAPS", ignoreCase) -> staticMaps.addAll(names)
-                        directive.equals("STATIC_DTS", ignoreCase) -> staticDts.addAll(names)
-                        else -> {}
-                    }
+
+            fun applyDirective(directive: String, names: List<String>, ignoreCase: Boolean) {
+                when {
+                    directive.equals("SAVE_MAPS", ignoreCase) -> saveMaps.addAll(names)
+                    directive.equals("SAVE_XMLS", ignoreCase) -> saveXmls.addAll(names)
+                    directive.equals("SAVE_DTS", ignoreCase) -> saveDts.addAll(names)
+                    directive.equals("GLOBAL_MAPS", ignoreCase) -> globalMaps.addAll(names)
+                    directive.equals("GLOBAL_XMLS", ignoreCase) -> globalXmls.addAll(names)
+                    directive.equals("GLOBAL_DTS", ignoreCase) -> globalDts.addAll(names)
+                    // :1388-1408（次序照原版：XMLS → MAPS → DTS）；只服务 RESETGLOBAL
+                    directive.equals("STATIC_XMLS", ignoreCase) -> staticXmls.addAll(names)
+                    directive.equals("STATIC_MAPS", ignoreCase) -> staticMaps.addAll(names)
+                    directive.equals("STATIC_DTS", ignoreCase) -> staticDts.addAll(names)
+                    else -> {}
                 }
             }
-            return EmSaveSets(
+
+            fun toEmSaveSets(): EmSaveSets = EmSaveSets(
                 save = EmDataNames(saveMaps.toList(), saveXmls.toList(), saveDts.toList()),
                 global = EmDataNames(globalMaps.toList(), globalXmls.toList(), globalDts.toList()),
                 staticSets = EmDataNames(staticMaps.toList(), staticXmls.toList(), staticDts.toList()),
@@ -225,9 +251,15 @@ data class EmSaveSets(
         }
 
         /** `Directory.GetFiles(csvPath, "VarExt*.csv")`：文件名前缀 + 后缀，大小写不敏感（Windows 口径）。 */
-        private fun matchesPattern(p: Path): Boolean {
-            val n = p.fileName?.toString() ?: return false
-            return n.startsWith("VarExt", ignoreCase = true) && n.endsWith(".csv", ignoreCase = true)
-        }
+        private fun matchesPattern(fileName: String): Boolean =
+            fileName.startsWith("VarExt", ignoreCase = true) &&
+                fileName.endsWith(".csv", ignoreCase = true)
+
+        /**
+         * 过渡重载：core-vm-testkit（BootPlayChain）与 core-vm jvmTest 仍传 `java.nio.file.Path`；
+         * 跨模块调用方迁 String 后删除本重载（与 data/csv 各加载器同口径）。
+         */
+        fun parse(csvDir: java.nio.file.Path, ignoreCase: Boolean = true): EmSaveSets =
+            parse(csvDir.toString(), ignoreCase)
     }
 }

@@ -53,7 +53,7 @@ class ConfigChainWireTest {
             emuera = listOf("WINDOW WIDTH:1800", "FONT SIZE:19"),
             fixed = listOf("セーブデータをバイナリ形式で保存する:YES"),
         )
-        val host = RootedBuiltinHost(root)
+        val host = RootedBuiltinHost((root).toString())
         // 层序即优先级（ConfigData.cs:491-493）：emuera 盖 default、fixed 盖 emuera
         assertEquals(
             mapOf(
@@ -77,7 +77,7 @@ class ConfigChainWireTest {
             default = listOf("ウィンドウ幅:1000", "フォントサイズ:abc"),
             emuera = listOf("マウスを使用する:NO"),
         )
-        val host = RootedBuiltinHost(root)
+        val host = RootedBuiltinHost((root).toString())
         assertTrue(host.configOverrides.isEmpty(), "本波失败合同：任一层行级中止 ⇒ 覆盖表整表空（不抛）")
         assertTrue(host.configChain.abortedLayers.map { it.role }.contains(ConfigChainRole.DEFAULT))
 
@@ -98,7 +98,7 @@ class ConfigChainWireTest {
             emuera = listOf("WINDOW WIDTH:1800", "FONT SIZE:19"),
             fixed = listOf("セーブデータをバイナリ形式で保存する:YES"),
         )
-        val rooted = RootedBuiltinHost(root)
+        val rooted = RootedBuiltinHost((root).toString())
         // 只转发覆盖表的包装宿主（ConsoleBuiltinHost 一类）—— 走降级通道
         val wrapper = object : BuiltinHost {
             override val configOverrides: Map<String, String> = rooted.configOverrides
@@ -126,7 +126,7 @@ class ConfigChainWireTest {
             emuera = listOf("WINDOW WIDTH:1800"),
             fixed = listOf("セーブデータをバイナリ形式で保存する:YES"),
         )
-        val consoleHost = ConsoleBuiltinHost(root)
+        val consoleHost = ConsoleBuiltinHost((root).toString())
         assertTrue(
             consoleHost is ConfigChainSource,
             "接口委托把 ConfigChainSource 一起带过来（BuiltinHost by delegate 只搬 BuiltinHost 成员）",
@@ -146,7 +146,7 @@ class ConfigChainWireTest {
             emuera = listOf("WINDOW WIDTH:1800"),
             fixed = listOf("セーブデータをバイナリ形式で保存する:YES"),
         )
-        val load = EmueraConfigParser.loadChainFromDisk(root, ConfigStore())
+        val load = EmueraConfigParser.loadChainFromDisk((root).toString(), ConfigStore())
         val second = ConfigStore()
         val replayed = EmueraConfigParser.replayChainOn(load, second)
 
@@ -164,19 +164,19 @@ class ConfigChainWireTest {
         assertFalse(ConfigMethods.useSaveFolder(ConfigStore()), "注册默认 false（ConfigData.cs:97）")
 
         val root = newGameDir(emuera = listOf("USE SAV FOLDER:YES"))
-        val host = RootedBuiltinHost(root)
+        val host = RootedBuiltinHost((root).toString())
         assertTrue(host.useSaveFolder, "宿主交出面读 configChain.store 的条目现值")
         assertTrue(ConfigMethods.useSaveFolder(ConfigMethods.storeFromHost(host)), "VM 条目表同样取到 true")
 
         val noRoot = newGameDir(emuera = listOf("USE SAV FOLDER:NO"))
-        assertFalse(RootedBuiltinHost(noRoot).useSaveFolder, "false ⇒ SavDir = ExeDir（Config.cs:471-481 的 else 分支）")
+        assertFalse(RootedBuiltinHost((noRoot).toString()).useSaveFolder, "false ⇒ SavDir = ExeDir（Config.cs:471-481 的 else 分支）")
     }
 
     @Test
     fun `debug 层只认日文名而主链写不到 DEBUG 组`() {
         val root = newGameDir()
         write(root.resolve(DEBUG_DIR_NAME).resolve(DEBUG_CONFIG_FILE_NAME), listOf("デバッグウィンドウ位置X:777", "DEBUG WINDOW X POSITION:777"))
-        val load = EmueraConfigParser.loadDebugFromDisk(root, ConfigStore())
+        val load = EmueraConfigParser.loadDebugFromDisk((root).toString(), ConfigStore())
         assertEquals(ConfigLayerPresence.PRESENT, load.presence)
         val result = assertNotNull(load.result)
         assertEquals(listOf(ConfigLineStatus.APPLIED, ConfigLineStatus.UNMATCHED_KEY), result.records.map { it.status }, "debug 层只比 Name 与 Text，英文标签形落空（ConfigData.cs:684、:330-348；ADR-005）")
@@ -208,7 +208,7 @@ class ConfigChainWireTest {
         // 认不出根 / 版本不在册由它自己判红。旧实现把 4.981 的 103 行写死，于是 §5 标准闸
         // （ERATW_GAMEDIR 恒指 4.980）下这一枚恒红。
         val profile = com.eratw.port.boot.CorpusProfile.detect(gameDir)
-        val host = RootedBuiltinHost(gameDir)
+        val host = RootedBuiltinHost((gameDir).toString())
         val load = host.configChain
 
         assertEquals(ConfigLayerPresence.PRESENT, load.layer(ConfigChainRole.DEFAULT).presence)
@@ -251,7 +251,7 @@ class ConfigChainWireTest {
     @Test
     fun `语料两通道读数一致且 UseSaveFolder 为真`() {
         val gameDir = corpusGameDir()
-        val host = RootedBuiltinHost(gameDir)
+        val host = RootedBuiltinHost((gameDir).toString())
         val chainStore = ConfigMethods.storeFromHost(host)
         val wrapper = object : BuiltinHost {
             override val configOverrides: Map<String, String> = host.configOverrides
@@ -273,9 +273,9 @@ class ConfigChainWireTest {
     @Test
     fun `真语料无 debug 层且 DEBUG 七条保持注册默认`() {
         val gameDir = corpusGameDir()
-        assertFalse(Files.exists(EmueraConfigParser.resolveDebugDir(gameDir)), "语料根下没有 debug 目录（只有两支 -debug 启动脚本）")
+        assertFalse(Files.exists(Paths.get(EmueraConfigParser.resolveDebugDir(gameDir.toString()))), "语料根下没有 debug 目录（只有两支 -debug 启动脚本）")
 
-        val host = RootedBuiltinHost(gameDir, debugMode = true)
+        val host = RootedBuiltinHost((gameDir).toString(), debugMode = true)
         val dbg = host.configDebug
         assertNotNull(dbg, "debugMode=true 时必有一个读数对象（哪怕 ABSENT，ConfigData.cs:670 的 File.Exists 短路）")
         assertEquals(ConfigLayerPresence.ABSENT, dbg!!.presence, "debug.config 不存在 ⇒ ABSENT，不发明内容")
@@ -290,7 +290,7 @@ class ConfigChainWireTest {
             assertEquals(fresh.itemOf(item.spec.key).value, item.value, "DEBUG 条目保持注册默认：debug 层缺席不写任何值")
         }
         assertEquals(0, store.itemOf(ConfigKey.DebugWindowPosX).int())
-        assertNull(RootedBuiltinHost(gameDir).configDebug, "未开 -debug 不读 debug 层（Program.cs:142-144 的 if (DebugMode) 守卫）")
+        assertNull(RootedBuiltinHost((gameDir).toString()).configDebug, "未开 -debug 不读 debug 层（Program.cs:142-144 的 if (DebugMode) 守卫）")
     }
 
     // ------------------------------------------------------------------
@@ -329,7 +329,7 @@ class ConfigChainWireTest {
                     "ERATW_GAMEDIR 与 ERATW_CORPUS 一起导出；这里不退成跳过，因为跳过会让这道闸失效。",
             )
         val dir = Paths.get(env)
-        val csv = EmueraConfigParser.resolveCsvDir(dir)
+        val csv = Paths.get(EmueraConfigParser.resolveCsvDir(dir.toString()))
         assertTrue(
             Files.isRegularFile(dir.resolve(EMUERA_CONFIG_FILE_NAME)),
             "ERATW_GAMEDIR=$env 下没有 $EMUERA_CONFIG_FILE_NAME：它不是语料游戏根",

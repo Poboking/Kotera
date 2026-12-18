@@ -1,11 +1,37 @@
 package com.eratw.port.core.data.save
 
 import com.eratw.port.core.fn.SaveFileKind
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.util.zip.CRC32
-import java.util.zip.Deflater
-import java.util.zip.GZIPInputStream
+import com.eratw.port.core.proc.defaultCompressionPort
+import com.eratw.port.spi.ByteSink
+import com.eratw.port.spi.CompressionPort
+import com.eratw.port.spi.PortIoException
+
+/**
+ * 内存 [ByteSink]：替代 java.io.ByteArrayOutputStream，供物化编码（[SaveFormat.write] /
+ * [SaveFormat.encodePayload]）与流式口的内存调用方使用。按需倍增扩容，[toByteArray] 给紧凑副本。
+ */
+internal class ByteArraySink(initialCapacity: Int = 64) : ByteSink {
+    private var buf = ByteArray(initialCapacity)
+    private var pos = 0
+
+    override fun write(data: ByteArray, offset: Int, length: Int) {
+        if (length <= 0) return
+        ensure(pos + length)
+        data.copyInto(buf, pos, offset, offset + length)
+        pos += length
+    }
+
+    val size: Int get() = pos
+
+    fun toByteArray(): ByteArray = buf.copyOf(pos)
+
+    private fun ensure(needed: Int) {
+        if (needed <= buf.size) return
+        var grown = buf.size
+        while (grown < needed) grown = grown shl 1
+        buf = buf.copyOf(grown)
+    }
+}
 
 /**
  * Emuera 二进制存档编解码（`EraBinaryDataReader1808` / `EraBinaryDataWriter` 的 Kotlin 复刻）。
@@ -97,6 +123,24 @@ object SaveFormat {
     private const val TAG_FLOAT_ARRAY = 0x05
     private const val TAG_FLOAT_ARRAY2D = 0x06
     private const val TAG_FLOAT_ARRAY3D = 0x07
+
+    // ---- 定长整数 / 变长整数的位宽与掩码（const 声明豁免 MagicNumber）----
+    // BITS_PER_BYTE 与 Long 型 BYTE_MASK 复用下方 gzip 解码段同名常量；Int 位提取另用 BYTE_MASK_INT。
+    private const val BYTE_MASK_INT = 0xFF
+    private const val INT_BYTES = 4
+    private const val LONG_BYTES = 8
+    private const val VARINT_CONTINUATION_BIT = 0x80
+
+    // ---- 数组游程编码标记字节（EraBinaryDataWriter.cs:203-223）----
+    private const val TAG_RUN_ZERO_1D = 0xF0
+    private const val TAG_ZERO_ROW = 0xF1
+    private const val TAG_ZERO_PLANE = 0xF2
+    private const val ROW_END_MARKER = 0xE0
+    private const val PLANE_END_MARKER = 0xE1
+    private const val TAG_ARRAY_STRING = 0xD8
+
+    /** 物化 payload 缓冲的初始容量（64 KiB，倍增扩容，避免小档反复拷贝）。 */
+    private const val PAYLOAD_SINK_INITIAL_CAPACITY = 1 shl 16
 
     /** `double` 每元素 8 字节（与 [ELEMENT_BYTES] 同宽，但编码规则完全不同，见类 KDoc 的坑 4）。 */
     private const val DOUBLE_BYTES = 8
@@ -258,10 +302,12 @@ object SaveFormat {
             version = head.version,
             droppedVariables = droppedTop,
             droppedCharacterVariables = droppedChara,
-            // 流式读档（LOADDATA 热路径）不回写原字节，不必留 sourceFile 副本（省一份约数 MiB 的原文）；
-            // 常规 [read]（工具/测试/LOADCHARA）语义不变，仍留副本供 [write] 逐字节短路。
+            // 流式读档（LOADDATA 热路径）不回写原字节：幂等短路只认 sourceFile（见 [writeTo]），
+            // 流式路径没有 sourceFile ⇒ sourcePayload 留了也永远比不中，只会把整份解压正文
+            // （mod 宽行档可达数十 MiB）钉在堆上直到本次 LOADDATA 返回；常规 [read]（工具/测试/
+            // LOADCHARA）语义不变，仍留副本供 [write] 逐字节短路与 payload 比对。
             sourceFile = if (charaSink == null) bytes.copyOf() else null,
-            sourcePayload = head.payload,
+            sourcePayload = if (charaSink == null) head.payload else null,
         ).also {
             it.unclaimedVariables = unclaimedTop
             it.unclaimedCharacterVariables = charaBuckets
@@ -443,22 +489,27 @@ object SaveFormat {
      * 就齐了，这样也不会为了读头把整个小档解完（那等于又回到旧开销），
      * 更不会碰 GZip 尾部的 CRC 校验。
      */
-    private fun peekGzipHeader(bytes: ByteArray, off: Int, version: Int): Pair<SaveHeader?, Boolean> = try {
-        GZIPInputStream(ByteArrayInputStream(bytes, off, bytes.size - off)).use { ins ->
-            val out = ByteArrayOutputStream(512)
-            val buf = ByteArray(512)
-            while (out.size() < PEEK_PREFIX_BYTES) {
-                try {
-                    return@use parseBinaryHeader(out.toByteArray(), 0, gzip = true, version = version) to false
-                } catch (_: SaveFormatException) {
-                    // 头字段还没读全（空缓冲 / 描述文本被切在段尾），继续解下一段。
-                }
-                val n = ins.read(buf)
-                if (n < 0) return@use null to false
-                out.write(buf, 0, n)
-            }
-            null to true
+    private fun peekGzipHeader(
+        bytes: ByteArray,
+        off: Int,
+        version: Int,
+        compression: CompressionPort = defaultCompressionPort(),
+    ): Pair<SaveHeader?, Boolean> = try {
+        // 只解到前缀上限、不校验流尾 CRC（头探测不该读完整正文）；端口返回是否解满上限。
+        val prefix = compression.gzipInflatePrefix(bytes, off, PEEK_PREFIX_BYTES)
+        val head = try {
+            parseBinaryHeader(prefix.bytes, 0, gzip = true, version = version)
+        } catch (_: SaveFormatException) {
+            // 头字段还没读全（空缓冲 / 描述文本被切在段尾）。
+            null
         }
+        when {
+            head != null -> head to false
+            prefix.reachedLimit -> null to true
+            else -> null to false
+        }
+    } catch (e: PortIoException) {
+        throw SaveFormatException(e.message ?: "GZip 头解压失败", e)
     } catch (e: Exception) {
         throw SaveFormatException("GZip 头解压失败：${e.message}")
     }
@@ -513,7 +564,7 @@ object SaveFormat {
      * `EraBinaryDataReader.cs:820-824`）都读不回来的文件 —— 已按原版收口。
      */
     fun write(data: SaveData): ByteArray {
-        val out = ByteArrayOutputStream()
+        val out = ByteArraySink()
         writeTo(data, out)
         return out.toByteArray()
     }
@@ -532,25 +583,25 @@ object SaveFormat {
      * 幂等命中时写 `sourceFile` 原字节。`deflate 数据与 .NET 不保证逐字节相同`的既有
      * 口径不变（见 [gzipTo]）—— 本函数与 [write] 用同一个 `Deflater` 同参数，产物逐字节一致。
      */
-    fun writeTo(data: SaveData, out: java.io.OutputStream) {
+    fun writeTo(data: SaveData, out: ByteSink) {
         val payload = encodePayload(data)
         val src = data.sourceFile
         val srcPayload = data.sourcePayload
         if (src != null && srcPayload != null && payload.contentEquals(srcPayload)) {
-            out.write(src)
+            out.write(src, 0, src.size)
             return
         }
         writeU64(out, if (data.compressed) MAGIC_GZIP else MAGIC_PLAIN)
         writeU32(out, VERSION.toLong())
         writeU32(out, 0L)
-        if (data.compressed) gzipTo(payload, out) else out.write(payload)
+        if (data.compressed) gzipTo(payload, out) else out.write(payload, 0, payload.size)
     }
 
     /** 只编码 payload（不含 16 字节头 / GZip 外壳）。测试用，也是幂等判据的比较对象。 */
     fun encodePayload(data: SaveData): ByteArray {
-        val baos = ByteArrayOutputStream(1 shl 16)
-        writePayload(SaveWriter(Out(baos)), data)
-        return baos.toByteArray()
+        val sink = ByteArraySink(PAYLOAD_SINK_INITIAL_CAPACITY)
+        writePayload(SaveWriter(Out(sink)), data)
+        return sink.toByteArray()
     }
 
     /**
@@ -1330,57 +1381,51 @@ object SaveFormat {
      * 堆峰值：旧路径 `ByteArrayOutputStream` 按倍增扩容、末尾 `toByteArray()` 再拷一份，
      * 8 MiB 正文在扩容到 16 MiB 时峰值约 24 MiB —— 512 MiB 堆贴顶时正是
      * `LOADDATA` 被 `MES_LOAD_UNEXPECTED` 包住的那批 OOM（上报 28 份）吃的最后一口。
-     * 现在按 gzip 尾 ISIZE（原长 mod 2^32，小端）**一次预分配**，正常档零拷贝返回；
-     * ISIZE 只当提示（可伪造、可截断，且截断流不会先校验 trailer），所以预分配还要夹在
-     * [MAX_GZIP_PREALLOC_BYTES] 内，避免一份坏档把整段 64 MiB 上限一次吃掉；超出提示时按 2× 扩容。
+     * 现在按 gzip 尾 ISIZE（原长 mod 2^32，小端）**一次预分配到原长**，正常档零拷贝返回。
+     * 旧口径把预分配夹在 16 MiB 内（怕截断流伪尾巴一次吃掉 64 MiB），结果 mod 宽行档的
+     * 正文超过 16 MiB 时退回 2× 扩容链：16→32（拷 16）→64（拷 32）→按实长拷一份
+     * （35 MiB 档峰值 ≈ 99 MiB，且发生在旧角色列尚活着的读档最紧处）。ISIZE 只当提示
+     * （可伪造、可截断，且截断流不会先校验 trailer），仍只接受落在 `1..min(maxBytes, 64 MiB)`
+     * 内的提示；合法存档的正文上限就是 `maxBytes`（[gunzipLimit] 夹在 64 MiB），按它一次到位不吃亏：
+     * 越界提示才退回估算 + 2× 扩容，真实输出仍由端口边读边卡在 `maxBytes` 内。
      *
      * @param maxBytes 只给测试注入更小的预算用；生产调用一律用 [gunzipLimit]
      */
-    internal fun gunzip(bytes: ByteArray, off: Int, maxBytes: Long = gunzipLimit(bytes.size)): ByteArray = try {
-        GZIPInputStream(ByteArrayInputStream(bytes, off, bytes.size - off)).use { ins ->
-            val compressed = bytes.size - off
-            // gzip 尾 ISIZE 字节 = ISIZE；只有压缩体完整才读，坏值由下面的边读边卡兜住。
-            val isize = if (compressed >= GZIP_MIN_BYTES_FOR_ISIZE) {
-                var v = 0L
-                for (k in 0 until GZIP_ISIZE_BYTES) {
-                    v = v or (
-                        (bytes[bytes.size - GZIP_ISIZE_BYTES + k].toLong() and BYTE_MASK)
-                            shl (BITS_PER_BYTE * k)
-                        )
-                }
-                v
-            } else {
-                -1L
-            }
-            val fallback = (compressed.toLong() * GZIP_HINT_FACTOR)
-                .coerceIn(MIN_GZIP_HINT_BYTES, MAX_GZIP_FALLBACK_BYTES)
-            // ISIZE 可伪造：截断流在校验 trailer 之前就已经开始读，别让它把 64 MiB 一次吃掉。
-            val hinted = if (isize in 1..maxBytes) minOf(isize, MAX_GZIP_PREALLOC_BYTES) else -1L
-            val initial = if (hinted > 0) hinted else fallback
-            var out = ByteArray(initial.toInt())
-            val buf = ByteArray(DEFLATE_BUFFER_BYTES)
-            var total = 0L
-            while (true) {
-                val n = ins.read(buf)
-                if (n < 0) break
-                if (total + n > maxBytes) {
-                    throw SaveFormatException(
-                        "GZip 解压后超过上限 $maxBytes 字节（压缩体 $compressed 字节，疑似解压炸弹）",
+    internal fun gunzip(
+        bytes: ByteArray,
+        off: Int,
+        maxBytes: Long = gunzipLimit(bytes.size),
+        compression: CompressionPort = defaultCompressionPort(),
+    ): ByteArray {
+        val compressed = bytes.size - off
+        // gzip 尾 ISIZE 字节 = ISIZE；只有压缩体完整才读，坏值由端口的边读边卡兜住。
+        val isize = if (compressed >= GZIP_MIN_BYTES_FOR_ISIZE) {
+            var v = 0L
+            for (k in 0 until GZIP_ISIZE_BYTES) {
+                v = v or (
+                    (bytes[bytes.size - GZIP_ISIZE_BYTES + k].toLong() and BYTE_MASK)
+                        shl (BITS_PER_BYTE * k)
                     )
-                }
-                if (total + n > out.size) {
-                    val grown = maxOf(out.size.toLong() * 2L, total + n).coerceAtMost(maxBytes)
-                    out = out.copyOf(grown.toInt())
-                }
-                System.arraycopy(buf, 0, out, total.toInt(), n)
-                total += n
             }
-            if (total == out.size.toLong()) out else out.copyOf(total.toInt())
+            v
+        } else {
+            -1L
         }
-    } catch (e: SaveFormatException) {
-        throw e
-    } catch (e: Exception) {
-        throw SaveFormatException("GZip 解压失败：${e.message}")
+        val fallback = (compressed.toLong() * GZIP_HINT_FACTOR)
+            .coerceIn(MIN_GZIP_HINT_BYTES, MAX_GZIP_FALLBACK_BYTES)
+        // ISIZE 提示：落在 1..prefetch 内即按原长一次预分配（合法档零拷贝、无扩容链）；
+        // 越界（伪造/截断）才退回按压缩比估算，随后 2× 扩容并仍受 maxBytes 炸弹闸约束。
+        // prefetch 夹 GZIP_MAX_BYTES（64 MiB）同时保证下面的 toInt() 不溢出。
+        val prefetch = minOf(maxBytes, GZIP_MAX_BYTES)
+        val hinted = if (isize in 1..prefetch) isize else -1L
+        val initial = if (hinted > 0) hinted else fallback
+        return try {
+            // 预分配 / 2× 扩容 / 炸弹闸 / trailer 校验都在端口内，参数与旧实现同序。
+            compression.gzipInflateBounded(bytes, off, maxBytes, initial.toInt())
+        } catch (e: PortIoException) {
+            // 端口已把 IO / 炸弹 / 超量统一归一为 PortIoException；其余非受检异常不在这里吞。
+            throw SaveFormatException(e.message ?: "GZip 解压失败", e)
+        }
     }
 
     /**
@@ -1406,8 +1451,12 @@ object SaveFormat {
     private const val GZIP_HINT_FACTOR = 4L
     private const val MIN_GZIP_HINT_BYTES = 64L
     private const val MAX_GZIP_FALLBACK_BYTES = 1L shl 20
-    /** 超过 16 MiB 的正文走 2× 扩容（多一次拷贝），好过让坏 ISIZE 一次吃掉 64 MiB。 */
-    private const val MAX_GZIP_PREALLOC_BYTES = 16L * 1024 * 1024
+
+
+    /** JVM 过渡重载：旧装置以 `OutputStream` 作流式写口。 */
+    fun writeTo(data: SaveData, out: java.io.OutputStream) {
+        writeTo(data, ByteSink { b, o, l -> out.write(b, o, l) })
+    }
 
     /**
      * 与 .NET 8 `GZipStream` 同壳的压缩（头 10 字节 + raw deflate + CRC32 + ISIZE）。
@@ -1415,23 +1464,24 @@ object SaveFormat {
      *
      * 流式本体（OOM-B，2026-11-08）：头 / deflate / 尾直写 [out]，不物化压缩副本。
      */
-    private fun gzipTo(payload: ByteArray, out: java.io.OutputStream) {
-        out.write(GZIP_HEADER)
-        val def = Deflater(Deflater.DEFAULT_COMPRESSION, true)
+    private fun gzipTo(
+        payload: ByteArray,
+        out: ByteSink,
+        compression: CompressionPort = defaultCompressionPort(),
+    ) {
+        // 同壳头 + raw deflate + CRC32 + ISIZE 全部由端口会话产出，参数与旧 Deflater 逐字一致。
+        val session = compression.openGzipEncoder(
+            GZIP_HEADER,
+            CompressionPort.DEFAULT_LEVEL,
+            out,
+        )
         try {
-            def.setInput(payload)
-            def.finish()
-            val buf = ByteArray(DEFLATE_BUFFER_BYTES)
-            while (!def.finished()) {
-                val n = def.deflate(buf)
-                if (n > 0) out.write(buf, 0, n)
-            }
+            session.write(payload, 0, payload.size)
+            session.finish()
         } finally {
-            def.end()
+            // 成功时 finish() 已结束（abort 幂等空操作）；异常路径释放底层 deflate 状态。
+            session.abort()
         }
-        val crc = CRC32().apply { update(payload) }.value
-        writeU32(out, crc)
-        writeU32(out, payload.size.toLong() and U32_MASK)
     }
 
     // ==================================================================
@@ -1705,22 +1755,33 @@ object SaveFormat {
         fun slice(from: Int, to: Int): ByteArray = b.copyOfRange(from, to)
     }
 
-    internal class Out(private val sink: java.io.OutputStream) {
+    internal class Out(private val sink: ByteSink) {
 
-        fun u8(v: Int) = sink.write(v and 0xFF)
+        // 单字节写复用同一 scratch，避免热路径每次分配 byte[1]。
+        private val one = ByteArray(1)
+
+        /** 数组游程编码族（1D/2D/3D 整数与字符串），抽离以控制 [Out] 函数数并内聚编码职责。 */
+        internal val arrays = SaveArrayEncoder(this)
+
+        private fun put(v: Int) {
+            one[0] = (v and BYTE_MASK_INT).toByte()
+            sink.write(one, 0, 1)
+        }
+
+        fun u8(v: Int) = put(v)
 
         /**
          * 原样直写一段已编码字节（L15：未认领条目的原始切片）。
          * 调用方交进来的就是 read 截下的字节，这里不解析、不重排。
          */
-        fun raw(b: ByteArray) = sink.write(b)
+        fun raw(b: ByteArray) = sink.write(b, 0, b.size)
 
         fun i32(v: Int) {
-            for (i in 0 until 4) sink.write((v ushr (8 * i)) and 0xFF)
+            for (i in 0 until INT_BYTES) put((v ushr (BITS_PER_BYTE * i)) and BYTE_MASK_INT)
         }
 
         fun i64(v: Long) {
-            for (i in 0 until 8) sink.write(((v ushr (8 * i)) and 0xFF).toInt())
+            for (i in 0 until LONG_BYTES) put(((v ushr (BITS_PER_BYTE * i)) and BYTE_MASK).toInt())
         }
 
         fun varInt(v: Long) {
@@ -1729,7 +1790,7 @@ object SaveFormat {
                 v in Short.MIN_VALUE..Short.MAX_VALUE -> {
                     u8(208)
                     val s = v.toInt()
-                    sink.write(s and 0xFF); sink.write((s ushr 8) and 0xFF)
+                    put(s and BYTE_MASK_INT); put((s ushr BITS_PER_BYTE) and BYTE_MASK_INT)
                 }
                 v in Int.MIN_VALUE..Int.MAX_VALUE -> {
                     u8(209)
@@ -1750,7 +1811,7 @@ object SaveFormat {
          */
         fun dbl(v: Double) {
             val bits = v.toRawBits()
-            for (i in 0 until 8) sink.write(((bits ushr (8 * i)) and 0xFF).toInt())
+            for (i in 0 until LONG_BYTES) put(((bits ushr (BITS_PER_BYTE * i)) and BYTE_MASK).toInt())
         }
 
         fun str(s: String) {
@@ -1759,12 +1820,12 @@ object SaveFormat {
             while (true) {
                 val x = n and 0x7F
                 n = n ushr 7
-                if (n != 0) sink.write(x or 0x80) else { sink.write(x); break }
+                if (n != 0) put(x or VARINT_CONTINUATION_BIT) else { put(x); break }
             }
             for (ch in s) {
                 val c = ch.code
-                sink.write(c and 0xFF)
-                sink.write((c ushr 8) and 0xFF)
+                put(c and BYTE_MASK_INT)
+                put((c ushr BITS_PER_BYTE) and BYTE_MASK_INT)
             }
         }
 
@@ -1772,9 +1833,12 @@ object SaveFormat {
         fun entry(e: SaveEntry) {
             when (e) {
                 is SaveEntry.IntValue -> { u8(0); str(e.key); varInt(e.value) }
-                is SaveEntry.IntArray1 -> { u8(1); str(e.key); int1(e.values.size) { e.values[it] } }
-                is SaveEntry.IntArray2 -> { u8(2); str(e.key); int2(e.dim0, e.dim1) { e.values[it] } }
-                is SaveEntry.IntArray3 -> { u8(3); str(e.key); int3(e.dim0, e.dim1, e.dim2) { e.values[it] } }
+                is SaveEntry.IntArray1 -> { u8(1); str(e.key); arrays.int1(e.values.size) { e.values[it] } }
+                is SaveEntry.IntArray2 -> { u8(2); str(e.key); arrays.int2(e.dim0, e.dim1) { e.values[it] } }
+                is SaveEntry.IntArray3 -> {
+                    u8(TAG_INT_ARRAY3); str(e.key)
+                    arrays.int3(e.dim0, e.dim1, e.dim2) { e.values[it] }
+                }
                 is SaveEntry.FloatValue -> { u8(TAG_FLOAT); str(e.key); dbl(e.value) }
                 is SaveEntry.FloatArray1 -> {
                     u8(TAG_FLOAT_ARRAY); str(e.key); i32(e.values.size)
@@ -1789,9 +1853,15 @@ object SaveFormat {
                     for (v in e.values) dbl(v)
                 }
                 is SaveEntry.StrValue -> { u8(16); str(e.key); str(e.value) }
-                is SaveEntry.StrArray1 -> { u8(17); str(e.key); str1(e.values.size) { e.values[it] } }
-                is SaveEntry.StrArray2 -> { u8(18); str(e.key); str2(e.dim0, e.dim1) { e.values[it] } }
-                is SaveEntry.StrArray3 -> { u8(19); str(e.key); str3(e.dim0, e.dim1, e.dim2) { e.values[it] } }
+                is SaveEntry.StrArray1 -> { u8(TAG_STR_ARRAY); str(e.key); arrays.str1(e.values.size) { e.values[it] } }
+                is SaveEntry.StrArray2 -> {
+                    u8(TAG_STR_ARRAY2D); str(e.key)
+                    arrays.str2(e.dim0, e.dim1) { e.values[it] }
+                }
+                is SaveEntry.StrArray3 -> {
+                    u8(TAG_STR_ARRAY3D); str(e.key)
+                    arrays.str3(e.dim0, e.dim1, e.dim2) { e.values[it] }
+                }
                 is SaveEntry.MapValue -> {
                     u8(TAG_MAP); str(e.key); i32(e.entries.size)
                     for ((k, v) in e.entries) { str(k); str(v) }
@@ -1802,55 +1872,59 @@ object SaveFormat {
             }
         }
 
-        /**
-         * 0 游程压缩的 1D 整数数组（EraBinaryDataWriter.cs:203-223），**访问器版**。
-         *
-         * 入参是 `(Int) -> Long` 而不是 `LongArray`：调用方交活列的 `get`，本函数边读边写。
-         * 这正是原版 `WriteWithKey(key, value.GetArray())`（VariableData.cs:3987）的形态 ——
-         * 写侧从不需要一份列副本（`GetArray()` 直接 `return array`，:76/:168/:268）。
-         */
+    }
+
+    /**
+     * 数组游程编码族：1D/2D/3D 整数与字符串数组的访问器编码，从 [Out] 抽出以内聚
+     * 「零游程 + 行/面零段」这一份字节排布。[Out.entry] 物化回放与 [SaveWriter] 流式发射共用本类。
+     *
+     * 入参是 `(Int) -> T` 而不是物化数组：调用方交活列的 `get`，本类边读边写，
+     * 写侧从不需要一份列副本（原版 `GetArray()` 直接 `return array`，VariableData.cs:3987）。
+     */
+    internal class SaveArrayEncoder(private val out: Out) {
+
         fun int1(size: Int, get: (Int) -> Long) {
-            i32(size)
+            out.i32(size)
             var run = 0
             for (i in 0 until size) {
                 val v = get(i)
                 if (v == 0L) { run++; continue }
-                if (run > 0) { u8(0xF0); varInt(run.toLong()); run = 0 }
-                varInt(v)
+                if (run > 0) { out.u8(TAG_RUN_ZERO_1D); out.varInt(run.toLong()); run = 0 }
+                out.varInt(v)
             }
-            u8(TAG_EOF)
+            out.u8(TAG_EOF)
         }
 
         fun int2(dim0: Int, dim1: Int, get: (Int) -> Long) {
-            i32(dim0); i32(dim1)
+            out.i32(dim0); out.i32(dim1)
             var run = 0; var zeroRows = 0
             for (i in 0 until dim0) {
                 for (j in 0 until dim1) {
                     val v = get(i * dim1 + j)
                     if (v == 0L) { run++; continue }
-                    if (zeroRows > 0) { u8(0xF1); varInt(zeroRows.toLong()); zeroRows = 0 }
-                    if (run > 0) { u8(0xF0); varInt(run.toLong()); run = 0 }
-                    varInt(v)
+                    if (zeroRows > 0) { out.u8(TAG_ZERO_ROW); out.varInt(zeroRows.toLong()); zeroRows = 0 }
+                    if (run > 0) { out.u8(TAG_RUN_ZERO_1D); out.varInt(run.toLong()); run = 0 }
+                    out.varInt(v)
                 }
-                if (run == dim1) zeroRows++ else u8(0xE0)
+                if (run == dim1) zeroRows++ else out.u8(ROW_END_MARKER)
                 run = 0
             }
-            u8(TAG_EOF)
+            out.u8(TAG_EOF)
         }
 
         fun int3(dim0: Int, dim1: Int, dim2: Int, get: (Int) -> Long) {
-            i32(dim0); i32(dim1); i32(dim2)
+            out.i32(dim0); out.i32(dim1); out.i32(dim2)
             val st = RunLengthState()
             for (i in 0 until dim0) {
                 for (j in 0 until dim1) {
                     int3Row(dim2, (i * dim1 + j) * dim2, get, st)
-                    if (st.run == dim2) st.zeroRows++ else u8(0xE0)
+                    if (st.run == dim2) st.zeroRows++ else out.u8(ROW_END_MARKER)
                     st.run = 0
                 }
-                if (st.zeroRows == dim1) st.zeroPlanes++ else u8(0xE1)
+                if (st.zeroRows == dim1) st.zeroPlanes++ else out.u8(PLANE_END_MARKER)
                 st.zeroRows = 0
             }
-            u8(TAG_EOF)
+            out.u8(TAG_EOF)
         }
 
         /** [int3] 的一行（3 级嵌套拆到本函数，字节序不变）。 */
@@ -1858,55 +1932,55 @@ object SaveFormat {
             for (k in 0 until dim2) {
                 val v = get(base + k)
                 if (v == 0L) { st.run++; continue }
-                if (st.zeroPlanes > 0) { u8(0xF2); varInt(st.zeroPlanes.toLong()); st.zeroPlanes = 0 }
-                if (st.zeroRows > 0) { u8(0xF1); varInt(st.zeroRows.toLong()); st.zeroRows = 0 }
-                if (st.run > 0) { u8(0xF0); varInt(st.run.toLong()); st.run = 0 }
-                varInt(v)
+                if (st.zeroPlanes > 0) { out.u8(TAG_ZERO_PLANE); out.varInt(st.zeroPlanes.toLong()); st.zeroPlanes = 0 }
+                if (st.zeroRows > 0) { out.u8(TAG_ZERO_ROW); out.varInt(st.zeroRows.toLong()); st.zeroRows = 0 }
+                if (st.run > 0) { out.u8(TAG_RUN_ZERO_1D); out.varInt(st.run.toLong()); st.run = 0 }
+                out.varInt(v)
             }
         }
 
         fun str1(size: Int, get: (Int) -> String?) {
-            i32(size)
+            out.i32(size)
             var run = 0
             for (i in 0 until size) {
                 val s = get(i)
                 if (s.isNullOrEmpty()) { run++; continue }
-                if (run > 0) { u8(0xF0); varInt(run.toLong()); run = 0 }
-                u8(0xD8); str(s)
+                if (run > 0) { out.u8(TAG_RUN_ZERO_1D); out.varInt(run.toLong()); run = 0 }
+                out.u8(TAG_ARRAY_STRING); out.str(s)
             }
-            u8(TAG_EOF)
+            out.u8(TAG_EOF)
         }
 
         fun str2(dim0: Int, dim1: Int, get: (Int) -> String?) {
-            i32(dim0); i32(dim1)
+            out.i32(dim0); out.i32(dim1)
             var run = 0; var zeroRows = 0
             for (i in 0 until dim0) {
                 for (j in 0 until dim1) {
                     val s = get(i * dim1 + j)
                     if (s.isNullOrEmpty()) { run++; continue }
-                    if (zeroRows > 0) { u8(0xF1); varInt(zeroRows.toLong()); zeroRows = 0 }
-                    if (run > 0) { u8(0xF0); varInt(run.toLong()); run = 0 }
-                    u8(0xD8); str(s)
+                    if (zeroRows > 0) { out.u8(TAG_ZERO_ROW); out.varInt(zeroRows.toLong()); zeroRows = 0 }
+                    if (run > 0) { out.u8(TAG_RUN_ZERO_1D); out.varInt(run.toLong()); run = 0 }
+                    out.u8(TAG_ARRAY_STRING); out.str(s)
                 }
-                if (run == dim1) zeroRows++ else u8(0xE0)
+                if (run == dim1) zeroRows++ else out.u8(ROW_END_MARKER)
                 run = 0
             }
-            u8(TAG_EOF)
+            out.u8(TAG_EOF)
         }
 
         fun str3(dim0: Int, dim1: Int, dim2: Int, get: (Int) -> String?) {
-            i32(dim0); i32(dim1); i32(dim2)
+            out.i32(dim0); out.i32(dim1); out.i32(dim2)
             val st = RunLengthState()
             for (i in 0 until dim0) {
                 for (j in 0 until dim1) {
                     str3Row(dim2, (i * dim1 + j) * dim2, get, st)
-                    if (st.run == dim2) st.zeroRows++ else u8(0xE0)
+                    if (st.run == dim2) st.zeroRows++ else out.u8(ROW_END_MARKER)
                     st.run = 0
                 }
-                if (st.zeroRows == dim1) st.zeroPlanes++ else u8(0xE1)
+                if (st.zeroRows == dim1) st.zeroPlanes++ else out.u8(PLANE_END_MARKER)
                 st.zeroRows = 0
             }
-            u8(TAG_EOF)
+            out.u8(TAG_EOF)
         }
 
         /** [str3] 的一行（3 级嵌套拆到本函数，字节序不变）。 */
@@ -1914,10 +1988,10 @@ object SaveFormat {
             for (k in 0 until dim2) {
                 val s = get(base + k)
                 if (s.isNullOrEmpty()) { st.run++; continue }
-                if (st.zeroPlanes > 0) { u8(0xF2); varInt(st.zeroPlanes.toLong()); st.zeroPlanes = 0 }
-                if (st.zeroRows > 0) { u8(0xF1); varInt(st.zeroRows.toLong()); st.zeroRows = 0 }
-                if (st.run > 0) { u8(0xF0); varInt(st.run.toLong()); st.run = 0 }
-                u8(0xD8); str(s)
+                if (st.zeroPlanes > 0) { out.u8(TAG_ZERO_PLANE); out.varInt(st.zeroPlanes.toLong()); st.zeroPlanes = 0 }
+                if (st.zeroRows > 0) { out.u8(TAG_ZERO_ROW); out.varInt(st.zeroRows.toLong()); st.zeroRows = 0 }
+                if (st.run > 0) { out.u8(TAG_RUN_ZERO_1D); out.varInt(st.run.toLong()); st.run = 0 }
+                out.u8(TAG_ARRAY_STRING); out.str(s)
             }
         }
 
@@ -1954,14 +2028,14 @@ object SaveFormat {
 
         fun intValue(key: String, value: Long) { o.u8(0); o.str(key); o.varInt(value) }
 
-        fun int1(key: String, size: Int, get: (Int) -> Long) { o.u8(1); o.str(key); o.int1(size, get) }
+        fun int1(key: String, size: Int, get: (Int) -> Long) { o.u8(1); o.str(key); o.arrays.int1(size, get) }
 
         fun int2(key: String, dim0: Int, dim1: Int, get: (Int) -> Long) {
-            o.u8(2); o.str(key); o.int2(dim0, dim1, get)
+            o.u8(2); o.str(key); o.arrays.int2(dim0, dim1, get)
         }
 
         fun int3(key: String, dim0: Int, dim1: Int, dim2: Int, get: (Int) -> Long) {
-            o.u8(TAG_INT_ARRAY3); o.str(key); o.int3(dim0, dim1, dim2, get)
+            o.u8(TAG_INT_ARRAY3); o.str(key); o.arrays.int3(dim0, dim1, dim2, get)
         }
 
         fun floatValue(key: String, value: Double) { o.u8(TAG_FLOAT); o.str(key); o.dbl(value) }
@@ -1984,14 +2058,16 @@ object SaveFormat {
         /** null 值写空串（EraBinaryDataWriter.cs:334-344）。 */
         fun strValue(key: String, value: String?) { o.u8(TAG_STR); o.str(key); o.str(value ?: "") }
 
-        fun str1(key: String, size: Int, get: (Int) -> String?) { o.u8(TAG_STR_ARRAY); o.str(key); o.str1(size, get) }
+        fun str1(key: String, size: Int, get: (Int) -> String?) {
+            o.u8(TAG_STR_ARRAY); o.str(key); o.arrays.str1(size, get)
+        }
 
         fun str2(key: String, dim0: Int, dim1: Int, get: (Int) -> String?) {
-            o.u8(TAG_STR_ARRAY2D); o.str(key); o.str2(dim0, dim1, get)
+            o.u8(TAG_STR_ARRAY2D); o.str(key); o.arrays.str2(dim0, dim1, get)
         }
 
         fun str3(key: String, dim0: Int, dim1: Int, dim2: Int, get: (Int) -> String?) {
-            o.u8(TAG_STR_ARRAY3D); o.str(key); o.str3(dim0, dim1, dim2, get)
+            o.u8(TAG_STR_ARRAY3D); o.str(key); o.arrays.str3(dim0, dim1, dim2, get)
         }
 
         /**
@@ -2034,16 +2110,19 @@ object SaveFormat {
      */
     internal fun writeStreaming(
         compressed: Boolean,
-        out: java.io.OutputStream,
+        out: ByteSink,
+        // compression 必须在尾 lambda 参数 body 之前（带默认值），否则调用点的尾 lambda
+        // 会被错配到 compression（Kotlin 尾 lambda 只认最后一个函数类型形参）。
+        compression: CompressionPort = defaultCompressionPort(),
         body: (SaveWriter) -> Unit,
     ) {
         writeU64(out, if (compressed) MAGIC_GZIP else MAGIC_PLAIN)
         writeU32(out, VERSION.toLong())
         writeU32(out, 0L)
         if (compressed) {
-            val gz = GzipSink(out)
+            val gz = GzipSink(out, compression)
             try {
-                val buffered = java.io.BufferedOutputStream(gz, STREAM_BUFFER_BYTES)
+                val buffered = BufferedByteSink(gz, STREAM_BUFFER_BYTES)
                 body(SaveWriter(Out(buffered)))
                 buffered.flush()
                 gz.finish()
@@ -2055,10 +2134,21 @@ object SaveFormat {
                 gz.abort()
             }
         } else {
-            val buffered = java.io.BufferedOutputStream(out, STREAM_BUFFER_BYTES)
+            val buffered = BufferedByteSink(out, STREAM_BUFFER_BYTES)
             body(SaveWriter(Out(buffered)))
             buffered.flush()
         }
+    }
+
+
+    /** JVM 过渡重载：旧测试仍以 `OutputStream` 作为流式写口。 */
+    internal fun writeStreaming(
+        compressed: Boolean,
+        out: java.io.OutputStream,
+        compression: CompressionPort = defaultCompressionPort(),
+        body: (SaveWriter) -> Unit,
+    ) {
+        writeStreaming(compressed, ByteSink { b, o, l -> out.write(b, o, l) }, compression, body)
     }
 
     /**
@@ -2068,52 +2158,25 @@ object SaveFormat {
      * 同 64 KiB 输出缓冲、不调 flush）：deflate 的输出只取决于输入字节序列，与 `setInput`
      * 的切分无关。`SaveStreamByteIdentityTest` 用「流式 vs 物化」逐字节对拍钉住这件事。
      */
-    private class GzipSink(private val out: java.io.OutputStream) : java.io.OutputStream() {
+    private class GzipSink(
+        private val out: ByteSink,
+        compression: CompressionPort,
+    ) : ByteSink {
 
-        private val def = java.util.zip.Deflater(java.util.zip.Deflater.DEFAULT_COMPRESSION, true)
-        private val crc = java.util.zip.CRC32()
-        private val buf = ByteArray(DEFLATE_BUFFER_BYTES)
-        private val one = ByteArray(1)
-        private var size = 0L
-        private var ended = false
+        // 壳头 / raw deflate / CRC32 / ISIZE 全部由端口会话产出；会话输出直写底层 out。
+        private val session = compression.openGzipEncoder(
+            GZIP_HEADER,
+            CompressionPort.DEFAULT_LEVEL,
+            out,
+        )
 
-        init {
-            out.write(GZIP_HEADER)
-        }
-
-        override fun write(b: Int) {
-            one[0] = b.toByte()
-            write(one, 0, 1)
-        }
-
-        override fun write(b: ByteArray, off: Int, len: Int) {
-            if (len <= 0) return
-            crc.update(b, off, len)
-            size += len
-            def.setInput(b, off, len)
-            drain()
-        }
-
-        private fun drain() {
-            while (!def.needsInput()) {
-                val n = def.deflate(buf)
-                if (n > 0) out.write(buf, 0, n)
-            }
+        override fun write(data: ByteArray, offset: Int, length: Int) {
+            if (length <= 0) return
+            session.write(data, offset, length)
         }
 
         /** 正常收尾：写完 deflate 尾巴 + CRC32 + ISIZE，然后释放 native 状态。 */
-        fun finish() {
-            if (ended) return
-            ended = true
-            def.finish()
-            while (!def.finished()) {
-                val n = def.deflate(buf)
-                if (n > 0) out.write(buf, 0, n)
-            }
-            writeU32(out, crc.value)
-            writeU32(out, size and U32_MASK)
-            def.end()
-        }
+        fun finish() = session.finish()
 
         /**
          * 异常收尾（**不**写 CRC/ISIZE，产物已作废）：只把 native deflate 状态还给 zlib。
@@ -2121,21 +2184,44 @@ object SaveFormat {
          * 与 [finish] 分开的理由：异常路径绝不能再往流里补一串看起来像合法尾巴的字节 ——
          * 那会让「写了一半的档」看起来能读。这里只做释放，且与 [finish] 一样幂等。
          */
-        fun abort() {
-            if (ended) return
-            ended = true
-            def.end()
+        fun abort() = session.abort()
+    }
+
+    /**
+     * 8 KiB 聚合缓冲：把 [Out] 的逐字节写摊成块写下游，**不中途 flush**
+     * （deflate 输出只取决于输入字节序列，与切分无关），字节口径与旧 BufferedOutputStream 一致。
+     */
+    private class BufferedByteSink(
+        private val downstream: ByteSink,
+        capacity: Int,
+    ) : ByteSink {
+        private val buf = ByteArray(capacity)
+        private var pos = 0
+
+        override fun write(data: ByteArray, offset: Int, length: Int) {
+            var off = offset
+            var remaining = length
+            while (remaining > 0) {
+                val chunk = minOf(remaining, buf.size - pos)
+                data.copyInto(buf, pos, off, off + chunk)
+                pos += chunk
+                off += chunk
+                remaining -= chunk
+                if (pos == buf.size) flush()
+            }
+        }
+
+        fun flush() {
+            if (pos > 0) {
+                downstream.write(buf, 0, pos)
+                pos = 0
+            }
         }
     }
 
     /** 流式写的中间缓冲宽度（8 KiB）：够摊薄逐字节 `write`，又不与 payload 同量级。 */
     private const val STREAM_BUFFER_BYTES = 1 shl 13
 
-    /** deflate 输出缓冲（64 KiB）：与 gzipTo 用同一宽度，流式与一次性产物才可比。 */
-    private const val DEFLATE_BUFFER_BYTES = 1 shl 16
-
-    /** UInt32 掩码（CRC32 与 ISIZE 都按无符号 32 位落盘）。 */
-    private const val U32_MASK = 0xFFFF_FFFFL
     // ==================================================================
     // 定长整数
     // ==================================================================
@@ -2152,14 +2238,22 @@ object SaveFormat {
         return v
     }
 
-    /** 写 32 位（OOM-B：收 `OutputStream` 而非 `ByteArrayOutputStream`，流式口与旧口共用）。 */
-    private fun writeU32(out: java.io.OutputStream, v: Long) {
-        for (i in 0 until 4) out.write(((v ushr (8 * i)) and 0xFF).toInt())
+    /** 写 32 位（流式口与物化口共用，收 common [ByteSink]）。 */
+    private fun writeU32(out: ByteSink, v: Long) {
+        val scratch = ByteArray(1)
+        for (i in 0 until INT_BYTES) {
+            scratch[0] = ((v ushr (BITS_PER_BYTE * i)) and BYTE_MASK).toByte()
+            out.write(scratch, 0, 1)
+        }
     }
 
     /** 写 64 位（同 [writeU32] 的流式口）。 */
-    private fun writeU64(out: java.io.OutputStream, v: Long) {
-        for (i in 0 until 8) out.write(((v ushr (8 * i)) and 0xFF).toInt())
+    private fun writeU64(out: ByteSink, v: Long) {
+        val scratch = ByteArray(1)
+        for (i in 0 until LONG_BYTES) {
+            scratch[0] = ((v ushr (BITS_PER_BYTE * i)) and BYTE_MASK).toByte()
+            out.write(scratch, 0, 1)
+        }
     }
 }
 
@@ -2175,4 +2269,4 @@ data class SaveHeader(
 )
 
 /** 存档解析/写入失败（不是 Emuera 存档、截断、标签非法等）。 */
-class SaveFormatException(message: String) : RuntimeException(message)
+class SaveFormatException(message: String, cause: Throwable? = null) : RuntimeException(message, cause)

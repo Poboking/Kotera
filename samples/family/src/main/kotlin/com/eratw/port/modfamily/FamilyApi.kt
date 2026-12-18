@@ -1,3 +1,11 @@
+/**
+ * C 档：依赖同模块 jvmMain 兄弟
+ * FamilyDeclarations（samples/family/src/jvmMain/kotlin/com/eratw/port/modfamily/FamilyDeclarations.kt）；
+ * chooseSuccessor（samples/family/src/jvmMain/kotlin/com/eratw/port/modfamily/succession/HeirSelection.kt）；
+ * clearPendingManualSuccessor、
+ * pendingManualSuccessor（samples/family/src/jvmMain/kotlin/com/eratw/port/modfamily/succession/ManualHeir.kt）；
+ * SuccessionView（samples/family/src/jvmMain/kotlin/com/eratw/port/modfamily/succession/RosterSnapshot.kt）
+ */
 package com.eratw.port.modfamily
 
 import com.eratw.port.modapi.EntityId

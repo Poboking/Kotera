@@ -164,7 +164,7 @@ class ModuleStateMisloadNegativeTest {
 
         // 一致性对拍：三入口异常类型相同、偏移全等、文案逐字相同
         // （两处 parseHeader 判定与消息逐字同判据，M2-2 链路 4 只各断言一次 contains，未做交叉对拍）。
-        assertTrue(exs.all { it.javaClass == ErbcDecodeException::class.java }, "三入口异常类型一致")
+        assertTrue(exs.all { it.javaClass == ErbcDecodeException::class }, "三入口异常类型一致")
         assertEquals(setOf(0), exs.map { it.offset }.toSet(), "三入口拒绝偏移一致且都为 0")
         assertEquals(exs[0].message, exs[1].message, "probe 与 decode 拒绝文案逐字一致")
         assertEquals(exs[1].message, exs[2].message, "decode 与 open 拒绝文案逐字一致")

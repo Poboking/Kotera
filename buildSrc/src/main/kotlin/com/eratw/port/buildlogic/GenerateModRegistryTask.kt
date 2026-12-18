@@ -44,8 +44,8 @@ abstract class GenerateModRegistryTask : DefaultTask() {
 
     @TaskAction
     fun generate() {
-        // 排序口径与原脚本版逐字一致：每个目录内按全限定名排序、目录间按清单顺序拼接，
-        // 不做全局排序（清单顺序在多载体时影响结果，逐位确定性依赖这一点）。
+        // 排序口径：各目录先按全限定名扫出声明，生成物再**全局按 packageId 升序**排序
+        // （`sortedBy { it.packageId }`），因此清单顺序不影响结果，逐位确定性由 packageId 唯一性保证。
         val declarations = carrierSourceDirs.get().flatMap(::scanCarriers)
         val targetDir = outputDir.get().asFile.resolve("com/eratw/port/modapi/registry")
         targetDir.mkdirs()

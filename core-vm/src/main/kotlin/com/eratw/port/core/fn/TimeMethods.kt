@@ -4,10 +4,9 @@ import com.eratw.port.core.err.CodeEE
 import com.eratw.port.core.expr.OperandType
 import com.eratw.port.core.expr.Value
 import com.eratw.port.core.host.NoopTimerSink
+import com.eratw.port.core.host.PortTime
 import com.eratw.port.core.host.TimerSink
-import java.io.File
-import java.time.Instant
-import java.time.ZoneId
+import com.eratw.port.core.proc.defaultFileSystemPort
 
 /**
  * 时间 / 内存函数族：GETTIMES / GETMILLISECOND / GETSECOND / GETMEMORYUSAGE
@@ -113,32 +112,35 @@ import java.time.ZoneId
  * `using Process` 每次新建同口径）。
  */
 /**
- * 时区取序：显式传参（单测钉死）优先；缺省按**宿主注入点**现取
- * （`BuiltinHost.zoneId()`，缺省 `ZoneId.systemDefault`）——不再在注册期捕获机器时区，
- * 否则 E2E/L3 装置钉不住它，L3 链 #10 起跨环境漂移（BuiltinHost.zoneId 的 KDoc）。
+ * 时间族注册：时刻取 [BuiltinHost.clockMillis]（可注入钉钟），本地偏移取
+ * [BuiltinHost.zoneOffsetSeconds]（缺省 JvmClockPort 系统时区，DST 真值），
+ * 民用字段折算走 [PortTime]。不在注册期捕获机器时区，E2E/L3 装置可经宿主覆写钉时区。
  */
-internal fun registerTimeMethods(r: BuiltinRegistry, zone: ZoneId? = null) {
+internal fun registerTimeMethods(r: BuiltinRegistry) {
     val I = OperandType.INT
     val S = OperandType.STR
 
     // spec: :3982-3995 —— 零参数、本地时区的 yyyy/MM/dd HH:mm:ss 单串。
     if (claimable(r, "GETTIMES")) {
         r.register(BuiltinMethod("GETTIMES", S) { c, _ ->
-            Value.StrV(TimeMethods.times(c.host.clockMillis(), zone ?: c.host.zoneId()))
+            val now = c.host.clockMillis()
+            Value.StrV(TimeMethods.times(now, c.host.zoneOffsetSeconds(now)))
         })
     }
 
     // spec: :3997-4010 —— DateTime.Now.Ticks/10000 = 本地墙上时间自 0001-01-01 起的毫秒数。
     if (claimable(r, "GETMILLISECOND")) {
         r.register(BuiltinMethod("GETMILLISECOND", I) { c, _ ->
-            Value.IntV(TimeMethods.millisecondsSinceNetEpoch(c.host.clockMillis(), zone ?: c.host.zoneId()))
+            val now = c.host.clockMillis()
+            Value.IntV(TimeMethods.millisecondsSinceNetEpoch(now, c.host.zoneOffsetSeconds(now)))
         })
     }
 
     // spec: :4012-4025 —— 同上除以 10^7（整数除法截断）。
     if (claimable(r, "GETSECOND")) {
         r.register(BuiltinMethod("GETSECOND", I) { c, _ ->
-            Value.IntV(TimeMethods.secondsSinceNetEpoch(c.host.clockMillis(), zone ?: c.host.zoneId()))
+            val now = c.host.clockMillis()
+            Value.IntV(TimeMethods.secondsSinceNetEpoch(now, c.host.zoneOffsetSeconds(now)))
         })
     }
 
@@ -162,6 +164,38 @@ internal fun registerTimeMethods(r: BuiltinRegistry, zone: ZoneId? = null) {
  * 有了这道闸，组长把 [registerTimeMethods] 加进 `Builtins.buildRegistry`（Builtins.kt:633-656）
  * 时**不需要**先删任何一边，也不会崩；等 HostMethods 那三条被摘掉后本实现自动接管。
  */
+
+/** 过渡重载：旧调用面以固定/空 [zone] 注册时间族。 */
+internal fun registerTimeMethods(r: BuiltinRegistry, zone: java.time.ZoneId?) {
+    if (zone == null) {
+        registerTimeMethods(r)
+        return
+    }
+    val I = OperandType.INT
+    val S = OperandType.STR
+    if (claimable(r, "GETTIMES")) {
+        r.register(BuiltinMethod("GETTIMES", S) { c, _ ->
+            Value.StrV(TimeMethods.times(c.host.clockMillis(), zone))
+        })
+    }
+    if (claimable(r, "GETMILLISECOND")) {
+        r.register(BuiltinMethod("GETMILLISECOND", I) { c, _ ->
+            Value.IntV(TimeMethods.millisecondsSinceNetEpoch(c.host.clockMillis(), zone))
+        })
+    }
+    if (claimable(r, "GETSECOND")) {
+        r.register(BuiltinMethod("GETSECOND", I) { c, _ ->
+            Value.IntV(TimeMethods.secondsSinceNetEpoch(c.host.clockMillis(), zone))
+        })
+    }
+    if (claimable(r, "GETMEMORYUSAGE")) {
+        r.register(BuiltinMethod("GETMEMORYUSAGE", I) { c, _ ->
+            val bytes = c.host.memoryUsageBytes
+                ?: throw CodeEE("函数 GETMEMORYUSAGE：内存用量宿主尚未接线（需要宿主注入 BuiltinHost.memoryUsageBytes）")
+            Value.IntV(bytes)
+        })
+    }
+}
 private fun claimable(r: BuiltinRegistry, name: String): Boolean =
     r[name] == null || r.isPlaceholder(name)
 
@@ -179,6 +213,9 @@ object TimeMethods {
     /** .NET 的 tick = 100 纳秒；`Ticks/10000` 即毫秒（:4008）。 */
     const val TICKS_PER_MILLI: Long = 10_000L
 
+    /** 秒 → 毫秒（本地墙上毫秒与 net epoch 秒折算用）。 */
+    private const val MILLIS_PER_SECOND: Long = 1000L
+
     /** `Ticks/10000000` 即秒（:4023）。 */
     const val TICKS_PER_SECOND: Long = 10_000_000L
 
@@ -187,47 +224,67 @@ object TimeMethods {
      *
      * `DateTime.Now.Ticks` 存的就是这个基准，所以三条时间函数都要先加当时（per-instant，
      * 考虑夏令时）的 UTC 偏移，再折算 —— 这是本文件第三节那条漏口的正解。
+     * 偏移秒由 [com.eratw.port.spi.ClockPort.zoneOffsetSeconds] 按瞬间给出。
      */
-    fun localWallMillis(epochMillis: Long, zone: ZoneId = ZoneId.systemDefault()): Long =
-        epochMillis + zone.rules.getOffset(Instant.ofEpochMilli(epochMillis)).totalSeconds * 1000L
+    fun localWallMillis(epochMillis: Long, zoneOffsetSeconds: Int): Long =
+        epochMillis + zoneOffsetSeconds * MILLIS_PER_SECOND
 
     /**
-     * GETTIMES 的返回（:3993）。
+     * GETTIMES 的返回（:3993）：`yyyy/MM/dd HH:mm:ss`，经 [PortTime] 纯 Kotlin 格式化，
+     * 与旧 `String.format(Locale.ROOT, "%04d/%02d/%02d %02d:%02d:%02d")` 逐字节一致。
      *
-     * .NET 侧的 `ToString(格式串)` 走 CurrentCulture：斜杠是 culture 的日期分隔符、冒号是时间分隔符，
-     * 且 ja-JP / zh-CN / ko-KR / en-US（`Config.useLanguage` 的枚举档见
-     * `ConfigSpec.kt:160` 的 USE_LANGUAGE 常量表，出厂默认 JAPANESE 同那条）
-     * 的分隔符正是斜杠与冒号、历法是 Gregorian、数字是 ASCII ⇒ 与这里的固定 ASCII 格式化同值。
-     * TODO(verify)：th-TH 之类 Buddhist 历/非 ASCII 数字的 culture 下 .NET 会输出不同文本；
-     * 本移植的目标语言集合里没有它。
+     * .NET 侧 `ToString(格式串)` 走 CurrentCulture：目标语言集合（ja/zh/ko/en）的分隔符与
+     * 历法（Gregorian、ASCII 数字）与本固定格式同值；th-TH 等 Buddhist 历不在目标集合。
      */
-    fun times(epochMillis: Long, zone: ZoneId = ZoneId.systemDefault()): String {
-        val zdt = Instant.ofEpochMilli(epochMillis).atZone(zone)
-        val local = zdt.toLocalDateTime()
-        return String.format(
-            java.util.Locale.ROOT,
-            "%04d/%02d/%02d %02d:%02d:%02d",
-            local.year, local.monthValue, local.dayOfMonth, local.hour, local.minute, local.second,
-        )
-    }
+    fun times(epochMillis: Long, zoneOffsetSeconds: Int): String =
+        PortTime.formatYmdHms(epochMillis, zoneOffsetSeconds)
 
     /**
      * GETMILLISECOND 的返回（:4008）：`Ticks/10000` = 本地墙上时间自 0001-01-01 起的毫秒数。
      * 入参是 UTC epoch 毫秒，故内部先 [localWallMillis] 再 [NET_EPOCH_OFFSET_MILLIS]。
      */
-    fun millisecondsSinceNetEpoch(epochMillis: Long, zone: ZoneId = ZoneId.systemDefault()): Long =
-        localWallMillis(epochMillis, zone) + NET_EPOCH_OFFSET_MILLIS
+    fun millisecondsSinceNetEpoch(epochMillis: Long, zoneOffsetSeconds: Int): Long =
+        localWallMillis(epochMillis, zoneOffsetSeconds) + NET_EPOCH_OFFSET_MILLIS
 
     /** GETSECOND 的返回（:4023）：`Ticks/10000000`，整数除法截断（值为正 ⇒ floor）。 */
-    fun secondsSinceNetEpoch(epochMillis: Long, zone: ZoneId = ZoneId.systemDefault()): Long =
-        millisecondsSinceNetEpoch(epochMillis, zone) / 1000L
+    fun secondsSinceNetEpoch(epochMillis: Long, zoneOffsetSeconds: Int): Long =
+        millisecondsSinceNetEpoch(epochMillis, zoneOffsetSeconds) / MILLIS_PER_SECOND
 
-    /** `DateTime.Now.Ticks` 本体（100 ns 单位）；`MapDataTableMethods.kt:497` 折算 DT 行主键时要用同一条。 */
-    fun netTicks(epochMillis: Long, zone: ZoneId = ZoneId.systemDefault()): Long =
-        millisecondsSinceNetEpoch(epochMillis, zone) * TICKS_PER_MILLI
+    /** `DateTime.Now.Ticks` 本体（100 ns 单位）；MapDataTableMethods 折算 DT 行主键时要用同一条。 */
+    fun netTicks(epochMillis: Long, zoneOffsetSeconds: Int): Long =
+        millisecondsSinceNetEpoch(epochMillis, zoneOffsetSeconds) * TICKS_PER_MILLI
+
+    /**
+     * 过渡重载：供尚未迁到偏移秒的调用方（MapDataTableMethods.nextRowId）继续传
+     * java.time.ZoneId；按该瞬间的时区规则折算偏移后委托 [netTicks]。
+     *
+     * 待 MapDataTableMethods 迁到 BuiltinHost.zoneOffsetSeconds 后删除本重载与本文件的
+     * java.time 依赖（需组长接线）。
+     */
+    fun netTicks(epochMillis: Long, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): Long =
+        netTicks(
+            epochMillis,
+            zone.rules.getOffset(java.time.Instant.ofEpochMilli(epochMillis)).totalSeconds,
+        )
 
     /** 由 `Ticks` 反推毫秒（= `Ticks/10000`），用于对照断言，不参与分派。 */
     fun millisFromTicks(ticks: Long): Long = ticks / TICKS_PER_MILLI
+
+/** 过渡重载：按 [zone] 在该瞬间的偏移秒委托主实现（旧测试/调用面仍传 ZoneId）。 */
+fun localWallMillis(epochMillis: Long, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): Long =
+    localWallMillis(epochMillis, zoneOffsetSecondsAt(epochMillis, zone))
+
+fun times(epochMillis: Long, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String =
+    times(epochMillis, zoneOffsetSecondsAt(epochMillis, zone))
+
+fun millisecondsSinceNetEpoch(epochMillis: Long, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): Long =
+    millisecondsSinceNetEpoch(epochMillis, zoneOffsetSecondsAt(epochMillis, zone))
+
+fun secondsSinceNetEpoch(epochMillis: Long, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): Long =
+    secondsSinceNetEpoch(epochMillis, zoneOffsetSecondsAt(epochMillis, zone))
+
+private fun zoneOffsetSecondsAt(epochMillis: Long, zone: java.time.ZoneId): Int =
+    zone.rules.getOffset(java.time.Instant.ofEpochMilli(epochMillis)).totalSeconds
 }
 
 /**
@@ -300,8 +357,12 @@ fun processMemoryReading(statusReader: () -> List<String>? = { readSelfStatus() 
     return MemoryUsageReading(usedHeapBytes(), MemoryCounter.USED_HEAP)
 }
 
-/** procfs 读取器；Windows 上没有 procfs，返回 null 走回落（不抛，内存读数不许让函数失败）。 */
-private fun readSelfStatus(): List<String>? {
-    val f = File("/proc/self/status")
-    return if (f.isFile && f.canRead()) runCatching { f.readLines() }.getOrNull() else null
-}
+/**
+ * procfs 读取器；Windows 上没有 procfs（FileSystemPort 读 `/proc/self/status` 抛
+ * PortIoException），返回 null 走回落（不抛，内存读数不许让函数失败）。
+ * 经 [defaultFileSystemPort] 走 String 路径，不直接碰 java.io.File。
+ */
+private fun readSelfStatus(): List<String>? = runCatching {
+    val bytes = defaultFileSystemPort().readBytes("/proc/self/status")
+    String(bytes, Charsets.UTF_8).lines()
+}.getOrNull()

@@ -36,7 +36,7 @@ class ModDataMigrationException(
     cause: Throwable,
 ) : IllegalStateException(
     "mod $packageId 数据迁移 v$fromDataVersion→v$toDataVersion 失败：" +
-        "${cause::class.java.simpleName}: ${cause.message}",
+        "${cause::class.simpleName}: ${cause.message}",
     cause,
 )
 

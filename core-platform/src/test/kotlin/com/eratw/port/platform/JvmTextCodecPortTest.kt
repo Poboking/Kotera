@@ -1,6 +1,5 @@
-package com.eratw.port.platform
-
-import com.eratw.port.platform.jvm.JvmTextCodecPort
+package com.eratw.port.spi
+import com.eratw.port.spi.jvm.JvmTextCodecPort
 import org.junit.jupiter.api.Test
 import java.nio.charset.Charset
 import kotlin.test.assertEquals

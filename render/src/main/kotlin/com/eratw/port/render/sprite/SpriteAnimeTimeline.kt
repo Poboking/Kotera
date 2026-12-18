@@ -1,3 +1,4 @@
+/** C 档：依赖 core.host 尚未上移 commonMain */
 package com.eratw.port.render.sprite
 
 import com.eratw.port.core.host.SpritePool

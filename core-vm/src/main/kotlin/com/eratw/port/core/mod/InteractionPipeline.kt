@@ -288,7 +288,7 @@ class InteractionPipeline private constructor(
                 key = context.interaction.interactionId,
                 outcome = outcome,
                 reasonCode = reasonCode,
-                detail = { cause.javaClass.simpleName.ifEmpty { cause.javaClass.name } },
+                detail = { cause::class.simpleName.orEmpty().ifEmpty { cause::class.qualifiedName.orEmpty() } },
             )
         }
     }

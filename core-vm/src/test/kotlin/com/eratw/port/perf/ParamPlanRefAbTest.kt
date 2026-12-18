@@ -37,7 +37,7 @@ class ParamPlanRefAbTest {
         val save = Path.of("..", "fixtures", "saves", "save03.sav").normalize()
         assumeTrue(gameRoot != null && erbcDir != null && Files.exists(save), "缺环境或存档")
 
-        val metadata = BootMetadata.read(erbcDir!!.resolve("program.meta"))
+        val metadata = BootMetadata.read((erbcDir!!.resolve("program.meta")).toString())
         fun newSession(): GameSession {
             val program = ProgramLoader.loadMapped(erbcDir.resolve("program.erbc"), flatStatements = true) { }
             val s = GameSession(

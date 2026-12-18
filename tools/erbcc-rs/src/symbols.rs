@@ -8,7 +8,7 @@
 //! ## 语义分工（为什么这里只有序列化）
 //!
 //! 装载序与比较结果的**判定权留在 JVM**：ja-JP Collator 是 ADR-006 的冻结口径
-//! （`core-vm/src/main/kotlin/com/eratw/port/core/frontend/Symbols.kt:444-451` 的
+//! （`core-vm/src/jvmMain/kotlin/com/eratw/port/core/frontend/Symbols.kt:444-451` 的
 //! `nameComparator`，strength=TERTIARY），Rust 侧**不复刻比较器、不引入 ICU**
 //! （契约 §2：`icu_collator` 本机拉不到，方向也不对）。本模块只吃 kernel 给的**读数**
 //! （`symbols --json` 写出的机器可读摘要 + `--collator-check` 的报告行），

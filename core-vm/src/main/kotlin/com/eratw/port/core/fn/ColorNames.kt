@@ -1,6 +1,6 @@
 package com.eratw.port.core.fn
 
-import java.util.Locale
+import com.eratw.port.core.host.TextCase
 
 /**
  * 命名色表——本仓唯一权威（COLOR-SYNC，契约 CONTRACT-M4-C §2 c-colorsync）。
@@ -52,8 +52,8 @@ import java.util.Locale
  * `aqua` / `cyan`、`fuchsia` / `magenta` 是框架里各自独立的 KnownColor 成员，属真名，保留。
  *
  * 查表大小写不敏感（框架用 OrdinalIgnoreCase，实测 `WHITE` / `White` 同值），键一律小写；
- * 小写化走 [key]（`Locale.ROOT`）而不是无参 `lowercase()`，避免土耳其语环境下 `Ivory` /
- * `IndianRed` 的 `I` 被折成无点 `ı` 而查不到。框架不做 trim：实测 `"red "` 的 `A == 0`，
+ * 小写化走 [key]（[TextCase.lower]，Kotlin 无参 lowercase 即 ROOT 全映射），避免土耳其语环境下
+ * `Ivory` / `IndianRed` 的 `I` 被折成无点 `ı` 而查不到。框架不做 trim：实测 `"red "` 的 `A == 0`，
  * 所以 [key] 也不去空白。
  *
  * @see BY_NAME 唯一名单（140 项）
@@ -141,10 +141,10 @@ object ColorNames {
      * 把调用方给的名字折成本表的键。
      *
      * 只做小写化、不做 trim（spec: 框架 `Color.FromName` 不 trim，实测 `"red "` 的 `A == 0`）。
-     * 用 `Locale.ROOT` 而不是平台默认 locale，否则 `Ivory` 一类首字母 `I` 在土耳其语环境下
-     * 折不出 `i`。
+     * 经 [TextCase.lower] 锁 ROOT 全映射（Kotlin 无参 lowercase 即 ROOT），不用平台默认 locale，
+     * 否则 `Ivory` 一类首字母 `I` 在土耳其语环境下折不出 `i`。
      */
-    fun key(name: String): String = name.lowercase(Locale.ROOT)
+    fun key(name: String): String = TextCase.lower(name)
 
     /** 按名取 0xRRGGBB；未命中（含 `transparent`、系统色名、`grey` 系拼写）返回 null。 */
     fun rgb(name: String): Int? = BY_NAME[key(name)]

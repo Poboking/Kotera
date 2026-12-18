@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = ["frame-ir", "canvas", "desktop", "host-ffi", "demo", "android-jni", "vm-native", "eratw-vm-ir", "eratw-kernel-wire", "eratw-vm-store", "eratw-vm-tables", "eratw-vm-text", "eratw-vm-rng", "eratw-vm-types", "eratw-vm-ports", "eratw-vm-exec", "eratw-vm-builtins", "eratw-kernel-ffi", "eratw-vm-save", "eratw-vm-runtime"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+frame-ir = { path = "frame-ir" }
+canvas = { path = "canvas" }
+desktop = { path = "desktop" }
+host-ffi = { path = "host-ffi" }
+imgio = "0.2.0"
+wgpu = "31.0.1"
+cosmic-text = "0.19.0"
+swash = "0.2"
+bytemuck = { version = "1.25", features = ["derive"] }
+pollster = "1.0"
+png = "0.18"
+winit = "0.30"
+jni = "0.22"
+env_logger = "0.11"
+log = "0.4"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[profile.dev]
+# SDF 生成是纯 CPU 暴力循环，dev 档也要能跑 1000 字 PoC
+opt-level = 2

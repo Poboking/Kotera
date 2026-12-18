@@ -1,8 +1,6 @@
 package com.eratw.port.core.patch
 
 import com.eratw.port.core.code.SymbolCatalog
-import java.util.Locale
-
 /**
  * 外部导入解析表（M2-1 Linker 的核心裁决面之一，ABI-4/7）。
  *
@@ -34,7 +32,7 @@ import java.util.Locale
  * **不查 CALL 目标名**，整组拒 = 「别家能导我们不能导」的第三大来源。
  * 维持拒绝的只剩包形状病态（空白 / 重复名 / packageId 重复）。
  *
- * 解析不做 trim / 大小写改写以外的事：键按 `uppercase(Locale.ROOT)` 归一（与
+ * 解析不做 trim / 大小写改写以外的事：键按 `uppercase()` 归一（与
  * `FuncMeta.key` / `Config.StrComper` 同口径），**原文保留**用于诊断与回填日志。
  */
 class ExternalImportTable private constructor(
@@ -55,7 +53,7 @@ class ExternalImportTable private constructor(
             imports.associateBy { it.key }
 
         /** 原文名（忽略大小写）→ 解析结果；未声明导入 = null。 */
-        fun importOf(name: String): ResolvedImport? = byKey[name.uppercase(Locale.ROOT)]
+        fun importOf(name: String): ResolvedImport? = byKey[name.uppercase()]
 
         /** 链接器回填用：extIdx → 物理下标（按哨兵序）。 */
         fun physicalIndices(): IntArray = IntArray(imports.size) { imports[it].physicalIndex }
@@ -145,7 +143,7 @@ class ExternalImportTable private constructor(
                             "externalCalls 第 $index 项为空",
                         )
                     }
-                    val key = raw.uppercase(Locale.ROOT)
+                    val key = raw.uppercase()
                     if (!seenKeys.add(key)) {
                         throw ImportResolutionException(
                             descriptor.packageId,

@@ -9,9 +9,19 @@
 //! - 其余量级：科学记数，一位整数位 + 至少一位小数 + 大写 `E`，指数不带 `+`（`1.0E7`、`1.0E-4`）；
 //! - 特殊值：`NaN`、`Infinity`、`-Infinity`、`-0.0`。
 //!
-//! 已知边界：最短数字的选择在「同一长度有多个可回环候选」时，Java 的取舍与 Rust 的
-//! `{:e}` 可能不同（经典例子：最小次正规数 Java 出 `4.9E-324`）。差异清单由
-//! `devtools/erbcc_semantics_diff.py` 的全空间/边界对拍给出，不靠猜。
+//! 已知边界（F-A-03，P1 待立项）：本函数直接把 Rust `format!("{:e}")` 的最短尾数重排为
+//! Java 展示形，**未实现** Java `FloatingDecimal` 的候选选择；次正规区间、以及同一最短长度
+//! 存在多个可回环十进制候选（tie-breaking）时，与 `Double.toString` 不等价。JDK17 实测锚：
+//! `Double.toString(Double.MIN_VALUE)` = `"4.9E-324"`、`Double.toString(5e-324)` = `"4.9E-324"`；
+//! Rust 侧 `format!("{:e}", 5e-324_f64)` 实测 = `"5e-324"`（rustc 1.99 复跑），经本函数尾数
+//! 重排得到 `"5.0E-324"`，与 Java 的 `"4.9E-324"` 不等价。
+//!
+//! 影响面：`meta_build.rs` 五处浮点字面量元数据（约 :1300/:1319/:2773/:2975/:3004）与
+//! `cmd/semdiff.rs` 的 float 子命令；当前 261116 干净语料的浮点常量多为常规量级，不触发。
+//!
+//! 处置授权（2026-12-10 lane fix-rustfront）：本轮**不移植** `FloatingDecimal`，仅诚实标注 +
+//! 记待立项；后续要么引入与 Java 同算法的最短表示（或经 JVM/等价库），要么在次正规区间按
+//! Java 规则特判并补全空间对拍（`devtools/erbcc_semantics_diff.py float`）。差异清单由该脚本固化。
 
 const MAX_PLAIN_EXP10: i32 = 6; // |v| < 10^7 用定点
 const MIN_PLAIN_EXP10: i32 = -3; // |v| >= 10^-3 用定点
@@ -32,6 +42,8 @@ pub fn java_double_to_string(v: f64) -> String {
     let abs = v.abs();
 
     // Rust 的 `{:e}` 给出最短尾数 + 十进制指数：如 "1.2345e-7"、"1e0"。
+    // 注意：最短尾数选择不等价 Java FloatingDecimal（次正规 / tie 候选），见模块 KDoc
+    // 「F-A-03 待立项」；本轮授权不移植，勿在此处临时特判冒充等价。
     let sci = format!("{:e}", abs);
     let (mant, exp) = sci.split_once('e').expect("LowerExp 形如 <mant>e<exp>");
     let exp: i32 = exp.parse().expect("十进制指数");

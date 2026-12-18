@@ -1,6 +1,7 @@
 package com.eratw.port.core.fn
 
 import com.eratw.port.core.err.CodeEE
+import com.eratw.port.core.expr.DotNetDoubleFormat
 import com.eratw.port.core.expr.Expr
 import com.eratw.port.core.expr.OperandType
 import com.eratw.port.core.expr.Value
@@ -160,8 +161,8 @@ private fun xmlPool(c: BuiltinContext): XmlPool = c.store.aux.slot("xml") { XmlP
 private fun xmlKey(v: Value?): String = when (v) {
     is Value.IntV -> v.v.toString()
     is Value.StrV -> v.v
-    // TODO(verify): 浮点键/文本口径无 C# 证据（1.824 无浮点值）；按十进制文本处理
-    is Value.FloatV -> v.v.toString()
+    // TODO(verify): 浮点键/文本口径无 C# 证据（1.824 无浮点值）；按 .NET double.ToString() 十进制文本处理
+    is Value.FloatV -> DotNetDoubleFormat.format(v.v)
     null -> throw CodeEE("XML 文档键参数缺失")
 }
 
@@ -172,8 +173,8 @@ private fun xmlKey(v: Value?): String = when (v) {
 private fun xmlStr(v: Value?): String = when (v) {
     is Value.IntV -> v.v.toString()
     is Value.StrV -> v.v
-    // TODO(verify): 同 [xmlKey]，浮点按十进制文本
-    is Value.FloatV -> v.v.toString()
+    // TODO(verify): 同 [xmlKey]，浮点按 .NET double.ToString() 十进制文本
+    is Value.FloatV -> DotNetDoubleFormat.format(v.v)
     null -> ""
 }
 

@@ -52,7 +52,7 @@ class LoadTimingProbe {
             val program = ProgramLoader.loadMapped(erbc, mark)
             val total = (System.nanoTime() - begin) / 1_000_000L
             val metaBegin = System.nanoTime()
-            if (Files.isRegularFile(meta)) BootMetadata.read(meta)
+            if (Files.isRegularFile(meta)) BootMetadata.read((meta).toString())
             val metaMs = (System.nanoTime() - metaBegin) / 1_000_000L
             println(
                 "[load-timing] round=$round total=${total}ms " +

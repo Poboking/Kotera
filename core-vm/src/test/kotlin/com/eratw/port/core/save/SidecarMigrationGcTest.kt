@@ -313,7 +313,7 @@ class SidecarMigrationGcTest {
         write(root, "save01.sav", "槽一")
         write(root, "save09.sav.rt2", "孤儿侧车")
         val store = VariableStore()
-        SidecarSaveWiring.install(store, SidecarSaveWiring(NoopPort(), root))
+        SidecarSaveWiring.install(store, SidecarSaveWiring(NoopPort(), (root).toString()))
 
         val ops = FileSystemOps(store, RootedSaveFileIo(root), SaveConfig.ERATW)
 
@@ -355,7 +355,7 @@ class SidecarMigrationGcTest {
         assertTrue(Files.isRegularFile(root.resolve("save09.sav.rt2")), "构造期接线未装 ⇒ 孤儿原样（关态门恒 false）")
         assertTrue(SaveDiagnostics.snapshot().none { it.contains("SIDECAR_GC") }, "构造期不得有 GC 留痕")
 
-        SidecarSaveWiring.install(store, SidecarSaveWiring(NoopPort(), root))
+        SidecarSaveWiring.install(store, SidecarSaveWiring(NoopPort(), (root).toString()))
 
         assertFalse(Files.exists(root.resolve("save09.sav.rt2")), "接线安装后待办执行：孤儿被清")
         assertTrue(
@@ -377,7 +377,7 @@ class SidecarMigrationGcTest {
 
         assertEquals(SaveMigrationOutcome.MoveFailed, ops.saveFolderMigration.outcome)
         assertTrue(Files.isRegularFile(root.resolve("save09.sav.rt2")), "构造期孤儿原样")
-        SidecarSaveWiring.install(store, SidecarSaveWiring(NoopPort(), root))
+        SidecarSaveWiring.install(store, SidecarSaveWiring(NoopPort(), (root).toString()))
         assertFalse(Files.exists(root.resolve("save09.sav.rt2")), "MoveFailed 的搬运相位已跑完 ⇒ 接线后孤儿应被清")
     }
 
@@ -389,12 +389,12 @@ class SidecarMigrationGcTest {
         val store = VariableStore()
         FileSystemOps(store, RootedSaveFileIo(root), SaveConfig.ERATW)
 
-        SidecarSaveWiring.install(store, SidecarSaveWiring(NoopPort(), root))
+        SidecarSaveWiring.install(store, SidecarSaveWiring(NoopPort(), (root).toString()))
         assertFalse(Files.exists(root.resolve("save09.sav.rt2")), "首装执行待办")
 
         // 安装之后再出现的孤儿件不是迁移期残留，第二次 install 不得再扫（否则误删新档）。
         write(root, "save10.sav.rt2", "安装后放回")
-        SidecarSaveWiring.install(store, SidecarSaveWiring(NoopPort(), root))
+        SidecarSaveWiring.install(store, SidecarSaveWiring(NoopPort(), (root).toString()))
         assertTrue(Files.isRegularFile(root.resolve("save10.sav.rt2")), "一次性待办已耗尽 ⇒ 不得二次扫盘")
     }
 
@@ -408,7 +408,7 @@ class SidecarMigrationGcTest {
 
         assertEquals(SaveMigrationOutcome.NothingToMove, ops.saveFolderMigration.outcome)
         assertTrue(Files.isRegularFile(root.resolve("save09.sav.rt2")), "构造期接线未装 ⇒ 孤儿原样")
-        SidecarSaveWiring.install(store, SidecarSaveWiring(NoopPort(), root))
+        SidecarSaveWiring.install(store, SidecarSaveWiring(NoopPort(), (root).toString()))
         assertFalse(Files.exists(root.resolve("save09.sav.rt2")), "MODGC2 裁定 3：NothingToMove 也登记待办")
     }
 
@@ -423,7 +423,7 @@ class SidecarMigrationGcTest {
 
         assertEquals(SaveMigrationOutcome.FolderAlreadyExists, ops.saveFolderMigration.outcome)
         assertTrue(Files.isRegularFile(root.resolve("save09.sav.rt2")), "构造期接线未装 ⇒ 孤儿原样")
-        SidecarSaveWiring.install(store, SidecarSaveWiring(NoopPort(), root))
+        SidecarSaveWiring.install(store, SidecarSaveWiring(NoopPort(), (root).toString()))
         assertFalse(Files.exists(root.resolve("save09.sav.rt2")), "sav 已存在也登记待办 ⇒ 接线后清")
     }
 

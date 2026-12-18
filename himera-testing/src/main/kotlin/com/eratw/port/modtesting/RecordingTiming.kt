@@ -1,3 +1,4 @@
+/** C 档：引 mod-api jvmMain 的 TimingApi/TimingSample（mod-api/src/jvmMain/kotlin/com/eratw/port/modapi/TimingApi.kt）。 */
 package com.eratw.port.modtesting
 
 import com.eratw.port.modapi.TimingApi

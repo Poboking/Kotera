@@ -133,7 +133,7 @@ object RuntimeSnapshotSections {
             ),
         )
     }.getOrElse { e ->
-        Section(VARS, linkedMapOf("error" to Value.Text(e.javaClass.simpleName + ": " + (e.message ?: ""))))
+        Section(VARS, linkedMapOf("error" to Value.Text(e::class.simpleName.orEmpty() + ": " + (e.message ?: ""))))
     }
 
     /**

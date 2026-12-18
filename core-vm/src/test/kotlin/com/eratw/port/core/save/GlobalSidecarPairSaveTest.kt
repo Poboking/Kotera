@@ -173,7 +173,7 @@ class GlobalSidecarPairSaveTest {
         port.corruptCapture = corruptCapture
         port.shiftBinding = shiftBinding
         port.throwOnCapture = throwOnCapture
-        GlobalSidecarSaveWiring.install(store, GlobalSidecarSaveWiring(port, temp))
+        GlobalSidecarSaveWiring.install(store, GlobalSidecarSaveWiring(port, (temp).toString()))
         val fs = FileSystemOps(
             store,
             RootedSaveFileIo(temp),

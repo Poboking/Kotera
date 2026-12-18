@@ -201,7 +201,7 @@ object ArgBuilders {
      * `Instruction` = "命令:"（Lang.cs:1918，emuera-zhs.xml:434），
      * `TooManyArg` = "参数过多"（Lang.cs:1930，emuera-zhs.xml:437）。
      * 故 `INPUTS "ANS", 0, 1` 在 PC 上打的是 `INPUTS命令:参数过多`
-     * （装载告警基准 `docs/agent/golden-pc-loadwarnings.txt:4`，同款 BINPUTS 见 `:5`；
+     * （装载告警基准 `docs/golden-pc-loadwarnings.txt:4`，同款 BINPUTS 见 `:5`；
      * 语句侧触发点 ArgumentParser.cs:1157 与 SP_INPUTS 的 `:1155-1163`）。
      * 本侧统一走 [LangKey.TooManyArg] + [argPrefix]（CMP-60 渲染层），与基准逐字一致。
      */

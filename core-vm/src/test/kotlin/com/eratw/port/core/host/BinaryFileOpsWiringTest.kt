@@ -107,7 +107,7 @@ class BinaryFileOpsWiringTest {
 
     @Test
     fun `writeBytes 根内落盘并读回同一字节串`() = withTempRoot("eratw-bin-rooted") { root ->
-        val ops = RootedFileOps(root)
+        val ops = RootedFileOps((root).toString())
         // 含 0x00 / 负字节 / 高位字节：文本通道会损坏的形态（接口 KDoc 的立项理由）
         val bytes = byteArrayOf(0x89.toByte(), 0x50, 0x00, -1, 0x7F.toByte(), -128, 0x4E, 0x47)
         assertTrue(ops.writeBytes("out.bin", bytes), "根内写必须成功（true）")
@@ -121,7 +121,7 @@ class BinaryFileOpsWiringTest {
      */
     @Test
     fun `writeBytes 创建缺失父目录`() = withTempRoot("eratw-bin-parent") { root ->
-        val ops = RootedFileOps(root)
+        val ops = RootedFileOps((root).toString())
         assertTrue(ops.writeBytes("sav/img0005.png", byteArrayOf(1, 2, 3)))
         assertTrue(Files.isDirectory(root.resolve("sav")), "sav 层须由写侧创建")
         // 多层缺失同样创建（`Directory.CreateDirectory` 本就整链创建，Config.cs:547 同形；
@@ -136,7 +136,7 @@ class BinaryFileOpsWiringTest {
      */
     @Test
     fun `writeBytes 是覆盖语义而非追加`() = withTempRoot("eratw-bin-overwrite") { root ->
-        val ops = RootedFileOps(root)
+        val ops = RootedFileOps((root).toString())
         assertTrue(ops.writeBytes("x.bin", byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8)))
         assertTrue(ops.writeBytes("x.bin", byteArrayOf(-1, -2, -3, -4)))
         val back = Files.readAllBytes(root.resolve("x.bin"))
@@ -149,7 +149,7 @@ class BinaryFileOpsWiringTest {
     fun `writeBytes 拒绝出根路径`() = withTempRoot("eratw-bin-escape") { root ->
         val outside = Files.createTempDirectory("eratw-bin-outside")
         try {
-            val ops = RootedFileOps(root)
+            val ops = RootedFileOps((root).toString())
             assertFalse(ops.writeBytes("../escape.bin", byteArrayOf(1)), "上跳出根必须 false")
             assertFalse(ops.writeBytes("sub/../../escape.bin", byteArrayOf(1)), "多级上跳同样 false")
             assertFalse(ops.writeBytes(outside.resolve("abs.bin").toString(), byteArrayOf(1)), "绝对根外必须 false")
@@ -171,7 +171,7 @@ class BinaryFileOpsWiringTest {
      */
     @Test
     fun `writeBytes 的 IO 失败折成 false 不抛异常`() = withTempRoot("eratw-bin-iofail") { root ->
-        val ops = RootedFileOps(root)
+        val ops = RootedFileOps((root).toString())
         Files.createDirectories(root.resolve("blocked.bin"))
         assertFalse(ops.writeBytes("blocked.bin", byteArrayOf(1, 2, 3)), "写进目录必须折成 false")
     }
@@ -184,7 +184,7 @@ class BinaryFileOpsWiringTest {
      */
     @Test
     fun `写闸关时二进制与文本共用同一计数器`() = withTempRoot("eratw-bin-blocked") { root ->
-        val ops = WriteBlockedFileOps(RootedFileOps(root), writable = null)
+        val ops = WriteBlockedFileOps(RootedFileOps((root).toString()), writable = null)
         assertEquals(0, ops.blockedWrites)
         assertFalse(ops.writeBytes("out.bin", byteArrayOf(1, 2)), "闸关必须 false（GSAVE 由此折 0）")
         assertEquals(1, ops.blockedWrites, "二进制拒写同样计数")
@@ -199,7 +199,7 @@ class BinaryFileOpsWiringTest {
     fun `写闸开时二进制转发到放行根`() = withTempRoot("eratw-bin-forward") { root ->
         val wroot = Files.createTempDirectory("eratw-bin-writable")
         try {
-            val ops = WriteBlockedFileOps(RootedFileOps(root), RootedFileOps(wroot))
+            val ops = WriteBlockedFileOps(RootedFileOps((root).toString()), RootedFileOps((wroot).toString()))
             val bytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0, -1)
             assertTrue(ops.writeBytes("sav/img0006.png", bytes), "放行态转发必须 true")
             assertTrue(bytes.contentEquals(Files.readAllBytes(wroot.resolve("sav/img0006.png"))))
@@ -220,7 +220,7 @@ class BinaryFileOpsWiringTest {
     @Test
     fun `放行目标无二进制通道时按未接线折 false`() = withTempRoot("eratw-bin-nobin") { root ->
         val target = NoBinOps()
-        val ops = WriteBlockedFileOps(RootedFileOps(root), writable = target)
+        val ops = WriteBlockedFileOps(RootedFileOps((root).toString()), writable = target)
         assertFalse(ops.writeBytes("x.bin", byteArrayOf(1)))
         assertEquals(0, ops.blockedWrites, "闸开而无通道 ≠ 闸拒写")
         // 文本通道不受影响，仍可转发
@@ -237,7 +237,7 @@ class BinaryFileOpsWiringTest {
      */
     @Test
     fun `GSAVE 经 RootedBuiltinHost 写真 PNG 字节等于 toSavePng`() = withTempRoot("eratw-bin-gsave-rooted") { root ->
-        val ctx = BinCtx(RootedBuiltinHost(root))
+        val ctx = BinCtx(RootedBuiltinHost((root).toString()))
         // GSAVE 的路径 = {Config.SavDir}img{index:0000}.png（FunctionMethodCreator.cs:9471-9474）；
         // 条目表出厂 UseSaveFolder=false ⇒ 显式装 YES 才落 sav/
         SaveWiring.install(ctx.store, SaveConfig(useSaveFolder = true), 20)
@@ -267,7 +267,7 @@ class BinaryFileOpsWiringTest {
     fun `GSAVE 经 ConsoleBuiltinHost writeRoot 写真 PNG`() = withTempRoot("eratw-bin-gsave-console") { root ->
         val wroot = Files.createTempDirectory("eratw-bin-gsave-writable")
         try {
-            val host = ConsoleBuiltinHost(root, writeRoot = wroot)
+            val host = ConsoleBuiltinHost((root).toString(), writeRoot = (wroot).toString())
             val ctx = BinCtx(host)
             SaveWiring.install(ctx.store, SaveConfig(useSaveFolder = true), 20)
             assertEquals(1L, ctx.i("GCREATE", 10, 3, 2))
@@ -291,7 +291,7 @@ class BinaryFileOpsWiringTest {
      */
     @Test
     fun `GSAVE 在拒写宿主返回 0 零落盘并计数`() = withTempRoot("eratw-bin-gsave-blocked") { root ->
-        val host = ConsoleBuiltinHost(root)
+        val host = ConsoleBuiltinHost((root).toString())
         val ctx = BinCtx(host)
         assertEquals(1L, ctx.i("GCREATE", 10, 2, 2))
         assertEquals(0L, ctx.i("GSAVE", 10, 0), "闸关写失败 ⇒ 0（:8122-8130 同口径）")

@@ -1,7 +1,7 @@
 package com.eratw.port.core.code
 
+import com.eratw.port.core.host.TextCase
 import com.eratw.port.core.proc.FuncMeta
-import java.util.Locale
 
 /**
  * LSC（Linked Symbol Catalog）数据模型与纯构建器 —— ABI-7 候选契约
@@ -132,7 +132,7 @@ class SymbolCatalog private constructor(
 ) {
     /** 规范键的胜者物理下标；无绑定（含事件键）返回 -1。 */
     fun winnerIndexOf(key: String): Int =
-        bindings[key.uppercase(Locale.ROOT)]?.physicalIndex ?: -1
+        bindings[TextCase.upper(key)]?.physicalIndex ?: -1
 
     /** 名字通道的最终执行入口；事件与未知名返回 -1。 */
     fun entryIndexOf(key: String): Int {
@@ -159,7 +159,7 @@ class SymbolCatalog private constructor(
 
     /** 事件名的全部成员（链接序）；非事件或未知名返回空表。 */
     fun eventMembersOf(key: String): List<FunctionBinding> =
-        events[key.uppercase(Locale.ROOT)] ?: emptyList()
+        events[TextCase.upper(key)] ?: emptyList()
 
     /** CALL_SUPER 目标：该物理实现的前一实现；无则 -1。 */
     fun superIndexOf(physicalIndex: Int): Int =
@@ -271,7 +271,7 @@ class SymbolCatalog private constructor(
         ): Map<String, Int> {
             val normalized = HashMap<String, Int>()
             for ((key, head) in aspectHeads) {
-                val norm = key.uppercase(Locale.ROOT)
+                val norm = TextCase.upper(key)
                 require(head in 0 until size) { "切面链头下标越界: $key -> $head" }
                 val headCandidate = candidates.firstOrNull { it.meta.index == head }
                 require(headCandidate != null && !headCandidate.meta.isEvent) {

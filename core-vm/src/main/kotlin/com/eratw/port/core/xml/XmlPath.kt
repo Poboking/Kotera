@@ -1,7 +1,5 @@
 package com.eratw.port.core.xml
 
-import java.util.IdentityHashMap
-
 /**
  * XPath 选择器（对应 .NET `XmlDocument.SelectNodes`，覆盖基准与语料实际用到的子集）。
  *
@@ -777,34 +775,47 @@ object XmlPath {
 
     /** 文档序索引（惰性构建）：用于联合去重与多上下文步的归并。 */
     private class DocOrder(private val doc: XmlDocument) {
-        private var index: IdentityHashMap<XmlNode, Int>? = null
+        companion object {
+            /** DOM 节点数的预分配容量上界（仅初始桶数，超出自动扩容）。 */
+            private const val INITIAL_CAPACITY = 1024
+        }
+
+        private var index: HashMap<RefKey<XmlNode>, Int>? = null
 
         fun sort(nodes: List<XmlNode>): List<XmlNode> {
             if (nodes.isEmpty()) return emptyList()
             if (nodes.size == 1) return nodes
             val idx = index ?: build().also { index = it }
-            val seen = IdentityHashMap<XmlNode, Boolean>(nodes.size * 2)
+            val seen = HashSet<RefKey<XmlNode>>(nodes.size * 2)
             val out = ArrayList<XmlNode>(nodes.size)
-            for (n in nodes) if (seen.put(n, true) == null) out.add(n)
+            for (n in nodes) if (seen.add(RefKey(n))) out.add(n)
             // 文档序：元素 → 它的属性 → 它的子节点（与 XPath / .NET 一致）
             out.sortWith(Comparator { a, b ->
-                (idx[a] ?: Int.MAX_VALUE).compareTo(idx[b] ?: Int.MAX_VALUE)
+                (idx[RefKey(a)] ?: Int.MAX_VALUE).compareTo(idx[RefKey(b)] ?: Int.MAX_VALUE)
             })
             return out
         }
 
-        private fun build(): IdentityHashMap<XmlNode, Int> {
-            val map = IdentityHashMap<XmlNode, Int>(1024)
+        private fun build(): HashMap<RefKey<XmlNode>, Int> {
+            val map = HashMap<RefKey<XmlNode>, Int>(INITIAL_CAPACITY)
             var next = 0
             fun walk(n: XmlNode) {
-                map[n] = next++
+                map[RefKey(n)] = next++
                 if (n is XmlElement) {
-                    for (a in n.attributes) map[a] = next++
+                    for (a in n.attributes) map[RefKey(a)] = next++
                 }
                 for (c in childNodes(n)) walk(c)
             }
             walk(doc)
             return map
+        }
+
+        /** 引用相等键：复刻 IdentityHashMap 的按实例身份语义（DOM 节点结构相等 ≠ 同一节点）。 */
+        private class RefKey<T : Any>(val value: T) {
+            override fun equals(other: Any?): Boolean =
+                other is RefKey<*> && value === other.value
+
+            override fun hashCode(): Int = System.identityHashCode(value)
         }
     }
 }

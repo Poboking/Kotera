@@ -96,10 +96,10 @@ object ScenarioFixtures {
         val root = File(workRoot, scenario.id)
         val repo = File(root, "repo")
         val version = expectation.version ?: DEFAULT_FIXTURE_VERSION
-        File(repo, "core-vm/src/main/kotlin/com/eratw/port/core/Version.kt").apply {
+        File(repo, "core-vm/src/commonMain/kotlin/com/eratw/port/core/Version.kt").apply {
             parentFile.mkdirs()
         }.writeText(versionSource(version))
-        File(repo, "core-vm/src/main/kotlin/com/eratw/port/core/Extra.kt").apply {
+        File(repo, "core-vm/src/commonMain/kotlin/com/eratw/port/core/Extra.kt").apply {
             parentFile.mkdirs()
         }.writeText("package com.eratw.port.core\n\nobject Extra\n")
         File(repo, "tools/erbcc/src/main/kotlin/com/eratw/port/erbcc/Main.kt").apply {
@@ -168,12 +168,16 @@ internal class ScenarioParts(
  * fixture repo 的编译器指纹现算（`<digest> to <fileCount>`）。
  *
  * 口径与 buildSrc `compilerDigestOf` / erbcc `ErbcCompilerDigest.compute` /
- * devtools/erbc_freshness_probe.py 逐字同源：两棵源码树全部 .kt，相对仓库根路径
- * `\`→`/` 合流后全局字典序，逐文件
+ * devtools/erbc_freshness_probe.py 逐字同源：三棵源码树（core-vm commonMain + jvmMain +
+ * erbcc 驱动）全部 .kt，相对仓库根路径 `\`→`/` 合流后全局字典序，逐文件
  * `u32be(路径字节数) ‖ 路径 UTF-8 ‖ u32be(文件字节数) ‖ 文件字节` 喂 SHA-256。
  */
 fun fixtureCompilerDigest(repoRoot: File): Pair<String, Int> {
-    val roots = listOf("core-vm/src/main/kotlin", "tools/erbcc/src/main/kotlin")
+    val roots = listOf(
+        "core-vm/src/commonMain/kotlin",
+        "core-vm/src/jvmMain/kotlin",
+        "tools/erbcc/src/main/kotlin",
+    )
     val files = roots.flatMap { rel ->
         File(repoRoot, rel).walkTopDown()
             .filter { it.isFile && it.name.endsWith(".kt") }
@@ -185,7 +189,13 @@ fun fixtureCompilerDigest(repoRoot: File): Pair<String, Int> {
 
 /** fixture repo 的版本单源现算（Version.kt 的 `VERSION = "..."`）。 */
 fun fixtureVersionOf(repoRoot: File): String {
-    val src = File(repoRoot, "core-vm/src/main/kotlin/com/eratw/port/core/Version.kt")
+    val candidates = listOf(
+        "core-vm/src/commonMain/kotlin/com/eratw/port/core/Version.kt",
+        "core-vm/src/jvmMain/kotlin/com/eratw/port/core/Version.kt",
+        "core-vm/src/main/kotlin/com/eratw/port/core/Version.kt",
+    )
+    val src = candidates.map { File(repoRoot, it) }.firstOrNull { it.isFile }
+        ?: error("找不到版本单源（候选 ${candidates.joinToString(" / ")}）")
     val m = Regex("""\bVERSION\s*:\s*String\s*=\s*"([^"]+)"""").find(src.readText())
     return m?.groupValues?.get(1) ?: error("无法从 $src 解析 Version.VERSION")
 }

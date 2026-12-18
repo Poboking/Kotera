@@ -4,8 +4,6 @@ import com.eratw.port.core.entity.ComponentSchema
 import com.eratw.port.core.entity.EntityArchetype
 import com.eratw.port.core.entity.RelationshipSchema
 import com.eratw.port.core.vars.DimSpec
-import java.util.Locale
-
 /**
  * Module 描述符与声明契约 —— ABI-4/ABI-5 候选面（era-arch-v61u.md §2/§5/§10；
  * 逐项过 Gate 后才冻结）。
@@ -366,15 +364,15 @@ data class ModuleDescriptor(
 
     /** 覆盖声明键归一（大写，IGNORE CASE 口径同 Config.StrComper）。 */
     fun normalizedOverrideKeys(): Set<String> =
-        overrideFunctions.mapTo(HashSet()) { it.uppercase(Locale.ROOT) }
+        overrideFunctions.mapTo(HashSet()) { it.uppercase() }
 
     /** entity-ref 声明键归一（口径同覆盖键）。 */
     fun normalizedEntityRefKeys(): Set<String> =
-        entityRefs.mapTo(HashSet()) { it.uppercase(Locale.ROOT) }
+        entityRefs.mapTo(HashSet()) { it.uppercase() }
 
     /** 某函数键是否显式声明了覆盖（键先归一）。 */
     fun policyFor(functionKey: String): OverridePolicy =
-        if (functionKey.uppercase(Locale.ROOT) in normalizedOverrideKeys()) {
+        if (functionKey.uppercase() in normalizedOverrideKeys()) {
             OverridePolicy.OVERWRITE
         } else {
             OverridePolicy.FORBID

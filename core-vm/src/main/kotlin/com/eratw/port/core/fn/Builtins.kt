@@ -28,8 +28,7 @@ import com.eratw.port.core.lexer.lexerMacrosOf
 import com.eratw.port.core.sql.SqlDriver
 import com.eratw.port.core.sql.registerSqlMethods
 import com.eratw.port.core.vars.VariableStore
-import java.time.ZoneId
-import java.util.TreeMap
+import com.eratw.port.spi.jvm.JvmClockPort
 
 /**
  * 表达式内建方法层。对应原版 `GameData.Function`（FunctionMethodCreator.cs 注册表 +
@@ -90,18 +89,28 @@ interface BuiltinHost {
     fun clockMillis(): Long = System.currentTimeMillis()
 
     /**
-     * GETTIME 家族的**本地时区**注入点（与 [clockMillis] 同一条协议）。
+     * 本地时区偏移秒数（common 口径，K1-P6 时间族新注入面）。
      *
      * 原版 `DateTime.Now` 是 .NET 本地墙上时间（spec: `FunctionMethodCreator.cs:4008`），
-     * 移植侧的「本地」从 JVM `ZoneId.systemDefault()` 读 —— 那是装置面输入，会从三处
-     * 漏进可见状态：GETTIMES 文本、GETMILLISECOND/GETSECOND 数值、DT 行主键 ticks
-     * （`MapDataTableMethods` 的 `nextRowId`）。E2E/L3 装置钉钟之后若不钉时区，
-     * L3 状态哈希链从 #10 GOLDEN_XMLMAP（DT ticks 写进 RESULT:1 起的格）起仍跨环境漂移
-     * （2026-10-22 实测：同一台机 Asia/Shanghai 与 America/New_York 两轮链尾不同）。
-     * 缺省 = `ZoneId.systemDefault()`（产线语义不变）；装置侧覆写钉 UTC
-     * （`GoldenPipeline` 的 `E2E_PINNED_ZONE_ID`）。
+     * 移植侧的「本地」= 该瞬间相对 UTC 的偏移秒（UTC+8 = 28800），由
+     * [com.eratw.port.spi.ClockPort.zoneOffsetSeconds] 给真值（DST 感知），民用字段折算在
+     * `com.eratw.port.core.host.PortTime` 纯 Kotlin 完成。缺省走 JvmClockPort（系统默认时区，
+     * 产线语义不变）；宿主可覆写本方法钉时区（如 E2E/L3 装置钉 UTC）。
+     *
+     * 与 [zoneId] 的关系：[zoneId] 是**过渡桥**（StatementExecutor 的 GETTIME 语句与
+     * MapDataTableMethods.nextRowId 仍消费 java.time.ZoneId），新代码一律用本方法 + PortTime；
+     * 待这两个旧消费方迁到偏移秒后，删除 [zoneId] 与其 java.time 依赖（需组长接线）。
      */
-    fun zoneId(): ZoneId = ZoneId.systemDefault()
+    fun zoneOffsetSeconds(epochMillis: Long): Int = JvmClockPort().zoneOffsetSeconds(epochMillis)
+
+    /**
+     * 过渡桥：JVM 时区对象注入点，仅供尚未迁到 [zoneOffsetSeconds] 的旧消费方使用
+     * （StatementExecutor.kt 的 GETTIME 语句、MapDataTableMethods.kt 的 nextRowId）。
+     *
+     * 新时间族代码不要调用本方法；它保留 java.time.ZoneId 类型是为了让非本波独占文件
+     * 继续编译。缺省 = 系统默认时区（产线语义不变）。旧消费方迁移完成后本方法应删除。
+     */
+    fun zoneId(): java.time.ZoneId = java.time.ZoneId.systemDefault()
 
     /** 货币标签（MONEYSTR）。spec: Config.MoneyLabel */
     val moneyLabel: String get() = "$"
@@ -927,15 +936,18 @@ class BuiltinMethod(
  * spec: FunctionMethodCreator.cs:9040）。
  */
 class BuiltinRegistry {
-    // String.CASE_INSENSITIVE_ORDER 是逐字符大小写折叠，与 C# OrdinalIgnoreCase 等价（ASCII 域）
-    private val map = TreeMap<String, BuiltinMethod>(String.CASE_INSENSITIVE_ORDER)
+    // String.CASE_INSENSITIVE_ORDER 是逐字符大小写折叠，与 C# OrdinalIgnoreCase 等价（ASCII 域）。
+    // 用 kotlin.collections.sortedMapOf（JVM 上即 TreeMap），不 import java.util.TreeMap；
+    // 字段静态类型即 sortedMapOf 返回的 SortedMap 接口面，private 无跨模块公开签名。
+    private val map = sortedMapOf<String, BuiltinMethod>(String.CASE_INSENSITIVE_ORDER)
 
     /**
      * 精确名快查表（2026-10-23 真机性能点）。
      *
      * 编译产物里的方法名大小写已经固定，运行期绝大多数查询是**同一个字面串**反复查：
-     * 走 [TreeMap] 的比较器是逐字符折叠（真机采样里 `String$CaseInsensitiveComparator`
-     * 占世界初始化那页 2%）。这里按原样名字做一次 O(1) 缓存；未命中才回到大小写不敏感表。
+     * 走大小写不敏感比较器（sortedMapOf 的 CASE_INSENSITIVE_ORDER）是逐字符折叠
+     * （真机采样里 `String$CaseInsensitiveComparator` 占世界初始化那页 2%）。这里按原样名字
+     * 做一次 O(1) 缓存；未命中才回到大小写不敏感表。
      * 值只增不减（名字集合有限），与注册表同寿命。
      */
     private val exactCache = java.util.concurrent.ConcurrentHashMap<String, BuiltinMethod>()
@@ -1254,7 +1266,7 @@ open class BuiltinEvalContext(
         class UserFn(val fn: (List<Value?>) -> Value) : FnDispatch()
         class BuiltinFn(val m: BuiltinMethod) : FnDispatch()
 
-        /** 宿主表达式函数（lane-07b）：载荷同内建描述符，arity/eval 口径一致。 */
+        /** 宿主表达式函数：载荷同内建描述符，arity/eval 口径一致。 */
         class HostFn(val m: BuiltinMethod) : FnDispatch()
         object Undefined : FnDispatch()
     }

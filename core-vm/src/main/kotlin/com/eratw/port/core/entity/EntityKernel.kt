@@ -1,7 +1,5 @@
 package com.eratw.port.core.entity
 
-import java.util.Locale
-
 /**
  * 实体内核实现（M4-1；[IEntityKernel] 的唯一后端，双栖内置函数 ENTITY_* 族的落点）。
  *
@@ -55,7 +53,7 @@ class EntityKernel(
         val seenFields = HashMap<String, ComponentFieldSpec>()
         for (s in schemas) {
             for (f in s.fields) {
-                val key = f.name.uppercase(Locale.ROOT)
+                val key = f.name.uppercase()
                 val prev = seenFields.put(key, f)
                 require(prev == null || prev.type == f.type && prev.isEntityRef == f.isEntityRef) {
                     "字段 $key 跨 schema 声明冲突（声明事务应已拦，内核快照构造兜底）"
@@ -65,7 +63,7 @@ class EntityKernel(
         fieldTypes = seenFields
         val rel = HashMap<String, RelationshipSchema>()
         for (r in relationshipSchemas) {
-            val key = r.name.uppercase(Locale.ROOT)
+            val key = r.name.uppercase()
             require(rel.put(key, r) == null) { "关系类型 $key 重复（声明事务应已拦）" }
         }
         val inv = HashMap<String, String>()
@@ -79,7 +77,7 @@ class EntityKernel(
         // —— 否则 inverseName 只活在 writeEdge 内部，公开面查表即拒。
         for (r in relationshipSchemas) {
             if (!r.autoInverse) continue
-            val invKey = r.inverseName!!.uppercase(Locale.ROOT)
+            val invKey = r.inverseName!!.uppercase()
             rel.putIfAbsent(
                 invKey,
                 RelationshipSchema(
@@ -89,11 +87,11 @@ class EntityKernel(
                     cascadeOnDestroy = r.cascadeOnDestroy,
                 ),
             )
-            inv[r.name.uppercase(Locale.ROOT)] = invKey
+            inv[r.name.uppercase()] = invKey
         }
         relationSchemas = rel
         inverseOf = inv
-        archetypeKeys = archetypes.mapTo(HashSet()) { it.name.uppercase(Locale.ROOT) }
+        archetypeKeys = archetypes.mapTo(HashSet()) { it.name.uppercase() }
         require(initialCapacity > 0) { "初始容量必须为正: $initialCapacity" }
     }
 
@@ -151,7 +149,7 @@ class EntityKernel(
         require(pkgShortId in 1..EntityIdCodec.MAX_PKG_SHORT_ID) {
             "pkgShortId 越域: $pkgShortId（合法 1..${EntityIdCodec.MAX_PKG_SHORT_ID}）"
         }
-        val archKey = archetype.uppercase(Locale.ROOT)
+        val archKey = archetype.uppercase()
         require(archKey in archetypeKeys) { "原型未注册: $archetype" }
         val slot = allocateSlot() ?: return EntityIdCodec.NULL
         // 槽复用必须清组件列残值（列按槽位索引，不清 = 新实体读到被删实体的数据）。
@@ -245,13 +243,13 @@ class EntityKernel(
 
     override fun getInt(id: Long, field: String): Long {
         val slot = slotOf(id) ?: return 0L
-        if (fieldTypes[field.uppercase(Locale.ROOT)]?.type != ComponentFieldType.INT) return 0L
-        return intColumns[field.uppercase(Locale.ROOT)]?.get(slot) ?: 0L
+        if (fieldTypes[field.uppercase()]?.type != ComponentFieldType.INT) return 0L
+        return intColumns[field.uppercase()]?.get(slot) ?: 0L
     }
 
     override fun setInt(id: Long, field: String, value: Long): Boolean {
         val slot = slotOf(id) ?: return false
-        val key = field.uppercase(Locale.ROOT)
+        val key = field.uppercase()
         if (fieldTypes[key]?.type != ComponentFieldType.INT) return false
         val col = intColumns.getOrPut(key) { LongArray(capacity) }
         col[slot] = value
@@ -260,14 +258,14 @@ class EntityKernel(
 
     override fun getStr(id: Long, field: String): String {
         val slot = slotOf(id) ?: return ""
-        val key = field.uppercase(Locale.ROOT)
+        val key = field.uppercase()
         if (fieldTypes[key]?.type != ComponentFieldType.STR) return ""
         return strColumns[key]?.get(slot) ?: ""
     }
 
     override fun setStr(id: Long, field: String, value: String): Boolean {
         val slot = slotOf(id) ?: return false
-        val key = field.uppercase(Locale.ROOT)
+        val key = field.uppercase()
         if (fieldTypes[key]?.type != ComponentFieldType.STR) return false
         val col = strColumns.getOrPut(key) { arrayOfNulls(capacity) }
         col[slot] = value
@@ -281,21 +279,21 @@ class EntityKernel(
     override fun hasRelationKind(kind: String): Boolean = relationSchemaOf(kind) != null
 
     override fun relationSchemaOf(kind: String): RelationshipSchema? =
-        relationSchemas[kind.uppercase(Locale.ROOT)]
+        relationSchemas[kind.uppercase()]
 
     override fun addRelation(from: Long, kind: String, to: Long): Boolean {
-        val schema = relationSchemas[kind.uppercase(Locale.ROOT)] ?: return false
+        val schema = relationSchemas[kind.uppercase()] ?: return false
         if (slotOf(from) == null || slotOf(to) == null) return false
         if (!writeEdge(from, kind, to, schema.dedupeEdges)) return false
         // 自动反向边：走同一 writeEdge（内部路径不再递归），dedupe 口径一致。
-        val inverse = inverseOf[kind.uppercase(Locale.ROOT)]
+        val inverse = inverseOf[kind.uppercase()]
         if (inverse != null) writeEdge(to, inverse, from, schema.dedupeEdges)
         return true
     }
 
     /** 内部写边（不含 autoInverse 递归）；dedupe 命中返回 false，**不留空表残留**。 */
     private fun writeEdge(from: Long, kind: String, to: Long, dedupe: Boolean, value: Long = 0L): Boolean {
-        val key = kind.uppercase(Locale.ROOT)
+        val key = kind.uppercase()
         // dedupe 先查后写（查在既有表上，不 getOrPut —— 命中即 false，不残留空表）。
         if (dedupe) {
             if (findEdge(from, key, to) != null) return false
@@ -315,7 +313,7 @@ class EntityKernel(
         outEdges[from]?.get(key)?.firstOrNull { it.to == to }
 
     override fun removeRelation(from: Long, kind: String, to: Long): Boolean {
-        val key = kind.uppercase(Locale.ROOT)
+        val key = kind.uppercase()
         if (!relationSchemas.containsKey(key)) return false
         // 无向边单向存储（from→to 一条）：任一方向的摘除请求都按同一条边处理。
         val removed = unlink(from, key, to) ||
@@ -345,7 +343,7 @@ class EntityKernel(
     }
 
     override fun hasRelation(from: Long, kind: String, to: Long): Boolean {
-        val key = kind.uppercase(Locale.ROOT)
+        val key = kind.uppercase()
         if (findEdge(from, key, to) != null) return true
         // 无向边单向存储（from→to 一条）：反向问询按同一条边判真。
         // （判空必须在无向检查**之后**——from 无出表不代表无向边不存在。）
@@ -356,7 +354,7 @@ class EntityKernel(
     }
 
     override fun getRelationValue(from: Long, kind: String, to: Long): Long {
-        val key = kind.uppercase(Locale.ROOT)
+        val key = kind.uppercase()
         findEdge(from, key, to)?.let { return it.value }
         // 无向边：反向问询读同一条出边上的值（值只存一份，不会分叉）。
         if (relationSchemas[key]?.directed == false) {
@@ -366,7 +364,7 @@ class EntityKernel(
     }
 
     override fun setRelationValue(from: Long, kind: String, to: Long, value: Long): Boolean {
-        val key = kind.uppercase(Locale.ROOT)
+        val key = kind.uppercase()
         if (!relationSchemas.containsKey(key)) return false
         findEdge(from, key, to)?.let {
             it.value = value
@@ -384,7 +382,7 @@ class EntityKernel(
 
     override fun query(archetype: String, state: Int): LongArray {
         require(state == 0 || EntityLifecycle.isValid(state)) { "生命周期状态非法: $state" }
-        val archKey = archetype.uppercase(Locale.ROOT)
+        val archKey = archetype.uppercase()
         require(archKey in archetypeKeys) { "原型未注册: $archetype" }
         val out = ArrayList<Long>(liveCount)
         // 稠密槽序遍历（v6.3-c P1-2：EntityId 升序改判稠密槽序——同 pkg 下槽序即 id 序）。
@@ -399,7 +397,7 @@ class EntityKernel(
     }
 
     override fun queryRelations(id: Long, kind: String, outgoing: Boolean): LongArray {
-        val key = kind.uppercase(Locale.ROOT)
+        val key = kind.uppercase()
         if (outgoing) {
             val list = outEdges[id]?.get(key) ?: return LongArray(0)
             return LongArray(list.size) { list[it].to }
@@ -545,7 +543,7 @@ class EntityKernel(
         }
         liveCapacityHighWater = maxSlot + 1
         for (f in snapshot.fields) {
-            val key = f.name.uppercase(Locale.ROOT)
+            val key = f.name.uppercase()
             when (f.type) {
                 ComponentFieldType.INT -> {
                     val col = intColumns.getOrPut(key) { LongArray(capacity) }
@@ -578,7 +576,7 @@ class EntityKernel(
             require(kind in relationSchemas) { "快照关系类型未注册: $kind" }
         }
         for (f in snapshot.fields) {
-            val key = f.name.uppercase(Locale.ROOT)
+            val key = f.name.uppercase()
             val spec = fieldTypes[key]
             require(spec != null) { "快照字段未注册: ${f.name}" }
             require(spec.type == f.type) { "快照字段 ${f.name} 类型不符: 快照 ${f.type} 声明 ${spec.type}" }

@@ -43,7 +43,7 @@ class GraphDbInitRealCorpusTest {
         assumeTrue(Files.isRegularFile(programFile), "缺 $programFile，跳过")
 
         val program = ProgramLoader.loadMapped(programFile) { }
-        val metadata = BootMetadata.read(erbcDir.resolve("program.meta"))
+        val metadata = BootMetadata.read((erbcDir.resolve("program.meta")).toString())
         val session = GameSession(
             gameRoot = gameRoot,
             program = program,
@@ -85,7 +85,7 @@ class GraphDbInitRealCorpusTest {
         assumeTrue(Files.isRegularFile(programFile), "缺 $programFile，跳过")
 
         val program = ProgramLoader.loadMapped(programFile) { }
-        val metadata = BootMetadata.read(erbcDir.resolve("program.meta"))
+        val metadata = BootMetadata.read((erbcDir.resolve("program.meta")).toString())
         val session = GameSession(
             gameRoot = gameRootEnv!!,
             program = program,

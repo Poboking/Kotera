@@ -373,7 +373,7 @@ class EntityRefSaveProtocolTest {
         val service = SaveService(entityKernel, EmptyProjector, registry)
         val port = CrossDevicePort(service, emptyMap())
         val store = variableStore()
-        SidecarSaveWiring.install(store, SidecarSaveWiring(port, temp))
+        SidecarSaveWiring.install(store, SidecarSaveWiring(port, (temp).toString()))
         val fs = FileSystemOps(
             store,
             RootedSaveFileIo(temp),
@@ -400,7 +400,7 @@ class EntityRefSaveProtocolTest {
         seedReferences(sourceStore, oldId)
         val sourceService = SaveService(sourceKernel, EmptyProjector, sourceRegistry)
         val port = CrossDevicePort(sourceService, declarations())
-        SidecarSaveWiring.install(sourceStore, SidecarSaveWiring(port, temp))
+        SidecarSaveWiring.install(sourceStore, SidecarSaveWiring(port, (temp).toString()))
         val sourceFs = FileSystemOps(sourceStore, RootedSaveFileIo(temp), SaveConfig(systemSaveInBinary = true, zipSaveData = true))
         assertTrue(sourceFs.saveData(0, "story"))
         val savPath = temp.resolve("save00.sav")
@@ -413,7 +413,7 @@ class EntityRefSaveProtocolTest {
         val targetStore = variableStore()
         val targetService = SaveService(targetKernel, EmptyProjector, targetRegistry, variableStore = targetStore)
         val targetPort = CrossDevicePort(targetService, declarations())
-        SidecarSaveWiring.install(targetStore, SidecarSaveWiring(targetPort, temp))
+        SidecarSaveWiring.install(targetStore, SidecarSaveWiring(targetPort, (temp).toString()))
         val targetFs = FileSystemOps(targetStore, RootedSaveFileIo(temp), SaveConfig(systemSaveInBinary = true, zipSaveData = true))
 
         targetFs.loadData(0)

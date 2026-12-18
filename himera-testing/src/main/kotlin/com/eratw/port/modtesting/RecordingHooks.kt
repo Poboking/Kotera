@@ -267,7 +267,7 @@ internal class HookRecordTable(
      * 「不为读数新增函数」同一口径）。
      */
     internal val knownFunctionKeysSnapshot: Set<String>
-        get() = adoptedKnownFunctionKeys.toSortedSet()
+        get() = adoptedKnownFunctionKeys.sorted().toSet()
 
     /** 某槽是否已被撤销（只读；只影响本槽绑定，不跨包/跨相位）。 */
     fun isSlotRetired(targetKey: String, phase: HookPhase, packageId: String): Boolean =

@@ -1114,9 +1114,9 @@ class SaveBinaryRoundTripAudit3Test {
             }
         }
         val repo = sequenceOf(
-            File("../../docs/agent/sample-backup/sav-20261018-110513"),
-            File("../docs/agent/sample-backup/sav-20261018-110513"),
-            File("docs/agent/sample-backup/sav-20261018-110513"),
+            File("../../docs/sample-backup/sav-20261018-110513"),
+            File("../docs/sample-backup/sav-20261018-110513"),
+            File("docs/sample-backup/sav-20261018-110513"),
         ).firstOrNull { it.isDirectory } ?: return emptyList()
         return (repo.listFiles { f: File -> f.isFile && f.name.endsWith(".sav") }?.toList() ?: emptyList()).sortedBy { it.name }
     }

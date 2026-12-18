@@ -1,3 +1,4 @@
+/** C 档：java.util.concurrent.ConcurrentHashMap 与 atomic.AtomicBoolean（JVM 并发原语），commonMain 无等价，待并发端口化。 */
 package com.eratw.port.core.async
 
 import com.eratw.port.core.host.async.AsyncCallContext
@@ -47,7 +48,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * `low` 池只有 **1** 个线程 ⇒ 每个在飞调用整段时长独占该线程，预取/缩略图/遥测全被排在后面、
  * 并发调用的取消相互串行。取消的权威来源始终是令牌本身，所以本类只在令牌**不能**推送时才需要
  * 兜底；而兜底扫描挂在等待点本来就在跑的 [pump] 上，不占任何调度资源。
- * （详见 `docs/agent/CONTRACT-B2-DISPATCHER.md`。）
+ * （详见 `docs/CONTRACT-B2-DISPATCHER.md`。）
  *
  * ## 终态契约
  *

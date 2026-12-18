@@ -78,7 +78,7 @@ pub fn execute(args: &[String]) -> Outcome<i32> {
     let repo_root = find_repo_root(&cwd).ok_or_else(|| {
         ErbccError::Io(format!(
             "找不到仓库根（从 {cwd:?} 往上没有 {}）：kernel 子进程的 CWD 无从确定",
-            crate::types::MARKER_REL
+            crate::types::MARKER_RELS.join(" 或 ")
         ))
     })?;
     let env: &kernel::EnvFn = &kernel::os_env;

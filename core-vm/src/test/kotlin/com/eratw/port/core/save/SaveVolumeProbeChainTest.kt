@@ -161,7 +161,7 @@ class SaveVolumeProbeChainTest {
         // 生产里 transactionRoot = 游戏根（ModRuntimeAssembly.kt:679/:687），必然存在；
         // 这里造一个「尚不存在」的根，只为让桌面 getFileStore 在 :72 抛出等价异常。
         val root = temp.resolve("root-not-created-yet")
-        SidecarSaveWiring.install(store, SidecarSaveWiring(EmptySidecarPort(), root))
+        SidecarSaveWiring.install(store, SidecarSaveWiring(EmptySidecarPort(), (root).toString()))
         val fs = FileSystemOps(
             store,
             RootedSaveFileIo(temp),

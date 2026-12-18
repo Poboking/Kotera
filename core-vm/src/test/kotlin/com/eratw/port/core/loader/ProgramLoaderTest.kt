@@ -181,7 +181,7 @@ class ProgramLoaderTest {
         Files.write(root.resolve("c.erbc"), bytes)
         Files.write(root.resolve("program.erbc.p1"), bytes.copyOf(64))   // 续片：不得参与
 
-        val names = ProgramLoader.artifactFiles(root).map { root.relativize(it).toString().replace('\\', '/') }
+        val names = ProgramLoader.artifactFiles(root).map { root.relativize(java.nio.file.Path.of(it)).toString().replace('\\', '/') }
         assertEquals(listOf("a.z.erbc", "c.erbc", "nested/b.erbc"), names, "清单必须按相对路径排序")
 
         val loaded = ProgramLoader.loadDirectory(root)
@@ -340,7 +340,7 @@ class ProgramLoaderTest {
                     ProgramLoader.load(bad)
                 }
                 assertSame(
-                    ErbcFormatException::class.java,
+                    ErbcFormatException::class,
                     e.javaClass.superclass,
                     "段 $sec 计数 $v 抛的必须是 Erbc 格式族异常，实际 ${e.javaClass.name}",
                 )
@@ -404,7 +404,7 @@ class ProgramLoaderTest {
     private fun instanceFields(clazz: Class<*>): List<java.lang.reflect.Field> {
         val out = ArrayList<java.lang.reflect.Field>()
         var c: Class<*>? = clazz
-        while (c != null && c != Any::class.java) {
+        while (c != null && c != Any::class) {
             for (f in c.declaredFields) {
                 if (Modifier.isStatic(f.modifiers)) continue
                 if (f.isSynthetic) continue

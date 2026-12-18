@@ -123,7 +123,7 @@ internal object ArgDupCensus {
         val kids = ArrayList<Field>()
         val isExpr = com.eratw.port.core.expr.Expr::class.java.isAssignableFrom(c)
         var cl: Class<*>? = c
-        while (cl != null && cl != Any::class.java) {
+        while (cl != null && cl != Any::class) {
             for (f in cl.declaredFields) {
                 if (Modifier.isStatic(f.modifiers)) continue
                 if (f.name == "rawSlot") continue
@@ -139,14 +139,14 @@ internal object ArgDupCensus {
     }
 
     private fun isAtomType(t: Class<*>): Boolean = t.isPrimitive ||
-        t == String::class.java ||
-        t == java.lang.Integer::class.java || t == java.lang.Long::class.java ||
-        t == java.lang.Boolean::class.java || t == java.lang.Double::class.java ||
-        t == java.lang.Float::class.java || t == java.lang.Short::class.java ||
-        t == java.lang.Character::class.java || t == java.lang.Byte::class.java ||
+        t == String::class ||
+        t == java.lang.Integer::class || t == java.lang.Long::class ||
+        t == java.lang.Boolean::class || t == java.lang.Double::class ||
+        t == java.lang.Float::class || t == java.lang.Short::class ||
+        t == java.lang.Character::class || t == java.lang.Byte::class ||
         t.isEnum ||
-        t == IntArray::class.java || t == LongArray::class.java ||
-        t == DoubleArray::class.java || t == BooleanArray::class.java ||
+        t == IntArray::class || t == LongArray::class ||
+        t == DoubleArray::class || t == BooleanArray::class ||
         t == Array<String>::class.java ||
         Number::class.java.isAssignableFrom(t)
 

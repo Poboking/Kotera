@@ -5,7 +5,8 @@ import com.eratw.port.core.code.ErbcDecodeException
 import com.eratw.port.core.code.ErbcFormat
 import com.eratw.port.core.code.ErbcReader
 import com.eratw.port.core.code.Program
-import java.security.MessageDigest
+import com.eratw.port.core.proc.defaultHashingPort
+import com.eratw.port.spi.HashingPort
 
 /**
  * 补丁产物：文本头 + 内嵌的**完整合法 `.erbc`**（不新造容器，也不升 `ErbcFormat.VERSION_1`）。
@@ -118,15 +119,8 @@ class PatchArtifacts private constructor(
          * 不用 `java.util.HexFormat`：那是 Java 17 API，android 编译面没有它
          * （`AndroidApiCompatTest` 会当场闸红）。
          */
-        fun sha256Hex(bytes: ByteArray): String {
-            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-            val sb = StringBuilder(digest.size * 2)
-            for (b in digest) {
-                val v = b.toInt() and 0xFF
-                sb.append(HEX_DIGITS[v ushr 4]).append(HEX_DIGITS[v and 0x0F])
-            }
-            return sb.toString()
-        }
+        fun sha256Hex(bytes: ByteArray, hashing: HashingPort = defaultHashingPort()): String =
+            hashing.sha256Hex(bytes)
 
         /**
          * 补丁体校验：空体 ⇒ 缺体；其余交给 `ErbcReader.probe` 做容器级判据。
@@ -148,8 +142,6 @@ class PatchArtifacts private constructor(
         }
     }
 }
-
-private const val HEX_DIGITS = "0123456789abcdef"
 
 /**
  * 取 [Program] 的 base 身份读数（只读，不改 `Program.kt` —— 那一面归 L1）。

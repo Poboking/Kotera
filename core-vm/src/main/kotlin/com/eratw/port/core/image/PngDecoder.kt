@@ -1,9 +1,9 @@
 package com.eratw.port.core.image
 
 import com.eratw.port.core.host.GraphicsBuffer
-import java.io.ByteArrayOutputStream
-import java.util.zip.DataFormatException
-import java.util.zip.Inflater
+import com.eratw.port.core.proc.defaultCompressionPort
+import com.eratw.port.spi.CompressionPort
+import com.eratw.port.spi.PortIoException
 
 /**
  * PNG 解码失败的统一异常（签名/结构/不支持的子集/解压失败）。
@@ -29,21 +29,21 @@ class PngImage(val width: Int, val height: Int, val pixels: IntArray) {
 }
 
 /**
- * 最小 PNG 解码器（纯 JVM，仅依赖 `java.util.zip`）。**不用** `javax.imageio`：Android 上没有它。
+ * PNG 解码器（纯 JVM，仅依赖 [CompressionPort] 的 zlib 解压）。**不用** `javax.imageio`：Android 上没有它。
  *
  * ## 支持的子集
  *
  * | 维度 | 支持 | 不支持（抛 [PngDecodeException]） |
  * |---|---|---|
  * | 块 | IHDR / PLTE / tRNS / IDAT（可多块拼接）/ IEND；其余块跳过 | 缺 IHDR / PLTE（色型 3）/ IDAT / IEND |
- * | 位深 | 8 | 1 / 2 / 4 / 16（KDoc 末尾 TODO(verify)） |
+ * | 位深 | 1 / 2 / 4（仅灰度与调色板）/ 8 / 16 | 与色型不匹配的位深（如 RGB 4 位、调色板 16 位） |
  * | 色型 | 0 灰度 / 2 RGB / 3 调色板 / 4 灰度+α / 6 RGBA | 其余数值 |
- * | 过滤器 | 0 None / 1 Sub / 2 Up / 3 Average / 4 Paeth | 5..255 |
- * | 隔行 | 非隔行（interlace = 0） | Adam7（interlace = 1） |
+ * | 过滤器 | 0 None / 1 Sub / 2 Up / 3 Average / 4 Paeth（Adam7 逐趟独立） | 5..255 |
+ * | 隔行 | 非隔行（interlace = 0）与 Adam7（interlace = 1，七趟 (x0,y0,dx,dy) 按规范展开） | 其余 interlace 值 |
  *
- * 语料实测（`resources` 目录下 592 个 PNG，2026-10-21）：全部是 8 位非隔行；色型分布
- * 590 个 6、1 个 2、1 个 3（后者带 PLTE + tRNS）。也就是说本子集覆盖语料全部 PNG；
- * 1/2/4/16 位与 Adam7 只是规范上的缺口。
+ * 语料实测（`resources` 目录下 594 个 PNG，2026-12-18）：全部 8 位非隔行可解；1/2/4/16 位
+ * 与 Adam7 语料无实例，由定向合成单测覆盖（低位深灰度按 255 除以 (2^位深 - 1) 拉伸到 8 位；
+ * 16 位样本取高字节落 8 位；tRNS 颜色键按**原色深样本值**比较，调色板索引不缩放）。
  *
  * ## 与 C# / GDI+ 的关系
  *
@@ -63,17 +63,100 @@ class PngImage(val width: Int, val height: Int, val pixels: IntArray) {
  *
  * ## TODO(verify)
  *
- * - 1/2/4/16 位深与 Adam7：语料零实例，未实现。若未来语料/资源出现，这里必须补：
- *   16 位要按 GDI+ 的 8 位截断口径（高字节）落 ARGB；Adam7 要按七趟 pass 展开。
+ * - 16 位取高字节（截断）与低位深灰度的全幅拉伸按 PNG 规范与 GDI+ 8bpp 落位口径实现；
+ *   语料无这些实例，未在真 Windows GDI+ 上逐像素对拍。
  * - GDI+ 对坏 CRC 的容忍度是在 Windows System.Drawing 上实测的；Android 侧若换成别的
  *   解码实现（本类不依赖 Android），口径需重新确认。
  */
+/**
+ * IDAT 压缩数据的纯 Kotlin 累加器（替代 java.io.ByteArrayOutputStream）：
+ * 按块追加、按需倍增扩容，[toByteArray] 给出紧凑副本。
+ */
+private const val DEFAULT_IDAT_ACCUMULATOR_CAPACITY = 64 * 1024
+
+private class IdatAccumulator(initialCapacity: Int = DEFAULT_IDAT_ACCUMULATOR_CAPACITY) {
+    private var buf = ByteArray(initialCapacity)
+    private var pos = 0
+
+    fun write(data: ByteArray, offset: Int, length: Int) {
+        if (length <= 0) return
+        ensureCapacity(pos + length)
+        data.copyInto(buf, pos, offset, offset + length)
+        pos += length
+    }
+
+    fun size(): Int = pos
+
+    fun toByteArray(): ByteArray = buf.copyOf(pos)
+
+    private fun ensureCapacity(needed: Int) {
+        if (needed <= buf.size) return
+        var grown = buf.size
+        while (grown < needed) grown = grown shl 1
+        buf = buf.copyOf(grown)
+    }
+}
+
 object PngDecoder {
 
     /** PNG 签名：89 50 4E 47 0D 0A 1A 0A。 */
     private val SIGNATURE = byteArrayOf(
         0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
     )
+
+    private const val CHUNK_HEADER_BYTES = 12
+    private const val CHUNK_LENGTH_BYTES = 4
+    private const val CHUNK_TYPE_BYTES = 4
+    private const val CHUNK_DATA_OFFSET = 8
+    private const val CHUNK_TRAILER_BYTES = 4
+    private const val IHDR_LENGTH = 13
+    private const val PLTE_STRIDE = 3
+    private const val PLTE_MAX_BYTES = 768
+
+    // 色型 / 通道 / 位深（PNG 规范 §11.2.2）
+    private const val COLOR_GRAY = 0
+    private const val COLOR_RGB = 2
+    private const val COLOR_PALETTE = 3
+    private const val COLOR_GRAY_ALPHA = 4
+    private const val COLOR_RGBA = 6
+    private const val CHANNELS_RGB = 3
+    private const val CHANNELS_GRAY_ALPHA = 2
+    private const val CHANNELS_RGBA = 4
+    private const val DEPTH_4 = 4
+    private const val DEPTH_8 = 8
+    private const val DEPTH_16 = 16
+    private const val BYTES_PER_SHORT = 2
+    private const val TRNS_GRAY_BYTES = 2
+    private const val TRNS_RGB_BYTES = 6
+
+    // 字节 / 通道移位
+    private const val BITS_PER_BYTE = 8
+    private const val BYTE_MASK = 0xFF
+    private const val FULL_BYTE = 255
+    private const val RGB_MASK = 0x00FFFFFF
+    private const val OPAQUE_ALPHA = -0x1000000
+    private const val SHIFT_RED = 16
+    private const val SHIFT_ALPHA = 24
+    private const val RGBA_ALPHA_INDEX = 3
+
+    // 过滤器类型（PNG 规范 §9）
+    private const val FILTER_NONE = 0
+    private const val FILTER_SUB = 1
+    private const val FILTER_UP = 2
+    private const val FILTER_AVERAGE = 3
+    private const val FILTER_PAETH = 4
+
+    // Adam7（PNG 规范 §8.2）
+    private const val ADAM7_PASS_COUNT = 7
+    private const val ADAM7_Y_INDEX = 1
+    private const val ADAM7_DX_INDEX = 2
+    private const val ADAM7_DY_INDEX = 3
+    private const val ADAM7_STEP_4 = 4
+    private const val ADAM7_STEP_8 = 8
+
+    private val GRAY_DEPTHS = intArrayOf(1, 2, DEPTH_4, DEPTH_8, DEPTH_16)
+    private val PALETTE_DEPTHS = intArrayOf(1, 2, DEPTH_4, DEPTH_8)
+    private val WIDE_DEPTHS = intArrayOf(DEPTH_8, DEPTH_16)
 
     /** 文件头是否匹配 PNG 签名（只验前 8 字节，不保证可解码）。 */
     fun isPng(bytes: ByteArray): Boolean {
@@ -90,68 +173,122 @@ object PngDecoder {
      * @throws PngDecodeException 签名不匹配、结构截断、位深/色型/隔行不在子集、IDAT 解压失败、
      *   调色板索引越界等。函数层捕获后按原版返回 0。
      */
-    fun decode(bytes: ByteArray): PngImage {
+    fun decode(
+        bytes: ByteArray,
+        compression: CompressionPort = defaultCompressionPort(),
+    ): PngImage {
         if (!isPng(bytes)) throw PngDecodeException("PNG 签名不匹配：文件头不是 PNG")
+        val state = parseChunks(bytes)
+        requireIend(state)
+        val header = requireHeader(state)
+        requireIdat(state)
+        return decodePixels(header, state.palette, state.transparency, state.idat.toByteArray(), compression)
+    }
 
-        var pos = SIGNATURE.size
+    /** 块解析的可变状态（IHDR/PLTE/tRNS/IDAT/IEND 累积）。 */
+    private class ChunkState {
         var header: Header? = null
         var palette: ByteArray? = null
         var transparency: ByteArray? = null
-        val idat = ByteArrayOutputStream()
+        val idat = IdatAccumulator()
         var sawIdat = false
         var sawIend = false
+    }
 
+    /** 一个 PNG 块的定位信息（类型 + 数据区间 + 下一块偏移）。 */
+    private class ChunkHeader(
+        val type: String,
+        val dataStart: Int,
+        val dataEnd: Int,
+        val nextPos: Int,
+    )
+
+    private fun parseChunks(bytes: ByteArray): ChunkState {
+        val state = ChunkState()
+        var pos = SIGNATURE.size
         while (pos < bytes.size) {
-            if (bytes.size - pos < 12) {
+            if (bytes.size - pos < CHUNK_HEADER_BYTES) {
                 throw PngDecodeException("PNG 截断：偏移 $pos 处不足一个块（至少 12 字节）")
             }
-            val length = readInt(bytes, pos)
-            if (length < 0) throw PngDecodeException("PNG 块长度非法：$length（偏移 $pos）")
-            val typeStart = pos + 4
-            val type = String(bytes, typeStart, 4, Charsets.US_ASCII)
-            val dataStart = pos + 8
-            val dataEndLong = dataStart.toLong() + length.toLong()
-            if (dataEndLong + 4L > bytes.size.toLong()) {
-                throw PngDecodeException("PNG 截断：块 $type 声明 $length 字节，文件剩余不足（偏移 $pos）")
-            }
-            val dataEnd = dataEndLong.toInt()
-
-            if (header == null && type != "IHDR") {
-                throw PngDecodeException("PNG 结构非法：首块必须是 IHDR，实际是 $type")
-            }
-            when (type) {
-                "IHDR" -> {
-                    if (header != null) throw PngDecodeException("PNG 结构非法：出现多个 IHDR")
-                    if (length != 13) throw PngDecodeException("PNG 结构非法：IHDR 长度应为 13，实际 $length")
-                    header = parseHeader(bytes, dataStart)
-                }
-                "PLTE" -> {
-                    if (length == 0 || length % 3 != 0 || length > 768) {
-                        throw PngDecodeException("PNG 结构非法：PLTE 长度 $length 不是 3..768 的 3 的倍数")
-                    }
-                    palette = bytes.copyOfRange(dataStart, dataEnd)
-                }
-                "tRNS" -> transparency = bytes.copyOfRange(dataStart, dataEnd)
-                "IDAT" -> {
-                    if (header == null) throw PngDecodeException("PNG 结构非法：IDAT 出现在 IHDR 之前")
-                    idat.write(bytes, dataStart, length)
-                    sawIdat = true
-                }
-                "IEND" -> {
-                    if (length != 0) throw PngDecodeException("PNG 结构非法：IEND 长度应为 0，实际 $length")
-                    sawIend = true
-                }
-                // 其余块（pHYs / tEXt / iTXt / zTXt / sRGB / gAMA / iCCP / bKGD / tIME / eXIf 等）跳过。
-                else -> Unit
-            }
-            pos = dataEnd + 4
-            if (sawIend) break
+            val chunk = readChunkHeader(bytes, pos)
+            handleChunk(state, chunk, bytes)
+            pos = chunk.nextPos
+            if (state.sawIend) break
         }
+        return state
+    }
 
-        if (!sawIend) throw PngDecodeException("PNG 截断：缺少 IEND 块")
-        val h = header ?: throw PngDecodeException("PNG 结构非法：缺少 IHDR 块")
-        if (!sawIdat || idat.size() == 0) throw PngDecodeException("PNG 结构非法：缺少 IDAT 块")
-        return decodePixels(h, palette, transparency, idat.toByteArray())
+    private fun readChunkHeader(bytes: ByteArray, pos: Int): ChunkHeader {
+        val length = readInt(bytes, pos)
+        if (length < 0) throw PngDecodeException("PNG 块长度非法：$length（偏移 $pos）")
+        val typeStart = pos + CHUNK_LENGTH_BYTES
+        val type = String(bytes, typeStart, CHUNK_TYPE_BYTES, Charsets.US_ASCII)
+        val dataStart = pos + CHUNK_DATA_OFFSET
+        val dataEndLong = dataStart.toLong() + length.toLong()
+        if (dataEndLong + CHUNK_TRAILER_BYTES.toLong() > bytes.size.toLong()) {
+            throw PngDecodeException("PNG 截断：块 $type 声明 $length 字节，文件剩余不足（偏移 $pos）")
+        }
+        val dataEnd = dataEndLong.toInt()
+        return ChunkHeader(type, dataStart, dataEnd, dataEnd + CHUNK_TRAILER_BYTES)
+    }
+
+    private fun handleChunk(state: ChunkState, chunk: ChunkHeader, bytes: ByteArray) {
+        if (state.header == null && chunk.type != "IHDR") {
+            throw PngDecodeException("PNG 结构非法：首块必须是 IHDR，实际是 ${chunk.type}")
+        }
+        when (chunk.type) {
+            "IHDR" -> handleIhdr(state, chunk, bytes)
+            "PLTE" -> handlePlte(state, chunk, bytes)
+            "tRNS" -> state.transparency = bytes.copyOfRange(chunk.dataStart, chunk.dataEnd)
+            "IDAT" -> handleIdat(state, chunk, bytes)
+            "IEND" -> {
+                handleIend(chunk)
+                state.sawIend = true
+            }
+            // 其余块（pHYs / tEXt / iTXt / zTXt / sRGB / gAMA / iCCP / bKGD / tIME / eXIf 等）跳过。
+            else -> Unit
+        }
+    }
+
+    private fun handleIhdr(state: ChunkState, chunk: ChunkHeader, bytes: ByteArray) {
+        if (state.header != null) throw PngDecodeException("PNG 结构非法：出现多个 IHDR")
+        if (chunk.dataEnd - chunk.dataStart != IHDR_LENGTH) {
+            throw PngDecodeException("PNG 结构非法：IHDR 长度应为 13，实际 ${chunk.dataEnd - chunk.dataStart}")
+        }
+        state.header = parseHeader(bytes, chunk.dataStart)
+    }
+
+    private fun handlePlte(state: ChunkState, chunk: ChunkHeader, bytes: ByteArray) {
+        val length = chunk.dataEnd - chunk.dataStart
+        if (length == 0 || length % PLTE_STRIDE != 0 || length > PLTE_MAX_BYTES) {
+            throw PngDecodeException("PNG 结构非法：PLTE 长度 $length 不是 3..768 的 3 的倍数")
+        }
+        state.palette = bytes.copyOfRange(chunk.dataStart, chunk.dataEnd)
+    }
+
+    private fun handleIdat(state: ChunkState, chunk: ChunkHeader, bytes: ByteArray) {
+        if (state.header == null) throw PngDecodeException("PNG 结构非法：IDAT 出现在 IHDR 之前")
+        state.idat.write(bytes, chunk.dataStart, chunk.dataEnd - chunk.dataStart)
+        state.sawIdat = true
+    }
+
+    private fun handleIend(chunk: ChunkHeader) {
+        if (chunk.dataEnd - chunk.dataStart != 0) {
+            throw PngDecodeException("PNG 结构非法：IEND 长度应为 0，实际 ${chunk.dataEnd - chunk.dataStart}")
+        }
+    }
+
+    private fun requireIend(state: ChunkState) {
+        if (!state.sawIend) throw PngDecodeException("PNG 截断：缺少 IEND 块")
+    }
+
+    private fun requireHeader(state: ChunkState): Header =
+        state.header ?: throw PngDecodeException("PNG 结构非法：缺少 IHDR 块")
+
+    private fun requireIdat(state: ChunkState) {
+        if (!state.sawIdat || state.idat.size() == 0) {
+            throw PngDecodeException("PNG 结构非法：缺少 IDAT 块")
+        }
     }
 
     // ------------------------------------------------------------------
@@ -164,9 +301,13 @@ object PngDecoder {
         val height: Int,
         val bitDepth: Int,
         val colorType: Int,
-        /** 扫描线每像素字节数（8 位深时的过滤器 bpp；色型 3 是索引 1 字节）。 */
-        val bytesPerPixel: Int,
-    )
+        /** 通道数：0→1 灰度、2→3 RGB、3→1 索引、4→2 灰度+α、6→4 RGBA。 */
+        val channels: Int,
+        val interlaced: Boolean,
+    ) {
+        /** 每像素比特数（过滤器 bpp 与扫描线字节数都从它推）。 */
+        val bitsPerPixel: Int get() = channels * bitDepth
+    }
 
     private fun parseHeader(bytes: ByteArray, at: Int): Header {
         val width = readInt(bytes, at)
@@ -199,27 +340,47 @@ object PngDecoder {
                     " px（上限 ${GraphicsBuffer.MAX_IMAGE_PIXELS}）",
             )
         }
-        if (bitDepth != 8) {
-            throw PngDecodeException("PNG 位深 $bitDepth 不受支持（仅支持 8 位；见 PngDecoder 的 KDoc）")
-        }
         if (compression != 0) {
             throw PngDecodeException("PNG 压缩方法 $compression 不受支持（规范仅定义 0）")
         }
         if (filter != 0) {
             throw PngDecodeException("PNG 过滤方法 $filter 不受支持（规范仅定义 0）")
         }
-        if (interlace != 0) {
-            throw PngDecodeException("PNG 隔行扫描（Adam7）不受支持（interlace=$interlace）")
+        if (interlace != 0 && interlace != 1) {
+            throw PngDecodeException("PNG 隔行方式 $interlace 非法（规范只有 0 非隔行 / 1 Adam7）")
         }
-        val bytesPerPixel = when (colorType) {
-            0 -> 1  // 灰度
-            2 -> 3  // RGB
-            3 -> 1  // 调色板索引
-            4 -> 2  // 灰度 + alpha
-            6 -> 4  // RGBA
+        // PNG 规范 §11.2.2：允许的位深随色型收窄——RGB / 带 α 只有 8/16，调色板只有 1/2/4/8。
+        val channels: Int
+        val allowedDepths: IntArray
+        when (colorType) {
+            COLOR_GRAY -> {
+                channels = 1
+                allowedDepths = GRAY_DEPTHS
+            }
+            COLOR_RGB -> {
+                channels = CHANNELS_RGB
+                allowedDepths = WIDE_DEPTHS
+            }
+            COLOR_PALETTE -> {
+                channels = 1
+                allowedDepths = PALETTE_DEPTHS
+            }
+            COLOR_GRAY_ALPHA -> {
+                channels = CHANNELS_GRAY_ALPHA
+                allowedDepths = WIDE_DEPTHS
+            }
+            COLOR_RGBA -> {
+                channels = CHANNELS_RGBA
+                allowedDepths = WIDE_DEPTHS
+            }
             else -> throw PngDecodeException("PNG 色型 $colorType 不受支持（支持 0/2/3/4/6）")
         }
-        return Header(width, height, bitDepth, colorType, bytesPerPixel)
+        if (allowedDepths.none { it == bitDepth }) {
+            throw PngDecodeException(
+                "PNG 色型 $colorType 位深 $bitDepth 非法（允许 ${allowedDepths.joinToString("/")}）",
+            )
+        }
+        return Header(width, height, bitDepth, colorType, channels, interlace == 1)
     }
 
     // ------------------------------------------------------------------
@@ -231,19 +392,22 @@ object PngDecoder {
         paletteBytes: ByteArray?,
         transparency: ByteArray?,
         zlib: ByteArray,
+        compression: CompressionPort,
     ): PngImage {
         val paletteCount = paletteBytes?.size?.div(3) ?: 0
         if (h.colorType == 3 && paletteCount == 0) {
             throw PngDecodeException("PNG 调色板色型（3）缺少 PLTE 块")
         }
 
-        val stride = h.width * h.bytesPerPixel
-        val rawSizeLong = (stride.toLong() + 1L) * h.height.toLong()
+        val passes = passSpecs(h)
+        var rawSizeLong = 0L
+        for (pass in passes) {
+            rawSizeLong += (1L + rowBytes(pass.width, h.bitsPerPixel)) * pass.height.toLong()
+        }
         if (rawSizeLong > Int.MAX_VALUE.toLong()) {
             throw PngDecodeException("PNG 解压后过大：$rawSizeLong 字节")
         }
-        val rawSize = rawSizeLong.toInt()
-        val raw = inflate(zlib, rawSize)
+        val raw = inflate(zlib, rawSizeLong.toInt(), compression)
 
         // 调色板：ARGB，alpha 暂按 255（tRNS 在取像素时覆盖）。
         val palette = IntArray(paletteCount)
@@ -258,33 +422,26 @@ object PngDecoder {
         }
 
         // tRNS：色型 3 = 每索引 1 字节 alpha；色型 0 = 2 字节灰度键；色型 2 = 6 字节 RGB 键。
-        val paletteAlpha = IntArray(paletteCount) { 255 }
+        // 色型 0/2 的键是 16 位大端字段，与**原色深样本值**比较（8 位文件键的高字节应为 0，低位即值）。
+        val paletteAlpha = IntArray(paletteCount) { FULL_BYTE }
         var grayKey = -1
         var redKey = -1
         var greenKey = -1
         var blueKey = -1
         if (transparency != null) {
             when (h.colorType) {
-                3 -> {
+                COLOR_PALETTE -> {
                     val n = minOf(paletteCount, transparency.size)
-                    for (i in 0 until n) paletteAlpha[i] = transparency[i].toInt() and 0xFF
+                    for (i in 0 until n) paletteAlpha[i] = transparency[i].toInt() and BYTE_MASK
                 }
-                0 -> {
-                    if (transparency.size >= 2) {
-                        // 16 位大端样本；8 位深时有效值只有低字节。
-                        val key = ((transparency[0].toInt() and 0xFF) shl 8) or
-                            (transparency[1].toInt() and 0xFF)
-                        if (key in 0..0xFF) grayKey = key
-                    }
+                COLOR_GRAY -> {
+                    if (transparency.size >= TRNS_GRAY_BYTES) grayKey = readU16(transparency, 0)
                 }
-                2 -> {
-                    if (transparency.size >= 6) {
-                        redKey = ((transparency[0].toInt() and 0xFF) shl 8) or
-                            (transparency[1].toInt() and 0xFF)
-                        greenKey = ((transparency[2].toInt() and 0xFF) shl 8) or
-                            (transparency[3].toInt() and 0xFF)
-                        blueKey = ((transparency[4].toInt() and 0xFF) shl 8) or
-                            (transparency[5].toInt() and 0xFF)
+                COLOR_RGB -> {
+                    if (transparency.size >= TRNS_RGB_BYTES) {
+                        redKey = readU16(transparency, 0)
+                        greenKey = readU16(transparency, BYTES_PER_SHORT)
+                        blueKey = readU16(transparency, BYTES_PER_SHORT * 2)
                     }
                 }
                 // 色型 4/6 的 alpha 在扫描线里，tRNS 无意义，忽略。
@@ -293,77 +450,229 @@ object PngDecoder {
         }
 
         val pixels = IntArray(h.width * h.height)
-        val prev = ByteArray(stride)
-        val cur = ByteArray(stride)
+        val filterBpp = maxOf(1, (h.bitsPerPixel + BITS_PER_BYTE - 1) / BITS_PER_BYTE)
+        val sink = RowSink(
+            h, pixels, palette, paletteAlpha, paletteCount,
+            TrnsKey(grayKey, redKey, greenKey, blueKey),
+        )
         var p = 0
-        var out = 0
-        for (y in 0 until h.height) {
-            val filterType = raw[p].toInt() and 0xFF
-            p++
-            System.arraycopy(raw, p, cur, 0, stride)
-            p += stride
-
-            for (x in 0 until stride) {
-                val a = if (x >= h.bytesPerPixel) cur[x - h.bytesPerPixel].toInt() and 0xFF else 0
-                val b = prev[x].toInt() and 0xFF
-                val c = if (x >= h.bytesPerPixel) prev[x - h.bytesPerPixel].toInt() and 0xFF else 0
-                val encoded = cur[x].toInt() and 0xFF
-                val value = when (filterType) {
-                    0 -> encoded
-                    1 -> encoded + a
-                    2 -> encoded + b
-                    3 -> encoded + ((a + b) ushr 1)
-                    4 -> encoded + paeth(a, b, c)
-                    else -> throw PngDecodeException(
-                        "PNG 第 $y 行过滤器类型 $filterType 非法（仅支持 0..4）",
-                    )
-                }
-                cur[x] = (value and 0xFF).toByte()
+        for (pass in passes) {
+            val rb = rowBytes(pass.width, h.bitsPerPixel)
+            val prev = ByteArray(rb)
+            val cur = ByteArray(rb)
+            for (row in 0 until pass.height) {
+                val filterType = raw[p].toInt() and BYTE_MASK
+                p++
+                System.arraycopy(raw, p, cur, 0, rb)
+                p += rb
+                val y = pass.y0 + row * pass.dy
+                unfilterRow(cur, prev, filterBpp, filterType, y)
+                sink.writeRow(cur, pass, y)
+                System.arraycopy(cur, 0, prev, 0, rb)
             }
-
-            when (h.colorType) {
-                0 -> for (x in 0 until h.width) {
-                    val g = cur[x].toInt() and 0xFF
-                    val argb = (g shl 16) or (g shl 8) or g
-                    pixels[out++] = if (g == grayKey) argb else 0xFF000000.toInt() or argb
-                }
-                2 -> for (x in 0 until h.width) {
-                    val o = x * 3
-                    val r = cur[o].toInt() and 0xFF
-                    val g = cur[o + 1].toInt() and 0xFF
-                    val b = cur[o + 2].toInt() and 0xFF
-                    val rgb = (r shl 16) or (g shl 8) or b
-                    val keyed = r == redKey && g == greenKey && b == blueKey
-                    pixels[out++] = if (keyed) rgb else 0xFF000000.toInt() or rgb
-                }
-                3 -> for (x in 0 until h.width) {
-                    val idx = cur[x].toInt() and 0xFF
-                    if (idx >= paletteCount) {
-                        throw PngDecodeException(
-                            "PNG 调色板索引 $idx 越界（PLTE 只有 $paletteCount 项，行 $y 列 $x）",
-                        )
-                    }
-                    val alpha = paletteAlpha[idx]
-                    pixels[out++] = (alpha shl 24) or (palette[idx] and 0x00FFFFFF)
-                }
-                4 -> for (x in 0 until h.width) {
-                    val o = x * 2
-                    val g = cur[o].toInt() and 0xFF
-                    val a = cur[o + 1].toInt() and 0xFF
-                    pixels[out++] = (a shl 24) or (g shl 16) or (g shl 8) or g
-                }
-                else -> for (x in 0 until h.width) {  // 6
-                    val o = x * 4
-                    val r = cur[o].toInt() and 0xFF
-                    val g = cur[o + 1].toInt() and 0xFF
-                    val b = cur[o + 2].toInt() and 0xFF
-                    val a = cur[o + 3].toInt() and 0xFF
-                    pixels[out++] = (a shl 24) or (r shl 16) or (g shl 8) or b
-                }
-            }
-            System.arraycopy(cur, 0, prev, 0, stride)
         }
         return PngImage(h.width, h.height, pixels)
+    }
+
+    /** Adam7 一趟在整图上的有效区域：(x0,y0) 起点 + (dx,dy) 步长 + 趟尺寸。 */
+    private class PassSpec(
+        val x0: Int,
+        val y0: Int,
+        val dx: Int,
+        val dy: Int,
+        val width: Int,
+        val height: Int,
+    )
+
+    /** Adam7 七趟的 (x0, y0, dx, dy)，PNG 规范 §8.2。 */
+    private val ADAM7_PASSES = arrayOf(
+        intArrayOf(0, 0, ADAM7_STEP_8, ADAM7_STEP_8),
+        intArrayOf(ADAM7_STEP_4, 0, ADAM7_STEP_8, ADAM7_STEP_8),
+        intArrayOf(0, ADAM7_STEP_4, ADAM7_STEP_4, ADAM7_STEP_8),
+        intArrayOf(2, 0, ADAM7_STEP_4, ADAM7_STEP_4),
+        intArrayOf(0, 2, 2, ADAM7_STEP_4),
+        intArrayOf(1, 0, 2, 2),
+        intArrayOf(0, 1, 1, 2),
+    )
+
+    private fun passSpecs(h: Header): List<PassSpec> {
+        if (!h.interlaced) return listOf(PassSpec(0, 0, 1, 1, h.width, h.height))
+        val list = ArrayList<PassSpec>(ADAM7_PASS_COUNT)
+        for (p in ADAM7_PASSES) {
+            val x0 = p[0]
+            val y0 = p[ADAM7_Y_INDEX]
+            val dx = p[ADAM7_DX_INDEX]
+            val dy = p[ADAM7_DY_INDEX]
+            if (h.width <= x0 || h.height <= y0) continue
+            val pw = (h.width - x0 + dx - 1) / dx
+            val ph = (h.height - y0 + dy - 1) / dy
+            list.add(PassSpec(x0, y0, dx, dy, pw, ph))
+        }
+        return list
+    }
+
+    /** 扫描线字节数：ceil(passWidth * bitsPerPixel / 8)，每行末尾补齐到字节边界。 */
+    private fun rowBytes(passWidth: Int, bitsPerPixel: Int): Int {
+        val bits = passWidth.toLong() * bitsPerPixel.toLong()
+        val byteBits = BITS_PER_BYTE.toLong()
+        return ((bits + byteBits - 1) / byteBits).toInt()
+    }
+
+    /** 原地逆过滤一行；prev 是该趟上一行（趟首全 0），bpp 为过滤用的每像素字节数。 */
+    private fun unfilterRow(cur: ByteArray, prev: ByteArray, bpp: Int, filterType: Int, y: Int) {
+        for (x in cur.indices) {
+            val a = if (x >= bpp) cur[x - bpp].toInt() and BYTE_MASK else 0
+            val b = prev[x].toInt() and BYTE_MASK
+            val c = if (x >= bpp) prev[x - bpp].toInt() and BYTE_MASK else 0
+            val encoded = cur[x].toInt() and BYTE_MASK
+            val value = when (filterType) {
+                FILTER_NONE -> encoded
+                FILTER_SUB -> encoded + a
+                FILTER_UP -> encoded + b
+                FILTER_AVERAGE -> encoded + ((a + b) ushr 1)
+                FILTER_PAETH -> encoded + paeth(a, b, c)
+                else -> throw PngDecodeException(
+                    "PNG 第 $y 行过滤器类型 $filterType 非法（仅支持 0..4）",
+                )
+            }
+            cur[x] = (value and BYTE_MASK).toByte()
+        }
+    }
+
+    /** tRNS 颜色键（色型 0 灰度键；色型 2 RGB 键；与原色深样本值比较，-1 = 无键）。 */
+    private class TrnsKey(val gray: Int, val red: Int, val green: Int, val blue: Int)
+
+    /**
+     * 一趟扫描线 → 目标像素的落位器（原 writePassRow 的同一口径，拆成按色型分派的小函数）。
+     *
+     * 位深口径：1/2/4 位灰度按 255 / (2^位深 - 1) 倍数拉伸到 8 位（0/85/170·17… 全幅）；
+     * 16 位样本每个通道取高字节落 8 位；tRNS 键与原位深样本值比较；调色板索引不缩放。
+     */
+    private class RowSink(
+        private val h: Header,
+        private val pixels: IntArray,
+        private val palette: IntArray,
+        private val paletteAlpha: IntArray,
+        private val paletteCount: Int,
+        private val key: TrnsKey,
+    ) {
+        fun writeRow(row: ByteArray, pass: PassSpec, y: Int) {
+            when (h.colorType) {
+                COLOR_GRAY -> writeGray(row, pass, y)
+                COLOR_RGB -> writeRgb(row, pass, y)
+                COLOR_PALETTE -> writePalette(row, pass, y)
+                COLOR_GRAY_ALPHA -> writeGrayAlpha(row, pass, y)
+                else -> writeRgba(row, pass, y)
+            }
+        }
+
+        private fun put(pass: PassSpec, y: Int, i: Int, argb: Int) {
+            pixels[y * h.width + pass.x0 + i * pass.dx] = argb
+        }
+
+        private fun readU16(row: ByteArray, at: Int): Int =
+            ((row[at].toInt() and BYTE_MASK) shl BITS_PER_BYTE) or (row[at + 1].toInt() and BYTE_MASK)
+
+        private fun writeGray(row: ByteArray, pass: PassSpec, y: Int) {
+            val depth = h.bitDepth
+            val maxVal = (1 shl depth) - 1
+            for (i in 0 until pass.width) {
+                val native: Int
+                val g8: Int
+                when (depth) {
+                    DEPTH_16 -> {
+                        val o = i * BYTES_PER_SHORT
+                        native = readU16(row, o)
+                        g8 = row[o].toInt() and BYTE_MASK
+                    }
+                    DEPTH_8 -> {
+                        native = row[i].toInt() and BYTE_MASK
+                        g8 = native
+                    }
+                    else -> {
+                        native = lowDepthSample(row, i, depth, maxVal)
+                        g8 = native * (FULL_BYTE / maxVal)
+                    }
+                }
+                val rgb = (g8 shl SHIFT_RED) or (g8 shl BITS_PER_BYTE) or g8
+                val alpha = if (native == key.gray) 0 else OPAQUE_ALPHA
+                put(pass, y, i, alpha or rgb)
+            }
+        }
+
+        private fun writeRgb(row: ByteArray, pass: PassSpec, y: Int) {
+            val depth = h.bitDepth
+            val sampleBytes = depth / BITS_PER_BYTE
+            for (i in 0 until pass.width) {
+                val o = i * h.channels * sampleBytes
+                val r8 = row[o].toInt() and BYTE_MASK
+                val g8 = row[o + sampleBytes].toInt() and BYTE_MASK
+                val b8 = row[o + sampleBytes * 2].toInt() and BYTE_MASK
+                val r = if (depth == DEPTH_16) readU16(row, o) else r8
+                val g = if (depth == DEPTH_16) readU16(row, o + sampleBytes) else g8
+                val b = if (depth == DEPTH_16) readU16(row, o + sampleBytes * 2) else b8
+                val rgb = (r8 shl SHIFT_RED) or (g8 shl BITS_PER_BYTE) or b8
+                val keyed = r == key.red && g == key.green && b == key.blue
+                put(pass, y, i, (if (keyed) 0 else OPAQUE_ALPHA) or rgb)
+            }
+        }
+
+        private fun writePalette(row: ByteArray, pass: PassSpec, y: Int) {
+            val depth = h.bitDepth
+            val maxVal = (1 shl depth) - 1
+            for (i in 0 until pass.width) {
+                val idx = if (depth == DEPTH_8) {
+                    row[i].toInt() and BYTE_MASK
+                } else {
+                    lowDepthSample(row, i, depth, maxVal)
+                }
+                if (idx >= paletteCount) {
+                    val col = pass.x0 + i * pass.dx
+                    throw PngDecodeException(
+                        "PNG 调色板索引 $idx 越界（PLTE 只有 $paletteCount 项，行 $y 列 $col）",
+                    )
+                }
+                put(pass, y, i, (paletteAlpha[idx] shl SHIFT_ALPHA) or (palette[idx] and RGB_MASK))
+            }
+        }
+
+        private fun writeGrayAlpha(row: ByteArray, pass: PassSpec, y: Int) {
+            val sampleBytes = h.bitDepth / BITS_PER_BYTE
+            val step = sampleBytes * 2
+            for (i in 0 until pass.width) {
+                val o = i * step
+                // 16 位采样两字节大端：灰度高字节在 o、alpha 高字节在 o + sampleBytes。
+                val g8 = row[o].toInt() and BYTE_MASK
+                val a8 = row[o + sampleBytes].toInt() and BYTE_MASK
+                put(
+                    pass, y, i,
+                    (a8 shl SHIFT_ALPHA) or (g8 shl SHIFT_RED) or (g8 shl BITS_PER_BYTE) or g8,
+                )
+            }
+        }
+
+        private fun writeRgba(row: ByteArray, pass: PassSpec, y: Int) {
+            val sampleBytes = h.bitDepth / BITS_PER_BYTE
+            val step = h.channels * sampleBytes
+            for (i in 0 until pass.width) {
+                val o = i * step
+                val r8 = row[o].toInt() and BYTE_MASK
+                val g8 = row[o + sampleBytes].toInt() and BYTE_MASK
+                val b8 = row[o + sampleBytes * 2].toInt() and BYTE_MASK
+                val a8 = row[o + sampleBytes * RGBA_ALPHA_INDEX].toInt() and BYTE_MASK
+                put(
+                    pass, y, i,
+                    (a8 shl SHIFT_ALPHA) or (r8 shl SHIFT_RED) or (g8 shl BITS_PER_BYTE) or b8,
+                )
+            }
+        }
+
+        /** 1/2/4 位深字节内 MSB-first 打包取样（行末补零位在样本之后，不影响取样）。 */
+        private fun lowDepthSample(row: ByteArray, i: Int, depth: Int, mask: Int): Int {
+            val bit = i * depth
+            val shift = BITS_PER_BYTE - depth - (bit % BITS_PER_BYTE)
+            return ((row[bit / BITS_PER_BYTE].toInt() and BYTE_MASK) ushr shift) and mask
+        }
     }
 
     /**
@@ -372,32 +681,13 @@ object PngDecoder {
      * 多块 IDAT 在调用前已按规范首尾拼接（PNG 规定 zlib 流跨块连续）。
      * 解压不足（流截断 / 需要字典）→ [PngDecodeException]；多余字节忽略（GDI+ 同样容忍）。
      */
-    private fun inflate(zlib: ByteArray, expected: Int): ByteArray {
-        val out = ByteArray(expected)
-        val inflater = Inflater()
+    private fun inflate(zlib: ByteArray, expected: Int, compression: CompressionPort): ByteArray =
         try {
-            inflater.setInput(zlib)
-            var off = 0
-            while (off < expected) {
-                val n = try {
-                    inflater.inflate(out, off, expected - off)
-                } catch (e: DataFormatException) {
-                    throw PngDecodeException("PNG IDAT zlib 解压失败：${e.message}", e)
-                }
-                if (n == 0) {
-                    if (inflater.finished() || inflater.needsInput() || inflater.needsDictionary()) break
-                    throw PngDecodeException("PNG IDAT zlib 解压停滞（无进展且未结束）")
-                }
-                off += n
-            }
-            if (off != expected) {
-                throw PngDecodeException("PNG IDAT 解压数据不足：期望 $expected 字节，实际 $off")
-            }
-            return out
-        } finally {
-            inflater.end()
+            compression.zlibInflateExact(zlib, expected)
+        } catch (e: PortIoException) {
+            // 端口已复刻旧 Inflater 的三类失败文案（DataFormat / 停滞 / 不足），这里只换异常类型。
+            throw PngDecodeException(e.message ?: "PNG IDAT 解压失败", e)
         }
-    }
 
     /** PNG 规范的 Paeth 预测器（过滤器 4）。 */
     private fun paeth(a: Int, b: Int, c: Int): Int {
@@ -414,6 +704,10 @@ object PngDecoder {
             ((bytes[at + 1].toInt() and 0xFF) shl 16) or
             ((bytes[at + 2].toInt() and 0xFF) shl 8) or
             (bytes[at + 3].toInt() and 0xFF)
+
+    /** 大端 16 位样本（tRNS 颜色键用）。 */
+    private fun readU16(bytes: ByteArray, at: Int): Int =
+        ((bytes[at].toInt() and BYTE_MASK) shl BITS_PER_BYTE) or (bytes[at + 1].toInt() and BYTE_MASK)
 }
 
 /**

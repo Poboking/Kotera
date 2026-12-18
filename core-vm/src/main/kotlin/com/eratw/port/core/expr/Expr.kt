@@ -9,6 +9,7 @@ import com.eratw.port.core.err.SafeArithmetic
 import com.eratw.port.core.err.renderMultiplyToStrLimit
 import com.eratw.port.core.err.zeroDivideWarning
 import com.eratw.port.core.lexer.longFromScaledDouble
+import kotlin.concurrent.Volatile
 
 /**
  * 操作数静态类型。对应原版 GetOperandType() 的 typeof(long)/typeof(string)。

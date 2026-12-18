@@ -8,7 +8,6 @@ import com.eratw.port.core.fn.EraDataState
 import com.eratw.port.core.fn.SaveDataCheck
 import com.eratw.port.core.fn.SaveFileKind
 import com.eratw.port.core.vars.GameBaseData
-import java.util.Locale
 
 /**
  * 存档槽头探测（原版 `VEvaluator.CheckData` → `CheckDataByFilename` 的移植口径）。
@@ -155,8 +154,8 @@ object SaveDataProbe {
         return when (kind) {
             SaveFileKind.NORMAL -> saveCandidates(saveName(no), useSaveFolder)
             SaveFileKind.GLOBAL -> saveCandidates("global.sav", useSaveFolder)
-            SaveFileKind.VAR -> listOf("$dat/" + String.format(Locale.ROOT, "var_%02d.dat", no))
-            SaveFileKind.CHARVAR -> listOf("$dat/" + String.format(Locale.ROOT, "chara_%02d.dat", no))
+            SaveFileKind.VAR -> listOf("$dat/var_${no.toString().padStart(2, '0')}.dat")
+            SaveFileKind.CHARVAR -> listOf("$dat/chara_${no.toString().padStart(2, '0')}.dat")
         }
     }
 
@@ -171,7 +170,7 @@ object SaveDataProbe {
     }
 
     /** `getSaveDataPath(int)`（VariableEvaluator.cs:2023-2032）：`save{index:00}.sav`。 */
-    fun saveName(no: Long): String = String.format(Locale.ROOT, "save%02d.sav", no)
+    fun saveName(no: Long): String = "save${no.toString().padStart(2, '0')}.sav"
 
     /**
      * 存档槽探测（缺省完整解压；[headerOnly] = 列表快探测）。

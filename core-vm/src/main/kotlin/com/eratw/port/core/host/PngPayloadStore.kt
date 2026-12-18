@@ -19,6 +19,13 @@ import java.util.concurrent.locks.LockSupport
 private const val DEFAULT_AWAIT_IDLE_MS: Long = 5_000L
 
 /**
+ * C 档：mmap-堆外。
+ * 为什么不能走端口：本文件用 `FileChannel.map` / `MappedByteBuffer` 把降级 PNG 载荷搬出 Java 堆，
+ * 并配 `ThreadPoolExecutor` 异步写盘；mmap 面属 JVM 专有内存映射能力，通用端口无法在不整份拷贝的
+ * 前提下等价承载（线程池面另由 `ExecutorPort` 收口，本档按 mmap-堆外登记）。
+ * iOS 侧替代 API：`NSData(contentsOfFile:options:.mappedIfSafe)` 内存映射，或 `NSFileHandle`
+ * 按偏移位置读；异步写盘改 `DispatchQueue` / `NSOperationQueue`。
+ *
  * 降级态 PNG 载荷的**堆外存放通道**（OOM-B 波，2026-11-08）。
  *
  * ## 它解决什么

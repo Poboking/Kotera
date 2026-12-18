@@ -99,7 +99,6 @@ import com.eratw.port.core.stmt.VarDeclStmt
 import com.eratw.port.core.stmt.VoidArgument
 import com.eratw.port.core.stmt.WhileStmt
 import com.eratw.port.core.stmt.WendStmt
-import java.util.IdentityHashMap
 
 /** 落盘诊断里语句原文的最大展示字符数（与 [ErbcWriter] 同口径）。 */
 private const val DIAG_RAW_PREVIEW_CHARS = 120
@@ -131,7 +130,7 @@ private const val DIAG_RAW_PREVIEW_CHARS = 120
  *
  * ## 表达式下标的来源（旁挂语义）
  *
- * 编码器用 `IdentityHashMap` 反向表按**身份**查下标：命中表达式池（`[exprPool]`）即池下标；
+ * 编码器用引用相等反向表按**身份**查下标：命中表达式池（`[exprPool]`）即池下标；
  * 池外实例（装载链字符串归一等**重建产物**，与池条目内容可能相等但身份不同）按身份
  * 去重旁挂进 [extraExprs]，下标 = `poolSize + 旁表序号`——同一实例恒归同一下标，
  * 还原侧经 [extraExprs] 取回**同一实例**（身份往返成立）。真语料实测旁挂量 ~80.7 万
@@ -262,7 +261,7 @@ class FlatStatements private constructor(
         }
         // 类表与语句身份一致性（对偶 ErbcReader.readStatement 尾部校验）
         if (s.code.ordinal != opOrd) {
-            throw ErbcDecodeException(0, "扁平语句流 ${s.javaClass.simpleName} 的 code(${s.code.ordinal}) 与记录里的 $opOrd 不符")
+            throw ErbcDecodeException(0, "扁平语句流 ${s::class.simpleName} 的 code(${s.code.ordinal}) 与记录里的 $opOrd 不符")
         }
         return s
     }
@@ -501,7 +500,7 @@ class FlatStatements private constructor(
     private fun varRefAt(index: Int): VarRef {
         val e = exprAt(index)
         return e as? VarRef
-            ?: throw ErbcDecodeException(0, "扁平语句流表达式 $index 应为 VarRef，实为 ${e.javaClass.simpleName}")
+            ?: throw ErbcDecodeException(0, "扁平语句流表达式 $index 应为 VarRef，实为 ${e::class.simpleName}")
     }
 
     private fun varRefOptAt(index: Int): VarRef? = if (index == NONE_REF) null else varRefAt(index)
@@ -534,7 +533,29 @@ class FlatStatements private constructor(
             for (s in statements) builder.append(s)
             return builder.build()
         }
+
+        /**
+         * 原生（Rust `vm-native`）按块产出的扁平块装配入口：ops/heads/lines/stream/strings 由
+         * 原生侧按 `FlatStatements` 逐槽同形编码，表达式旁表由 Kotlin 侧在块构建锁内按
+         * 返回的节点下标物化（`poolSize = 0`，全部走 `extraExprs`，与原增量路径同口径）。
+         */
+        internal fun fromNative(parts: NativeFlatParts): FlatStatements =
+            FlatStatements(
+                parts.ops, parts.heads, parts.lines, parts.stream, parts.strings, 0, parts.extraExprs,
+            ) { index ->
+                error("native 扁平块没有池表达式下标: $index")
+            }
     }
+
+    /** 原生块直传产物（由 `NativeFlatBridge` 装箱后交给 [Companion.fromNative]）。 */
+    internal data class NativeFlatParts(
+        val ops: IntArray,
+        val heads: IntArray,
+        val lines: IntArray,
+        val stream: IntArray,
+        val strings: Array<String>,
+        val extraExprs: List<Expr>,
+    )
 
     /**
      * T2-64 波次 C：**增量**压扁器 —— 与 [encode] 共用同一套写码逻辑（私有 `Encoder`，
@@ -634,11 +655,11 @@ class FlatStatements private constructor(
         /** 池外旁挂结点（按身份去重；见 [encode] KDoc）。 */
         val extraExprs = ArrayList<Expr>()
         private val stringIndex = HashMap<String, Int>()
-        private val extraIndex = IdentityHashMap<Expr, Int>()
-        private val exprIndex: IdentityHashMap<Expr, Int> = IdentityHashMap<Expr, Int>(exprPool.size * 2)
+        private val extraIndex = HashMap<RefKey<Expr>, Int>()
+        private val exprIndex: HashMap<RefKey<Expr>, Int> = HashMap(exprPool.size * 2)
 
         init {
-            for ((idx, e) in exprPool.withIndex()) exprIndex[e] = idx
+            for ((idx, e) in exprPool.withIndex()) exprIndex[RefKey(e)] = idx
         }
 
         /**
@@ -722,7 +743,7 @@ class FlatStatements private constructor(
                 is VarDeclStmt -> {}
                 // 纯 InstructionStmt 兜底（无专属字段）：必须排在全部子类分支之后
                 is InstructionStmt -> {}
-                else -> fail("扁平化不支持的语句类: ${s.javaClass.name}")
+                else -> fail("扁平化不支持的语句类: ${s::class.qualifiedName}")
             }
             argument(s.args)
         }
@@ -771,7 +792,7 @@ class FlatStatements private constructor(
         is GotoLabelStmt -> StmtTag.GOTO_LABEL
         is SharpStmt -> StmtTag.SHARP
         is DataStmt -> StmtTag.DATA
-        else -> fail("扁平化不支持的语句类: ${s.javaClass.name}")
+        else -> fail("扁平化不支持的语句类: ${s::class.qualifiedName}")
     }
 
         private fun printBits(p: PrintSpec): Int {
@@ -1122,7 +1143,7 @@ class FlatStatements private constructor(
                     addExprOpt(a.term)
                     sink.addDouble(a.doubleValue)
                 }
-                else -> fail("扁平化不支持的参数类: ${a.javaClass.name}")
+                else -> fail("扁平化不支持的参数类: ${a::class.qualifiedName}")
             }
         }
 
@@ -1202,15 +1223,24 @@ class FlatStatements private constructor(
             SortOrder.DESENDING -> WireEnum.SORT_DESCENDING
         }
 
+        /** 引用相等键：复刻 IdentityHashMap 按实例身份去重（Expr 结构相等不等于同一池结点）。 */
+        private class RefKey<T : Any>(val value: T) {
+            override fun equals(other: Any?): Boolean =
+                other is RefKey<*> && value === other.value
+
+            override fun hashCode(): Int = System.identityHashCode(value)
+        }
+
         /** 计算表达式的流下标（池内 = 池下标；池外 = 旁挂）。只算不写。 */
         private fun indexOfExpr(e: Expr): Int {
-            val inPool = exprIndex[e]
+            val key = RefKey(e)
+            val inPool = exprIndex[key]
             if (inPool != null) return inPool
-            val extra = extraIndex[e]
+            val extra = extraIndex[key]
             if (extra != null) return poolSize + extra
             val idx = extraExprs.size
             extraExprs.add(e)
-            extraIndex[e] = idx
+            extraIndex[key] = idx
             return poolSize + idx
         }
 

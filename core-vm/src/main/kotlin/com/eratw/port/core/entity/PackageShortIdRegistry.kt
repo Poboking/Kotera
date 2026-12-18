@@ -1,9 +1,7 @@
 package com.eratw.port.core.entity
 
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
+import com.eratw.port.spi.ByteReader
+import com.eratw.port.spi.ByteWriter
 
 /**
  * packageId → pkgShortId 分配器 —— v6.1-u ABI-2 冻结契约（era-arch-v61u.md §7/§10）。
@@ -120,21 +118,19 @@ class PackageShortIdRegistry {
 
     /** 序列化为持久化字节（全局 bin 与 sidecar 快照共用同一格式）。 */
     fun encode(): ByteArray {
-        val buf = ByteArrayOutputStream()
-        DataOutputStream(buf).use { out ->
-            out.writeInt(MAGIC)
-            out.writeShort(FORMAT_VERSION)
-            out.writeInt(nextId)
-            out.writeInt(byName.size)
-            for ((name, id) in byName) {
-                val bytes = name.toByteArray(Charsets.UTF_8)
-                out.writeInt(id)
-                out.writeByte(if (id in lockedIds) 1 else 0)
-                out.writeInt(bytes.size)
-                out.write(bytes)
-            }
+        val out = ByteWriter()
+        out.writeInt(MAGIC)
+        out.writeShort(FORMAT_VERSION)
+        out.writeInt(nextId)
+        out.writeInt(byName.size)
+        for ((name, id) in byName) {
+            val bytes = name.toByteArray(Charsets.UTF_8)
+            out.writeInt(id)
+            out.writeByte(if (id in lockedIds) 1 else 0)
+            out.writeInt(bytes.size)
+            out.writeBytes(bytes)
         }
-        return buf.toByteArray()
+        return out.toByteArray()
     }
 
     private fun register(packageId: String, shortId: Int) {
@@ -159,7 +155,7 @@ class PackageShortIdRegistry {
          * 任何损坏抛 [IllegalArgumentException]（容器侧再包成存档错误文案）。
          */
         fun decode(bytes: ByteArray): PackageShortIdRegistry {
-            val input = DataInputStream(ByteArrayInputStream(bytes))
+            val input = ByteReader(bytes)
             val reg = PackageShortIdRegistry()
             fun fail(msg: String): Nothing = throw IllegalArgumentException("注册表快照损坏: $msg")
             if (bytes.size < 14) fail("长度不足")
@@ -195,7 +191,7 @@ class PackageShortIdRegistry {
                 if (locked == 1) reg.lockedIds.add(id)
             }
             if (!sawCore) fail("缺少 __core__=1 预注册条目")
-            if (input.available() != 0) fail("尾部多余字节")
+            if (input.remaining != 0) fail("尾部多余字节")
             // 水位必须高于一切已注册 ID，否则后续分配会撞双射。
             var maxId = 0
             for (id in reg.byId.keys) if (id > maxId) maxId = id

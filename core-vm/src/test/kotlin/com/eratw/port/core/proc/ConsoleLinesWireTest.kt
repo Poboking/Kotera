@@ -51,7 +51,7 @@ class ConsoleLinesWireTest {
             val console = LineBufferConsoleSink(clientWidth = 199)
             console.printLine("LINE-0")
             console.printLine("LINE-1")
-            val host: BuiltinHost = ConsoleBuiltinHost(root, console)
+            val host: BuiltinHost = ConsoleBuiltinHost((root).toString(), console)
 
             assertEquals("LINE-0", wireStr(host, "GETDISPLAYLINE", num(0)))
             assertEquals("LINE-1", wireStr(host, "GETDISPLAYLINE", num(1)))
@@ -65,7 +65,7 @@ class ConsoleLinesWireTest {
         withTempRoot("eratw-console-lines-wrap") { root ->
             val console = LineBufferConsoleSink(clientWidth = 5)
             console.printLine("ABCDEFGH")
-            val host: BuiltinHost = ConsoleBuiltinHost(root, console)
+            val host: BuiltinHost = ConsoleBuiltinHost((root).toString(), console)
 
             // 折行：ABCDE + FGH 两条显示行、一个逻辑行（PrintStringBuffer.cs:207-262）。
             assertEquals(2, console.displayLineCount)
@@ -87,7 +87,7 @@ class ConsoleLinesWireTest {
             console.printLine("FIRST")
             console.setAlignment(Alignment.CENTER)
             console.printLine("SECOND")
-            val host: BuiltinHost = ConsoleBuiltinHost(root, console)
+            val host: BuiltinHost = ConsoleBuiltinHost((root).toString(), console)
 
             // 外壳只取 lines[0] 的对齐（HtmlManager.cs:387-400、:473-477）。
             assertEquals(
@@ -117,7 +117,7 @@ class ConsoleLinesWireTest {
             console.printLine("RED")
             console.resetForeColor()
             console.printLine("PLAIN")
-            val host: BuiltinHost = ConsoleBuiltinHost(root, console)
+            val host: BuiltinHost = ConsoleBuiltinHost((root).toString(), console)
 
             // 原版 ColorChanged = SETCOLOR 的颜色 != Config.ForeColor（EmueraConsole.cs:2823），
             // 行体在 DisplayLine2Html 里补 <font color='#RRGGBB'>（HtmlManager.cs:864-915）。
@@ -138,7 +138,7 @@ class ConsoleLinesWireTest {
             // 空缓冲的 NewLine 按原版补一个空格（EmueraConsole.cs:3377-3382），
             // 语料 COMMON.ERB:4267/4270 就是拿这条串做逐字比较。
             console.newLine()
-            val host: BuiltinHost = ConsoleBuiltinHost(root, console)
+            val host: BuiltinHost = ConsoleBuiltinHost((root).toString(), console)
 
             assertEquals(
                 "<p align='left'><nobr> </nobr></p>",
@@ -152,7 +152,7 @@ class ConsoleLinesWireTest {
         withTempRoot("eratw-console-printed-html") { root ->
             val console = LineBufferConsoleSink(clientWidth = 199)
             console.printHtml("<b>HTML</b>PLAIN", option = false)
-            val host: BuiltinHost = ConsoleBuiltinHost(root, console)
+            val host: BuiltinHost = ConsoleBuiltinHost((root).toString(), console)
 
             // 文本 = Html2PlainText 口径（去标签 + Unescape，HtmlManager.cs:714-717）。
             assertEquals("HTMLPLAIN", wireStr(host, "GETDISPLAYLINE", num(0)))
@@ -170,7 +170,7 @@ class ConsoleLinesWireTest {
         withTempRoot("eratw-console-pop") { root ->
             val console = LineBufferConsoleSink(clientWidth = 199)
             console.printButton("GO", 42)
-            val host: BuiltinHost = ConsoleBuiltinHost(root, console)
+            val host: BuiltinHost = ConsoleBuiltinHost((root).toString(), console)
 
             assertFalse(console.printingBufferEmpty, "待决按钮应让 LINEISEMPTY=0")
             // 按钮段包 <button value='42'>（ConsoleButtonString.cs:81-95、
@@ -195,7 +195,7 @@ class ConsoleLinesWireTest {
             val console = LineBufferConsoleSink(clientWidth = 199)
             console.print("A&B ", lineEnd = false)
             console.printPlain("C<D")
-            val host: BuiltinHost = ConsoleBuiltinHost(root, console)
+            val host: BuiltinHost = ConsoleBuiltinHost((root).toString(), console)
 
             // Escape 的五个字符表（HtmlManager.cs:372-378、:719-742）。
             assertEquals("A&amp;B C&lt;D", wireStr(host, "HTML_POPPRINTINGSTR"))
@@ -206,7 +206,7 @@ class ConsoleLinesWireTest {
     @Test
     fun `无控制台时三函数仍按宿主未接线抛 CodeEE`() =
         withTempRoot("eratw-console-none") { root ->
-            val host: BuiltinHost = ConsoleBuiltinHost(root, null)
+            val host: BuiltinHost = ConsoleBuiltinHost((root).toString(), null)
 
             val get = assertFailsWith<CodeEE> { wireStr(host, "HTML_GETPRINTEDSTR") }
             assertTrue(get.message!!.contains("consoleLines == null"), "实际：${get.message}")
@@ -221,7 +221,7 @@ class ConsoleLinesWireTest {
         withTempRoot("eratw-console-noop") { root ->
             // ConsoleSink 的两个新访问器缺省 null（其他 sink 与测试假 sink 零改动）：
             // 宿主不得把「不追踪」静默当成空表。
-            val host: BuiltinHost = ConsoleBuiltinHost(root, NoopConsoleSink)
+            val host: BuiltinHost = ConsoleBuiltinHost((root).toString(), NoopConsoleSink)
 
             assertNull(host.consoleLines)
             assertNull(host.popPrintingLines)

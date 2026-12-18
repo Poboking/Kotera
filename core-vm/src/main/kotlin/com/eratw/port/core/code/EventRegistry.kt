@@ -1,7 +1,7 @@
 package com.eratw.port.core.code
 
+import com.eratw.port.core.host.TextCase
 import com.eratw.port.core.proc.FuncMeta
-import java.util.Locale
 
 /**
  * 事件注册表（M3-1；从 LSC 的 [SymbolCatalog.events] 一对多视图**派生**，不另存
@@ -63,7 +63,7 @@ class EventRegistry private constructor(
      * 返回列表不可变。
      */
     fun membersOf(key: String): List<Member> =
-        byKey[key.uppercase(Locale.ROOT)] ?: emptyList()
+        byKey[TextCase.upper(key)] ?: emptyList()
 
     /** 该事件的成员里是否有 SINGLE 旗标（HAS_SINGLE 类查询面；未知名 false）。 */
     fun hasSingle(key: String): Boolean {

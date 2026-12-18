@@ -1,7 +1,7 @@
 package com.eratw.port.core.mod
 
 import com.eratw.port.modapi.TimingSample
-import java.util.Locale
+import com.eratw.port.core.host.TextCase
 
 /**
  * 逐 mod 耗时账本（§18.5 诊断面扩展；RT2 P1 归因）。
@@ -89,7 +89,7 @@ class ModTimingLedger(
      */
     fun record(packageId: String, scope: String, nanos: Long) {
         requireAccountable(packageId, scope, nanos)
-        val packageKey = packageId.lowercase(Locale.ROOT)
+        val packageKey = TextCase.lower(packageId)
         val key = packageKey + KEY_SEPARATOR + scope
         if (key !in samples) {
             val distinct = scopeCounts[packageKey] ?: 0
@@ -166,7 +166,7 @@ class ModTimingLedger(
 
     /** 只清某个 mod 的读数（`context.timing.reset()` 的底；不影响别的 mod，并复位本包上限计数）。 */
     fun resetPackage(packageId: String) {
-        val packageKey = packageId.lowercase(Locale.ROOT)
+        val packageKey = TextCase.lower(packageId)
         val prefix = packageKey + KEY_SEPARATOR
         samples.keys.removeAll { it.startsWith(prefix) }
         scopeCounts.remove(packageKey)
@@ -222,7 +222,7 @@ private fun warnScopeLimit(
     warnedPackages: MutableSet<String>,
     logSink: (String) -> Unit,
 ) {
-    if (!warnedPackages.add(packageId.lowercase(Locale.ROOT))) return
+    if (!warnedPackages.add(TextCase.lower(packageId))) return
     logSink(
         "[$packageId][WARN] mod.timing 本包已记满 ${ModTimingLedger.MAX_DISTINCT_SCOPES} 个 scope，" +
             "忽略新 scope=[$scope]（既有 scope 继续累加；要腾位置请先 context.timing.reset()）",

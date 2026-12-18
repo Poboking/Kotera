@@ -1,3 +1,20 @@
+/**
+ * C 档：公开面绑定 JDK 文件通道与缓冲：val path: java.nio.file.Path（:66）、
+ * open(Path):MappedErbc（:82）、internal 构造吃 FileChannel（:65-72）、
+ * mapWindow 返回 ByteBuffer（:507-514）、MappedProgramSource.path:Path（:761）；
+ * 私有 FileChannel.open:84、channel.map:636。FileWindowPort 已在 core-platform commonMain 备好
+ * （core-platform/src/commonMain/kotlin/com/eratw/port/spi/FileWindowPort.kt），
+ * 但 open 工厂签名与 ByteBuffer 窗口类型替换牵动 ProgramLoader、StmtOffsetSidecar、
+ * ErbcStream（M5 所有权）及 desktop DesktopBootMain.kt:207、tools ArtifactFreshness.kt:432。
+ * 解锁前置：M5 先定 ErbcStream 窗口消费契约，再统一签名与调用方。
+ *
+ * C 档：mmap-堆外。
+ * 为什么不能走端口：本文件依赖 `FileChannel.map` / `MappedByteBuffer` 零拷贝按段映射与
+ * `ByteBuffer` 窗口类型，属 JVM 专有内存映射能力；通用字节 / 文件端口若逐字段拷贝会显著改变
+ * 装载热路径与内存形状，不能等价替换。
+ * iOS 侧替代 API：`NSData(contentsOfFile:options:.mappedIfSafe)` 内存映射，或 `NSFileHandle`
+ * 按偏移位置读；映射窗口的堆外驻留改用 `NSMutableData` / `IOSurface` / `CVPixelBuffer` 托管。
+ */
 package com.eratw.port.core.loader
 
 import com.eratw.port.core.code.CodeSource
@@ -10,12 +27,13 @@ import com.eratw.port.core.code.MappedCodeSource
 import com.eratw.port.core.code.Program
 import com.eratw.port.core.code.ProgramBase
 import com.eratw.port.core.diag.LockWatch
+import com.eratw.port.spi.ReadWindow
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
-import java.nio.charset.CharacterCodingException
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
+import com.eratw.port.core.host.typeSimpleName
 
 /**
  * 以 `FileChannel.map`（READ_ONLY）按段直读的一份 `.erbc` 产物。
@@ -49,9 +67,11 @@ import java.nio.file.StandardOpenOption
  * ## 生命周期（Android 侧的真实约束）
  *
  * `MappedByteBuffer` 没有公开 `unmap`，`Cleaner` 反射在 ART 上不可用（HotSpot 9 起也被模块
- * 系统封死）。所以本类的释放策略是：**映射窗口 = 一次调用的粒度**（每个窗口只覆盖真正要读
- * 的那几个字节到一段的范围，调用结束即丢弃引用，由 GC 兜底 munmap），[close] 关通道并让后续
- * 读数直接报错。残留风险见类末 `TODO(verify)`：映射存活期间文件无法删除/替换、地址空间窗口
+ * 系统封死）。所以本类的释放策略是：**映射只用在「整段/整块」这一粒度**（CODE 段取指源、
+ * 段级解码窗口、CRC 分块），调用结束即丢弃引用，由 GC 兜底 munmap；**逐项/逐条的热路径
+ * 一律走位置读**（[readInto]，见该函数的 KDoc：2026-12-13 真机 OOM 就是「每取一条字符串
+ * 映射一次」堆出来的三十万条映射）。[close] 关通道并让后续读数直接报错。
+ * 残留风险见类末 `TODO(verify)`：映射存活期间文件无法删除/替换、地址空间窗口
  * 占用、驻留 RSS 何时回落 —— 都需要真机读数，本层不做对象池（池本身即静态可变全局，铁律 4）。
  * [fullBytes] 因此走位置读而不是「整文件一次性映射」：32 位进程的地址空间是稀缺资源，
  * 而这里需要的只是一次顺序拷贝 —— 该入口已 [Deprecated]（装载链改按段流式后它只剩
@@ -73,6 +93,9 @@ class MappedErbc internal constructor(
 
     companion object {
 
+        /** codeSource 映射 CODE 段指令小端源时跳过的段首字节数（原内联字面量 4，纯提取，不改偏移）。 */
+        private const val CODE_SOURCE_HEADER_BYTES: Int = 4
+
         /**
          * 打开一份产物：只读通道 + 读文件头 + 解析段表。
          *
@@ -83,7 +106,7 @@ class MappedErbc internal constructor(
             val ch = try {
                 FileChannel.open(path, StandardOpenOption.READ)
             } catch (e: IOException) {
-                throw ErbcLoadException("$path: 打开失败（${e.javaClass.simpleName}: ${e.message}）", e)
+                throw ErbcLoadException("$path: 打开失败（${e.typeSimpleName()}: ${e.message}）", e)
             }
             return try {
                 val sizeLong = ch.size()
@@ -103,7 +126,7 @@ class MappedErbc internal constructor(
                 throw e
             } catch (e: IOException) {
                 runCatching { ch.close() }
-                throw ErbcLoadException("$path: 读取失败（${e.javaClass.simpleName}: ${e.message}）", e)
+                throw ErbcLoadException("$path: 读取失败（${e.typeSimpleName()}: ${e.message}）", e)
             }
         }
 
@@ -207,7 +230,7 @@ class MappedErbc internal constructor(
                 val n = try {
                     ch.read(ByteBuffer.wrap(dst, written, dst.size - written), pos)
                 } catch (e: IOException) {
-                    throw ErbcLoadException("$path: 读取失败（${e.javaClass.simpleName}: ${e.message}）", e)
+                    throw ErbcLoadException("$path: 读取失败（${e.typeSimpleName()}: ${e.message}）", e)
                 }
                 if (n < 0) {
                     throw ErbcLoadException("$path: 读到 EOF（已读 $written/${dst.size} 字节，位置 $pos）")
@@ -346,7 +369,11 @@ class MappedErbc internal constructor(
             )
         }
         // need <= available <= byteSize < 2^31 ⇒ 两个 toInt 都不会溢出（words < 2^29）
-        val buf = mapWindow(off + 4, off + 4 + need.toInt())
+        // CODE 段小端源仍吃原始 ByteBuffer（CodeSource 是 C 档 mmap 面），走私有映射方法。
+        val buf = mapByteBuffer(
+            off + CODE_SOURCE_HEADER_BYTES,
+            off + CODE_SOURCE_HEADER_BYTES + need.toInt(),
+        )
         return CodeSource.ofLittleEndian(buf, words.toInt())
     }
 
@@ -501,16 +528,70 @@ class MappedErbc internal constructor(
     }
 
     /**
-     * 开一个只读映射窗口 `[from, to)`：段级解码的字节源（[ErbcStreamDecoder.SectionWindow]
-     * 每次只取一块，越界与 IO 异常收口成 [ErbcLoadException]，与既有映射路径同口径）。
+     * 开一个只读映射窗口 `[from, to)` 并包成端口 [ReadWindow]：段级解码的字节源
+     * （[ErbcStreamDecoder.SectionWindow] 每次只取一块，越界与 IO 异常收口成 [ErbcLoadException]，
+     * 与既有映射路径同口径）。
+     *
+     * 返回端口类型而非 [ByteBuffer]：[ErbcStream] 主源集不再 import java.nio，窗口消费面只依赖
+     * [ReadWindow] 的 limit/get/readInto。JVM 侧 mmap 能力（FileChannel.map）仍留在本 C 档文件内。
      */
     internal fun mapWindow(
+        from: Int,
+        to: Int,
+    ): ReadWindow = ByteBufferReadWindow(mapByteBuffer(from, to))
+
+    /** 同 [mapWindow] 的原始 [ByteBuffer] 形态，仅供本文件内仍需 ByteBuffer 的 CODE 段小端源使用。 */
+    private fun mapByteBuffer(
         from: Int,
         to: Int,
     ): ByteBuffer {
         checkOpen()
         if (to <= from) return EMPTY_BUFFER
         return mapped(from, to) { it }
+    }
+
+    /**
+     * 把本文件 mmap 出的只读 [ByteBuffer] 适配成端口 [ReadWindow]。
+     *
+     * 与 [com.eratw.port.spi.jvm.JvmFileWindowPort.JvmReadWindow] 同口径：close 只置标志
+     * （JVM 无标准 unmap，映射生命周期仍由 [MappedErbc] 通道与 GC 管理）；[readInto] 走
+     * duplicate 副本的绝对批量读，不分配字节数组、不改原缓冲游标。
+     */
+    private class ByteBufferReadWindow(private val buffer: ByteBuffer) : ReadWindow {
+        private var closed = false
+
+        override val limit: Int get() = buffer.limit()
+
+        override fun get(index: Int): Byte {
+            check(!closed) { "ReadWindow 已关闭" }
+            if (index < 0 || index >= buffer.limit()) {
+                throw IndexOutOfBoundsException("index=$index limit=${buffer.limit()}")
+            }
+            return buffer.get(index)
+        }
+
+        override fun readInto(dst: ByteArray, dstOffset: Int, length: Int, srcOffset: Int) {
+            check(!closed) { "ReadWindow 已关闭" }
+            if (length < 0 || srcOffset < 0 || srcOffset.toLong() + length > buffer.limit().toLong()) {
+                throw IndexOutOfBoundsException(
+                    "srcOffset=$srcOffset length=$length limit=${buffer.limit()}",
+                )
+            }
+            if (dstOffset < 0 || dstOffset.toLong() + length > dst.size.toLong()) {
+                throw IndexOutOfBoundsException(
+                    "dstOffset=$dstOffset length=$length dst.size=${dst.size}",
+                )
+            }
+            val view = buffer.duplicate()
+            // 经 java.nio.Buffer 调 position：直接在 ByteBuffer 上调会编出 Java 9 协变返回
+            // 描述符 (I)Ljava/nio/ByteBuffer;，android.jar 编译面无此签名（AndroidApiCompatTest 闸）。
+            (view as java.nio.Buffer).position(srcOffset)
+            view.get(dst, dstOffset, length)
+        }
+
+        override fun close() {
+            closed = true
+        }
     }
 
     /**
@@ -533,6 +614,20 @@ class MappedErbc internal constructor(
      * 字符串表是全量产物上被取上千万次的热路径：以前每取一项都新分配一个 `ByteArray(len)`
      * （旧的 `sliceBytes` 形态），全量语料上是上千万个短命数组；缓冲改由调用方持有后，
      * 读到的字节与逐次分配逐字相同。
+     *
+     * **必须走位置读（pread），绝不能走 [mapped] 的临时映射**（2026-12-13 真机 OOM 归因）。
+     * 每次 `channel.map` 都是一个真 mmap：JDK 侧还带一份 fd dup（`FileCleanable` /
+     * `DefaultUnmapper` / `FileDescriptor` 各一个），ART 侧是一个 `MappedByteBuffer` +
+     * `MemoryBlock` + `Cleaner`，而且**只能等 GC 才 munmap**。实测（桌面 3g 位、512MiB 语料、
+     * 6 分钟随机游玩）一次游玩会话钉出 **31.7 万个存活映射对象链**、单这一族就占 58 MiB 堆；
+     * 每条映射至少摸脏一个 4 KiB 文件页，页留在进程 RSS 里（`Debug.getNativeHeapAllocatedSize`
+     * 看不到、堆 census 也看不到），于是「玩得越久 PSS 越大」而账面一动不动。玩家报告
+     * `eratw-report-20261213-003313`（Java 堆 500/512 MiB、PSS 814 MiB、native 271→351 MiB、
+     * SIGABRT）就是这条路的终局：映射/页表资源在堆贴顶的同一时刻被耗尽。
+     *
+     * 位置读把字节**拷进调用方的堆缓冲**：文件页留在 page cache 而不进进程 RSS，不占 VMA、
+     * 不占 fd、不产生待 GC 的 unmap 队列。字符串表本来就是要解码成 `String` 的，这次拷贝
+     * 与后面的 `StrictUtf8.decode` 相比可忽略。
      */
     internal fun readInto(
         from: Int,
@@ -542,7 +637,20 @@ class MappedErbc internal constructor(
         checkOpen()
         if (len <= 0) return
         needBytes(from, len, "切片")
-        mapped(from, from + len) { buf -> buf.duplicate().get(dst, 0, len) }
+        var pos = from.toLong()
+        var written = 0
+        while (written < len) {
+            val n = try {
+                channel.read(ByteBuffer.wrap(dst, written, len - written), pos)
+            } catch (e: IOException) {
+                throw ErbcLoadException("$path: 读取失败（${e.javaClass.simpleName}: ${e.message}）", e)
+            }
+            if (n <= 0) {
+                throw ErbcLoadException("$path: 读到 EOF（已读 $written/$len 字节，位置 $pos）")
+            }
+            written += n
+            pos += n
+        }
     }
 
     private fun checkOpen() {
@@ -636,7 +744,7 @@ class MappedErbc internal constructor(
             channel.map(FileChannel.MapMode.READ_ONLY, from, size)
         } catch (e: IOException) {
             throw ErbcLoadException(
-                "$path: 映射 [$from,$size) 失败（${e.javaClass.simpleName}: ${e.message}）",
+                "$path: 映射 [$from,$size) 失败（${e.typeSimpleName()}: ${e.message}）",
                 e,
             )
         } catch (e: IllegalArgumentException) {
@@ -700,9 +808,9 @@ class MappedStringTable internal constructor(
         owner.readInto(dataFrom + from, len, scratch)
         return try {
             StrictUtf8.decode(scratch, 0, len)
-        } catch (e: CharacterCodingException) {
-            // 严格解码抛 CharacterCodingException（IOException 支）；不包成 ErbcDecodeException
-            // 会让它越过 ProgramLoader 的异常收口（见 ErbcFormat.kt 的 ErbcStringView 同一收口）。
+        } catch (e: StrictUtf8DecodeException) {
+            // 严格解码失败（common 信号）；不包成 ErbcDecodeException 会让它越过 ProgramLoader
+            // 的异常收口（见 ErbcFormat.kt 的 ErbcStringView 同一收口）。
             throw ErbcDecodeException(from, "字符串表第 $i 项不是合法 UTF-8", e)
         }
     }

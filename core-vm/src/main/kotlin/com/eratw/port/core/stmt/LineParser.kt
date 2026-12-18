@@ -1,5 +1,6 @@
 package com.eratw.port.core.stmt
 
+import java.util.Locale
 import com.eratw.port.core.compat.CapabilityStatus
 import com.eratw.port.core.compat.EngineFamily
 import com.eratw.port.core.compat.EngineProfileData
@@ -25,8 +26,6 @@ import com.eratw.port.core.lexer.OperatorCode as LexOperatorCode
 import com.eratw.port.core.lexer.Token
 import com.eratw.port.core.vars.CodeEE
 import com.eratw.port.core.vars.DimParser
-import java.util.Locale
-
 /** 语句层告警（非致命）。 */
 data class StmtWarning(val line: Int, val message: String)
 
@@ -256,13 +255,28 @@ class LineParser(
         // `INITRAND`.uppercase() 会把 `i` 变成 `İ`（U+0130）、`INPUT`.uppercase() 变成 `İNPUT`，
         // 于是所有含 `i`/`I` 的语句名查表全 Miss（与 #DIM 关键字同源的 locale 缺陷，见
         // f88d4801 对 LexicalAnalyzer.kt:728/733 的同一把锁）。
-        val code = FunctionCode.BY_NAME[first.uppercase(Locale.ROOT)]
+        val code = FunctionCode.BY_NAME[first.uppercase()]
         if (code != null) {
             return parseInstructionLine(code, first, content, nameEnd, lineNo)
         }
         // 3. 内建函数方法名（原版 funcDic 同时收录 methodList，spec: FunctionIdentifier.cs:4140-4148）
-        //    与用户定义函数方法名 → METHOD 语句
-        if (first.uppercase(Locale.ROOT) in BuiltinSymbols.methods || resolver.isUserMethod(first)) {
+        //    与用户定义函数方法名 → METHOD 语句。
+        //
+        //    **用户方法只许兜底**：原版语句层没有这一支（`LogicalLineParser.cs:406-411` 只查
+        //    `IdentifierDictionary.GetFunctionIdentifier`，查不到即 `:536-556` 的赋值两段式），
+        //    所以名字命中用户方法时先按赋值两段式试判、成功即返回：否则 `NAME:0 = 1`、
+        //    `Color=GETCOLOR()`、`HTML_TEXT '= …` 一类「名字与用户方法同名的赋值行」会被
+        //    `splitArgs` 报成「指令后跟随非法字符 ':' / '='」。内建方法名照原版指令位先行，
+        //    不试赋值（原版 funcDic 同时收录 methodList）。
+        val isBuiltinMethodName = first.uppercase() in BuiltinSymbols.methods
+        if (isBuiltinMethodName || resolver.isUserMethod(first)) {
+            if (!isBuiltinMethodName) {
+                try {
+                    return parseAssignmentLine(content, lineNo)
+                } catch (_: StmtParseException) {
+                    // 判不出赋值 ⇒ 落到 METHOD（真正的方法语句形态）。
+                }
+            }
             val argText = splitArgs(content, nameEnd, lineNo, first)
             val ctx = ArgCtx(
                 lineNo, FunctionCode.METHOD, first, argText, resolver, config, warn(lineNo),
@@ -672,7 +686,7 @@ class LineParser(
             throw StmtParseException(lineNo, 0, "", "不正な文字で行が始まっています")
         }
         val nameEnd = first.length
-        val upper = first.uppercase(Locale.ROOT)
+        val upper = first.uppercase()
         val code = FunctionCode.BY_NAME[upper]
         if (code != null) {
             if (!stmtConfig.useScopedVariableInstruction &&
@@ -694,16 +708,38 @@ class LineParser(
             }
             return DispatchProbe(classOf(code), code, argText, "-")
         }
-        if (upper in BuiltinSymbols.methods || resolver.isUserMethod(first)) {
+        val isBuiltinMethodName = upper in BuiltinSymbols.methods
+        if (isBuiltinMethodName || resolver.isUserMethod(first)) {
+            if (!isBuiltinMethodName) {
+                // 与 [parseCodeLine] 同一方向：用户方法只做兜底，先试赋值探针。
+                val assign = try {
+                    assignmentProbe(content, lineNo)
+                } catch (_: StmtParseException) {
+                    null
+                }
+                if (assign != null) return assign
+            }
             val argText = splitArgs(content, nameEnd, lineNo, first)
             return DispatchProbe("MethodStmt", FunctionCode.METHOD, argText, "label=" + first)
         }
-        val st = CharStream(content)
-        val destTokens = try {
+        return assignmentProbe(content, lineNo)
+    }
+
+    /**
+     * `Analyse(LexEndWith.Operator)`：只切到赋值运算符前为止（`LogicalLineParser.cs:538`）。
+     * 单独提出来是为让 [assignmentProbe] 的 throw 数落在 detekt `ThrowsCount` 阈值内。
+     */
+    private fun analyseToOperator(st: CharStream, lineNo: Int): List<Token> =
+        try {
             lexer.analyse(st, LexEndWith.Operator, LexAnalyzeFlag.NONE, lineNo)
         } catch (e: LexError) {
             throw StmtParseException(lineNo, e.column, "", e.message ?: "词法错误")
         }
+
+    /** 赋值两段式的分派探针（不建参数对象）。spec: LogicalLineParser.cs:536-556 */
+    private fun assignmentProbe(content: String, lineNo: Int): DispatchProbe {
+        val st = CharStream(content)
+        val destTokens = analyseToOperator(st, lineNo)
         var op = try {
             lexer.readAssignmentOperator(st, lineNo)
         } catch (e: LexError) {
@@ -998,9 +1034,9 @@ class LineParser(
      * `SELECT_ING` 被复位成 -1（COM413 的「0 番はローターなので」修整）⇒ `ITEM[-1]` 越界。
      */
     private fun foldConstDefault(raw: String, paramType: OperandType): Expr? = when (paramType) {
-        OperandType.STR -> consts.strs[raw.trim().uppercase(Locale.ROOT)]?.let(::StrLiteral)
+        OperandType.STR -> consts.strs[raw.trim().uppercase()]?.let(::StrLiteral)
         OperandType.INT -> dimSizeEvaluator.eval(raw)?.let(::IntLiteral)
-        OperandType.FLOAT -> consts.floats[raw.trim().uppercase(Locale.ROOT)]?.let(::FloatLiteral)
+        OperandType.FLOAT -> consts.floats[raw.trim().uppercase()]?.let(::FloatLiteral)
         else -> null
     }
 
@@ -1210,7 +1246,7 @@ class LineParser(
         }
         // Locale.ROOT：`#ローカルサイズ` 之类关键字的大小写归一同样不许随宿主语言变
         // （tr 语系下 `i`/`I` 会变形，`#DIM` 关键字匹配 Miss 的同类缺陷，见 T2 的 DimParser 修复）。
-        val kw = keyword.uppercase(Locale.ROOT)
+        val kw = keyword.uppercase()
         val values = mutableListOf<Long>()
         var name: String? = null
         when (kw) {
@@ -1259,7 +1295,7 @@ class LineParser(
                 // 于是 `#DIMS CONST STR_RANK10, 10 = …` 的 name 变成 "CONST"。
                 val id = tokens.asSequence()
                     .filterIsInstance<Token.Identifier>()
-                    .firstOrNull { it.code.uppercase(Locale.ROOT) !in DIM_KEYWORDS }
+                    .firstOrNull { it.code.uppercase() !in DIM_KEYWORDS }
                 name = id?.code
                 // CORE-06：用户变量名不得占用系统保留名 —— 原版在声明层调
                 // `IdentifierDictionary.CheckUserVarName`（IdentifierDictionary.cs:258-297，

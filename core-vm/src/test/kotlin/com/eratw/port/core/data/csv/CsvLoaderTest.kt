@@ -112,7 +112,7 @@ class CsvLoaderTest {
             )
             val warnings = ArrayList<String>()
             val table = com.eratw.port.core.vars.CsvNameTable(0, 100)
-            CsvLoader.loadNameTable(dir, "Abl.csv", 0, table, null, warnings)
+            CsvLoader.loadNameTable((dir).toString(), "Abl.csv", 0, table, null, warnings)
             assertEquals("Ａ", table[0])
             assertEquals("Ｂ", table[1])
             assertEquals("", table[2])          // 列数不足 → 跳过
@@ -121,7 +121,7 @@ class CsvLoaderTest {
             assertTrue(warnings.any { it.contains("非整数") }, warnings.toString())
             // 文件不存在 → 静默（无告警）
             val w2 = ArrayList<String>()
-            CsvLoader.loadNameTable(dir, "NoSuch.csv", 0, table, null, w2)
+            CsvLoader.loadNameTable((dir).toString(), "NoSuch.csv", 0, table, null, w2)
             assertTrue(w2.isEmpty())
         } finally {
             dir.toFile().deleteRecursively()
@@ -136,7 +136,7 @@ class CsvLoaderTest {
             val warnings = ArrayList<String>()
             val table = com.eratw.port.core.vars.CsvNameTable(6, 100)
             val prices = LongArray(100)
-            CsvLoader.loadNameTable(dir, "Item.csv", 6, table, prices, warnings)
+            CsvLoader.loadNameTable((dir).toString(), "Item.csv", 6, table, prices, warnings)
             assertEquals("物品甲", table[0])
             assertEquals(3000L, prices[0])
             assertEquals(0L, prices[1])         // 坏价格 → 告警且不写
@@ -201,7 +201,7 @@ class CsvLoaderTest {
                 byteArrayOf(0x30, 0x2C, 0x95.toByte(), 0x5C, 0x0D, 0x0A),
             )
             val talent = com.eratw.port.core.vars.CsvNameTable(2, 100)
-            CsvLoader.loadNameTable(dir, "Talent.csv", 2, talent, null, warnings)
+            CsvLoader.loadNameTable((dir).toString(), "Talent.csv", 2, talent, null, warnings)
             assertEquals("表", talent[0])
             assertTrue(warnings.isEmpty(), warnings.toString())
 
@@ -211,14 +211,14 @@ class CsvLoaderTest {
                 byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + "0,甲\n".toByteArray(Charsets.UTF_16LE),
             )
             val exp = com.eratw.port.core.vars.CsvNameTable(1, 100)
-            CsvLoader.loadNameTable(dir, "Exp.csv", 1, exp, null, warnings)
+            CsvLoader.loadNameTable((dir).toString(), "Exp.csv", 1, exp, null, warnings)
             assertEquals("甲", exp[0])
 
             // UTF-8 / CP932 都解不动（0x80、0xFF）→ 原版 ReadAllLines 抛 → Open false →
             // FailedOpenFile 跳过整个文件（ConstantData.cs:1756-1760）
             java.nio.file.Files.write(dir.resolve("Mark.csv"), byteArrayOf(0x80.toByte(), 0xFF.toByte()))
             val mark = com.eratw.port.core.vars.CsvNameTable(5, 100)
-            CsvLoader.loadNameTable(dir, "Mark.csv", 5, mark, null, warnings)
+            CsvLoader.loadNameTable((dir).toString(), "Mark.csv", 5, mark, null, warnings)
             assertEquals("", mark[0])
             assertTrue(warnings.any { it.contains("Mark.csv") && it.contains("打开文件失败") }, warnings.toString())
         } finally {
@@ -235,7 +235,7 @@ class CsvLoaderTest {
             dir.resolve("Palam.csv").writeText("　0,Ａ　Ｂ\n1　,乙\n")
             val warnings = ArrayList<String>()
             val table = com.eratw.port.core.vars.CsvNameTable(3, 100)
-            CsvLoader.loadNameTable(dir, "Palam.csv", 3, table, null, warnings)
+            CsvLoader.loadNameTable((dir).toString(), "Palam.csv", 3, table, null, warnings)
             assertEquals("Ａ　Ｂ", table[0])
             assertEquals(0, table.keywordIndex("Ａ　Ｂ"))
             assertNull(table.keywordIndex("Ａ"))     // U+3000 没被从名字里吃掉
@@ -273,7 +273,7 @@ class CsvLoaderTest {
             dir.resolve("Palam.csv").writeText("0,甲\n1,乙\n")
             val warnings = ArrayList<String>()
             val table = com.eratw.port.core.vars.CsvNameTable(3, 0)
-            CsvLoader.loadNameTable(dir, "Palam.csv", 3, table, null, warnings)
+            CsvLoader.loadNameTable((dir).toString(), "Palam.csv", 3, table, null, warnings)
             assertEquals(0, table.size)
             assertEquals(1, warnings.size, warnings.toString())      // 只一条：break 生效
             assertTrue(warnings[0].contains("长度为 0"), warnings.toString())

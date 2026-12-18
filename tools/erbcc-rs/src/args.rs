@@ -2124,7 +2124,7 @@ fn sp_inputs(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> A
 
 /// `SP_INPUT` / `SP_INPUTS` 的**结构化**构建：与串化路径 `input_slot3` / `inputs_slot3` 同判据，
 /// 产出 `SpInputsArgument(def, mouse, canSkip)`
-/// （`core-vm/src/main/kotlin/com/eratw/port/core/stmt/Argument.kt:303`；写侧
+/// （`core-vm/src/jvmMain/kotlin/com/eratw/port/core/stmt/Argument.kt:303`；写侧
 /// `ErbcWriter.kt:1034-1038` 三个 `internOpt` ⇒ `ArgTag.SP_INPUTS`=29）。
 fn inputs_ast(
     arg_type: &str,
@@ -3307,11 +3307,9 @@ fn parse_dest(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> 
         Ok(t) => t,
         Err(_) => return Err(()),
     };
-    // 左值里的 FORM 词不预挡：`@"…"` 在**下标位**是合法的变量下标（`GLOBALS:@"键"` /
-    // `CFLAG:@"%ARGS%取消修正"`，eratohoreverse 8 条；eraFL 的
-    // `EXP:CHARA_ID:(GETNUM(EXP, @"%KEYS_ABL:J%経験値")) += …` 同理），Kotlin
-    // `Parser.kt:355-360` 把它折成变量下标的 `FormStringTerm`，最终仍是 `VarRef`。
-    // 此处只保留尾判（必须落到一个非 const 的 `VarRef`），首部 FORM 形态照样在尾判被拒。
+    if tokens.iter().any(|t| t.kind == TokKind::Form) {
+        return Err(());
+    }
     let mut p = expr::ExprParser::new(&tokens, loose);
     let mut list = p.reduce_arguments(expr::ArgsEnd::Eol).map_err(|_| ())?;
     if list.is_empty() || list[0].is_none() || list.len() != 1 {
@@ -3862,36 +3860,6 @@ pub struct ArraySortArg {
     pub num2: Option<Expr>,
 }
 
-/// `IntAsignArgument` 的载荷（`ArgTag.INT_ASIGN`=5，VARI）。
-///
-/// 装箱载荷（与 `Color` / `VarSet` / `Split` / `ArraySort` 同款）：`String + Vec<i32> +
-/// Option<Expr>` 内联会把 `SArg` 撑过 176 B 的宽度闸（`tests/struct_sizes.rs`），
-/// 而 VARI/VARS 声明在 332 万条语句里占比极低 ⇒ 指针换宽度是纯收益。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct IntAsignArg {
-    pub name: String,
-    pub lengths: Vec<i32>,
-    pub exp: Option<Expr>,
-}
-
-/// `StrAsignArgument` 的载荷（`ArgTag.STR_ASIGN`=6，VARS）。装箱理由同 [`IntAsignArg`]。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct StrAsignArg {
-    pub name: String,
-    pub lengths: Vec<i32>,
-    pub value: Option<String>,
-}
-
-/// `SpPrintImgArgument` 的载荷（`ArgTag.SP_PRINT_IMG`=31）。装箱理由同 [`IntAsignArg`]：
-/// `Expr + Option<Expr> ×2 + Option<Vec<…>>` 内联就是最宽的一档。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct PrintImgArg {
-    pub name: Expr,
-    pub nameb: Option<Expr>,
-    pub namem: Option<Expr>,
-    pub params: Option<Vec<(Option<Expr>, bool)>>,
-}
-
 /// `SpInputsArgument` 的载荷（`def` / `mouse` / `canSkip` 三槽位）。
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SpInputsArg {
@@ -3981,7 +3949,7 @@ pub enum SArg {
     /// `SpVarsizeArgument`（`ArgTag.SP_VARSIZE`=45）：单变量名串（`ErbcWriter.kt:1140`）。
     Varsize(String),
     /// `SpInputsArgument`（`ArgTag.SP_INPUTS`=29）：`INPUT` / `INPUTS` / `BINPUT` 的三槽位
-    /// `def` / `mouse` / `canSkip`（`core-vm/src/main/kotlin/com/eratw/port/core/stmt/Argument.kt:303`；
+    /// `def` / `mouse` / `canSkip`（`core-vm/src/jvmMain/kotlin/com/eratw/port/core/stmt/Argument.kt:303`；
     /// 写侧 `ErbcWriter.kt:1034-1038` 三个 `internOpt`）。
     SpInputs(Box<SpInputsArg>),
     /// `SpTInputsArgument`（`ArgTag.SP_TINPUTS`=42）：`TINPUT` 族六槽位
@@ -3990,7 +3958,7 @@ pub enum SArg {
     SpTInputs(Box<SpTInputsArg>),
     /// `SpSwapCharaArgument`（`ArgTag.SP_SWAP_CHARA`=40）：`TWAIT` / `SWAPCHARA` /
     /// `COPYCHARA` / `TOOLTIP_SETCOLOR` / `TEXT_BGC_ON` 的两个可空项
-    /// （`core-vm/src/main/kotlin/com/eratw/port/core/stmt/Argument.kt:383-386`；
+    /// （`core-vm/src/jvmMain/kotlin/com/eratw/port/core/stmt/Argument.kt:383-386`；
     /// 写侧 `ErbcWriter.kt:1100-1103` 两个 `internOpt`）。
     SpSwap { x: Option<Expr>, y: Option<Expr> },
     /// `ExpressionsArgument`（`ArgTag.EXPRESSIONS`=4）：每项「`u8` 静态声明类型 +
@@ -4010,24 +3978,6 @@ pub enum SArg {
     /// `SpSortcharaArgument`（`ArgTag.SP_SORTCHARA`=38）：角色排序键 + 线值顺序
     /// （`ArgBuilders.kt:793-825`，`ErbcWriter.kt:1088-1090`）。`SORTCHARA`。
     SortChara { key: Expr, order: u8 },
-    /// `SpPrintImgArgument`（`ArgTag.SP_PRINT_IMG`=31）：名字 / 名字b / 名字m + `mixedList`
-    /// 参数列（`ErbcWriter.kt:1085-1091`；`ArgBuilders.kt:1547-1581`）。
-    PrintImg(Box<PrintImgArg>),
-    /// `IntAsignArgument`（`ArgTag.INT_ASIGN`=5，**VARI**）：作用域私有整型变量声明。
-    ///
-    /// 写侧 `ErbcWriter.kt:954-958`：`str(name)` + `intArray(lengths)` + `internOpt(exp)`，
-    /// 落到 `ArgBody::VarArray`。口径逐条对齐 Kotlin：
-    /// - `name` 是**原文名**（`LineParser.kt:478` 只 `trim`，不归一大小写）；
-    /// - `lengths` 是**声明里写的全部长度**（无维时替身 `[1]`，`LineParser.kt:480-491`），
-    ///   与「维数」不是一回事（维数收进 1..3 给私有变量表用）；
-    /// - `exp` 初值**只在不带维时**才存在（`LineParser.kt:510` 的 `effInit`）。
-    IntAsign(Box<IntAsignArg>),
-    /// `StrAsignArgument`（`ArgTag.STR_ASIGN`=6，**VARS**）：作用域私有字符串变量声明。
-    ///
-    /// 写侧 `ErbcWriter.kt:960-964`：`str(name)` + `intArray(lengths)` + `strOpt(value)`
-    /// （`value == None` ⇒ `NONE_REF`）。`value` 取引号内原文（`LineParser.kt:515`
-    /// `extractQuoted`，取首尾引号之间、不做转义还原）。
-    StrAsign(Box<StrAsignArg>),
 }
 
 /// 结构化构造成功的结果。三个缓存字段是 `Argument` 基类的 `isConst` / `constStr` / `constInt`
@@ -4876,91 +4826,6 @@ fn sort_array_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig)
 /// `ErbcWriter.kt:1088-1090` 的 `ArgTag.SP_SORTCHARA`=38：`u32(ref(key)) + u8(sort)`。
 /// 线值 0/1/2 = UNDEF/ASCENDING/DESCENDING（`ErbcFormat.kt:361-363`），默认 ASCENDING=1，
 /// `BACK` → DESCENDING=2。无键形态默认 `NO:0`（`defaultVar("NO")`，`ArgBuilders.kt:795`）。
-fn input_mouse_key_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
-    let list = match pop_terms_instr(text, line, loose, cfg) {
-        PopTerms::Terms(v) => v,
-        PopTerms::Fail => return SBuild::Fail,
-    };
-    match list.first().cloned().flatten() {
-        None => sarg_ok(SArg::Expressions(Vec::new())),
-        Some(e) if e.operand_type() != OperandType::Int => SBuild::Fail,
-        Some(e) => sarg_ok(SArg::Expressions(vec![(1u8, Some(e))])),
-    }
-}
-
-fn print_img_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
-    let tokens = match lex_words(text, line, cfg) {
-        Ok(t) => t,
-        Err(_) => return SBuild::Fail,
-    };
-    if tokens.is_empty() {
-        return SBuild::Fail;
-    }
-    let (name, next) = match split_term(&tokens, 0, false, loose) {
-        Ok(v) => v,
-        Err(_) => return SBuild::Fail,
-    };
-    let Some(name) = name else {
-        return SBuild::Fail;
-    };
-    let mut pos = next;
-    if pos < tokens.len() {
-        if !(tokens[pos].kind == TokKind::Sym && tokens[pos].text == ",") {
-            return SBuild::Fail;
-        }
-        pos += 1;
-    }
-    let mut nameb: Option<Expr> = None;
-    let mut namem: Option<Expr> = None;
-    let mut params: Vec<(Option<Expr>, bool)> = Vec::new();
-    let mut arg_no = 2usize;
-    while pos < tokens.len() {
-        if params.len() == 3 {
-            return SBuild::Fail;
-        }
-        let (term, next2) = match split_term(&tokens, pos, true, loose) {
-            Ok(v) => v,
-            Err(_) => return SBuild::Fail,
-        };
-        let mut p = next2;
-        let is_px = p < tokens.len()
-            && tokens[p].kind == TokKind::Ident
-            && tokens[p].text.eq_ignore_ascii_case("px");
-        if is_px {
-            p += 1;
-        }
-        if p < tokens.len() && !(tokens[p].kind == TokKind::Sym && tokens[p].text == ",") {
-            return SBuild::Fail;
-        }
-        pos = p;
-        let Some(t) = term else {
-            return SBuild::Fail;
-        };
-        if t.operand_type() == OperandType::Str {
-            if !params.is_empty() || arg_no > 3 {
-                return SBuild::Fail;
-            }
-            if arg_no == 2 {
-                nameb = Some(t);
-            } else {
-                namem = Some(t);
-            }
-        } else {
-            params.push((Some(t), is_px));
-        }
-        arg_no += 1;
-        if pos < tokens.len() {
-            pos += 1;
-        }
-    }
-    sarg_ok(SArg::PrintImg(Box::new(PrintImgArg {
-        name,
-        nameb,
-        namem,
-        params: if params.is_empty() { None } else { Some(params) },
-    })))
-}
-
 fn sort_chara_ast(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> SBuild {
     let tokens = match lex_words(text, line, cfg) {
         Ok(t) => t,
@@ -5481,8 +5346,6 @@ fn instr_ast(
         "SP_BAR" => bar_ast(arg_text, line, loose, cfg),
         "SP_GETINT" => get_int_ast(arg_text, line, loose, cfg),
         "SP_SORTCHARA" => sort_chara_ast(arg_text, line, loose, cfg),
-        "SP_PRINT_IMG" => print_img_ast(arg_text, line, loose, cfg),
-        "EXPRESSIONS" => input_mouse_key_ast(arg_text, line, loose, cfg),
         "SP_BUTTON" => button_ast(arg_text, line, loose, cfg),
         "SP_HTML_PRINT" => html_print_ast(arg_text, line, loose, cfg),
         "SP_SPLIT" => split_ast(arg_text, line, loose, cfg),

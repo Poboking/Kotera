@@ -44,7 +44,7 @@ class StabilityL4ConfigIoTest {
     @Test
     fun `CR 换行的配置按两行读取并生效`() {
         val path = writeConfig(tempDir(), "IGNORE CASE:NO\rFONT SIZE:18\r".toByteArray(Charsets.UTF_8))
-        val lines = EmueraConfigParser.readConfigLines(path)
+        val lines = EmueraConfigParser.readConfigLines((path).toString())
         assertEquals(listOf("IGNORE CASE:NO", "FONT SIZE:18"), lines, "CR 是行尾，且末尾 CR 不产生尾随空行")
 
         val store = ConfigStore()
@@ -59,11 +59,11 @@ class StabilityL4ConfigIoTest {
     fun `末尾换行不产生尾随空行`() {
         assertEquals(
             listOf("FONT SIZE:18"),
-            EmueraConfigParser.readConfigLines(writeConfig(tempDir(), "FONT SIZE:18\r\n".toByteArray())),
+            EmueraConfigParser.readConfigLines((writeConfig(tempDir(), "FONT SIZE:18\r\n".toByteArray())).toString()),
         )
         assertEquals(
             listOf("a", "b"),
-            EmueraConfigParser.readConfigLines(writeConfig(tempDir(), "a\rb\r".toByteArray())),
+            EmueraConfigParser.readConfigLines((writeConfig(tempDir(), "a\rb\r".toByteArray())).toString()),
         )
     }
 
@@ -72,9 +72,9 @@ class StabilityL4ConfigIoTest {
     fun `空文件是 PRESENT 且 0 行`() {
         val dir = tempDir()
         val path = writeConfig(dir, ByteArray(0))
-        assertEquals(emptyList(), EmueraConfigParser.readConfigLines(path))
+        assertEquals(emptyList(), EmueraConfigParser.readConfigLines((path).toString()))
 
-        val load = EmueraConfigParser.loadChainFromDisk(dir)
+        val load = EmueraConfigParser.loadChainFromDisk((dir).toString())
         val layer = load.layer(ConfigChainRole.EMUERA)
         assertEquals(ConfigLayerPresence.PRESENT, layer.presence, "ConfigData.cs:519-522 只把 Open 失败判为读不动")
         assertEquals(0, layer.lineCount)
@@ -88,12 +88,12 @@ class StabilityL4ConfigIoTest {
         val dir = tempDir()
         // 0x81 在 UTF-8 里是孤立后续字节、在 CP932 里是被截断的首字节 ⇒ 两种解码都失败。
         val path = writeConfig(dir, byteArrayOf(0x81.toByte()))
-        assertEquals(null, EmueraConfigParser.readConfigLines(path))
+        assertEquals(null, EmueraConfigParser.readConfigLines((path).toString()))
 
-        val layer = EmueraConfigParser.loadChainFromDisk(dir).layer(ConfigChainRole.EMUERA)
+        val layer = EmueraConfigParser.loadChainFromDisk((dir).toString()).layer(ConfigChainRole.EMUERA)
         assertEquals(ConfigLayerPresence.UNREADABLE, layer.presence)
         assertEquals(0, layer.lineCount)
-        assertEquals(path, layer.resolvedPath)
+        assertEquals(path.toString(), layer.resolvedPath)
     }
 
     // ------------------------------------------------------------------

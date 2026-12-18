@@ -1,5 +1,7 @@
 package com.eratw.port.core.asset
 
+import kotlin.jvm.JvmInline
+
 /**
  * 资产键 = **归一化相对路径**（`/` 分隔、大小写敏感）。
  *

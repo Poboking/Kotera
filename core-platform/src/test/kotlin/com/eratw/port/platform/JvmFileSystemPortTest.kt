@@ -1,6 +1,5 @@
-package com.eratw.port.platform
-
-import com.eratw.port.platform.jvm.JvmFileSystemPort
+package com.eratw.port.spi
+import com.eratw.port.spi.jvm.JvmFileSystemPort
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path

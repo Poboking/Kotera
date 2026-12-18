@@ -5,7 +5,10 @@ import com.eratw.port.core.diag.PageFunctionTrail
 import com.eratw.port.core.host.InputOutcome
 import com.eratw.port.core.host.InputRequest
 import com.eratw.port.core.host.InputSink
-import java.util.concurrent.locks.ReentrantLock
+import com.eratw.port.spi.LockCondition
+import com.eratw.port.spi.LockInterruptedException
+import com.eratw.port.spi.LockPort
+import com.eratw.port.spi.jvm.JvmLockPort
 
 /** 输入队列已关闭后仍发起等待（宿主销毁/退出游戏时用来打断阻塞的脚本线程）。 */
 class InputSinkClosedException(
@@ -89,11 +92,11 @@ class InputSinkClosedException(
  * [dropCbgButtonCount]。槽位偏差与卡点（值落 RESULT:0，原版落 RESULT:4）见
  * [submitCbgButtonValue] 的 KDoc。
  *
- * 线程模型：单生产（UI 线程）/ 单消费（VM 线程），内部用一把 [ReentrantLock] + 一个条件变量，
+ * 线程模型：单生产（UI 线程）/ 单消费（VM 线程），内部用一把 [LockPort] + 一个条件变量，
  * 不做自旋、不读墙钟（超时只用单调时钟 [timeSource]，默认 `System.nanoTime`；
  * 测试注入假计时源即可零墙钟地驱动截止分支）。
  * **锁序表不在本类**：全仓唯一的锁序声明处在 `core/diag/LockWatch.kt` 的类 KDoc
- * （本类的 [ReentrantLock] 是表里的第 2 条边：`GameHost.pendingLock → 本锁`，
+ * （本类的 [LockPort] 是表里的第 2 条边：`GameHost.pendingLock → 本锁`，
  * 由 app 侧 `deliver` 调 [submit] 形成；改任何取锁顺序先去那张表）。
  * 宿主回调 [onTurnReady] 一律在**输入锁之外**触发（[settleTurnStart] 锁内结算、调用方锁外交付）：
  * 回调属于宿主任意代码（落盘、堆采样），若在锁内跑，UI 线程的下一次 [submit] 会被挡在同一把锁上
@@ -199,7 +202,7 @@ class InputSinkClosedException(
  *
  * [waitInput] / [readAnyKey] 的阻塞等待被 [Thread.interrupt] 打断时**不是脚本错误**：
  * 本移植里 interrupt 只有一个含义——宿主正在销毁（`GameHost.close` 打断 VM 线程），
- * 若任其冒出 [InterruptedException]，上层 `loadAndRun` 的 catch(Throwable) 会把它
+ * 若任其冒出 [LockInterruptedException]，上层 `loadAndRun` 的 catch(Throwable) 会把它
  * 错误地写进失败屏。因此等待侧捕获后先复查 [close] 状态：已关闭则抛
  * [InputSinkClosedException]（宿主销毁的正常收敛路径）；尚未关闭则恢复中断位
  * （[Thread.currentThread].interrupt()，不吞中断）并按虚假唤醒重进等待循环。
@@ -235,6 +238,11 @@ class InputSinkClosedException(
 class QueueInputSink(
     /** 单调时钟（纳秒）。默认墙钟；测试注入假时钟以在不真等毫秒的情况下驱动截止/超时分支。 */
     private val timeSource: () -> Long = { System.nanoTime() },
+    /**
+     * 输入锁端口（KMP-IOS-3 §7.1）。默认 JVM 实现供未接线的调用方（如 [GameSession]）使用；
+     * 生产装配应由 BootHosts 注入共享 [LockPort] 替换此默认（K1 端口先行，装配接线归组长）。
+     */
+    private val lock: LockPort = JvmLockPort(),
 ) : InputSink, AutoCloseable {
 
     /**
@@ -261,8 +269,7 @@ class QueueInputSink(
         const val TRAIL_CAPACITY = 16
     }
 
-    private val lock = ReentrantLock()
-    private val arrived = lock.newCondition()
+    private val arrived: LockCondition = lock.newCondition()
     private val queue = ArrayDeque<Entry>()
     private var closed = false
 
@@ -1265,7 +1272,7 @@ class QueueInputSink(
                 val awaitFromNs = if (watch === null) 0L else System.nanoTime()
                 try {
                     arrived.await()
-                } catch (_: InterruptedException) {
+                } catch (_: LockInterruptedException) {
                     // interrupt = 宿主销毁（见类 KDoc「被 interrupt 时的语义」）：恢复中断位后
                     // 按关闭收敛。continue 重进等待会在持锁状态下热转（await 首行即再抛），
                     // close 拿不到同一把锁就永远置不上 closed。
@@ -1719,7 +1726,7 @@ class QueueInputSink(
     private fun awaitQuietly() {
         try {
             arrived.await()
-        } catch (_: InterruptedException) {
+        } catch (_: LockInterruptedException) {
             Thread.currentThread().interrupt()
             ensureOpen()
             throw InputSinkClosedException("等待被中断：宿主正在销毁，输入队列不再接受等待")
@@ -1730,7 +1737,7 @@ class QueueInputSink(
     private fun awaitNanosQuietly(remainNanos: Long) {
         try {
             arrived.awaitNanos(remainNanos)
-        } catch (_: InterruptedException) {
+        } catch (_: LockInterruptedException) {
             Thread.currentThread().interrupt()
             ensureOpen()
             throw InputSinkClosedException("等待被中断：宿主正在销毁，输入队列不再接受等待")

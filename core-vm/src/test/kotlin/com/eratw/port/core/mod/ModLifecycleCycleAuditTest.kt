@@ -156,7 +156,7 @@ private fun defaultModScript(context: ModContext) {
     context.events.register(EVENT_KEY, EventBucket.NORMAL) { EventResult.CONTINUE }
     context.events.register(EVENT_KEY, EventBucket.LATER) { EventResult.CONTINUE }
     context.interactions.registerHook(InteractionPhase.PRE) { InteractionResult.CONTINUE }
-    context.services.publish(ProbeService::class.java, object : ProbeService {}, context.packageId)
+    context.services.publish(ProbeService::class, object : ProbeService {}, context.packageId)
     context.strings.declare("greet", "你好", "hello", "こんにちは")
     context.ui.registerImage("res/hint.png", "提示", null)
 }

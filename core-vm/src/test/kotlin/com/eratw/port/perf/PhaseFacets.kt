@@ -150,7 +150,7 @@ internal class PhaseFacets(
     private fun field(target: Any?, name: String): Any? {
         if (target == null) return null
         var c: Class<*>? = target.javaClass
-        while (c != null && c != Any::class.java) {
+        while (c != null && c != Any::class) {
             val f = runCatching { c.getDeclaredField(name) }.getOrNull()
             if (f != null) return runCatching { f.isAccessible = true; f.get(target) }.getOrNull()
             c = c.superclass
@@ -161,7 +161,7 @@ internal class PhaseFacets(
     private fun fieldByType(target: Any?, type: Class<*>): Any? {
         if (target == null) return null
         var c: Class<*>? = target.javaClass
-        while (c != null && c != Any::class.java) {
+        while (c != null && c != Any::class) {
             for (f in c.declaredFields) {
                 if (f.type == type) return runCatching { f.isAccessible = true; f.get(target) }.getOrNull()
             }
@@ -173,7 +173,7 @@ internal class PhaseFacets(
     private fun refFieldValues(o: Any): List<Any?> {
         val vals = ArrayList<Any?>()
         var c: Class<*>? = o.javaClass
-        while (c != null && c != Any::class.java) {
+        while (c != null && c != Any::class) {
             for (f in c.declaredFields) {
                 if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
                 val v = runCatching { f.isAccessible = true; f.get(o) }.getOrNull()

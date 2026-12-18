@@ -68,6 +68,13 @@ pub struct ManifestExtras {
     pub native_plugins: Vec<String>,
     /// `const-overrides N` + N 行 `const-override <名> <值>`（`ErbcArtifacts.kt:361-367`）。
     pub const_overrides: Vec<(String, String)>,
+    /// 补丁资产指纹（`corpus-patches-digest <sha>`）：Gradle 收口段在 erbcc 落清单之后追记
+    /// （`tools/erbcc/build.gradle.kts` doLast），不属于 Kotlin `manifestText` 自有段；Rust
+    /// 侧无源可算，只读回透传。`None` = 基准清单没有这一行（小语料档）。
+    pub patches_digest: Option<String>,
+    /// 已应用补丁的留痕原行（`corpus-patch <id> <rel> <坏版sha> <修后sha>`），同样是 Gradle
+    /// 收口段追记；按基准原序原样回写，不在 Rust 侧重排或重算。
+    pub patch_ledger: Vec<String>,
 }
 
 /// `degraded-slices` 的一条（Kotlin `CompileFailure` 里进清单的三个字段，
@@ -85,7 +92,7 @@ pub struct DegradedSlice {
 ///
 /// 出现表外键 ⇒ 清单不是本工具产的（或 Kotlin 侧加了段而 Rust 没跟上），当场报红：
 /// 「丢段不报错、只让 sha 差一点」正是 171 B 缺口教给我们的失效模式。
-const KNOWN_MANIFEST_KEYS: [&str; 25] = [
+const KNOWN_MANIFEST_KEYS: [&str; 27] = [
     "#",
     "manifest-format",
     "format-version",
@@ -111,6 +118,10 @@ const KNOWN_MANIFEST_KEYS: [&str; 25] = [
     "native-plugin",
     "const-overrides",
     "const-override",
+    // Gradle 收口段在 erbcc 落清单之后追记的补丁指纹/留痕（build.gradle.kts doLast）：
+    // 显式容忍追加字段，不认作「清单不是本工具产的」表外键。
+    "corpus-patches-digest",
+    "corpus-patch",
 ];
 
 /// CR/LF 归一成空格（Kotlin 侧 `:339`/`:350`/`:358`/`:364-365` 的 `replace('\r',' ').replace('\n',' ')`）。
@@ -176,6 +187,8 @@ pub fn extras_from_manifest(text: &str) -> Outcome<ManifestExtras> {
             "disabled-erb-file" => out.disabled_erb.push(rest.to_string()),
             "native-plugin" => out.native_plugins.push(rest.to_string()),
             "const-override" => out.const_overrides.push(parse_const_override(rest, i)?),
+            "corpus-patches-digest" => out.patches_digest = Some(rest.trim().to_string()),
+            "corpus-patch" => out.patch_ledger.push(line.to_string()),
             k if KNOWN_MANIFEST_KEYS.contains(&k) => {}
             other => {
                 return Err(ErbccError::Io(format!(
@@ -336,6 +349,16 @@ pub fn manifest_text(
         sb.push_str(&format!("const-overrides {}\n", items.len()));
         for (name, value) in items {
             sb.push_str(&format!("const-override {} {}\n", one_line(name), one_line(value)));
+        }
+    }
+    // Gradle 收口段追记的补丁指纹/留痕：基准里有就原样回写（读回透传，不在 Rust 侧重排）。
+    if let Some(digest) = &extras.patches_digest {
+        sb.push_str(&format!("corpus-patches-digest {digest}\n"));
+    }
+    for row in &extras.patch_ledger {
+        sb.push_str(row);
+        if !row.ends_with('\n') {
+            sb.push('\n');
         }
     }
     Ok(sb)

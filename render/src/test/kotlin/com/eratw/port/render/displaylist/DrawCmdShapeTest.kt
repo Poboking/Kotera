@@ -33,9 +33,9 @@ class DrawCmdShapeTest {
             primitiveInt!!,
             // `back: Int?`（null = 无自有底色）在 JVM 字段上是装箱的 java.lang.Integer。
             java.lang.Integer::class.java,
-            RunKind::class.java,
-            List::class.java,
-            InlineGraphic::class.java,
+RunKind::class.java,
+List::class.java,
+InlineGraphic::class.java,
         )
         val offenders = fields.filter { it.type !in allowed }.map { "${it.name}:${it.type.name}" }
         assertTrue(offenders.isEmpty(), "DrawCmd 出现越界字段类型：$offenders")
@@ -44,12 +44,12 @@ class DrawCmdShapeTest {
     @Test
     fun `DrawCmd 不携带任何文本载体所以无法再测量`() {
         val textCarriers = setOf<Class<*>>(
-            String::class.java,
-            CharSequence::class.java,
+String::class.java,
+CharSequence::class.java,
             Char::class.javaObjectType,
-            CharArray::class.java,
-            com.eratw.port.render.TextRun::class.java,
-            com.eratw.port.render.DisplayRow::class.java,
+CharArray::class.java,
+com.eratw.port.render.TextRun::class.java,
+com.eratw.port.render.DisplayRow::class.java,
         )
         val offenders = DrawCmd::class.java.declaredFields
             .filter { it.type in textCarriers || it.type.isArray }

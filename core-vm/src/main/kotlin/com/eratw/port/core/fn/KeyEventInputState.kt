@@ -1,7 +1,8 @@
 package com.eratw.port.core.fn
 
 import com.eratw.port.core.host.AndroidKeyCodes
-import java.util.concurrent.ConcurrentHashMap
+import com.eratw.port.spi.LockPort
+import com.eratw.port.spi.jvm.JvmLockPort
 
 /**
  * 文本框镜像端口（宿主编排）：读 = `GETTEXTBOX` 的数据源，写 = 覆盖镜像。
@@ -61,16 +62,22 @@ interface InputMirrorPort {
  * （真机「点好几次才切换地图」）。补写只落文本框镜像、不进取值槽；防串值闸见上一段，
  * ADR 由组长登记。
  *
- * ## 线程口径
- * 写侧是 UI 线程（Android 事件回调），读侧是 VM 线程。每键状态装在一个 [KeySlot] 里，
- * 表本体用 [ConcurrentHashMap]，槽内两标志用槽对象自身作监视器读写，不引入全局状态
- * （AGENTS §2 铁律 4：可变状态挂实例，不挂静态）。
+ * ## 线程口径与锁选型（KMP-IOS-3 §7.1）
+ * 写侧是 UI 线程（Android 事件回调：[onKeyDown] / [onKeyUp] / [noteClickIntent]），读侧是 VM
+ * 线程（[keyState] 经 InputState 被 core-vm 输入语句调用，见 `fn/InputMethods.kt`）。**不能证
+ * 单线程**：`GameHost.dispatchKey` / `fireVirtualKeyEdge` 在 Android 主线程写，`keyState` 在
+ * VM 线程读，故不走「删锁改普通 Map」那条路，而是经 [LockPort] 互斥——表本体改普通
+ * [mutableMapOf]，按键槽标志与点击意图合并到同一把实例锁（原 ConcurrentHashMap + 槽监视器 +
+ * intentLock 三把锁域归一）；[resolveClickIntent] 的镜像端口 I/O 在锁外执行，避免与宿主
+ * pendingLock 成环。可变状态仍挂实例（AGENTS §2 铁律 4），不挂静态。
  *
  * @param activeProvider 窗口激活态（原版 `EmueraConsole.IsActive`，EmueraConsole.cs:258-268：
  *   未激活时 GETKEY 族一律返回 0，:7816-7819）。缺省恒为已激活。
  */
 class KeyEventInputState(
     private val activeProvider: () -> Boolean = { true },
+    /** 按键状态锁端口（KMP-IOS-3 §7.1）；默认 JVM 实现，生产装配由 GameHost 注入。 */
+    private val lockPort: LockPort = JvmLockPort(),
 ) : InputState {
 
     /** 每键的「物理按下」与「未读沿变」两位；只在键存在时分配。 */
@@ -79,7 +86,7 @@ class KeyEventInputState(
         var edge = false
     }
 
-    private val keys = ConcurrentHashMap<Int, KeySlot>()
+    private val keys = mutableMapOf<Int, KeySlot>()
 
     override val isActive: Boolean get() = activeProvider()
 
@@ -96,8 +103,8 @@ class KeyEventInputState(
 
     /** 一次按下（[virtualKey] = Win32 虚拟键码，映射表由宿主负责，不做二次解释）。 */
     fun onKeyDown(virtualKey: Int) {
-        val s = slotOf(virtualKey)
-        synchronized(s) {
+        lockPort.withLock {
+            val s = slotOf(virtualKey)
             s.physical = true
             s.edge = true
         }
@@ -105,16 +112,17 @@ class KeyEventInputState(
 
     /** 一次抬起；此前的按下若尚未被查询过，仍会在下一次查询报出（短按不丢）。 */
     fun onKeyUp(virtualKey: Int) {
-        val s = slotOf(virtualKey)
-        synchronized(s) { s.physical = false }
+        lockPort.withLock {
+            val s = slotOf(virtualKey)
+            s.physical = false
+        }
     }
 
     /** 执行期点击意图的镜像端口；null = 未接线（补写退化为空操作）。宿主装配期写。 */
     @Volatile
     var mirror: InputMirrorPort? = null
 
-    /** 执行期点击意图（单槽，最新一笔覆盖）及其监视器。 */
-    private val intentLock = Any()
+    /** 执行期点击意图（单槽，最新一笔覆盖）；与按键表共用 [lockPort]。 */
     private var clickIntent: String? = null
 
     /**
@@ -126,30 +134,30 @@ class KeyEventInputState(
     fun noteClickIntent(text: String) {
         // 空值不记：它不携带任何落点；补写空串还会清掉脚本自己 SETTEXTBOX 写的状态串。
         if (text.isEmpty()) return
-        synchronized(intentLock) { clickIntent = text }
+        lockPort.withLock { clickIntent = text }
     }
 
     /** 作废待交付的点击意图（新提交到达、BEGIN 复位时用）。 */
     fun clearClickIntent() {
-        synchronized(intentLock) { clickIntent = null }
+        lockPort.withLock { clickIntent = null }
     }
 
     /** BEGIN 复位/切屏时清空，避免残留的按下位跨过一局生效。 */
     fun clear() {
-        for (s in keys.values) {
-            synchronized(s) {
+        lockPort.withLock {
+            for (s in keys.values) {
                 s.physical = false
                 s.edge = false
             }
+            clickIntent = null
         }
-        clearClickIntent()
     }
 
     /**
-     * 在读点解析执行期点击意图（[keyState] 报出沿变后调用，**不得持槽锁**：端口读写是
-     * 宿主/脚本的普通文本操作，不要在按键锁里做）。
+     * 在读点解析执行期点击意图（[keyState] 报出沿变后调用）。调用方 [keyState] 已先释放
+     * 按键锁，本方法再取 [lockPort]，故端口读写不与按键槽临界区嵌套。
      *
-     * 解析全程持 [intentLock]（含端口的读与写）：UI 线程的 [clearClickIntent] /
+     * 解析全程持 [lockPort]（含端口的读与写）：UI 线程的 [clearClickIntent] /
      * [noteClickIntent] 与它互斥，否则会留下「这里读到旧值 → 新点击写进镜像 → 这里再用
      * 旧值覆盖」的交叠窗口。端口实现只许摸文本框（不得回调输入主机，否则与宿主的
      * pendingLock 成环）。
@@ -158,19 +166,19 @@ class KeyEventInputState(
      *   读点（只作废「镜像已握着」的情形、不补写；镜像被覆写时保留给回车读点）
      */
     private fun resolveClickIntent(enterRead: Boolean) {
-        synchronized(intentLock) {
-            val pending = clickIntent ?: return
+        lockPort.withLock {
+            val pending = clickIntent ?: return@withLock
             val port = mirror
             // 镜像还握着这笔值：无论左键支还是回车支，读文本的消费方拿到的就是它，
             // 再补写会在下一轮制造第二次触发（地图屏会直接「同点两下」甚至退出）。
             if (port != null && port.read() == pending) {
                 clickIntent = null
-                return
+                return@withLock
             }
             // 左键读点 **不** 动这笔意图：左键支读的是 MOUSEB()（不是镜像），镜像被覆写
             // 说明它多半读不到值；留给紧随其后的回车读点补写（QoL 轮询屏先查左键、再查
             // 回车）。在这里清掉会把兜底一起吞掉 —— 真机「点好几次」正是这个形态。
-            if (!enterRead) return
+            if (!enterRead) return@withLock
             clickIntent = null
             // 镜像已被覆写（或未接线）：以补写为准 —— 紧接着的 GETTEXTBOX 必须看到这笔点击。
             // 未接线时 write 是空操作，意图只能作废（无处落笔）。
@@ -186,15 +194,17 @@ class KeyEventInputState(
      * 不会把已抬起的键谎报成按住。
      */
     override fun keyState(virtualKey: Int): Int {
-        val s = keys[virtualKey] ?: return 0
-        val fresh: Boolean
-        val result: Int
-        synchronized(s) {
+        var fresh = false
+        var result = 0
+        val found = lockPort.withLock {
+            val s = keys[virtualKey] ?: return@withLock false
             fresh = s.edge
-            if (!s.physical && !fresh) return 0
+            if (!s.physical && !fresh) return@withLock false
             s.edge = false
             result = if (fresh) DOWN_TOGGLED else DOWN_ONLY
+            true
         }
+        if (!found) return 0
         // 读点解析执行期点击意图（见类文档同名节）：锁外做，端口读写不占按键锁。
         if (fresh) {
             when (virtualKey) {
@@ -205,6 +215,7 @@ class KeyEventInputState(
         return result
     }
 
+    /** 调用方必须已持有 [lockPort]（onKeyDown/onKeyUp 在锁内调用）。 */
     private fun slotOf(virtualKey: Int): KeySlot = keys.getOrPut(virtualKey) { KeySlot() }
 
     companion object {

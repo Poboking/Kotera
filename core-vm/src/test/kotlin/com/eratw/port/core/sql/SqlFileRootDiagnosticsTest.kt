@@ -118,13 +118,13 @@ class SqlFileRootDiagnosticsTest {
         Files.write(gameRoot.resolve(rel), "<map><p><k>A</k><v>甲</v></p></map>".toByteArray(Charsets.UTF_8))
 
         // 游戏根 = 生产形状（会话宿主根取游戏根）：成功、**零留痕**。
-        val game = env(ConsoleBuiltinHost(gameRoot, sqlDriver = NoopDriver()))
+        val game = env(ConsoleBuiltinHost((gameRoot).toString(), sqlDriver = NoopDriver()))
         assertEquals(1L, intOf(game.ctx, "SQL_CONNECT", q("TR_DB")))
         assertEquals(1L, intOf(game.ctx, "SQL_IMPORT_MAP_XML", q("TR_DB"), q("CSV_MAP"), q(rel)))
         assertTrue(FileReadTrail.trailLines(game.store).isEmpty(), "成功读一行都不许记（只加可见性）")
 
         // 沙盒根 = 2026-11-04 装置红的形状：同一句相对读落空。
-        val sandbox = env(ConsoleBuiltinHost(sandboxRoot, sqlDriver = NoopDriver()))
+        val sandbox = env(ConsoleBuiltinHost((sandboxRoot).toString(), sqlDriver = NoopDriver()))
         assertEquals(1L, intOf(sandbox.ctx, "SQL_CONNECT", q("TR_DB")))
         val e = assertFailsWith<CodeEE> {
             intOf(sandbox.ctx, "SQL_IMPORT_MAP_XML", q("TR_DB"), q("CSV_MAP"), q(rel))
@@ -172,7 +172,7 @@ class SqlFileRootDiagnosticsTest {
     @Test
     fun `出根被拒的失败读写明越界闸拦截`() {
         val root = Files.createTempDirectory("eratw-outroot")
-        val env = env(ConsoleBuiltinHost(root, sqlDriver = NoopDriver()))
+        val env = env(ConsoleBuiltinHost((root).toString(), sqlDriver = NoopDriver()))
         assertEquals(1L, intOf(env.ctx, "SQL_CONNECT", q("TR_DB")))
 
         val e = assertFailsWith<CodeEE> {
@@ -212,7 +212,7 @@ class SqlFileRootDiagnosticsTest {
     @Test
     fun `连续失败只保留最近十六条旧的先出环`() {
         val root = Files.createTempDirectory("eratw-ring")
-        val env = env(ConsoleBuiltinHost(root, sqlDriver = NoopDriver()))
+        val env = env(ConsoleBuiltinHost((root).toString(), sqlDriver = NoopDriver()))
         assertEquals(1L, intOf(env.ctx, "SQL_CONNECT", q("TR_DB")))
         for (i in 0 until 20) {
             assertFailsWith<CodeEE> {
@@ -232,7 +232,7 @@ class SqlFileRootDiagnosticsTest {
     fun `掩码口径只保留根路径末两节`() {
         val root: Path = Files.createTempDirectory("eratw-mask").resolve("host-root")
         Files.createDirectories(root)
-        val env = env(ConsoleBuiltinHost(root, sqlDriver = NoopDriver()))
+        val env = env(ConsoleBuiltinHost((root).toString(), sqlDriver = NoopDriver()))
         assertEquals(1L, intOf(env.ctx, "SQL_CONNECT", q("TR_DB")))
         assertFailsWith<CodeEE> {
             intOf(env.ctx, "SQL_IMPORT_MAP_XML", q("TR_DB"), q("CSV_MAP"), q("plugins/none.xml"))
@@ -246,7 +246,7 @@ class SqlFileRootDiagnosticsTest {
 
     @Test
     fun `未连接库返零不抛也不留痕`() {
-        val env = env(ConsoleBuiltinHost(Files.createTempDirectory("eratw-nodb"), sqlDriver = NoopDriver()))
+        val env = env(ConsoleBuiltinHost((Files.createTempDirectory("eratw-nodb")).toString(), sqlDriver = NoopDriver()))
         assertEquals(0L, intOf(env.ctx, "SQL_IMPORT_MAP_XML", q("NO_DB"), q("CSV_MAP"), q("plugins/x.xml")))
         assertTrue(FileReadTrail.trailLines(env.store).isEmpty())
     }

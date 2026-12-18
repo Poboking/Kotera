@@ -111,20 +111,20 @@ class ModServiceWiringTest {
         val states = host.install(
             listOf(
                 "modA" to ServiceMod { context ->
-                    context.services.publish(Greeter::class.java, impl, context.packageId)
+                    context.services.publish(Greeter::class, impl, context.packageId)
                 },
                 "modB" to ServiceMod { context ->
-                    found = context.services.find(Greeter::class.java)
+                    found = context.services.find(Greeter::class)
                 },
             ),
         )
 
         assertTrue(states.all { it.active }, "两个 mod 都必须装配成功（未 adopt 的话 publish 会抛）")
         assertSame(impl, found, "后装 mod 必须查到先装 mod 发布的同一个对象")
-        assertSame(impl, host.services.find(Greeter::class.java))
-        assertEquals(listOf("modA"), host.services.owners(Greeter::class.java))
+        assertSame(impl, host.services.find(Greeter::class))
+        assertEquals(listOf("modA"), host.services.owners(Greeter::class))
         assertEquals(setOf(Greeter::class.java.name), host.services.publishedTypes())
-        assertEquals("hi 玩家", host.services.find(Greeter::class.java)?.greet("玩家"))
+        assertEquals("hi 玩家", host.services.find(Greeter::class)?.greet("玩家"))
     }
 
     @Test
@@ -134,15 +134,15 @@ class ModServiceWiringTest {
         val states = host.install(
             listOf(
                 "modA" to ServiceMod(failOnEnable = true) { context ->
-                    context.services.publish(Greeter::class.java, impl, context.packageId)
+                    context.services.publish(Greeter::class, impl, context.packageId)
                 },
             ),
         )
 
         assertFalse(states[0].active)
         assertNotNull(states[0].failure)
-        assertNull(host.services.find(Greeter::class.java), "失败回滚必须把该包发布的服务摘干净")
-        assertTrue(host.services.owners(Greeter::class.java).isEmpty())
+        assertNull(host.services.find(Greeter::class), "失败回滚必须把该包发布的服务摘干净")
+        assertTrue(host.services.owners(Greeter::class).isEmpty())
         assertTrue(host.services.publishedTypes().isEmpty())
     }
 
@@ -154,18 +154,18 @@ class ModServiceWiringTest {
         host.install(
             listOf(
                 "modA" to ServiceMod { context ->
-                    context.services.publish(Greeter::class.java, impl, context.packageId)
+                    context.services.publish(Greeter::class, impl, context.packageId)
                 },
                 "modB" to ServiceMod { context ->
-                    foundAtLoad = context.services.find(Greeter::class.java)
+                    foundAtLoad = context.services.find(Greeter::class)
                 },
             ),
         )
         assertSame(impl, foundAtLoad)
-        assertNotNull(host.services.find(Greeter::class.java))
+        assertNotNull(host.services.find(Greeter::class))
 
         host.shutdown()
-        assertNull(host.services.find(Greeter::class.java), "卸载后必须查不到已撤销的发布")
+        assertNull(host.services.find(Greeter::class), "卸载后必须查不到已撤销的发布")
         assertTrue(host.services.publishedTypes().isEmpty())
     }
 
@@ -175,17 +175,17 @@ class ModServiceWiringTest {
         val states = host.install(
             listOf(
                 "modA" to ServiceMod { context ->
-                    context.services.publish(Greeter::class.java, GreeterImpl("a "), context.packageId)
+                    context.services.publish(Greeter::class, GreeterImpl("a "), context.packageId)
                 },
                 "modB" to ServiceMod { context ->
-                    context.services.publish(Greeter::class.java, GreeterImpl("b "), context.packageId)
+                    context.services.publish(Greeter::class, GreeterImpl("b "), context.packageId)
                 },
             ),
         )
 
         assertTrue(states.all { it.active }, "发布本身不是错误：冲突在查找时暴露")
-        assertEquals(listOf("modA", "modB"), host.services.owners(Greeter::class.java))
-        val failure = assertThrows<IllegalStateException> { host.services.find(Greeter::class.java) }
+        assertEquals(listOf("modA", "modB"), host.services.owners(Greeter::class))
+        val failure = assertThrows<IllegalStateException> { host.services.find(Greeter::class) }
         assertTrue(failure.message.orEmpty().contains("modA"))
         assertTrue(failure.message.orEmpty().contains("modB"))
     }

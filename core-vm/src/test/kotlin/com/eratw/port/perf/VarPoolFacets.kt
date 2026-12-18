@@ -180,7 +180,7 @@ internal class VarPoolFacets(private val sizer: SizeModel) {
     private fun field(target: Any?, name: String): Any? {
         if (target == null) return null
         var c: Class<*>? = target.javaClass
-        while (c != null && c != Any::class.java) {
+        while (c != null && c != Any::class) {
             val f = runCatching { c.getDeclaredField(name) }.getOrNull()
             if (f != null) return runCatching { f.isAccessible = true; f.get(target) }.getOrNull()
             c = c.superclass
@@ -192,7 +192,7 @@ internal class VarPoolFacets(private val sizer: SizeModel) {
     private fun refFields(o: Any): List<Any?> {
         val vals = ArrayList<Any?>()
         var c: Class<*>? = o.javaClass
-        while (c != null && c != Any::class.java) {
+        while (c != null && c != Any::class) {
             for (f in c.declaredFields) {
                 if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
                 vals.add(runCatching { f.isAccessible = true; f.get(o) }.getOrNull())
@@ -225,7 +225,7 @@ internal class VarPoolFacets(private val sizer: SizeModel) {
     private fun userDataBytes(v: Any): Long {
         var sum = 0L
         var c: Class<*>? = v.javaClass
-        while (c != null && c != Any::class.java) {
+        while (c != null && c != Any::class) {
             for (f in c.declaredFields) {
                 if (Modifier.isStatic(f.modifiers)) continue
                 val x = runCatching { f.isAccessible = true; f.get(v) }.getOrNull() ?: continue

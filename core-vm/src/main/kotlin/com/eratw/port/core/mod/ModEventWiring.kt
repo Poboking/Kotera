@@ -130,11 +130,11 @@ object ModEventWiring {
                         key = eventKey + "." + bucketName(bucketIndex),
                         outcome = DiagnosticOutcome.FAILED,
                         reasonCode = "HANDLER_THREW",
-                        detail = { t::class.java.simpleName + ": " + t.message },
+                        detail = { t::class.simpleName + ": " + t.message },
                     )
                     handle.logSink(
                         "[${entry.packageId}][WARN] 事件处理器异常已隔离 key=$eventKey bucket=$bucketIndex " +
-                            "cause=${t::class.java.simpleName}: ${t.message}",
+                            "cause=${t::class.simpleName}: ${t.message}",
                     )
                     EventResult.CONTINUE
                 }

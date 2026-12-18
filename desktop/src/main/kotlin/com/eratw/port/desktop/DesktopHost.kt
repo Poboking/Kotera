@@ -17,13 +17,16 @@ import javax.imageio.ImageIO
 /**
  * 桌面帧泵运行器：起 VM 线程、按节拍调 [ScreenAssembly.pump]、把画布落成 PNG。
  *
- * **本类不建窗口**。窗口与呈现归 `eratw-render` crate（`CONTRACT-RENDER-WGPU-1` §6）；
- * 这里只是「会话 → 一帧 Raster」的驱动器，供无人值守核对与压测使用。
+ * **本类不建窗口**；这里只是「会话 → 一帧 Raster」的驱动器。带了 [presentFrame] 就把每帧
+ * 交给窗口档（wgpu）呈现；没有窗口/截图档是无人值守核对，有窗且非截图档是交互游玩：
+ * 后者停在输入等待只是等玩家操作，**不是退出条件**（`Application.Run` 语义：窗口存活即循环）。
  *
  * @param screenshot 非 null = 落 PNG 到该路径
  * @param autoAdvance 脚本停在等待点时自动「按回车」的次数（游戏开局有若干次等待）
  * @param benchFrames >0 = 就位后强制 [benchFrames] 次整屏重绘并报 p95（滚动置脏触发全量）
  * @param pumpMs >0 = 帧泵最多跑这么多毫秒就收摊（防脚本挂死）
+ * @param interactive true = 交互游玩档（有窗且非截图）：就位只是等玩家操作，窗口存活即循环
+ * @param windowClosed 非 null = 窗口的关窗判据：值变 true（用户点 X）即收摊
  */
 @Suppress("LongParameterList", "TooManyFunctions") // 见类 KDoc：形参/成员就是这台宿主的全部接线
 internal class DesktopHost(
@@ -35,7 +38,29 @@ internal class DesktopHost(
     private val autoAdvance: Int = 0,
     private val benchFrames: Int = 0,
     private val pumpMs: Long = 0,
+    /**
+     * 阶段 3：wgpu 窗口档的帧出口（null = 只落 Raster/PNG 的参考路径）。
+     * 返回 Rust 侧分阶段计时回执（探针关闭时宿主 lambda 返回 null，不额外走 FFI）。
+     */
+    private val presentFrame: ((ByteArray) -> EratwHostProbe?)? = null,
+    /** 交互游玩档：有窗且非截图——窗口存活期间不停泵（`Application.Run` 语义）。 */
+    private val interactive: Boolean = false,
+    /** 交互窗口的关窗判据（null = 无窗口/无窗口收摊信号）。 */
+    private val windowClosed: (() -> Boolean)? = null,
 ) {
+
+    /** `ERATW_WGPU_PROBE=1` 时建；缺省 null。 */
+    private val perf: DesktopPerfProbe? = DesktopPerfProbe.createIfEnabled()
+
+    /** 上一帧结束时刻（[frame.interval] 起点；0 = 还没出过帧）。 */
+    private var lastFrameEndNs = 0L
+
+    /** 泵阶段（[ScreenAssembly.stageProbe]）暂存：产出一帧并对齐探针入账窗口后才提交。 */
+    private var pumpStages: ArrayList<Pair<String, Long>>? = null
+
+    init {
+        perf?.let { _ -> assembly.stageProbe = { name, ns -> pumpStages?.add(name to ns) } }
+    }
 
     private val terminalRef = AtomicReference<Terminal?>(null)
 
@@ -74,6 +99,7 @@ internal class DesktopHost(
                 "drawAvgMs=${fmt(outcome.avgMs)} drawP95Ms=${fmt(outcome.p95Ms)} drawMaxMs=${fmt(outcome.maxMs)}",
         )
         benchReport?.let { println("[desktop] $it") }
+        perf?.let { p -> p.report().lineSequence().forEach { println("[desktop] probe $it") } }
         runCatching { session.close() }
         reportSurvivingThreads()
         return when {
@@ -106,6 +132,7 @@ internal class DesktopHost(
                         progress = { assembly.progress() },
                         failure = { msg -> println("[desktop] vm failure: $msg") },
                         quit = { println("[desktop] vm quit") },
+                        onStep = { ns -> perf?.stage("vm.step", ns) },
                     ),
                 )
             } catch (t: Throwable) {
@@ -138,7 +165,8 @@ internal class DesktopHost(
      * 免得把就位逻辑摊进循环体（那会同时踩长方法 / 圈复杂度 / 嵌套深度三条）。
      */
     private fun pumpLoop(): Outcome {
-        val deadline = System.nanoTime() + timeoutMs * NS_PER_MS
+        // timeoutMs <= 0 = 不设主机时限（交互档：窗口该活多久由玩家决定；防挂死靠 pump-ms 宽限）。
+        val deadline = if (timeoutMs > 0) System.nanoTime() + timeoutMs * NS_PER_MS else Long.MAX_VALUE
         if (pumpMs > 0) {
             graceDeadline = System.nanoTime() + pumpMs * NS_PER_MS
             println("[desktop] pump session grace=${pumpMs}ms")
@@ -146,7 +174,11 @@ internal class DesktopHost(
         val draws = ArrayList<Long>(DRAW_SAMPLES_HINT)
         var running = true
         while (running) {
-            if (System.nanoTime() > deadline) {
+            if (windowClosed?.invoke() == true) {
+                // 用户关窗（或测试投递同路径的 WINDOW_CLOSING）：正常收摊，不是失败。
+                println("[desktop] window closed; pump stops")
+                running = false
+            } else if (System.nanoTime() > deadline) {
                 lastError = "超时 ${timeoutMs}ms 未达退出条件"
                 running = false
             } else {
@@ -162,16 +194,62 @@ internal class DesktopHost(
     /** 泵一帧；异常记进 [lastError]，不抛出（泵线程死了比掉一帧严重得多）。 */
     @Suppress("TooGenericExceptionCaught") // 泵线程是宿主边界：任何异常都要落成可读失败串
     private fun drawOnce(draws: MutableList<Long>) {
+        val ns = produceFrame() ?: return
+        draws.add(ns / NS_PER_MS)
+    }
+
+    /**
+     * 产出一帧（泵 → 可选编码 → 可选呈现）并记账；返回帧墙钟纳秒。
+     *
+     * 异常落进 [lastError] 并返回 null（不抛出）。探针开启时记录 `frame.wall` /
+     * `frame.pump` / `frame.encode` / `frame.present` / `frame.interval` 与 Rust 回执。
+     */
+    @Suppress("TooGenericExceptionCaught") // 泵线程是宿主边界：任何异常都要落成可读失败串
+    private fun produceFrame(): Long? {
         val started = System.nanoTime()
+        val staged = if (perf != null) ArrayList<Pair<String, Long>>() else null
+        pumpStages = staged
         val raster = try {
             assembly.pump()
         } catch (t: Throwable) {
             lastError = "${t.javaClass.simpleName}: ${t.message}\n${t.stackTraceToString()}"
-            return
+            return null
+        } finally {
+            pumpStages = null
         }
-        if (raster == null) return
-        draws.add((System.nanoTime() - started) / NS_PER_MS)
+        if (raster == null) return null
+        val perfOn = perf != null
+        val pumpedNs = if (perfOn) System.nanoTime() - started else 0L
+        perf?.let { p ->
+            if (lastFrameEndNs != 0L) p.stage("frame.interval", started - lastFrameEndNs)
+            p.onFrame()
+            p.stage("frame.pump", pumpedNs)
+            staged?.forEach { (name, ns) -> p.stage(name, ns) }
+        }
+        if (presentFrame != null) {
+            val encodeStart = if (perfOn) System.nanoTime() else 0L
+            try {
+                val frameIr = assembly.encodeFrameIr()
+                val encodeEnd = if (perfOn) System.nanoTime() else 0L
+                val hostProbe = presentFrame.invoke(frameIr)
+                val presentEnd = if (perfOn) System.nanoTime() else 0L
+                perf?.let { p ->
+                    p.stage("frame.encode", encodeEnd - encodeStart)
+                    p.stage("frame.present", presentEnd - encodeEnd)
+                    if (hostProbe != null) p.native(presentEnd - encodeEnd, hostProbe)
+                }
+            } catch (t: Throwable) {
+                // 关窗与呈现竞态：宿主已关导致的 present 失败不是错误，静默收摊。
+                if (windowClosed?.invoke() == true) return null
+                lastError = "wgpu present 失败: ${t.javaClass.simpleName}: ${t.message}"
+                return null
+            }
+        }
+        val ended = System.nanoTime()
         lastRaster = raster
+        lastFrameEndNs = ended
+        perf?.stage("frame.wall", ended - started)
+        return ended - started
     }
 
     /** 就位后的动作（把「等稳 → 推进 → 压测/截图/收摊」的判定从循环体里提出来）。 */
@@ -236,27 +314,30 @@ internal class DesktopHost(
             benchReport = runBench(benchFrames)
             lastRaster = assembly.pump() ?: lastRaster
         }
-        return when {
-            // 时间上限先判：它存在的意义就是「无论如何都要退出去」。
-            System.nanoTime() > graceDeadline -> true
-            action == IdleAction.AUTO_ADVANCE -> false
-            // 没有窗口 ⇒ 没人能「关窗」，就位即收。
-            atIdleStop -> true
-            // 脚本终局即走。
-            else -> screenshot == null && terminalRef.get() != null
-        }
+        return pumpShouldStop(
+            windowClosed = windowClosed?.invoke() == true,
+            graceExpired = System.nanoTime() > graceDeadline,
+            autoAdvanced = action == IdleAction.AUTO_ADVANCE,
+            interactive = interactive,
+            terminalReached = terminalRef.get() != null,
+            atIdleStop = atIdleStop,
+            screenshot = screenshot != null,
+        )
     }
 
     /** 睡一个帧节拍；被中断 = 宿主收摊，返回 false。 */
     private fun sleepTick(): Boolean = try {
+        val started = if (perf != null) System.nanoTime() else 0L
         Thread.sleep(TICK_MS)
+        perf?.stage("input.wait", System.nanoTime() - started)
         true
     } catch (_: InterruptedException) {
         false
     }
 
-    /** 强制整屏重绘 N 次（滚动置脏触发全量），返回 p95 读数行。 */
+    /** 强制整屏重绘 N 次（滚动置脏触发全量），返回 p95 读数行；wgpu 档走 [runPresentBench]。 */
     private fun runBench(n: Int): String {
+        if (presentFrame != null) return runPresentBench(n)
         val samples = LongArray(n)
         var last: Raster? = null
         for (i in 0 until n) {
@@ -268,6 +349,35 @@ internal class DesktopHost(
         val sorted = samples.sorted()
         return "bench frames=$n fullRedraw avgMs=${fmt(samples.sum().toDouble() / n)} " +
             "p95Ms=${fmt(percentile(sorted, PERCENTILE_P95))} maxMs=${sorted.last()} " +
+            "lastCanvas=${last?.width}x${last?.height}"
+    }
+
+    /**
+     * wgpu 窗口档压测：每帧跑完整链（pump → encodeFrameIr → C ABI → wgpu），
+     * 前 `ERATW_WGPU_PROBE_WARMUP` 帧只热身不入账（探针开启时）。
+     */
+    private fun runPresentBench(n: Int): String {
+        val samples = LongArray(n)
+        var produced = 0
+        var last: Raster? = null
+        val warm = perf?.warmup ?: 0
+        if (warm > 0) perf?.forceSkip(true)
+        for (i in 0 until n) {
+            if (i == warm) perf?.forceSkip(false)
+            assembly.requestScroll(if (i % 2 == 0) 1 else -1)
+            val ns = produceFrame()
+            if (ns != null) {
+                samples[produced++] = ns / NS_PER_MS
+                last = lastRaster
+            }
+            if (lastError != null) break
+        }
+        perf?.forceSkip(false)
+        val taken = samples.take(produced).sorted()
+        if (taken.isEmpty()) return "bench frames=$n fullFrame produced=0 error=${lastError ?: "none"}"
+        return "bench frames=$n fullFrame produced=$produced " +
+            "avgMs=${fmt(taken.sum().toDouble() / produced)} " +
+            "p95Ms=${fmt(percentile(taken, PERCENTILE_P95))} maxMs=${taken.last()} " +
             "lastCanvas=${last?.width}x${last?.height}"
     }
 

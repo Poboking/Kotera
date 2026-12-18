@@ -87,14 +87,20 @@ pub struct CompileArgs {
     pub kotlin: bool,
     /// `--jobs` 并行度（仅 Rust 前端 `collect_jobs` 使用）。
     pub jobs: usize,
-    /// `--engine-profile <profile_id>`（Kotlin B6 ENGC-3b 的同名开关；三档见
-    /// [`crate::engine_profile::all`]）。`None` = 零过滤，行为与产物和不带时逐字节一致（I7）。
-    pub engine_profile: Option<&'static crate::engine_profile::Profile>,
-    /// `--engine-report <json 路径>`（Kotlin 同名开关；pack 的 D11 交接面）。
-    ///
-    /// 必须与 `--engine-profile` 同用（Kotlin `engineReportArgError` 同判决）；报告由
-    /// [`crate::engine_report`] 从**本腿本次**编译面装配，不读任何旧产物。
-    pub engine_report: Option<PathBuf>,
+    /// `--mode`：`strict`（缺省）或 `compat`（容错档，必须带 `--allow-parse-failures`）。
+    pub mode: String,
+    /// `--allow-parse-failures <清单>`（原始路径，存在性在 `parse_args` 校验）。
+    pub allow_parse_failures: Option<PathBuf>,
+    /// `--require-fold`：常量关键字折叠数据面必须完整。
+    pub require_fold: bool,
+    /// `--foreign-corpus`：第三方语料，放宽 ERD 空表检查。
+    pub foreign_corpus: bool,
+    /// `--native-plugins <id[,id...]>` 原始串（`None` = 账本 enabled 集合）。
+    pub native_plugins: Option<String>,
+    /// `--erb-disable <清单>`（待适配追加档）。
+    pub erb_disable: Option<PathBuf>,
+    /// `--erb-disable-permanent <清单>`（永久档）。
+    pub erb_disable_permanent: Option<PathBuf>,
 }
 
 /// R9-F 路由裁决：返回 `Some(true)` = 走无 java Rust 链，`Some(false)` = 走 JVM kernel。
@@ -174,29 +180,41 @@ fn orchestrate_with_exit(
                 "--rust 与 --kotlin/--native 互斥：前者无 java，后两者要起 kernel".into(),
             ));
         }
-        return crate::rustcompile::run_rust_only(
+        let opts = crate::rustcompile::RustCompileOptions {
+            compat: parsed.mode == "compat",
+            allow_parse_failures: parsed.allow_parse_failures.clone(),
+            require_fold: parsed.require_fold,
+            foreign_corpus: parsed.foreign_corpus,
+            native_plugins: parsed.native_plugins.clone(),
+            erb_disable: parsed.erb_disable.clone(),
+            erb_disable_permanent: parsed.erb_disable_permanent.clone(),
+        };
+        return crate::rustcompile::run_rust_only_with_options(
             repo_root,
             &parsed.corpus_root,
             &parsed.out_dir,
             parsed.jobs,
             exit_on_success,
-            parsed.engine_profile,
-            parsed.engine_report.as_deref(),
+            &opts,
         );
+    }
+    // JVM kernel 桥（--kotlin / --native / --limit）尚未把这些协议选项转给 Kotlin 入口。
+    if parsed.allow_parse_failures.is_some()
+        || parsed.require_fold
+        || parsed.foreign_corpus
+        || parsed.native_plugins.is_some()
+        || parsed.erb_disable.is_some()
+        || parsed.erb_disable_permanent.is_some()
+    {
+        return Err(ErbccError::Usage(
+            "--mode/--allow-parse-failures/--require-fold/--foreign-corpus/--native-plugins/--erb-disable 仅 Rust 链支持（--kotlin/--native/--limit 走 JVM kernel 桥，未接线）"
+                .into(),
+        ));
     }
     if parsed.limit.is_some() && !parsed.kotlin && !parsed.native {
         eprintln!(
             "提示：--limit 受限调试档走 JVM kernel（Rust 全量链不支持受限编译；正式产物请全量）"
         );
-    }
-    // `--engine-profile` 目前只在 Rust 全量链生效（表在 `rustcompile` 装载期裁）。
-    // JVM 桥那一档虽然 Kotlin CLI 自己也认这个开关，但本路 `run_kernel` 的入参面只有
-    // 语料/产物/limit —— 不把它透传下去等于**静默忽略**一个改变语义的参数，故当场拒。
-    if parsed.engine_profile.is_some() {
-        return Err(ErbccError::Usage(
-            "--engine-profile 只在 Rust 全量链生效；--kotlin/--native/--limit 受限档尚未透传档位"
-                .into(),
-        ));
     }
     // Main.kt:339 —— 降级模式警告在编译之前打，且打的是**请求值**（不是生效值）。
     if let Some(n) = parsed.limit {
@@ -415,8 +433,14 @@ pub fn parse_args(args: &[String]) -> Outcome<CompileArgs> {
     let mut rust_only = false;
     let mut kotlin = false;
     let mut jobs = crate::pipeline::default_jobs();
-    let mut engine_profile: Option<&'static crate::engine_profile::Profile> = None;
-    let mut engine_report: Option<PathBuf> = None;
+    let mut mode = "strict".to_string();
+    let mut allow_parse_failures: Option<PathBuf> = None;
+    let mut allow_parse_failures_raw: Option<String> = None;
+    let mut require_fold = false;
+    let mut foreign_corpus = false;
+    let mut native_plugins: Option<String> = None;
+    let mut erb_disable: Option<PathBuf> = None;
+    let mut erb_disable_permanent: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -467,22 +491,52 @@ pub fn parse_args(args: &[String]) -> Outcome<CompileArgs> {
                 })? .max(1);
                 i += 1;
             }
-            "--engine-report" => {
-                let v = args.get(i + 1).cloned().ok_or_else(|| {
-                    ErbccError::Usage("--engine-report 需要参数".into())
-                })?;
-                engine_report = Some(PathBuf::from(v));
+            "--mode" => {
+                let v = args
+                    .get(i + 1)
+                    .cloned()
+                    .ok_or_else(|| ErbccError::Usage("--mode 需要 strict|compat".into()))?;
+                mode = v.trim().to_lowercase();
                 i += 1;
             }
-            "--engine-profile" => {
+            "--allow-parse-failures" => {
                 let v = args.get(i + 1).cloned().ok_or_else(|| {
-                    ErbccError::Usage("--engine-profile 需要参数".into())
+                    ErbccError::Usage(
+                        "--allow-parse-failures 需要清单文件（每行 文件:行号）".into(),
+                    )
                 })?;
-                // 未知档位 = 参数错误（退出码 2），正文与 Kotlin
-                // `EngineProfileView.unknownProfileMessage` 逐字同形（含支持表三行）。
-                engine_profile = Some(crate::engine_profile::get(&v).ok_or_else(|| {
-                    ErbccError::Usage(crate::engine_profile::all().unknown_profile_message(&v))
-                })?);
+                allow_parse_failures_raw = Some(v.clone());
+                allow_parse_failures = Some(PathBuf::from(v));
+                i += 1;
+            }
+            "--require-fold" => {
+                require_fold = true;
+            }
+            "--foreign-corpus" => {
+                foreign_corpus = true;
+            }
+            "--native-plugins" => {
+                let v = args
+                    .get(i + 1)
+                    .cloned()
+                    .ok_or_else(|| ErbccError::Usage("--native-plugins 需要参数".into()))?;
+                native_plugins = Some(v);
+                i += 1;
+            }
+            "--erb-disable" => {
+                let v = args
+                    .get(i + 1)
+                    .cloned()
+                    .ok_or_else(|| ErbccError::Usage("--erb-disable 需要参数".into()))?;
+                erb_disable = Some(PathBuf::from(v));
+                i += 1;
+            }
+            "--erb-disable-permanent" => {
+                let v = args
+                    .get(i + 1)
+                    .cloned()
+                    .ok_or_else(|| ErbccError::Usage("--erb-disable-permanent 需要参数".into()))?;
+                erb_disable_permanent = Some(PathBuf::from(v));
                 i += 1;
             }
             other => {
@@ -491,10 +545,19 @@ pub fn parse_args(args: &[String]) -> Outcome<CompileArgs> {
         }
         i += 1;
     }
-    // Kotlin `engineReportArgError`：报告只在带档位时合法（报告描述的是某一目标档的缺口）。
-    if engine_report.is_some() && engine_profile.is_none() {
+    if mode != "strict" && mode != "compat" {
+        return Err(ErbccError::Usage(format!(
+            "--mode 只能是 strict|compat，收到 '{mode}'"
+        )));
+    }
+    if mode == "compat" && allow_parse_failures.is_none() {
         return Err(ErbccError::Usage(
-            "--engine-report / --engine-report-md 需要配合 --engine-profile 使用             （报告描述的是某一目标档的缺口；不带档位时请去掉报告参数）"
+            "compat 档必须带 --allow-parse-failures <清单>".into(),
+        ));
+    }
+    if mode == "strict" && allow_parse_failures.is_some() {
+        return Err(ErbccError::Usage(
+            "strict 档不接受容错清单（要容错请用 --mode compat --allow-parse-failures <清单>）"
                 .into(),
         ));
     }
@@ -508,6 +571,14 @@ pub fn parse_args(args: &[String]) -> Outcome<CompileArgs> {
             kotlin_path_text(&corpus_raw)
         )));
     }
+    if let Some(p) = &allow_parse_failures {
+        if !p.is_file() {
+            return Err(ErbccError::Usage(format!(
+                "容错清单不是文件: {}",
+                kotlin_path_text(allow_parse_failures_raw.as_deref().unwrap_or(""))
+            )));
+        }
+    }
     Ok(CompileArgs {
         corpus_root: kotlin_path_string(&corpus_dir),
         out_dir: absolutize(Path::new(&out_raw)),
@@ -517,8 +588,13 @@ pub fn parse_args(args: &[String]) -> Outcome<CompileArgs> {
         rust_only,
         kotlin,
         jobs,
-        engine_profile,
-        engine_report,
+        mode,
+        allow_parse_failures,
+        require_fold,
+        foreign_corpus,
+        native_plugins,
+        erb_disable,
+        erb_disable_permanent,
     })
 }
 

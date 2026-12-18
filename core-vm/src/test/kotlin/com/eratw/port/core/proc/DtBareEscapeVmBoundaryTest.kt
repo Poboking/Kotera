@@ -106,7 +106,7 @@ class DtBareEscapeVmBoundaryTest {
     @Test
     fun `脚本位 DT_CELL_SET 写 DBNull 到不可空列的裸异常原样穿出 VM 边界`() {
         val store = newStore()
-        val e = assertFailsWith<IllegalStateException> {
+        val e: Throwable = assertFailsWith<IllegalStateException> {
             run(dtSetup() + listOf("DT_CELL_SET L_DTNAME , 0 , \"n\""), store)
         }
         // 反向证明锚：原版链路无任何把裸异常转 CodeEE 的 catch（FunctionMethodTerm.cs:22 无 try、

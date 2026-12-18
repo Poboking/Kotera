@@ -67,9 +67,9 @@ object CharaFileIO {
         compressed: Boolean = true,
         plan: com.eratw.port.core.vars.ModCsvInjectionPlan? = null,
     ): SaveData {
-        val baos = java.io.ByteArrayOutputStream(BYTE_SINK_CAPACITY)
-        SaveFormat.writeStreaming(compressed, baos) { w -> emitCapture(store, nos, text, w, plan) }
-        return SaveFormat.read(baos.toByteArray())
+        val sink = ByteArraySink(BYTE_SINK_CAPACITY)
+        SaveFormat.writeStreaming(compressed, sink) { w -> emitCapture(store, nos, text, w, plan) }
+        return SaveFormat.read(sink.toByteArray())
     }
 
     /**
@@ -150,9 +150,9 @@ object CharaFileIO {
         compressed: Boolean = true,
         plan: com.eratw.port.core.vars.ModCsvInjectionPlan? = null,
     ): ByteArray {
-        val baos = java.io.ByteArrayOutputStream(BYTE_SINK_CAPACITY)
-        SaveFormat.writeStreaming(compressed, baos) { w -> emitCapture(store, nos, text, w, plan) }
-        return baos.toByteArray()
+        val sink = ByteArraySink(BYTE_SINK_CAPACITY)
+        SaveFormat.writeStreaming(compressed, sink) { w -> emitCapture(store, nos, text, w, plan) }
+        return sink.toByteArray()
     }
 
     /**
@@ -486,7 +486,7 @@ private fun charaExportSlicePlan(store: VariableStore): CharaExportSlicePlan =
         SaveDiagnostics.note(
             CharaExportSlicePlan.OP,
             "unclaimed",
-            "角色块未认领切片丢弃：${e.javaClass.simpleName}: ${e.message}",
+            "角色块未认领切片丢弃：${e::class.simpleName}: ${e.message}",
         )
         CharaExportSlicePlan.EMPTY
     }

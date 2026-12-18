@@ -65,7 +65,7 @@ class ModCsvTwoPackageInjectionTest {
         )
         assertEquals(1002, plan.requiredCapacityOf("CFLAG"), "一次扩容到位（容量 B 按需推导，未越 4096/65536 硬上界）")
 
-        val data = assertNotNull(GameDataLoader.load(temp, plan))
+        val data = assertNotNull(GameDataLoader.load((temp).toString(), plan))
         assertEquals(1002, data.registry.def("CFLAG")!!.dims[0], "列块长一次抬到 1002")
         assertEquals(1002, data.registry.csvTable("CFLAG").size, "名字表容量一次抬到 1002")
         assertTrue(data.warnings.isEmpty(), "合法双包注入不得有告警，实得 ${data.warnings}")
@@ -110,7 +110,7 @@ class ModCsvTwoPackageInjectionTest {
             ),
             tableToVar = mapOf("CDFLAG1" to "CDFLAG"),
         )
-        val data = assertNotNull(GameDataLoader.load(temp, cint2))
+        val data = assertNotNull(GameDataLoader.load((temp).toString(), cint2))
         assertEquals(listOf(1, 1), data.registry.def("CDFLAG")!!.dims.toList(), "C_INT2 不扩容（裁定 5）")
         assertNull(data.registry.csvTable("CDFLAG1").keywordIndex("K_A"), "C_INT2 关键字不登记")
         assertTrue(

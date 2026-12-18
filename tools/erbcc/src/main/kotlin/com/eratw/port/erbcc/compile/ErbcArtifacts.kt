@@ -254,8 +254,8 @@ object ErbcArtifacts {
      * （源条目按相对路径排序、产物条目按给定序），不含任何运行期状态。
      *
      * 编译器指纹两行（[ErbcCompilerDigest] 口径，固定排在 `erbcc` 之后）：
-     * - `compiler-digest <64 位小写十六进制>`：`core-vm/src/main/kotlin` +
-     *   `tools/erbcc/src/main/kotlin` 两棵整树 `.kt` 的确定性 SHA-256；
+     * - `compiler-digest <64 位小写十六进制>`：`core-vm/src/commonMain/kotlin` +
+     *   `core-vm/src/jvmMain/kotlin` + `tools/erbcc/src/main/kotlin` 三棵整树 `.kt` 的确定性 SHA-256；
      *   同一源码树两次编译相同，编译器改一个字节就变；
      * - `compiler-sources <N>`：参与计算的文件数（只为人读，判据只认 digest）。
      * 这两行是「编译器改了没重编」的唯一可检出判据：语料摘要与产物摘要在这种情形下全都一致。

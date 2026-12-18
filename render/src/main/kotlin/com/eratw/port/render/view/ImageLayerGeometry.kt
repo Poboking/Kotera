@@ -1,3 +1,4 @@
+/** commonMain：纯 Kotlin 声明（零 JVM-only 用法、依赖闭包全在 commonMain），由 jvmMain 同包迁入；jvmMain 可见 commonMain，调用点零改动。 */
 package com.eratw.port.render.view
 
 /**
@@ -146,9 +147,10 @@ object ImageLayerGeometry {
         imageHeightPx - lineHeightPx - linesBelowAnchor * lineHeightPx + ypos
 
     /**
-     * 精确式的整框形态：x 走 [layerLeftPx]，y 走 [layerTopPxExact]。
-     * 生产调用点 = `CanvasConsoleView.drawImageLayers`（IMG-A4 I4 起；`linesBelowAnchor` 由
-     * [linesBelowAnchor] 从视口最后可见行求差得出，不再读 `RowLayout.Plan.tops` 的行顶）。
+     * 精确式的整框形态：x 走 [layerLeftPx]，y 走 [layerTopPxExact]，返回 `(x, y, w, h)`。
+     * 生产调用点 = `CanvasConsoleView.imageLayerQuad` / `FrameIrSceneAssembly.addOneImageLayer`；
+     * `linesBelowAnchor` 由 [linesBelowAnchor] 从视口最后可见行求差得出，不再读
+     * `RowLayout.Plan.tops` 的行顶。
      */
     fun layerBoxPxExact(
         contentLeftPx: Float,
@@ -163,7 +165,7 @@ object ImageLayerGeometry {
     ): FloatArray {
         val x = layerLeftPx(contentLeftPx, shapeShiftPx, xpos)
         val y = layerTopPxExact(imageHeightPx, lineHeightPx, linesBelowAnchor, ypos)
-        return floatArrayOf(x, y, x + targetWidthPx, y + targetHeightPx)
+        return floatArrayOf(x, y, targetWidthPx, targetHeightPx)
     }
 
     /**
@@ -186,7 +188,7 @@ object ImageLayerGeometry {
     ): FloatArray {
         val x = layerLeftPx(contentLeftPx, shapeShiftPx, xpos)
         val y = layerTopPx(rowTopPx, lineHeightPx, clientHeightPx, imageHeightPx, ypos)
-        return floatArrayOf(x, y, x + targetWidthPx, y + targetHeightPx)
+        return floatArrayOf(x, y, targetWidthPx, targetHeightPx)
     }
 
     /**

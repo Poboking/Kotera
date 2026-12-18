@@ -6,7 +6,7 @@ package com.eratw.port.modfamily.lineage
  * 纯函数：无 IO、无时钟、不用 kotlin.random（铁律 4）、无静态可变全局；**与调用顺序无关** ——
  * 同一四元组逐位复现，任一输入变化即全变。判例 = core-vm `DeterministicDeriver`
  * （SplitMix64 finalizer + FNV-1a 64，引擎侧 KDoc 明点名它是 K5 子嗣/ENTITY_RAND 遗传派生的地基）；
- * 本实现与其同族但独立成物：mod main 只许依赖 `:himera-api`（Gradle 依赖方向闸），引擎内部类不可 import。
+ * 本实现与其同族但独立成物：mod main 只许依赖 `:mod-api`（Gradle 依赖方向闸），引擎内部类不可 import。
  *
  * 蓝图原案的 `java.util.Random(geneticSeed)` 已裁定撤销（契约 §0.4）：java.util.Random 的
  * 48 位 LCG 状态空间窄、跨输入碰撞面大，且宿主平台语义不受本项目控制。

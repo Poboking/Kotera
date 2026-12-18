@@ -55,7 +55,7 @@ class ErdCheckDuplicateIdentifierTest {
         s.declareUserVar(dim("M_TFLAG, 10"))
         s.declareUserVar(dim("FOO, 5"))
         val warn = ArrayList<String>()
-        UserKeywordTables.install(s, root, warn, checkDuplicateIdentifier = true)
+        UserKeywordTables.install(s, (root).toString(), warn, checkDuplicateIdentifier = true)
 
         assertEquals(1, warn.size, warn.toString())
         assertTrue(warn[0].contains("変数名\"FOO\""), warn[0])
@@ -71,7 +71,7 @@ class ErdCheckDuplicateIdentifierTest {
         s.declareUserVar(dim("M_TFLAG, 10"))
         s.declareUserVar(dim("FOO, 5"))
         val warn = ArrayList<String>()
-        UserKeywordTables.install(s, root, warn, checkDuplicateIdentifier = false)
+        UserKeywordTables.install(s, (root).toString(), warn, checkDuplicateIdentifier = false)
 
         assertTrue(warn.isEmpty(), warn.toString())
         assertEquals(1L, s.keywordToInteger("M_TFLAG", 0, "FOO"))
@@ -84,7 +84,7 @@ class ErdCheckDuplicateIdentifierTest {
         val s = store()
         s.declareUserVar(dim("M_TFLAG, 10"))
         val warn = ArrayList<String>()
-        UserKeywordTables.install(s, root, warn, checkDuplicateIdentifier = true)
+        UserKeywordTables.install(s, (root).toString(), warn, checkDuplicateIdentifier = true)
 
         assertTrue(warn.isEmpty(), warn.toString())
         assertEquals(1L, s.keywordToInteger("M_TFLAG", 0, "M_TFLAG"))
@@ -98,7 +98,7 @@ class ErdCheckDuplicateIdentifierTest {
         s.declareUserVar(dim("FOO, 5"))
         s.declareUserVar(dim("M_TFLAG, 10"))
         val warn = ArrayList<String>()
-        UserKeywordTables.install(s, root, warn, checkDuplicateIdentifier = true)
+        UserKeywordTables.install(s, (root).toString(), warn, checkDuplicateIdentifier = true)
 
         assertTrue(warn.isEmpty(), warn.toString())
         assertEquals(1L, s.keywordToInteger("M_TFLAG", 0, "FOO"))
@@ -117,7 +117,7 @@ class ErdCheckDuplicateIdentifierTest {
         s.declareUserVar(dim("ERDB, 5"))
         s.declareUserVar(dim("FOO, 5"))
         val warn = ArrayList<String>()
-        UserKeywordTables.install(s, root, warn, checkDuplicateIdentifier = true)
+        UserKeywordTables.install(s, (root).toString(), warn, checkDuplicateIdentifier = true)
 
         assertEquals(2, warn.size, warn.toString())
         assertTrue(warn[0].contains("ERD変数\"ERDA\""), warn[0])
@@ -133,7 +133,7 @@ class ErdCheckDuplicateIdentifierTest {
         s.declareUserVar(dim("M_TFLAG, 10"))
         s.declareUserVar(dim("FOO, 5", isPrivate = true), "F1")
         val warn = ArrayList<String>()
-        UserKeywordTables.install(s, root, warn, checkDuplicateIdentifier = true)
+        UserKeywordTables.install(s, (root).toString(), warn, checkDuplicateIdentifier = true)
 
         assertEquals(1, warn.size, warn.toString())
         assertTrue(warn[0].contains("変数名\"FOO\""), warn[0])

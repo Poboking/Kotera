@@ -34,11 +34,13 @@ class Terminal(val kind: TerminalKind, val message: String?)
  * - [progress]：每次 `resumeSystem` 正常返回后调（喂 [WallGuard]，防误判挂死）
  * - [failure]：落失败终局时调（宿主决定是落日志、出失败屏还是弹框）
  * - [quit]：脚本 QUIT 正常收尾
+ * - [onStep]：可选的单步墙钟探针（参数 = `resumeSystem()` 纳秒数；缺省 null = 零开销）
  */
 class SessionHooks(
     val progress: () -> Unit = {},
     val failure: (String) -> Unit = {},
     val quit: () -> Unit = {},
+    val onStep: ((Long) -> Unit)? = null,
 )
 
 /**
@@ -93,6 +95,7 @@ private fun loopTerminal(session: GameSession, hooks: SessionHooks): Terminal {
  */
 @Suppress("TooGenericExceptionCaught", "ReturnCount")
 private fun stepTerminal(session: GameSession, hooks: SessionHooks): Terminal? {
+    val startedNs = if (hooks.onStep != null) System.nanoTime() else 0L
     val step = try {
         session.resumeSystem()
     } catch (e: WallLimitExceeded) {
@@ -103,6 +106,7 @@ private fun stepTerminal(session: GameSession, hooks: SessionHooks): Terminal? {
     } catch (t: Throwable) {
         return fail(hooks, vmError(t))
     }
+    hooks.onStep?.invoke(System.nanoTime() - startedNs)
     hooks.progress()
     if (step.outcome != StepOutcome.BLOCKED && step.outcome != StepOutcome.FAILED) return null
     val blocker = step.blocker

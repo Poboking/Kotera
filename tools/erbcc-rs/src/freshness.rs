@@ -4,7 +4,7 @@ use crate::container::{self, OpenedContainer};
 use crate::digest::{self, CompilerDigest};
 use crate::kernel;
 use crate::manifest::{list_corpus_files, ARTIFACT_DIR_VERSION, META_FILE_NAME};
-use crate::types::{absolutize, current_dir, find_repo_root, ErbccError, HashEntry, Outcome, MARKER_REL};
+use crate::types::{absolutize, current_dir, find_repo_root, ErbccError, HashEntry, Outcome, MARKER_RELS};
 
 /// 产物新鲜度检查（**不重编**）。口径权威 = `compile/ArtifactFreshness.kt`：
 /// 容器字节数/摘要/段表、每个源文件摘要、`program.meta` 的 `program-sha256`、
@@ -268,10 +268,11 @@ pub const META_LEG_NO_REPO_ROOT: &str = "program.meta 深判据腿起不来：�
 pub fn meta_leg_via_jvm(out_dir: &Path, corpus_root: &Path) -> Outcome<Vec<Issue>> {
     let repo_root = find_repo_root(out_dir).or_else(|| find_repo_root(&current_dir())).ok_or_else(|| {
         ErbccError::Io(format!(
-            "{META_LEG_NO_REPO_ROOT}（从 {} / 工作目录 {} 往上都没有 {MARKER_REL}）：\
+            "{META_LEG_NO_REPO_ROOT}（从 {} / 工作目录 {} 往上都没有 {}）：\
              委托 JVM 跑 BootMetadata.read 需要 classpath，不猜路径。",
             out_dir.display(),
-            current_dir().display()
+            current_dir().display(),
+            MARKER_RELS.join(" 或 ")
         ))
     })?;
     let out = kernel::check_via_jvm(&repo_root, corpus_root, out_dir, &kernel::os_env)?;
@@ -479,9 +480,10 @@ fn check_compiler(
             issues.push(Issue::new(
                 KIND_COMPILER_STALE,
                 format!(
-                    "找不到编译器源码树（从 {} / 工作目录 / 本类 class 位置往上都没有 {MARKER_REL}）→ \
+                    "找不到编译器源码树（从 {} / 工作目录 / 本类 class 位置往上都没有 {}）→ \
                      不能证明产物出自当前编译器，必须重编：./gradlew :tools:erbcc:compileCorpus",
-                    out_dir.display()
+                    out_dir.display(),
+                    MARKER_RELS.join(" 或 ")
                 ),
             ));
             return None;

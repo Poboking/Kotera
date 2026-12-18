@@ -1,0 +1,20 @@
+[package]
+name = "canvas"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "eratw wgpu 画布核心：batcher + 图集 + cosmic-text 文本 + 后端适配"
+
+[dependencies]
+frame-ir.workspace = true
+imgio.workspace = true
+wgpu.workspace = true
+cosmic-text.workspace = true
+swash.workspace = true
+bytemuck.workspace = true
+pollster.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+env_logger.workspace = true

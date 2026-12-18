@@ -1,3 +1,4 @@
+/** C 档：依赖 core.host 尚未上移 commonMain */
 package com.eratw.port.render.adapter
 
 import com.eratw.port.core.fn.ColorNames
@@ -12,6 +13,27 @@ import com.eratw.port.render.glyph.CellMetrics
 
 /** 百分比尺寸的分母（`<img height='50%'>` 一类的百分比形态）。 */
 private const val PERCENT_DENOMINATOR: Int = 100
+private const val CHAR_CACHE_SIZE: Int = 32
+private const val INITIAL_FONT_FRAME_SLOTS: Int = 8
+private const val INITIAL_RUN_CAPACITY: Int = 16
+private const val FAST_ATTR_SLOTS: Int = 8
+private const val RECT_PARAM_COUNT: Int = 4
+private const val ASCII_LIMIT: Int = 0x7F
+private const val PACK_SHIFT: Int = 32
+private const val PACK_LOW_MASK: Long = 0xFFFFFFFFL
+private const val HEX_COLOR_TEXT_LENGTH: Int = 7
+private const val HEX_NIBBLE_SHIFT: Int = 4
+private const val ASCII_LOWER_DELTA: Int = 32
+private const val ASCII_ZERO: Char = '0'
+private const val ASCII_LOWER_A: Char = 'a'
+private const val ASCII_UPPER_A: Char = 'A'
+private const val HEX_DIGIT_BASE: Int = 10
+private const val DECIMAL_DIGIT_LIMIT: Int = 9
+private const val DECIMAL_BASE: Long = 10L
+private const val INT_MAX_LONG: Long = Int.MAX_VALUE.toLong()
+private const val INT_MIN_ABS: Long = 2147483648L
+private const val OPAQUE_ARGB: Int = 0xFF000000.toInt()
+private const val RGB_MASK: Int = 0xFFFFFF
 
 /**
  * HTML 段的**宽容**展平（M10-GFX）：把 `HTML_PRINT` 原文里内联的 `<img>` / `<shape>`
@@ -120,8 +142,21 @@ class HtmlRunFlatten(
         fun frameAvailable(resource: String): Boolean = true
     }
 
-    private val out = ArrayList<TextRun>()
+    /** 当前这一笔展平的输出槽：单 run 接口指向 [scratch]，[flattenAll] 直接指向整行结果。 */
+    private var out: MutableList<TextRun> = ArrayList()
+    private val scratch = ArrayList<TextRun>()
     private val text = StringBuilder()
+    private val fastAttrs = FastAttrs()
+    private val scanner = Scanner()
+
+    /**
+     * 单字符文本的小缓存（固定 32 槽、按 `Char` 查、不装箱）：一格字形在整屏反复出现，
+     * 同一不可变 String 可安全给多条 [TextRun] 共享 —— 省掉每个 run 一次 `toString()`。
+     * 长度不是 1 的文本（实体解出、合并段）仍各造一份，严格按原文。
+     */
+    private val charKeys = CharArray(CHAR_CACHE_SIZE)
+    private val charValues = arrayOfNulls<String>(CHAR_CACHE_SIZE)
+    private var charCursor = 0
 
     /** 本行是否**切出过图形段**：决定收尾那条文字段的 kind（见 [flush]）。 */
     private var graphicEmitted = false
@@ -235,9 +270,50 @@ class HtmlRunFlatten(
      * （`:998-1004`）。**styleMask 不入栈**：原版 FontStyle 是独立异或字段、font 标签
      * 从不动它（HtmlManager.cs:964-980），`<font>` 里开的 `<b>` 要活到自己的 `</b>`。
      */
-    private class FontFrame(val fore: Int, val back: Int?, val focusFore: Int, val fontName: String)
+    private class FontFrame {
+        var fore: Int = 0
+        var back: Int? = null
+        var focusFore: Int = 0
+        var fontName: String = ""
+    }
 
-    private val fontStack = ArrayList<FontFrame>()
+    /**
+     * `<font>` 帧的复栈（B 相）：槽位按深度复用，热路径不再每标签 new [FontFrame]。
+     * 深度随嵌套回退自动回落，每个展平串开头归零；槽位数最多等于历史最大嵌套深度。
+     */
+    private var fontFrames = arrayOfNulls<FontFrame>(INITIAL_FONT_FRAME_SLOTS)
+    private var fontDepth = 0
+
+    private fun pushFontFrame() {
+        if (fontDepth == fontFrames.size) {
+            fontFrames = fontFrames.copyOf(fontDepth * 2)
+        }
+        var frame = fontFrames[fontDepth]
+        if (frame == null) {
+            frame = FontFrame()
+            fontFrames[fontDepth] = frame
+        }
+        frame.fore = fore
+        frame.back = back
+        frame.focusFore = focusFore
+        frame.fontName = fontName
+        fontDepth++
+    }
+
+    private fun popFontFrame(): Boolean {
+        if (fontDepth <= 0) return false
+        fontDepth--
+        val frame = fontFrames[fontDepth]
+        if (frame != null) {
+            fore = frame.fore
+            back = frame.back
+            focusFore = frame.focusFore
+            fontName = frame.fontName
+            frame.fontName = ""
+            frame.back = null
+        }
+        return frame != null
+    }
 
     /**
      * 最近一次 [flatten] 解析出的 `<p align>`（无 `<p>` 或属性不认时 null）。
@@ -269,7 +345,18 @@ class HtmlRunFlatten(
         if (run.kind != RunKind.HTML || run.text.indexOf('<') < 0 && run.text.indexOf('&') < 0) {
             return listOf(run)
         }
-        out.clear()
+        scratch.clear()
+        flattenCore(run, lineCursorCells, scratch)
+        return ArrayList(scratch)
+    }
+
+    /**
+     * 把一个 HTML run 展平追加进 [target]（不造中间输出表；全串纯标签时也补一条空段，
+     * 与单 run 接口的约定一致）。调用前 [out] 指向 [target]。
+     */
+    private fun flattenCore(run: TextRun, lineCursorCells: Int, target: MutableList<TextRun>) {
+        out = target
+        val before = target.size
         text.setLength(0)
         graphicEmitted = false
         fore = run.fore
@@ -277,7 +364,7 @@ class HtmlRunFlatten(
         focusFore = run.focusFore
         styleMask = run.styleMask
         fontName = run.fontName
-        fontStack.clear()
+        fontDepth = 0
         parsedAlign = null
         parsedNobr = false
         // 按钮态逐串 HTML 复位：原版每串 HTML 都新建一份 `HtmlAnalzeState`
@@ -293,14 +380,15 @@ class HtmlRunFlatten(
         posPending = false
         cursorSeed = lineCursorCells
         clearButton = false
-        Scanner(run.text).scan()
+        scanner.src = run.text
+        scanner.pos = 0
+        scanner.scan()
         flush(run)
-        if (out.isEmpty()) {
+        if (target.size == before) {
             // 全串都是标签、剥完一个字符都不剩：交一条同列宽的空段，
             // 免得整条显示行变成「没有任何命令」而躲过脏矩形（残影）。
-            return listOf(run.copy(text = ""))
+            target.add(run.copy(text = ""))
         }
-        return ArrayList(out)
     }
 
     /**
@@ -341,12 +429,12 @@ class HtmlRunFlatten(
             }
         }
         if (!touched) return runs
-        val result = ArrayList<TextRun>(runs.size)
+        val result = ArrayList<TextRun>(maxOf(runs.size, INITIAL_RUN_CAPACITY))
         for (r in runs) {
             if (r.kind == RunKind.HTML && (r.text.indexOf('<') >= 0 || r.text.indexOf('&') >= 0)) {
                 // 行级游标种子 = 前序 run（含已展平段，pos 间隔段也在内）的占宽和
                 // —— 与 DisplayList.prepare 的逐段累加同式，pos 的绝对点位要从行首算起。
-                result.addAll(flatten(r, cursorCellsOf(result)))
+                flattenCore(r, cursorCellsOf(result), result)
                 if (!r.htmlOption) {
                     // 直印段：把本轮解析出的行级状态收集上去（多段时后段覆盖前段，
                     // 与原版「一串 HTML 一份状态」的逐串产出同序）。
@@ -377,7 +465,8 @@ class HtmlRunFlatten(
     // 扫描
     // ------------------------------------------------------------------
 
-    private inner class Scanner(val src: String) {
+    private inner class Scanner {
+        var src: String = ""
         var pos = 0
 
         fun scan() {
@@ -419,7 +508,8 @@ class HtmlRunFlatten(
                 pos = start + 1
                 return
             }
-            val name = src.substring(if (close) start + 2 else start + 1, i)
+            val nameStart = if (close) start + 2 else start + 1
+            val nameEnd = i
             val end = findTagEnd(src, i)
             if (end < 0) {
                 if (rectBands.isNotEmpty()) flushRectBands()
@@ -427,12 +517,12 @@ class HtmlRunFlatten(
                 pos = start + 1
                 return
             }
-            val attrs = parseAttrs(src.substring(i, end))
+            if (!close) fastAttrs.parse(src, i, end)
             pos = end + 1
             if (close) {
-                closeTag(name)
+                closeTag(src, nameStart, nameEnd)
             } else {
-                openTag(name, attrs)
+                openTag(src, nameStart, nameEnd)
             }
         }
 
@@ -541,13 +631,14 @@ class HtmlRunFlatten(
         return map
     }
 
-    private fun openTag(name: String, attrs: Map<String, String>) {
+    private fun openTag(src: String, nameStart: Int, nameEnd: Int) {
         // 条带的连续性判据：只有紧邻的 `shape` 标签才可能并入同一条带。`<br>` / `<p>` /
         // `<div>` / 未知标签这类**零宽标签**在 core 的 `CellWidth.rectBandRun` 里同样会
         // 断开扫描（它只认连续的可合并 shape），这里不 flush 就会出现「渲染跨标签合并、
         // 折行预算分段」的两把尺。`shape` 自己分支内各形态分别处理（单参/错误形态走
         // emitGraphic/flushCurrentText，本身就会 flush；四参 x==0 才继续攒条带）。
-        if (name != "shape") flushRectBands()
+        val isShape = tagNameEquals(src, nameStart, nameEnd, "shape")
+        if (!isShape) flushRectBands()
         // 改样式之前先把攒着的文字落成一段：原版扫到 `<` 就先用**当前**样式快照建一个
         // `ConsoleStyledString` 节点，之后才轮到 `tagAnalyze` 去改状态
         // （spec: `HtmlManager.cs:569-575` 的 `new ConsoleStyledString(str3, htmlAnalzeState.GetSS())`
@@ -556,119 +647,149 @@ class HtmlRunFlatten(
         // 否则加粗与后面的平字会被并进同一段、屏上两种样式都丢（`flushCurrentText()` 在
         // 缓冲区为空时是 no-op，所以这里不需要额外的守卫）。
         // `br` / `p` / `div` / `button` 一类不改样式的标签走 `else`，不 flush（不改状态就不该断段）。
-        when (name) {
-            "b" -> { flushCurrentText(); styleMask = styleMask or Grid.STYLE_BOLD }
-            "i" -> { flushCurrentText(); styleMask = styleMask or Grid.STYLE_ITALIC }
-            "s" -> { flushCurrentText(); styleMask = styleMask or Grid.STYLE_STRIKE }
-            "u" -> { flushCurrentText(); styleMask = styleMask or Grid.STYLE_UNDERLINE }
-            "font" -> {
+        val addedStyle = styleMaskFor(src, nameStart, nameEnd)
+        if (addedStyle != 0) {
+            flushCurrentText()
+            styleMask = styleMask or addedStyle
+            return
+        }
+        when {
+            tagNameEquals(src, nameStart, nameEnd, "font") -> {
                 // 开标签的样式位叠加与 `font` 压栈（spec: `HtmlManager.cs:1058-1090` 的
                 // `state.FontStyle |= fontStyle`、`:1601-1640` 的 `FonttagList.Add(...)`）。
                 // 帧里存 fore/focusFore/fontName 三件：闭标签整帧还原（原版 `:998-1004`
                 // 是 `RemoveAt(Count - 1)` 整体出栈）。styleMask 不进帧 —— font 标签在
                 // 原版从不动 FontStyle。
-                flushCurrentText()
-                fontStack.add(FontFrame(fore, back, focusFore, fontName))
-                attrs["color"]?.let { colorOf(it)?.let { c -> fore = c } }
-                // `bcolor` 是焦点态字色（`StringStyle.ButtonColor`），不是背景色：
-                // `HtmlManager.cs:131-149` 的 `GetSS` 直接把帧里的 `BColor` 交给 buttonColor。
-                attrs["bcolor"]?.let { colorOf(it)?.let { c -> focusFore = c } }
-                // 原版 font 标签的属性白名单只有 color/bcolor/face 三件，其余属性一律抛
-                // CodeEE（HtmlManager.cs:1623-1639 的 default 分支）。曾自造过 `<font bgcolor>`
-                // 往 back 槽塞底色——全语料与子模组 0 处使用、原版查无此属性（2026-11 审查
-                // 时序停背景修复拆除；div 块底色现走 `RenderLine.divBlocks` 覆盖块，
-                // CONTRACT-HTMLDIV-B1 D4）。
-                attrs["face"]?.takeIf { it.isNotEmpty() }?.let { fontName = it }
+                openFontTag(fastAttrs)
             }
-            "img" -> emitImage(attrs)
-            "shape" -> emitShape(attrs)
+            tagNameEquals(src, nameStart, nameEnd, "img") -> emitImage(fastAttrs)
+            isShape -> emitShape(fastAttrs)
             // HTML 按钮：开标签后其间的文本产物落成 `kind=BUTTON` 的段（带值），
             // 由 `ButtonLayer.attach` 生成真实命中区（见 [buttonValue] 的类注释）。
-            "button" -> {
-                flushCurrentText()
-                // `title` 是按钮的悬停提示（`HtmlManager.cs:1514-1520` 取值、`:847`
-                // 随整条按钮打包；PC 由 `EmueraConsole.cs:1891-1917` 当 ToolTip 用）。
-                // 安卓没有 hover，这份原文随 run 带下去，由长按取出显示。
-                // 与 `value` 分开取：原版 `title` 的解析不受 `IsButton` 影响
-                // （`HtmlManager.cs:1547` 只把 `value` 的有无写进 `IsButton`），
-                // 所以没 `value` 的 `<button title>` 在 PC 上照样弹提示。
-                tagTitle = attrs["title"]?.trim()?.takeIf { it.isNotEmpty() }
-                // `pos` 是同一份标签状态上的绝对定位锁（HM :1523-1535 与 title 同处解析，
-                // :848-851 在 cssToButton 随整组落 LockPointX）：value 有无 / clearbutton
-                // 区间都不影响它（原版 `IsButton` 与 pos 互不相干，HM :1547 与 :1533-1534）。
-                tagPos = parsePos(attrs)
-                posPending = tagPos != null
-                val v = attrs["value"]
-                if (v != null && !clearButton) {
-                    // 纯数字值落成长整型：与 `PRINTBUTTON` 数值按钮同型（`ButtonLayer`
-                    // 的 INT 闸只放行 Long，见 `selectedString`；原版 HTML 按钮在整数等待
-                    // 里点得动，靠的就是这一点）。非数字值保持字符串，交给等待侧解析。
-                    buttonValue = v.toLongOrNull() ?: v
-                    buttonId = ++buttonSeq
-                }
+            tagNameEquals(src, nameStart, nameEnd, "button") -> {
+                openButtonTag(fastAttrs)
             }
             // `<clearbutton>` 打开：区间内的 `<button>` 降级成不可点文本
             // （HtmlManager.cs:1549-1551 的 `IsButton = false`），标题照旧保留。
-            "clearbutton" -> clearButton = true
+            tagNameEquals(src, nameStart, nameEnd, "clearbutton") -> clearButton = true
             // 不可点的高亮块：吃 `title` 与 `pos`（原版 `IsButton = false` 的同一份状态，
             // 提示与定位锁照样落到 `ConsoleButtonString`，HtmlManager.cs:841-851）。
-            "nonbutton" -> {
-                flushCurrentText()
-                tagTitle = attrs["title"]?.trim()?.takeIf { it.isNotEmpty() }
-                tagPos = parsePos(attrs)
-                posPending = tagPos != null
+            tagNameEquals(src, nameStart, nameEnd, "nonbutton") -> {
+                openNonButtonTag(fastAttrs)
             }
             // p / br / div / button / nonbutton / clearbutton 与任何未知标签：
             // 标记本身丢掉，其间文本保留（见类文档「与 MiniHtml 的分工」）。
             // 唯二的例外是 `<p align>` 与 `<nobr>` 的**行级状态**（不改样式、不断段，
             // 只把值记进 [parsedAlign] / [parsedNobr]，由 [flattenLine] 落到直印行的
             // align / noBreak 上；出处见类文档「`<p align>` / `<nobr>`」条）。
-            "p" -> {
-                val align = attrs["align"]?.lowercase()
-                if (align != null) {
-                    // 不认的取值原版抛 CodeEE（HtmlManager.cs:1138-1141），这里宽容为不记。
-                    parsedAlign = when (align) {
-                        "left" -> Alignment.LEFT
-                        "center" -> Alignment.CENTER
-                        "right" -> Alignment.RIGHT
-                        else -> null
-                    }
-                }
+            tagNameEquals(src, nameStart, nameEnd, "p") -> {
+                openParagraphTag(fastAttrs)
             }
-            "nobr" -> parsedNobr = true
-            else -> {}
+            tagNameEquals(src, nameStart, nameEnd, "nobr") -> parsedNobr = true
+            else -> Unit
         }
     }
 
-    private fun closeTag(name: String) {
+    private fun styleMaskFor(src: String, nameStart: Int, nameEnd: Int): Int = when {
+        tagNameEquals(src, nameStart, nameEnd, "b") -> Grid.STYLE_BOLD
+        tagNameEquals(src, nameStart, nameEnd, "i") -> Grid.STYLE_ITALIC
+        tagNameEquals(src, nameStart, nameEnd, "s") -> Grid.STYLE_STRIKE
+        tagNameEquals(src, nameStart, nameEnd, "u") -> Grid.STYLE_UNDERLINE
+        else -> 0
+    }
+
+    private fun openFontTag(attrs: FastAttrs) {
+        flushCurrentText()
+        pushFontFrame()
+        val fontColor = fastColor(attrs, "color")
+        if (fontColor != NO_COLOR) fore = fontColor
+        // `bcolor` 是焦点态字色（`StringStyle.ButtonColor`），不是背景色：
+        // `HtmlManager.cs:131-149` 的 `GetSS` 直接把帧里的 `BColor` 交给 buttonColor。
+        val buttonColor = fastColor(attrs, "bcolor")
+        if (buttonColor != NO_COLOR) focusFore = buttonColor
+        // 原版 font 标签的属性白名单只有 color/bcolor/face 三件，其余属性一律抛
+        // CodeEE（HtmlManager.cs:1623-1639 的 default 分支）。曾自造过 `<font bgcolor>`
+        // 往 back 槽塞底色——全语料与子模组 0 处使用、原版查无此属性（2026-11 审查
+        // 时序停背景修复拆除；div 块底色现走 `RenderLine.divBlocks` 覆盖块，
+        // CONTRACT-HTMLDIV-B1 D4）。
+        attrs.get("face")?.takeIf { it.isNotEmpty() }?.let { fontName = it }
+    }
+
+    private fun openButtonTag(attrs: FastAttrs) {
+        flushCurrentText()
+        // `title` 是按钮的悬停提示（`HtmlManager.cs:1514-1520` 取值、`:847`
+        // 随整条按钮打包；PC 由 `EmueraConsole.cs:1891-1917` 当 ToolTip 用）。
+        // 安卓没有 hover，这份原文随 run 带下去，由长按取出显示。
+        // 与 `value` 分开取：原版 `title` 的解析不受 `IsButton` 影响
+        // （`HtmlManager.cs:1547` 只把 `value` 的有无写进 `IsButton`），
+        // 所以没 `value` 的 `<button title>` 在 PC 上照样弹提示。
+        tagTitle = attrs.get("title")?.trim()?.takeIf { it.isNotEmpty() }
+        // `pos` 是同一份标签状态上的绝对定位锁（HM :1523-1535 与 title 同处解析，
+        // :848-851 在 cssToButton 随整组落 LockPointX）：value 有无 / clearbutton
+        // 区间都不影响它（原版 `IsButton` 与 pos 互不相干，HM :1547 与 :1533-1534）。
+        tagPos = parsePos(attrs)
+        posPending = tagPos != null
+        val v = attrs.get("value")
+        if (v != null && !clearButton) {
+            // 纯数字值落成长整型：与 `PRINTBUTTON` 数值按钮同型（`ButtonLayer`
+            // 的 INT 闸只放行 Long，见 `selectedString`；原版 HTML 按钮在整数等待
+            // 里点得动，靠的就是这一点）。非数字值保持字符串，交给等待侧解析。
+            buttonValue = v.toLongOrNull() ?: v
+            buttonId = ++buttonSeq
+        }
+    }
+
+    private fun openNonButtonTag(attrs: FastAttrs) {
+        flushCurrentText()
+        tagTitle = attrs.get("title")?.trim()?.takeIf { it.isNotEmpty() }
+        tagPos = parsePos(attrs)
+        posPending = tagPos != null
+    }
+
+    private fun openParagraphTag(attrs: FastAttrs) {
+        val align = attrs.get("align")?.lowercase()
+        if (align != null) {
+            // 不认的取值原版抛 CodeEE（HtmlManager.cs:1138-1141），这里宽容为不记。
+            parsedAlign = when (align) {
+                "left" -> Alignment.LEFT
+                "center" -> Alignment.CENTER
+                "right" -> Alignment.RIGHT
+                else -> null
+            }
+        }
+    }
+
+    private fun closeTag(src: String, nameStart: Int, nameEnd: Int) {
         // 闭标签同样是「非条带内容」：core 的扫描遇到 `</…>` 会断开，这里先落条带，
         // 避免 `</button>` 之后的内容被并进前一个条带（宽度与段序都会错位）。
         flushRectBands()
         // 与 [openTag] 同一条理由：闭标签同样先断段，才改样式
         // （spec: `HtmlManager.cs:964-980` 的 `state.FontStyle ^= fontStyle`、
         //  `:998-1004` 的 `FonttagList.RemoveAt(末尾)`）。
-        when (name) {
-            "b" -> { flushCurrentText(); styleMask = styleMask and Grid.STYLE_BOLD.inv() }
-            "i" -> { flushCurrentText(); styleMask = styleMask and Grid.STYLE_ITALIC.inv() }
-            "s" -> { flushCurrentText(); styleMask = styleMask and Grid.STYLE_STRIKE.inv() }
-            "u" -> { flushCurrentText(); styleMask = styleMask and Grid.STYLE_UNDERLINE.inv() }
-            "font" -> {
+        when {
+            tagNameEquals(src, nameStart, nameEnd, "b") -> {
+                flushCurrentText(); styleMask = styleMask and Grid.STYLE_BOLD.inv()
+            }
+            tagNameEquals(src, nameStart, nameEnd, "i") -> {
+                flushCurrentText(); styleMask = styleMask and Grid.STYLE_ITALIC.inv()
+            }
+            tagNameEquals(src, nameStart, nameEnd, "s") -> {
+                flushCurrentText(); styleMask = styleMask and Grid.STYLE_STRIKE.inv()
+            }
+            tagNameEquals(src, nameStart, nameEnd, "u") -> {
+                flushCurrentText(); styleMask = styleMask and Grid.STYLE_UNDERLINE.inv()
+            }
+            tagNameEquals(src, nameStart, nameEnd, "font") -> {
                 flushCurrentText()
                 // 弹栈还原 fore/back/fontName 三件（HtmlManager.cs:998-1004 的 RemoveAt；
                 // `GetSS` 只读栈顶一条的 FontName/Color/BColor，HtmlManager.cs:128-155）。
                 // styleMask **不还原**：原版 font 标签从不动 FontStyle，`<font>` 里开的
                 // `<b>` 要活到它自己的 `</b>` 才闭。
-                val frame = fontStack.removeLastOrNull()
-                if (frame != null) {
-                    fore = frame.fore
-                    back = frame.back
-                    focusFore = frame.focusFore
-                    fontName = frame.fontName
-                }
+                popFontFrame()
             }
             // 按钮结束：先把按钮内最后一截文本按 BUTTON 落段（pos 组的间隔段要在
             // 这次落段前插，见 [padForPos]），再退回普通文本态。
-            "button" -> {
+            tagNameEquals(src, nameStart, nameEnd, "button") -> {
                 flushCurrentText()
                 buttonValue = null
                 buttonId = -1
@@ -677,15 +798,15 @@ class HtmlRunFlatten(
                 posPending = false
             }
             // 不可点块结束：先落最后一截文本，再退回普通文本态。
-            "nonbutton" -> {
+            tagNameEquals(src, nameStart, nameEnd, "nonbutton") -> {
                 flushCurrentText()
                 tagTitle = null
                 tagPos = null
                 posPending = false
             }
             // 作废区间结束：后续 `<button>` 恢复可点（HtmlManager.cs:1021-1027 只清标志）。
-            "clearbutton" -> clearButton = false
-            else -> {}
+            tagNameEquals(src, nameStart, nameEnd, "clearbutton") -> clearButton = false
+            else -> Unit
         }
     }
 
@@ -759,37 +880,42 @@ class HtmlRunFlatten(
             .coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong())
             .toInt()
 
-    private fun emitImage(attrs: Map<String, String>) {
-        val src = attrs["src"] ?: ""
-        val height = mixedNum(attrs["height"])
-        val width = mixedNum(attrs["width"])
-        val ypos = mixedNum(attrs["ypos"])
-        val fontPx = metrics.fontPixelSize
-        val base = if (src.isEmpty()) null else sizeSource?.destSize(src)
+    private fun emitImage(attrs: FastAttrs) {
+        val src = attrs.get("src") ?: ""
+        val source = sizeSource
+        val base = if (src.isEmpty()) null else source?.destSize(src)
         val baseHeight = base?.and(0xFFFF) ?: 0
         // 原版单出口（`ConsoleImagePart.cs:60-65`）：图元取不到 ⇒ `Text = AltText`，整段
         // 尺寸计算被 `return` 跳过（**显式 width/height 都不生效**），节点按文本画、按文本
         // 量宽（`:104-115`）。移植侧的「取不到」= 宿主已接线且查表未命中 / 基图高 ≤ 0
         // （后者原版是 `:69` 整数除零，端口按 ADR-005 登记为 miss，见 HtmlStrict 同一条）。
         // 宿主未接线时判不了 miss，保持旧口径（见下方 `else` 的见方占位）。
-        if (sizeSource != null && (base == null || baseHeight <= 0)) {
-            emitImageAltText(attrs)
-            return
-        }
         // 缺帧面（MODERN-R12-DIVW2）：尺寸命中而绘制时**帧拿不到**（R9-B 已把画回落到
         // AltText）⇒ 与 miss 同一条单出口：AltText 当文本接回行内、显式 width/height 不生效、
         // 宽度按文本量 —— 量与画同一把尺。判据唯一名下 = core `CellWidth.imgWidthPxOrNull`
         // 的文档表（本函数消费同一判据，不许另写一份）；`frameAvailable` 缺省 true =
         // 尺寸源未接帧判定 ⇒ 保持图宽旧读数（接线前行为，绘制侧回落照旧自行发生）。
-        if (base != null && sizeSource != null && !sizeSource.frameAvailable(src)) {
+        val unavailable = source != null && (base == null || baseHeight <= 0)
+        val frameMissing = source != null && base != null && !source.frameAvailable(src)
+        if (unavailable || frameMissing) {
             emitImageAltText(attrs)
             return
         }
-        val heightPx = when {
-            height == null || height.num == 0 -> fontPx
-            height.isPx -> scriptPx(height.num)
-            else -> scaledPx(fontPx, height.num, PERCENT_DENOMINATOR)
-        }
+        emitGraphic(buildImageGraphic(attrs, src, source, base, baseHeight))
+    }
+
+    private fun buildImageGraphic(
+        attrs: FastAttrs,
+        src: String,
+        source: ImageSizeSource?,
+        base: Int?,
+        baseHeight: Int,
+    ): InlineGraphic.Image {
+        val height = mixedNum(attrs.get("height"))
+        val width = mixedNum(attrs.get("width"))
+        val ypos = mixedNum(attrs.get("ypos"))
+        val fontPx = metrics.fontPixelSize
+        val heightPx = imageHeightPx(height, fontPx)
         // 显式 width 走 [graphicSize]（脚本尺主路）；缺 width 的纵横比回落没有脚本 px
         // 可言，照旧设备尺。
         val explicit = width?.takeIf { it.num != 0 }?.let { graphicSize(it.num, it.isPx) }
@@ -826,8 +952,7 @@ class HtmlRunFlatten(
                 .coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong())
                 .toInt()
         }
-        emitGraphic(
-            InlineGraphic.Image(
+        return InlineGraphic.Image(
                 resource = src,
                 widthPx = layoutW,
                 heightPx = layoutH,
@@ -835,12 +960,12 @@ class HtmlRunFlatten(
                 widthCells = kotlin.math.abs(
                     explicit?.second ?: InlineGraphic.cellsFor(widthPx, metrics.cellPixelWidth),
                 ),
-                buttonResource = attrs["srcb"]?.takeIf { it.isNotEmpty() },
+                buttonResource = attrs.get("srcb")?.takeIf { it.isNotEmpty() },
                 // 取色遮罩图（原版 `cImageM`）：`<img srcm='…'>` 与 `PRINT_IMG` 的第 3 实参同义。
                 // 判据照 `ConsoleImagePart.cs:51-54`（重建 AltText 时 `!string.IsNullOrEmpty` 才写
                 // `srcm=`）与 `:98-101`（`cImageM = AppContents.GetSprite(MappingGraphName)`）：
                 // 空串按「没有遮罩」= null，否则命中路径会去查一个名叫空串的 sprite。
-                mappingResource = attrs["srcm"]?.takeIf { it.isNotEmpty() },
+                mappingResource = attrs.get("srcm")?.takeIf { it.isNotEmpty() },
                 flipX = flipX,
                 flipY = flipY,
                 // 原版构造期**无条件**重建 AltText（`ConsoleImagePart.cs:44-59`），命中支同样
@@ -855,10 +980,16 @@ class HtmlRunFlatten(
                 // 的标签根本走不到本命中支；未接帧判定的来源（frameAvailable 缺省 true）仍按
                 // 本支展平成图，altText 供绘制侧回落用。生产 HTML 路恒带尺寸源（见 ConsoleFeed），
                 // 因此线上行为不缺这一支。
-                altText = if (sizeSource != null) imageAltText(attrs) else null,
-            ),
+                altText = if (source != null) imageAltText(attrs) else null,
         )
     }
+
+    private fun imageHeightPx(height: Mixed?, fontPx: Int): Int = when {
+        height == null || height.num == 0 -> fontPx
+        height.isPx -> scriptPx(height.num)
+        else -> scaledPx(fontPx, height.num, PERCENT_DENOMINATOR)
+    }
+
 
     /**
      * `<img>` 的 AltText 重建（spec: `ConsoleImagePart.cs:44-59`，格式 `Utils.AddTagArg`
@@ -870,16 +1001,16 @@ class HtmlRunFlatten(
      * 属性值取展平层解析出的原文（[parseAttrs] 不解实体），百分比按脚本字号归一
      * （`Config.FontSize` 语义，见 [InlineGraphic.imgAltText] 的 KDoc）。
      */
-    private fun imageAltText(attrs: Map<String, String>): String {
+    private fun imageAltText(attrs: FastAttrs): String {
         fun pair(raw: String?): Pair<Long, Boolean>? =
             mixedNum(raw)?.let { it.num.toLong() to it.isPx }
         return InlineGraphic.imgAltText(
-            resource = attrs["src"] ?: "",
-            buttonResource = attrs["srcb"]?.takeIf { it.isNotEmpty() },
-            mappingResource = attrs["srcm"]?.takeIf { it.isNotEmpty() },
-            height = pair(attrs["height"]),
-            width = pair(attrs["width"]),
-            ypos = pair(attrs["ypos"]),
+            resource = attrs.get("src") ?: "",
+            buttonResource = attrs.get("srcb")?.takeIf { it.isNotEmpty() },
+            mappingResource = attrs.get("srcm")?.takeIf { it.isNotEmpty() },
+            height = pair(attrs.get("height")),
+            width = pair(attrs.get("width")),
+            ypos = pair(attrs.get("ypos")),
             fontSizePx = if (scriptFontPixelSize > 0) scriptFontPixelSize else metrics.fontPixelSize,
         )
     }
@@ -895,12 +1026,25 @@ class HtmlRunFlatten(
      * 百分比按脚本字号归一（`Config.FontSize`）。属性值用展平层解析出的原文
      * （[parseAttrs] 不解实体，core 的 `tagAttr` 同样取原文，两边同一串）。
      */
-    private fun emitImageAltText(attrs: Map<String, String>) {
+    private fun emitImageAltText(attrs: FastAttrs) {
         // miss 的 img 也是 pos 组的首段内容（与 [emitShapeAltText] 同判：标签本身入 list 即建按钮）。
         padForPos()
         flushCurrentText()
         // 重建口径是 [imageAltText] 的单源（与命中支的 altText 字段同一串）。
-        out.add(TextRun(imageAltText(attrs), fore, back, styleMask, fontName, RunKind.TEXT))
+        out.add(
+            TextRun(
+                text = imageAltText(attrs),
+                fore = fore,
+                back = back,
+                styleMask = styleMask,
+                fontName = fontName,
+                kind = if (buttonValue != null) RunKind.BUTTON else RunKind.TEXT,
+                buttonValue = buttonValue,
+                buttonId = if (buttonValue != null) buttonId else -1,
+                focusFore = focusFore,
+                tooltip = tagTitle,
+            ),
+        )
     }
 
     /**
@@ -911,49 +1055,57 @@ class HtmlRunFlatten(
      * `SetWidth` 按文本量宽（:28-37）——即玩家屏上会看到重建出来的 `<shape ...>` 原文。
      * 本层同样把重建文案当文本接回行内（样式取当前快照，宽容近似）。
      */
-    private fun emitShape(attrs: Map<String, String>) {
-        val type = (attrs["type"] ?: "").lowercase()
-        val params = (attrs["param"] ?: "").split(',').map { mixedNum(it.trim()) }
+    private fun emitShape(attrs: FastAttrs) {
+        val type = (attrs.get("type") ?: "").lowercase()
+        val params = (attrs.get("param") ?: "").split(',').map { mixedNum(it.trim()) }
         // <shape> 的 color 是 RGB 域（原版 GetColor 不带 alpha）：这里补成不透明 ARGB。
         // 少了这一句，drawRect 拿到 0x00RRGGBB 会画成**全透明** —— 真机「少女祈祷中」
         // 进度条只剩 [100%] 文本、彩色条消失就是这个 bug（2026-10-23 云真机实拍）。
-        val color = 0xFF000000.toInt() or ((attrs["color"]?.let { colorOf(it) } ?: fore) and 0xFFFFFF)
+        val color = OPAQUE_ARGB or ((colorOf(attrs, "color") ?: fore) and RGB_MASK)
         val lineHeight = metrics.fontPixelSize
-        when (type) {
-            "space" -> if (params.size == 1 && params[0] != null) {
-                val p = params[0]!!
-                emitGraphic(InlineGraphic.Space(graphicSize(p.num, p.isPx).second))
-                return
-            }
-            "rect" -> when {
-                params.size == 1 && params[0] != null && params[0]!!.num > 0 -> {
-                    val (px, cells) = graphicSize(params[0]!!.num, params[0]!!.isPx)
-                    emitGraphic(
-                        InlineGraphic.Rect(
-                            xOffsetPx = 0, yOffsetPx = 0, widthPx = px, heightPx = lineHeight,
-                            colorArgb = color, widthCells = cells,
-                        ),
-                    )
-                    return
-                }
-                params.size == 4 && params.all { it != null } -> {
-                    // 4 参形态照 `Utils.MixedNum.ToPixelf`（spec: `Utils.cs:60-71`）+ `ConsoleShapePart.cs:61-68`：
-                    // 判定是**浮点**矩形，`X >= 0 && Width > 0 && Height > 0` 就成立。
-                    // 老实现走整数 `pixel()`，`1 * FontSize / 100` 被截成 0 ⇒ 1% 宽的分块全被判
-                    // 「不可渲染」⇒ 落到 AltText、把 `<shape ...>` 原文画到屏上（2026-10-23 真机
-                    // 「少女祈祷中」实拍：整屏裸标签）。
-                    val x = pixelF(params[0]!!, lineHeight)
-                    val y = pixelF(params[1]!!, lineHeight)
-                    val w = pixelF(params[2]!!, lineHeight)
-                    val h = pixelF(params[3]!!, lineHeight)
-                    if (x >= 0f && w > 0f && h > 0f) {
-                        appendRectBand(x, y, w, h, color)
-                        return
-                    }
-                }
+        val emitted = when (type) {
+            "space" -> emitSpaceShape(params)
+            "rect" -> emitRectShape(params, color, lineHeight)
+            else -> false
+        }
+        if (!emitted) emitShapeAltText(attrs)
+    }
+
+    private fun emitSpaceShape(params: List<Mixed?>): Boolean {
+        val p = params.singleOrNull()
+        if (p == null) return false
+        emitGraphic(InlineGraphic.Space(graphicSize(p.num, p.isPx).second))
+        return true
+    }
+
+    private fun emitRectShape(params: List<Mixed?>, color: Int, lineHeight: Int): Boolean {
+        var emitted = false
+        val p = params.singleOrNull()
+        if (p != null && p.num > 0) {
+            val (px, cells) = graphicSize(p.num, p.isPx)
+            emitGraphic(
+                InlineGraphic.Rect(
+                    xOffsetPx = 0, yOffsetPx = 0, widthPx = px, heightPx = lineHeight,
+                    colorArgb = color, widthCells = cells,
+                ),
+            )
+            emitted = true
+        } else if (params.size == RECT_PARAM_COUNT && params.all { it != null }) {
+            // 4 参形态照 `Utils.MixedNum.ToPixelf`（spec: `Utils.cs:60-71`）+ `ConsoleShapePart.cs:61-68`：
+            // 判定是**浮点**矩形，`X >= 0 && Width > 0 && Height > 0` 就成立。
+            // 老实现走整数 `pixel()`，`1 * FontSize / 100` 被截成 0 ⇒ 1% 宽的分块全被判
+            // 「不可渲染」⇒ 落到 AltText、把 `<shape ...>` 原文画到屏上（2026-10-23 真机
+            // 「少女祈祷中」实拍：整屏裸标签）。
+            val x = pixelF(params.component1()!!, lineHeight)
+            val y = pixelF(params.component2()!!, lineHeight)
+            val w = pixelF(params.component3()!!, lineHeight)
+            val h = pixelF(params.component4()!!, lineHeight)
+            if (x >= 0f && w > 0f && h > 0f) {
+                appendRectBand(x, y, w, h, color)
+                emitted = true
             }
         }
-        emitShapeAltText(attrs)
+        return emitted
     }
 
     /**
@@ -964,14 +1116,14 @@ class HtmlRunFlatten(
      * `color` 设过就写、`bcolor` 只在 != 缺省 `Config.FocusColor`（0xFFFF00）时写
      * （ConsoleShapePart.cs:33-44）。
      */
-    private fun emitShapeAltText(attrs: Map<String, String>) {
+    private fun emitShapeAltText(attrs: FastAttrs) {
         // 不可渲染 shape 也是 pos 组的首段内容：间隔段先落（[padForPos] 空组不插的守卫
         // 不适用 —— shape 标签本身就是内容，与原版「节点入 list 即建按钮」同判，HM :601-604）。
         padForPos()
         flushCurrentText()
-        val sb = StringBuilder("<shape type='").append((attrs["type"] ?: "").lowercase())
+        val sb = StringBuilder("<shape type='").append((attrs.get("type") ?: "").lowercase())
         sb.append("' param='")
-        val params = (attrs["param"] ?: "").split(',')
+        val params = (attrs.get("param") ?: "").split(',')
         params.forEachIndexed { i, raw ->
             val m = mixedNum(raw.trim())
             if (m == null) {
@@ -983,12 +1135,30 @@ class HtmlRunFlatten(
             if (i < params.size - 1) sb.append(", ")
         }
         sb.append('\'')
-        attrs["color"]?.let { colorOf(it)?.let { c -> sb.append(" color='").append(colorString(c)).append('\'') } }
-        attrs["bcolor"]?.let { colorOf(it)?.takeIf { c -> c != 0xFFFF00 }?.let { c ->
+        colorOf(attrs, "color")?.let { c -> sb.append(" color='").append(colorString(c)).append('\'') }
+        colorOf(attrs, "bcolor")?.takeIf { c -> c != TextRun.DEFAULT_FOCUS_COLOR }?.let { c ->
             sb.append(" bcolor='").append(colorString(c)).append('\'')
-        } }
+        }
         sb.append('>')
-        out.add(TextRun(sb.toString(), fore, back, styleMask, fontName, RunKind.TEXT))
+        // 按钮内的不可渲染 shape 同样是按钮的一个节点（GFX-02 同源）：原版
+        // `ConsoleErrorShapePart` 经 `tagAnalyze` 进 `list`，`</button>` 时随整体装进
+        // `ConsoleButtonString`，`SetWidth` 按文本量宽（ConsoleErrorShapePart.cs:28-37）
+        // ⇒ 命中区覆盖这段重建文案。因此 kind / 值 / 编号与按钮内文本同口径
+        // （[flushCurrentText] 的写法）；按钮外照旧 TEXT/null/-1。
+        out.add(
+            TextRun(
+                text = sb.toString(),
+                fore = fore,
+                back = back,
+                styleMask = styleMask,
+                fontName = fontName,
+                kind = if (buttonValue != null) RunKind.BUTTON else RunKind.TEXT,
+                buttonValue = buttonValue,
+                buttonId = if (buttonValue != null) buttonId else -1,
+                focusFore = focusFore,
+                tooltip = tagTitle,
+            ),
+        )
     }
 
     /** `HtmlManager.GetColorToString`（HtmlManager.cs:856-862）：`#RRGGBB` 六位大写。 */
@@ -1189,7 +1359,85 @@ class HtmlRunFlatten(
      * 本宽容层不抛，解析不出（空串 / 带 `px` 后缀 / 非数字）就**不锁**、标签其余照旧
      * （屏上少一次定位好过整行消失；严格路 HtmlStrictParser 已按原版口径拦住畸形值）。
      */
-    private fun parsePos(attrs: Map<String, String>): Int? = attrs["pos"]?.trim()?.toIntOrNull()
+    private fun parsePos(attrs: FastAttrs): Int? {
+        return if (!attrs.isFast()) {
+            attrs.get("pos")?.trim()?.toIntOrNull()
+        } else {
+            val packed = attrs.trimmedBounds("pos")
+            if (packed < 0L) {
+                null
+            } else {
+                parseIntRange(attrs.source, (packed ushr PACK_SHIFT).toInt(), packed.toInt())
+            }
+        }
+    }
+
+    /**
+     * 读色彩属性的零分配快路：只对常见 `#RRGGBB` 六位十六进制直接按区间折值；其余
+     * （`#0x…`、命名色、十进制、首尾空白）仍切出原值交 [colorOf] 的单参重载，逐值同口径。
+     */
+    private fun colorOf(attrs: FastAttrs, key: String): Int? {
+        val value = fastColor(attrs, key)
+        return if (value == NO_COLOR) null else value
+    }
+
+    /**
+     * [colorOf] 的 primitive 返回版：`NO_COLOR` 代 null，避开每次 `Int?` 返回的整数装箱。
+     * 热路径（`<font color>` / `<font bcolor>`）只走这一支；其余属性形态仍落原 [colorOf] 单参。
+     */
+    private fun fastColor(attrs: FastAttrs, key: String): Int {
+        return if (!attrs.isFast()) {
+            colorOf(attrs.get(key)) ?: NO_COLOR
+        } else {
+            val packed = attrs.trimmedBounds(key)
+            if (packed < 0L) NO_COLOR else fastColorRange(attrs.source, packed)
+        }
+    }
+
+    private fun fastColorRange(text: String, packed: Long): Int {
+        val from = (packed ushr PACK_SHIFT).toInt()
+        val to = packed.toInt()
+        if (from < to && to - from == HEX_COLOR_TEXT_LENGTH && text[from] == '#') {
+            val parsed = parseHexColorRange(text, from + 1, to)
+            if (parsed != NO_COLOR) return parsed
+        }
+        return colorOf(text.substring(from, to)) ?: NO_COLOR
+    }
+
+    private fun parseHexColorRange(text: String, from: Int, to: Int): Int {
+        var value = 0
+        var i = from
+        var valid = true
+        while (valid && i < to) {
+            val digit = hexDigit(text[i])
+            if (digit < 0) {
+                valid = false
+            } else {
+                value = (value shl HEX_NIBBLE_SHIFT) or digit
+                i++
+            }
+        }
+        return if (valid) value else NO_COLOR
+    }
+
+    /** 当前文本缓冲的 String 形态；单字符走固定小缓存（见 [charKeys]），其余照常复制。 */
+    private fun textString(): String {
+        if (text.length != 1) return text.toString()
+        val ch = text[0]
+        var found: String? = null
+        var i = 0
+        while (found == null && i < charKeys.size) {
+            val cached = charValues[i]
+            if (cached != null && charKeys[i] == ch) found = cached
+            i++
+        }
+        val result = found ?: text.toString().also { created ->
+            charKeys[charCursor] = ch
+            charValues[charCursor] = created
+            charCursor = (charCursor + 1) and (charKeys.size - 1)
+        }
+        return result
+    }
 
     /**
      * pos 组首段前的**带号间隔段**（LockPointX 的网格落点）。
@@ -1245,7 +1493,7 @@ class HtmlRunFlatten(
         val bv = buttonValue
         out.add(
             TextRun(
-                text = text.toString(),
+                text = textString(),
                 fore = fore,
                 back = back,
                 styleMask = styleMask,
@@ -1286,7 +1534,7 @@ class HtmlRunFlatten(
         }
         out.add(
             TextRun(
-                text = text.toString(),
+                text = textString(),
                 fore = fore,
                 back = back,
                 styleMask = styleMask,
@@ -1299,6 +1547,143 @@ class HtmlRunFlatten(
             ),
         )
         text.setLength(0)
+    }
+
+    /**
+     * 单标签属性区的可复用解析表（OOM-OFFLINE B1）。
+     *
+     * 裸 ASCII 标签直接在 [source] 上记 `[nameStart, nameEnd) / [valueStart, valueEnd)`，
+     * 不切 name/value 串、不每标签 `HashMap`；查找按已知键（全小写）逆序比较 ASCII 大小写
+     * （与 `lowercase()` 对 ASCII 的结果相等，重复键后写覆盖先写）。只有调用方真要字符串
+     * 值时才 `substring`，并在本标签内缓存同一槽位。含任意非 ASCII 字符的属性区退回
+     * [parseAttrs] 原实现，保留 Unicode 小写、空白与异常形态的 Kotlin 逐字节语义。
+     *
+     * 属性表只活在一次 `tag()` 调度内，且只在单消费线程的展平器实例上复用。
+     */
+    private inner class FastAttrs {
+        var source: String = ""
+            private set
+
+        private var count = 0
+        private var nameStarts = IntArray(FAST_ATTR_SLOTS)
+        private var nameEnds = IntArray(FAST_ATTR_SLOTS)
+        private var valueStarts = IntArray(FAST_ATTR_SLOTS)
+        private var valueEnds = IntArray(FAST_ATTR_SLOTS)
+        private var cachedValues = arrayOfNulls<String>(FAST_ATTR_SLOTS)
+        private var fallback: Map<String, String>? = null
+
+        fun isFast(): Boolean = fallback == null
+
+        fun parse(src: String, from: Int, to: Int) {
+            source = src
+            count = 0
+            fallback = null
+            if (!attrIsAsciiRange(src, from, to)) {
+                fallback = parseAttrs(src.substring(from, to))
+                return
+            }
+            parseAscii(src, from, to)
+        }
+
+        private fun parseAscii(src: String, from: Int, to: Int) {
+            var i = from
+            while (i < to) {
+                i = attrSkipSpace(src, i, to)
+                val ns = i
+                i = attrScanName(src, i, to)
+                if (i == ns) {
+                    i++
+                } else {
+                    val ne = i
+                    i = attrSkipWhitespace(src, i, to)
+                    if (i >= to || src[i] != '=') {
+                        add(ns, ne, to, to)
+                    } else {
+                        i = attrSkipWhitespace(src, i + 1, to)
+                        i = parseAttrValue(src, i, to, ns, ne)
+                    }
+                }
+            }
+        }
+
+        private fun parseAttrValue(src: String, start: Int, to: Int, ns: Int, ne: Int): Int {
+            if (start >= to) {
+                add(ns, ne, to, to)
+                return to
+            }
+            val quote = src[start]
+            return if (quote == '\'' || quote == '"') {
+                val vs = start + 1
+                var i = vs
+                while (i < to && src[i] != quote) i++
+                add(ns, ne, vs, i)
+                if (i < to) i + 1 else i
+            } else {
+                var i = start
+                while (i < to && !src[i].isWhitespace()) i++
+                add(ns, ne, start, i)
+                i
+            }
+        }
+
+        fun get(key: String): String? {
+            val mapped = fallback
+            val index = if (mapped == null) find(key) else -1
+            var result = mapped?.get(key) ?: if (index >= 0) cachedValues[index] else null
+            if (result == null && index >= 0) {
+                val start = valueStarts[index]
+                val end = valueEnds[index]
+                result = if (start == end) "" else source.substring(start, end)
+                cachedValues[index] = result
+            }
+            return result
+        }
+
+        /** 值区间去掉首尾 [Char.isWhitespace] 后的 `[from, to)`，打包为 `from shl 32 or to`；缺键为 -1。 */
+        fun trimmedBounds(key: String): Long {
+            val index = find(key)
+            if (index < 0) return -1L
+            var from = valueStarts[index]
+            var to = valueEnds[index]
+            while (from < to && source[from].isWhitespace()) from++
+            while (to > from && source[to - 1].isWhitespace()) to--
+            return (from.toLong() shl PACK_SHIFT) or (to.toLong() and PACK_LOW_MASK)
+        }
+
+        private fun find(key: String): Int {
+            var i = count - 1
+            while (i >= 0 && !matchesAt(i, key)) i--
+            return i
+        }
+
+        private fun matchesAt(index: Int, key: String): Boolean {
+            val start = nameStarts[index]
+            if (nameEnds[index] - start != key.length) return false
+            var j = 0
+            var same = true
+            while (same && j < key.length) {
+                same = asciiLowerChar(source[start + j]) == key[j]
+                j++
+            }
+            return same
+        }
+
+        private fun add(ns: Int, ne: Int, vs: Int, ve: Int) {
+            if (count == nameStarts.size) {
+                val capacity = count * 2
+                nameStarts = nameStarts.copyOf(capacity)
+                nameEnds = nameEnds.copyOf(capacity)
+                valueStarts = valueStarts.copyOf(capacity)
+                valueEnds = valueEnds.copyOf(capacity)
+                cachedValues = cachedValues.copyOf(capacity)
+            }
+            nameStarts[count] = ns
+            nameEnds[count] = ne
+            valueStarts[count] = vs
+            valueEnds[count] = ve
+            cachedValues[count] = null
+            count++
+        }
     }
 
     private companion object {
@@ -1373,3 +1758,87 @@ private fun stripHexPrefix(s: String): String =
 
 private fun hexColor(body: String): Int? =
     body.toLongOrNull(16)?.let { if (it in 0L..0xFFFFFFL) it.toInt() else null }
+
+/** 色彩缺失哨兵：合法 ARGB/RGB 值不会落到 `Int.MIN_VALUE`。 */
+private const val NO_COLOR: Int = Int.MIN_VALUE
+
+/** 标签名的零分配精确比较（与旧 `when (name)` 同为大小写敏感、整名相等）。 */
+private fun tagNameEquals(src: String, from: Int, to: Int, name: String): Boolean {
+    if (to - from != name.length) return false
+    var i = 0
+    var same = true
+    while (same && i < name.length) {
+        same = src[from + i] == name[i]
+        i++
+    }
+    return same
+}
+
+private fun attrIsAsciiRange(src: String, from: Int, to: Int): Boolean {
+    var k = from
+    while (k < to && src[k].code <= ASCII_LIMIT) k++
+    return k == to
+}
+
+private fun attrSkipSpace(src: String, start: Int, to: Int): Int {
+    var i = start
+    while (i < to && (src[i].isWhitespace() || src[i] == '/')) i++
+    return i
+}
+
+private fun attrSkipWhitespace(src: String, start: Int, to: Int): Int {
+    var i = start
+    while (i < to && src[i].isWhitespace()) i++
+    return i
+}
+
+private fun attrScanName(src: String, start: Int, to: Int): Int {
+    var i = start
+    while (i < to && src[i] != '=' && !src[i].isWhitespace()) i++
+    return i
+}
+
+private fun asciiLowerChar(ch: Char): Char =
+    if (ch in 'A'..'Z') (ch.code + ASCII_LOWER_DELTA).toChar() else ch
+
+/** ASCII 十六进制位值；非 `[0-9A-Fa-f]` 返回 -1。 */
+private fun hexDigit(ch: Char): Int = when (ch) {
+    in '0'..'9' -> ch - ASCII_ZERO
+    in 'a'..'f' -> ch - ASCII_LOWER_A + HEX_DIGIT_BASE
+    in 'A'..'F' -> ch - ASCII_UPPER_A + HEX_DIGIT_BASE
+    else -> -1
+}
+
+/**
+ * 与 `String.toIntOrNull()` 对 ASCII 区间的结论逐值相同：可选正负号 + 十进制数字，
+ * 溢出返回 null；用于 `parsePos` 不切出临时属性串。
+ */
+internal fun parseIntRange(src: String, from: Int, to: Int): Int? {
+    if (from >= to) return null
+    var i = from
+    var negative = false
+    val first = src[i]
+    if (first == '-' || first == '+') {
+        negative = first == '-'
+        i++
+    }
+    var result: Int? = null
+    if (i < to) {
+        val limit = if (negative) INT_MIN_ABS else INT_MAX_LONG
+        var acc = 0L
+        var valid = true
+        while (valid && i < to) {
+            val digit = src[i] - ASCII_ZERO
+            if (digit !in 0..DECIMAL_DIGIT_LIMIT) {
+                valid = false
+            } else if (acc > (limit - digit) / DECIMAL_BASE) {
+                valid = false
+            } else {
+                acc = acc * DECIMAL_BASE + digit
+                i++
+            }
+        }
+        if (valid) result = (if (negative) -acc else acc).toInt()
+    }
+    return result
+}

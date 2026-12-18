@@ -184,6 +184,10 @@ fun interface ActionHandler {
  * 中断请求在当前**原子段**结束后生效；引擎**不回滚已发生的组件写入**（vanilla 无通用回滚，
  * 需要原子性的 Mod 自备写前快照）。本类线程安全（标志位 volatile），是仲裁管线里唯一的
  * 共享可变点。
+ *
+ * C 档：本类依赖 java.util.concurrent.CancellationException（throwIfCancelled 抛出）与
+ * kotlin.jvm.Volatile（isCancelled 标志）；iOS 侧需补 kotlin.coroutines.cancellation.CancellationException
+ * 端口与 common 易变标志方案（JVM 上 CancellationException 为同一类型别名，字节码 ABI 不变）。
  */
 class CancellationToken {
     /** 是否已请求取消。 */

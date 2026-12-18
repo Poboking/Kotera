@@ -153,7 +153,7 @@ class ConfigChainTest {
         val root = newGameDir()
         val store = ConfigStore()
         val defaultsBefore = store.snapshot()
-        val load = EmueraConfigParser.loadChainFromDisk(root, store, csvDir(root))
+        val load = EmueraConfigParser.loadChainFromDisk((root).toString(), store, (csvDir(root)).toString())
 
         assertEquals(
             listOf(ConfigLayerPresence.ABSENT, ConfigLayerPresence.ABSENT, ConfigLayerPresence.ABSENT),
@@ -173,9 +173,9 @@ class ConfigChainTest {
         write(root.resolve("CSV").resolve("_fixed.config"), listOf("WINDOW WIDTH:600"))
         // 不传 csvDir：原版 Program.cs:207 的字面量是小写 "csv"，Windows 上恒等价于语料的 "CSV"，
         // JVM 侧大小写敏感 ⇒ 由 resolveCsvDir 兜住。这里只断言「找到了」，不断言找到的拼写。
-        val load = EmueraConfigParser.loadChainFromDisk(root, ConfigStore())
+        val load = EmueraConfigParser.loadChainFromDisk((root).toString(), ConfigStore())
         assertEquals(600, load.store.itemOf(ConfigKey.WindowX).int(), "CSV/_fixed.config 没被读到的话这里是 760")
-        assertTrue(Files.isDirectory(load.csvDir))
+        assertTrue(Files.isDirectory(Paths.get(load.csvDir)))
         assertEquals(ConfigLayerPresence.PRESENT, load.layer(ConfigChainRole.FIXED).presence)
     }
 
@@ -375,7 +375,7 @@ class ConfigChainTest {
     @Test
     fun `语料三层文件的实测读数与钉位`() {
         val (gameDir, profile) = corpusRoot()
-        val load = EmueraConfigParser.loadChainFromDisk(gameDir, ConfigStore())
+        val load = EmueraConfigParser.loadChainFromDisk((gameDir).toString(), ConfigStore())
 
         assertEquals("_default.config", load.layer(ConfigChainRole.DEFAULT).name, "语料里是 CSV/_default.config（不是 default.config）")
         assertEquals("_fixed.config", load.layer(ConfigChainRole.FIXED).name)
@@ -489,7 +489,7 @@ class ConfigChainTest {
         // 本用例的 7 个读数在两根完全一致（2026-11-05 两根实跑逐值对照），所以只认根、不取列；
         // 认根仍然必须做 —— 它保证下面这些常量吃的是「在册的那一份语料」，不是任意目录。
         val (gameDir, _) = corpusRoot()
-        val load = EmueraConfigParser.loadChainFromDisk(gameDir, ConfigStore())
+        val load = EmueraConfigParser.loadChainFromDisk((gameDir).toString(), ConfigStore())
         val store = load.store
 
         assertEquals(12632256L, ConfigMethods.valueInErb(store, "TEXT COLOR").asInt(), "192,192,192 ⇒ 0xC0C0C0")
@@ -518,7 +518,7 @@ class ConfigChainTest {
     private fun csvDir(root: Path): Path = root.resolve(CSV_DIR_NAME)
 
     private fun chainAt(root: Path, store: ConfigStore = ConfigStore()): ConfigChainLoad =
-        EmueraConfigParser.loadChainFromDisk(root, store, csvDir(root))
+        EmueraConfigParser.loadChainFromDisk((root).toString(), store, (csvDir(root)).toString())
 
     /** 造一个只有 `csv/` 空目录的游戏根。 */
     private fun newGameDir(): Path = Files.createTempDirectory("eratw-config-chain").also {
@@ -586,7 +586,7 @@ class ConfigChainTest {
             "ERATW_GAMEDIR=$env 下没有 $EMUERA_CONFIG_FILE_NAME：它不是语料游戏根",
         )
         // csv 目录走装载链同一个定位器（语料实测拼写是 `CSV`，原版字面量是 `csv`）
-        val csv = EmueraConfigParser.resolveCsvDir(dir)
+        val csv = Paths.get(EmueraConfigParser.resolveCsvDir(dir.toString()))
         assertTrue(Files.isRegularFile(csv.resolve("_default.config")), "语料缺 $csv/_default.config：三层链判据无根可对")
         assertTrue(Files.isRegularFile(csv.resolve("_fixed.config")), "语料缺 $csv/_fixed.config：三层链判据无根可对")
         // 判不出 / 不在册 ⇒ CorpusProfile.detect 自己抛 AssertionError（未登记版本必须撞红，不许降级）

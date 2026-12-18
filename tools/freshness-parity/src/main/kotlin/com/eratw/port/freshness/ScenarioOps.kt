@@ -71,12 +71,12 @@ private fun corpusOps(op: String, parts: ScenarioParts) {
 private fun repoOps(op: String, repo: File) {
     when {
         op.startsWith("version-bump:") -> {
-            File(repo, "core-vm/src/main/kotlin/com/eratw/port/core/Version.kt")
+            File(repo, "core-vm/src/commonMain/kotlin/com/eratw/port/core/Version.kt")
                 .writeText(versionSourceOf(op.removePrefix("version-bump:")))
         }
         op.startsWith("repo-kt:") -> {
             val name = op.removePrefix("repo-kt:")
-            File(repo, "core-vm/src/main/kotlin/com/eratw/port/core/$name.kt").apply {
+            File(repo, "core-vm/src/commonMain/kotlin/com/eratw/port/core/$name.kt").apply {
                 parentFile.mkdirs()
             }.writeText("package com.eratw.port.core\n\nobject $name\n")
         }

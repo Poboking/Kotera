@@ -927,7 +927,7 @@ class ErbProgramCompilerTest {
      * 发两条 _CALL（合成侧不去重，本用例就是「重复成员进合成链是想要的语义」的证据）。
      * spec: 4.981 LabelDictionary.cs:228-235 四个平行 if（:233 原注 eramaker 仕様）+
      * CalledFunction.cs:228-243 桶 0→3 推进；PC 装载期原话「这个函数会被调用2次」
-     * （docs/agent/PC-CMP-VERDICT.md 5.1）。
+     * （docs/PC-CMP-VERDICT.md 5.1）。
      */
     @Test
     fun `事件入口重复成员名合成两条call`() {

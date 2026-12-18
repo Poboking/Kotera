@@ -74,7 +74,7 @@ class ComOptionRealCorpusProbeTest {
 
     private fun assemble(erbc: Path, game: Path): Rig {
         val program = ProgramLoader.loadMapped(erbc.resolve("program.erbc"))
-        val metadata = BootMetadata.read(erbc.resolve("program.meta"))
+        val metadata = BootMetadata.read((erbc.resolve("program.meta")).toString())
         val sink = QueueInputSink()
         val session = GameSession(
             gameRoot = game,

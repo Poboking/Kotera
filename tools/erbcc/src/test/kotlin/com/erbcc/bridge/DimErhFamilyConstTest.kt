@@ -87,7 +87,7 @@ class DimErhFamilyConstTest {
         val corpus = Path.of(raw!!)
         assumeTrue(Files.isDirectory(corpus), "语料目录不存在: $corpus")
 
-        val table = LabelTable.build(corpus, sizeConsts = ::sizeConsts)
+        val table = LabelTable.build((corpus).toString(), sizeConsts = ::sizeConsts)
         val consts = sizeConsts(table)
         fun c(name: String): Long? = consts[name.uppercase()]
         // 根档案（corpusroot 波，2026-11-05）：NOW_VERSION 本身就是版本锚，按根取列

@@ -1,7 +1,5 @@
 package com.eratw.port.core.config
 
-import java.util.Locale
-
 /**
  * 一次 `ConfigData` 的全部条目状态 —— C# 的 `configArray` / `replaceArray` / `debugArray`
  * 三个列表（spec: `ConfigData.cs:23-27`）合成一个实例对象。
@@ -55,7 +53,7 @@ class ConfigStore(specs: List<ConfigSpec> = ConfigSpecTable.all) {
      * （曾有 `CONFIG_ROWS` 125 行手抄 + 一套平行值模型与解析器）已删除，避免两张表各自漂移。
      */
     fun resolveAny(rawKey: String): ConfigItem? {
-        val upperKey = rawKey.uppercase(Locale.ROOT) // ConfigData.cs:264 / :300 / :332 各自的大写化
+        val upperKey = rawKey.uppercase() // ConfigData.cs:264 / :300 / :332 各自的大写化
         return resolveGame(upperKey) ?: resolveReplace(upperKey) ?: resolveDebug(upperKey)
     }
 

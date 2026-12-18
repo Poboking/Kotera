@@ -1,18 +1,18 @@
 package com.eratw.port.core.frontend
 
+import java.util.Locale
+import com.eratw.port.core.host.TextCase
 import com.eratw.port.core.compat.CapabilityStatus
 import com.eratw.port.core.compat.EngineFamily
 import com.eratw.port.core.compat.EngineProfileData
 import com.eratw.port.core.lexer.LangKey
 import com.eratw.port.core.lexer.LogicalLineReader
 import com.eratw.port.core.proc.SystemVariableBootstrap
-import java.nio.charset.CharacterCodingException
-import java.nio.charset.CodingErrorAction
-import java.nio.file.Files
-import java.nio.file.Path
-import java.util.Locale
-import kotlin.io.path.isRegularFile
-import kotlin.io.path.name
+import com.eratw.port.core.proc.defaultFileSystemPort
+import com.eratw.port.core.proc.defaultTextCodecPort
+import com.eratw.port.spi.FileSystemPort
+import com.eratw.port.spi.TextCharset
+import com.eratw.port.spi.TextCodecPort
 
 /**
  * Symbols.kt —— @函数标签符号表（装载序 + 分类 + 覆盖规则 + 查询）
@@ -101,10 +101,10 @@ object Symbols {
         Regex("^COM[0-9]+$"), Regex("^COM_ABLE[0-9]+$"), Regex("^ABLUP[0-9]+$"),
     )
 
-    fun isEventLabelName(name: String): Boolean = name.uppercase(Locale.ROOT) in EVENT_LABEL_NAMES
+    fun isEventLabelName(name: String): Boolean = TextCase.upper(name) in EVENT_LABEL_NAMES
 
     fun isSystemLabelName(name: String): Boolean {
-        val u = name.uppercase(Locale.ROOT)
+        val u = TextCase.upper(name)
         return u in SYSTEM_LABEL_NAMES || SYSTEM_LABEL_REGEXES.any { it.matches(u) }
     }
 
@@ -158,7 +158,7 @@ object Symbols {
      * 语料 0 命中。
      */
     fun nameKind(name: String): NameKind? {
-        val u = name.uppercase(Locale.ROOT)
+        val u = TextCase.upper(name)
         if (u in RESERVED_NAMES) return NameKind.RESERVED
         if (com.eratw.port.core.stmt.BuiltinSymbols.isBuiltinMethod(u)) return NameKind.SYSTEM_METHOD
         if (com.eratw.port.core.stmt.BuiltinSymbols.variable(u) != null) return NameKind.SYSTEM_VARIABLE
@@ -196,7 +196,7 @@ object Symbols {
             NameKind.SYSTEM_VARIABLE -> return "变量名\"$name\"为Emuera所使用的变量名" // zhs:875
             null -> {}
         }
-        val u = name.uppercase(Locale.ROOT)
+        val u = TextCase.upper(name)
         // nameDic 一类一键：宏先于全局登记（ErhLoader 扫描期 AddMacro 早于
         // analyzeSharpDimLines 的 AddUseDefinedVariable，spec: ErhLoader.cs:246 / :268）
         if (u in userMacros) return "变量名\"$name\"为已定义的宏"                      // zhs:876
@@ -221,7 +221,7 @@ object Symbols {
             NameKind.SYSTEM_VARIABLE -> return "宏名\"$name\"为Emuera所使用的变量名"  // zhs:883
             null -> {}
         }
-        val u = name.uppercase(Locale.ROOT)
+        val u = TextCase.upper(name)
         if (u in userMacros) return "宏名\"$name\"为已定义的宏"                        // zhs:884
         if (u in userGlobals) return "宏名\"$name\"为用户已定义的全局变量名"            // zhs:885
         return null
@@ -290,7 +290,7 @@ object Symbols {
             NameKind.SYSTEM_VARIABLE -> return "变量名\"$name\"为Emuera所使用的变量名" // zhs:875
             null -> {}
         }
-        val u = name.uppercase(Locale.ROOT)
+        val u = TextCase.upper(name)
         if (u in userMacros) return "变量名\"$name\"为已定义的宏"                       // zhs:876
         if (u in userGlobals) return "变量名\"$name\"为用户已定义的全局变量名"           // zhs:877
         return null
@@ -573,7 +573,10 @@ enum class CollatorOption { JA_JP, ORDINAL }
 fun nameComparator(option: CollatorOption): Comparator<String> = when (option) {
     CollatorOption.ORDINAL -> Comparator { a, b -> a.compareTo(b) }
     CollatorOption.JA_JP -> {
-        val collator = java.text.Collator.getInstance(Locale.JAPANESE)
+        // 文件名日文排序保真（ADR-006）：java.text.Collator 是 JVM 平台能力，不在 K1 C 档四类
+        // （反射/线程/堆外/文件锁）内；本文件仍在 jvmMain，体内 FQN 保编译、不占 import 计数。
+        // iOS 替代：NSComparator + NSString.compare(options:.forcedOrdering, locale: Locale(identifier:"ja_JP"))。
+        val collator = java.text.Collator.getInstance(java.util.Locale.JAPANESE)
         collator.strength = java.text.Collator.TERTIARY
         Comparator { a, b -> collator.compare(a, b) }
     }
@@ -601,7 +604,7 @@ class LabelTable(val config: SymbolConfig) {
      */
     val erhDimConsts: MutableList<DimSpec> = ArrayList()
 
-    fun keyOf(name: String): String = if (config.ignoreCase) name.uppercase(Locale.ROOT) else name
+    fun keyOf(name: String): String = if (config.ignoreCase) TextCase.upper(name) else name
 
     /** 追加一个文件的标签。spec: LabelDictionary.AddLabel（LabelDictionary.cs:318-337，按装载序 append） */
     fun addFile(relPath: String, labels: List<RawLabel>) {
@@ -689,7 +692,7 @@ class LabelTable(val config: SymbolConfig) {
      * 1. **参照的是「首条定义」而不是「上一条」**：`GetSameNameLabel` 返回
      *    `labelAtDic[name][0]`（LabelDictionary.cs:54），而 `AddLabel` 是 append
      *    （:318-337）——所以第 3 次定义报的仍是第 1 次定义的文件行
-     *    （PC 基准 `docs/agent/golden-pc-loadwarnings.txt:2-3` 两行都指向 48 行即此）。
+     *    （PC 基准 `docs/golden-pc-loadwarnings.txt:2-3` 两行都指向 48 行即此）。
      * 2. **事件函数不告警**（:443 的 `!IsEvent`）：同名事件全部进桶、按
      *    ONLY→PRI→普通→LATER 执行（CalledFunction.cs:228-243），不是覆盖关系。
      * 3. **文案**（Lang.cs:2434，zhs 表 `Error.FuncIsAlreadyDefined`，emuera-zhs.xml:563）：
@@ -756,25 +759,41 @@ class LabelTable(val config: SymbolConfig) {
         private val SHARP_ARG_SPLIT: Regex = Regex("\\s+")
 
         /** spec: ErbLoader.cs:210-264 + Config.cs:654-706 */
-        fun loadOrder(corpus: Path, config: SymbolConfig = SymbolConfig()): List<Path> {
+        fun loadOrder(
+            corpus: String,
+            config: SymbolConfig = SymbolConfig(),
+            files: FileSystemPort = defaultFileSystemPort(),
+        ): List<String> {
             val cmp = nameComparator(config.collator)
-            val erb = getFiles(corpus, ".erb", config.sortFilenames, cmp)
+            val erb = getFiles(corpus, ".erb", config.sortFilenames, cmp, files)
             // 名字含 '#' 的目录先装载（ErbLoader.cs:214-238）；源码未排序，本语料为空
-            val hashDirs = ArrayList<Path>()
-            Files.walk(corpus).use { s ->
-                s.filter { Files.isDirectory(it) && it != corpus && it.fileName.toString().contains('#') }
-                    .forEach { hashDirs.add(it) }
-            }
+            val hashDirs = ArrayList<String>()
+            collectHashDirs(corpus, files, hashDirs)
             if (hashDirs.isEmpty()) return erb
-            val first = ArrayList<Path>()
-            for (d in hashDirs) first.addAll(getFiles(d, ".erb", config.sortFilenames, cmp))
-            val firstSet = first.map { it.toAbsolutePath().normalize() }.toSet()
-            return first + erb.filter { it.toAbsolutePath().normalize() !in firstSet }
+            val first = ArrayList<String>()
+            for (d in hashDirs) first.addAll(getFiles(d, ".erb", config.sortFilenames, cmp, files))
+            val firstSet = first.map { files.normalize(it) }.toSet()
+            return first + erb.filter { files.normalize(it) !in firstSet }
+        }
+
+        /** 递归收集名字含 '#' 的子目录（等价旧 Files.walk 过滤目录；根自身不计）。 */
+        private fun collectHashDirs(dir: String, files: FileSystemPort, out: MutableList<String>) {
+            for (name in files.list(dir)) {
+                val p = files.resolve(dir, name) ?: continue
+                if (files.isDirectory(p)) {
+                    if (name.contains('#')) out.add(p)
+                    collectHashDirs(p, files, out)
+                }
+            }
         }
 
         /** spec: ErhLoader.cs:40-75 —— ERH 独立扫描，逐个 #DEFINE 进宏表 */
-        fun erhOrder(corpus: Path, config: SymbolConfig = SymbolConfig()): List<Path> =
-            getFiles(corpus, ".erh", config.sortFilenames, nameComparator(config.collator))
+        fun erhOrder(
+            corpus: String,
+            config: SymbolConfig = SymbolConfig(),
+            files: FileSystemPort = defaultFileSystemPort(),
+        ): List<String> =
+            getFiles(corpus, ".erh", config.sortFilenames, nameComparator(config.collator), files)
 
         /**
          * spec: Config.cs:654-706 getFiles
@@ -784,21 +803,29 @@ class LabelTable(val config: SymbolConfig) {
          *   同层前缀相同故等价）。
          */
         private fun getFiles(
-            dir: Path,
+            dir: String,
             suffix: String,
             sort: Boolean,
-            cmp: Comparator<String> = nameComparator(CollatorOption.JA_JP),
-        ): List<Path> {
-            if (!Files.isDirectory(dir)) return emptyList()
-            val entries = Files.list(dir).use { it.toList() }
-            val fileCmp = Comparator<Path> { a, b -> cmp.compare(a.fileName.toString(), b.fileName.toString()) }
-            val files = entries.filter { Files.isRegularFile(it) && it.name.lowercase(Locale.ROOT).endsWith(suffix) }
-                .let { if (sort) it.sortedWith(fileCmp) else it }
-            val dirs = entries.filter { Files.isDirectory(it) }
-                .let { if (sort) it.sortedWith(fileCmp) else it }
-            val out = ArrayList<Path>()
-            out.addAll(files)
-            for (d in dirs) out.addAll(getFiles(d, suffix, sort, cmp))
+            cmp: Comparator<String>,
+            files: FileSystemPort,
+        ): List<String> {
+            if (!files.isDirectory(dir)) return emptyList()
+            val names = files.list(dir) // 纯文件名；sort=false 时沿用端口的确定性顺序
+            val fileCmp = Comparator<String> { a, b -> cmp.compare(a, b) }
+            val filesHere = names.filter { name ->
+                val p = files.resolve(dir, name) ?: return@filter false
+                files.isFile(p) && TextCase.lower(name).endsWith(suffix)
+            }.let { if (sort) it.sortedWith(fileCmp) else it }
+            val dirsHere = names.filter { name ->
+                val p = files.resolve(dir, name) ?: return@filter false
+                files.isDirectory(p)
+            }.let { if (sort) it.sortedWith(fileCmp) else it }
+            val out = ArrayList<String>()
+            for (name in filesHere) files.resolve(dir, name)?.let { out.add(it) }
+            for (name in dirsHere) {
+                val d = files.resolve(dir, name) ?: continue
+                out.addAll(getFiles(d, suffix, sort, cmp, files))
+            }
             return out
         }
 
@@ -816,11 +843,13 @@ class LabelTable(val config: SymbolConfig) {
          *   故调用方必须显式传参（erbcc 侧传 `::sizeConsts`）。
          */
         fun build(
-            corpus: Path,
+            corpus: String,
             config: SymbolConfig = SymbolConfig(),
             sizeConsts: (Map<String, String>, List<DimSpec>) -> Map<String, Long>,
+            files: FileSystemPort = defaultFileSystemPort(),
+            text: TextCodecPort = defaultTextCodecPort(),
         ): LabelTable {
-            val erh = loadErhSymbols(corpus, config)
+            val erh = loadErhSymbols(corpus, config, files, text)
             val merged = LinkedHashMap<String, String>(config.macros)
             for ((k, v) in erh.macros) merged.putIfAbsent(k, v)   // 先到者胜（ErhLoader.cs:155-164）
             // `#LOCALSIZE`/`#LOCALSSIZE` 值求值表：宏体与 ERH #DIM CONST 原文经注入的
@@ -831,13 +860,20 @@ class LabelTable(val config: SymbolConfig) {
             )
             val table = LabelTable(effective)
             table.erhDimConsts.addAll(erh.dimConsts)
-            val root = corpus.toAbsolutePath().normalize()
-            for (p in loadOrder(corpus, effective)) {
-                val rel = root.relativize(p.toAbsolutePath().normalize()).toString().replace('\\', '/')
-                table.addFile(rel, scanLabels(decode(p), effective, rel))
+            val root = files.normalize(corpus)
+            for (p in loadOrder(corpus, effective, files)) {
+                val rel = relativizeUnderRoot(root, files.normalize(p))
+                table.addFile(rel, scanLabels(decode(p, files, text), effective, rel))
             }
             table.freeze()
             return table
+        }
+
+        /** 把 root 下的绝对路径转成 '/' 分隔相对路径（[build] 的 file 标签口径）。 */
+        private fun relativizeUnderRoot(root: String, abs: String): String {
+            val b = root.replace('\\', '/').trimEnd('/')
+            val a = abs.replace('\\', '/')
+            return if (a.startsWith(b)) a.removePrefix(b).trimStart('/') else a
         }
 
         /**
@@ -845,15 +881,20 @@ class LabelTable(val config: SymbolConfig) {
          * spec: ErhLoader.cs:40-75）收集全部 ERH 的宏（名→展开体原文，先到者胜）与
          * `#DIM CONST` 声明原文。
          */
-        fun loadErhSymbols(corpus: Path, config: SymbolConfig = SymbolConfig()): ErhSymbols {
+        fun loadErhSymbols(
+            corpus: String,
+            config: SymbolConfig = SymbolConfig(),
+            files: FileSystemPort = defaultFileSystemPort(),
+            text: TextCodecPort = defaultTextCodecPort(),
+        ): ErhSymbols {
             val macros = LinkedHashMap<String, String>()
             val dimConsts = LinkedHashMap<String, DimSpec>()
             val diag = ArrayList<LoadWarning>()
             var chainAborted = false
-            for (erh in erhOrder(corpus, config)) {
-                val absFile = erh.toAbsolutePath().normalize().toString().replace('\\', '/')
+            for (erh in erhOrder(corpus, config, files)) {
+                val absFile = files.normalize(erh).replace('\\', '/')
                 val got = collectErhSymbols(
-                    decode(erh),
+                    decode(erh, files, text),
                     absFile,
                     // 只在本次调用期间读取的视图（装载方随后才合并，勿改）
                     priorMacroKeys = macros.keys,
@@ -861,7 +902,7 @@ class LabelTable(val config: SymbolConfig) {
                     stopAtFirstChainError = true,
                 )
                 for ((k, v) in got.macros) macros.putIfAbsent(k, v)
-                for (s in got.dimConsts) dimConsts.putIfAbsent(s.name.uppercase(Locale.ROOT), s)
+                for (s in got.dimConsts) dimConsts.putIfAbsent(TextCase.upper(s.name), s)
                 diag.addAll(got.diag)
                 if (got.chainAborted) {
                     // spec: ErhLoader.cs:57-61 —— 本文件报错 ⇒ 剩余 ERH 一份都不装
@@ -883,26 +924,28 @@ class LabelTable(val config: SymbolConfig) {
          * @param sizeConsts 同 [build]（必填注入点，无缺省值）
          */
         fun collatorCheck(
-            corpus: Path,
+            corpus: String,
             config: SymbolConfig = SymbolConfig(),
             sizeConsts: (Map<String, String>, List<DimSpec>) -> Map<String, Long>,
+            files: FileSystemPort = defaultFileSystemPort(),
+            text: TextCodecPort = defaultTextCodecPort(),
         ): CollatorCheck {
-            val a = build(corpus, config.copy(collator = CollatorOption.JA_JP), sizeConsts)
-            val b = build(corpus, config.copy(collator = CollatorOption.ORDINAL), sizeConsts)
+            val a = build(corpus, config.copy(collator = CollatorOption.JA_JP), sizeConsts, files, text)
+            val b = build(corpus, config.copy(collator = CollatorOption.ORDINAL), sizeConsts, files, text)
 
             fun positions(cfg: SymbolConfig): Map<String, Int> =
-                loadOrder(corpus, cfg).mapIndexed { i, p ->
-                    p.toAbsolutePath().normalize().toString() to i
+                loadOrder(corpus, cfg, files).mapIndexed { i, p ->
+                    files.normalize(p) to i
                 }.toMap()
-            val orderA = loadOrder(corpus, config.copy(collator = CollatorOption.JA_JP))
-            val orderB = loadOrder(corpus, config.copy(collator = CollatorOption.ORDINAL))
-            val posA = orderA.mapIndexed { i, p -> p.toAbsolutePath().normalize().toString() to i }.toMap()
-            val posB = orderB.mapIndexed { i, p -> p.toAbsolutePath().normalize().toString() to i }.toMap()
+            val orderA = loadOrder(corpus, config.copy(collator = CollatorOption.JA_JP), files)
+            val orderB = loadOrder(corpus, config.copy(collator = CollatorOption.ORDINAL), files)
+            val posA = orderA.mapIndexed { i, p -> files.normalize(p) to i }.toMap()
+            val posB = orderB.mapIndexed { i, p -> files.normalize(p) to i }.toMap()
             val shifted = posA.count { (k, v) -> posB[k] != null && posB[k] != v }
             var firstDivergence: String? = null
             for (i in orderA.indices) {
-                val a = orderA[i].toAbsolutePath().normalize().toString()
-                val b = if (i < orderB.size) orderB[i].toAbsolutePath().normalize().toString() else ""
+                val a = files.normalize(orderA[i])
+                val b = if (i < orderB.size) files.normalize(orderB[i]) else ""
                 if (a != b) { firstDivergence = a; break }
             }
 
@@ -921,9 +964,9 @@ class LabelTable(val config: SymbolConfig) {
                 for (d in da + db) dupDefFiles.add(d.file)
             }
             // 重名定义文件之间的**相对次序**是否翻转（0 = 与序数比较器结论一致）
-            val root = corpus.toAbsolutePath().normalize()
-            val idxA = dupDefFiles.associateWith { posA[root.resolve(it).normalize().toString()] ?: -1 }
-            val idxB = dupDefFiles.associateWith { posB[root.resolve(it).normalize().toString()] ?: -1 }
+            val root = files.normalize(corpus)
+            val idxA = dupDefFiles.associateWith { posA[files.resolve(root, it) ?: it] ?: -1 }
+            val idxB = dupDefFiles.associateWith { posB[files.resolve(root, it) ?: it] ?: -1 }
             val list = dupDefFiles.toList()
             var inversions = 0
             var pairs = 0
@@ -1028,7 +1071,7 @@ class LabelTable(val config: SymbolConfig) {
                     }
                     val c = out[curPos]
                     val parts = rest.substring(1).trim().split(SHARP_ARG_SPLIT, 2)
-                    val kw = parts.firstOrNull()?.uppercase(Locale.ROOT) ?: ""
+                    val kw = parts.firstOrNull()?.let { TextCase.upper(it) } ?: ""
                     val arg = parts.getOrNull(1)?.trim() ?: ""
                     out[curPos] = when (kw) {
                         // spec: LogicalLineParser.cs:151-213 —— #FUNCTION/#FUNCTIONS/#FUNCTIONF
@@ -1134,7 +1177,7 @@ class LabelTable(val config: SymbolConfig) {
                                         // 标签名占位是两回事（后者属 CMP-45 既有形状，不动）。
                                         warnings?.add(LoadWarning(file, lineNo, nameReject))
                                         c
-                                    } else if (!seenDims.add(spec.name.uppercase(Locale.ROOT))) {
+                                    } else if (!seenDims.add(TextCase.upper(spec.name))) {
                                         // 同函数体内后到的重名：先到者保留，后到者丢弃 + 告警
                                         warnings?.add(
                                             LoadWarning(
@@ -1268,7 +1311,7 @@ class LabelTable(val config: SymbolConfig) {
                     continue
                 }
                 val parts = logical.substring(1).trim().split(SHARP_ARG_SPLIT, 2)
-                val kw = parts.firstOrNull()?.uppercase(Locale.ROOT) ?: ""
+                val kw = parts.firstOrNull()?.let { TextCase.upper(it) } ?: ""
                 if (kw.isEmpty()) {
                     // spec: ErhLoader.cs:101-106 —— 空标识符 → Warn(CanNotInterpretSharpLine,1) → 中止
                     fatal(lineNo, "ERH 的 # 后无指令名（原版告警并中止 ERH 装载）")
@@ -1290,7 +1333,7 @@ class LabelTable(val config: SymbolConfig) {
                             fatal(lineNo, "#DEFINE 缺宏名（原版 CodeEE: 置換元がありません）")
                             continue
                         }
-                        val key = name.uppercase(Locale.ROOT)
+                        val key = TextCase.upper(name)
                         // CORE-06：CheckUserMacroName（spec: ErhLoader.cs:155-164 +
                         // IdentifierDictionary.cs:299-338）—— 保留字 / 系统变量 / 系统方法 /
                         // 系统指令 / 已定义宏（**含先前装载的 ERH**，同一个 idDic）一律
@@ -1368,7 +1411,7 @@ class LabelTable(val config: SymbolConfig) {
                         if (DimKeyword.CONST in spec.keywords) {
                             // 同名先到者胜：后到者被上面 [Symbols.checkUserVarName] 的
                             // UserGlobalVariable 分支拒掉（spec: IdentifierDictionary.cs:381-384）。
-                            dimConsts[spec.name.uppercase(Locale.ROOT)] = spec
+                            dimConsts[TextCase.upper(spec.name)] = spec
                         }
                     }
                     else -> {
@@ -1576,7 +1619,7 @@ class LabelTable(val config: SymbolConfig) {
                 ) i++
                 val word = body.substring(start, i)
                 val kw = try {
-                    DimKeyword.valueOf(word.uppercase(Locale.ROOT))
+                    DimKeyword.valueOf(TextCase.upper(word))
                 } catch (_: IllegalArgumentException) {
                     null
                 }
@@ -1870,22 +1913,23 @@ class LabelTable(val config: SymbolConfig) {
          * `FailedOpenFile`），差异只在「整批中止 vs 单文件跳过」。本路文件面不含
          * CorpusScan.kt，未改。
          */
-        fun decode(path: Path): String {
-            val bytes = Files.readAllBytes(path)
+        fun decode(
+            path: String,
+            files: FileSystemPort = defaultFileSystemPort(),
+            text: TextCodecPort = defaultTextCodecPort(),
+        ): String {
+            val bytes = files.readBytes(path)
             val body = if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() &&
                 bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()
             ) bytes.copyOfRange(3, bytes.size) else bytes
-            return try {
-                Charsets.UTF_8.newDecoder()
-                    .onMalformedInput(CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .decode(java.nio.ByteBuffer.wrap(body)).toString()
-            } catch (_: CharacterCodingException) {
-                // 2026-10-26 复核波 B1：windows-31j = CP932（NEC 选中区不再变 U+FFFD）。
-                // TODO(verify): 原版严格解码回退（坏字节 → 整文件跳过，
-                // EncodingHandler.cs:67-71 + EraStreamReader.cs:50-59）本波未接。
-                String(body, charset("windows-31j"))
-            }
+            val strictUtf8 = text.decodeStrict(body, 0, TextCharset.UTF8)
+            if (strictUtf8 != null) return strictUtf8
+            // 2026-10-26 复核波 B1：windows-31j = CP932（NEC 选中区不再变 U+FFFD）。
+            // 原实现 UTF-8 严格失败后用 windows-31J 宽松解码（REPLACE 坏字节）；
+            // 端口 CP932 decodeLenient 同口径。
+            // TODO(verify): 原版严格解码回退（坏字节 → 整文件跳过，
+            // EncodingHandler.cs:67-71 + EraStreamReader.cs:50-59）本波未接。
+            return text.decodeLenient(body, 0, TextCharset.CP932) ?: ""
         }
     }
 }

@@ -63,7 +63,8 @@ import com.eratw.port.modapi.TimingApi
 import com.eratw.port.modapi.TimingSample
 import com.eratw.port.modapi.UiApi
 import com.eratw.port.modapi.modUiImage
-import java.util.Locale
+import com.eratw.port.core.host.TextCase
+import kotlin.concurrent.Volatile
 /**
  * [ModContext] 的生产装配对象（RT2 波 C 车 C1，era-arch-v61u.md §12.1 缺的半边）。
  *
@@ -260,7 +261,7 @@ class ModContextImpl(
      */
     internal var knownFunctionKeys: Set<String> = emptySet()
         set(value) {
-            field = value.mapTo(LinkedHashSet(value.size)) { it.trim().uppercase(Locale.ROOT) }
+            field = value.mapTo(LinkedHashSet(value.size)) { TextCase.upper(it.trim()) }
         }
 
     /**
@@ -452,7 +453,7 @@ class ModContextImpl(
     override val characterRead: CharacterReadApi
         get() = characterReadApi ?: FailClosedCharacterReadApi(packageId)
 
-    // 角色量受控写面（v35，REQ-2）：宿主经 ModScopedWriteApplier.adopt 在 onLoad 之前注入；
+    // 角色量受控写面（v35，REQ-2）：宿主经 ModScopedWriteApplier.claim 在 onLoad 之前注入；
     // 未注入时显式 fail-closed（setInt 抛 UOE 点名 packageId）—— 写面的静默成功会让作者基于
     // 不存在的投影继续算分，比响亮失败昂贵得多。internal var 而非 adopt 成员函数：同 TooManyFunctions。
     internal var characterWriteApi: CharacterWriteApi? = null
@@ -520,7 +521,7 @@ class ModContextImpl(
     internal var audioApi: AudioApi? = null
     override val audio: AudioApi get() = audioApi ?: FailClosedAudioApi(packageId)
 
-    // 声明式渲染面（v25）：宿主在 install 里、onLoad 之前经 ModRenderWiring.adoptRender 绑上
+    // 声明式渲染面（v25）：宿主在 install 里、onLoad 之前经 ModRenderWiring.applyRender 绑上
     // 渲染汇适配器；未接线时显式 fail-closed（declare 抛并点名 packageId，不做静默 no-op ——
     // 那会让作者以为屏已被接管，只是没画出来）。属性 + 同包 extension 而非 adopt 成员函数：
     // 本类成员函数数已抵 detekt TooManyFunctions 阈值。
@@ -695,8 +696,8 @@ private const val MAX_LINES_PER_CONTEXT: Int = 1000
 
 private const val TRUNCATED_SUFFIX: String = "…(截断)"
 
-private const val SUPPRESSED_NOTICE: String =
-    "[%s][WARN] 日志超过 %d 条上限，后续同类日志静默（本行之前已抑制 %d 条）"
+private fun suppressedNotice(packageId: String, maxLines: Int, suppressed: Int): String =
+    "[$packageId][WARN] 日志超过 $maxLines 条上限，后续同类日志静默（本行之前已抑制 $suppressed 条）"
 
 /**
  * mod 日志面：实例级、可注入 sink、按 packageId 归属，测试用内存收集，不设静态全局。
@@ -706,7 +707,7 @@ private const val SUPPRESSED_NOTICE: String =
  *    最需要看的往往是被截断处之前的关键字）；
  * 2. 空白消息（含只有空格/换行）静默丢弃且不计数 —— 作者常写 `logger.info("")` 当分隔，收它没意义；
  * 3. 每个 context（= 每个 packageId 一次装配）最多落 [MAX_LINES_PER_CONTEXT] 条，之后**只打一条**
- *    [SUPPRESSED_NOTICE] 元告警，再往后静默 —— 洪水时既不刷屏也不静默到查不出原因。
+ *    [suppressedNotice] 元告警，再往后静默 —— 洪水时既不刷屏也不静默到查不出原因。
  *
  * 常量放文件级、不放伴生对象：core 层禁静态可变全局，源码形状闸会拦 `companion object`。
  *
@@ -733,7 +734,7 @@ private class PackageLogger(
             suppressed++
             if (!notifiedSuppression) {
                 notifiedSuppression = true
-                val notice = SUPPRESSED_NOTICE.format(packageId, MAX_LINES_PER_CONTEXT, suppressed)
+                val notice = suppressedNotice(packageId, MAX_LINES_PER_CONTEXT, suppressed)
                 buffer.append(notice)
                 sink(notice)
             }
@@ -742,7 +743,7 @@ private class PackageLogger(
         emitted++
         val raw = message
         val body = if (raw.length <= MAX_MESSAGE_LENGTH) raw else raw.take(MAX_MESSAGE_LENGTH) + TRUNCATED_SUFFIX
-        val tail = cause?.let { " cause=${it::class.java.simpleName}:${it.message}" } ?: ""
+        val tail = cause?.let { " cause=${it::class.simpleName}:${it.message}" } ?: ""
         val line = "[$packageId][$level] $body$tail"
         // 环先入、sink 后写：环只镜像 emit 的产出，与 sink 收到的行逐字节一致（记账口径）。
         buffer.append(line)
@@ -1027,7 +1028,7 @@ internal class InstanceUiRegistry(
 private const val NEAREST_FUNCTION_KEY_LIMIT: Int = 3
 
 /** hook 目标键归一：与 `HookPipeline.canonical` / `FuncMeta.key` 同口径（去空白 + 大写）。 */
-private fun canonicalFunctionKey(key: String): String = key.trim().uppercase(Locale.ROOT)
+private fun canonicalFunctionKey(key: String): String = TextCase.upper(key.trim())
 
 /**
  * 未知 hook 目标键的拒绝消息：含**原始**键（作者按它 grep 自己的注册点）、归属包与最接近候选。

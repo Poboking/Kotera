@@ -165,7 +165,7 @@ class ModStorageLifecycleDiskTest {
             holder,
             { holder.current.packages().filterTo(HashSet()) { holder.current.isActive(it) } },
         )
-        SidecarSaveWiring.install(store, SidecarSaveWiring(port, temp))
+        SidecarSaveWiring.install(store, SidecarSaveWiring(port, (temp).toString()))
         val fs = FileSystemOps(
             store,
             RootedSaveFileIo(temp),

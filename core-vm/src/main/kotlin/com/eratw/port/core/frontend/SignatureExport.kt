@@ -1,10 +1,11 @@
 package com.eratw.port.core.frontend
 
 import com.eratw.port.core.expr.OperandType
+import com.eratw.port.core.proc.defaultHashingPort
 import com.eratw.port.core.stmt.ParamDefault
-import java.security.MessageDigest
-import java.util.Base64
-import java.util.Locale
+import com.eratw.port.spi.HashingPort
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 
 /**
  * erbcc 签名导出（RT2 M2-5 写侧；era-arch-v61u.md §16.1 / §10 / §12.1）。
@@ -40,6 +41,7 @@ import java.util.Locale
  * 渲染稳定序 = 形参声明序（不排序、不重排，位号就是形参序）；Map 段按键排序落盘，
  * 同一编译档两次导出逐字节相同，不含墙钟、主机名、绝对路径。
  */
+@OptIn(ExperimentalEncodingApi::class)
 object SignatureExport {
 
     /** 参数类型四态（与返回通道同记号，值域独立）。 */
@@ -86,10 +88,10 @@ object SignatureExport {
     private const val VERSION = "SIG1"
     private const val SECTION_TAG = "signatures"
     private const val RECORD_TAG = "signature"
-    private val B64_ENC = Base64.getUrlEncoder().withoutPadding()
-    private val B64_DEC = Base64.getUrlDecoder()
+    private val B64_ENC = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT)
+    private val B64_DEC = Base64.UrlSafe
 
-    private fun enc(s: String): String = B64_ENC.encodeToString(s.toByteArray(Charsets.UTF_8))
+    private fun enc(s: String): String = B64_ENC.encode(s.toByteArray(Charsets.UTF_8))
 
     /** Base64 URL-safe 解码（读侧对拍用；坏串由调用方 runCatching 兜）。 */
     fun dec(s: String): String = String(B64_DEC.decode(s), Charsets.UTF_8)
@@ -117,11 +119,9 @@ object SignatureExport {
         append("|ret:").append(sig.returnChannel.code)
     }
 
-    /** SHA-256 十六进制小写（同 LinkFingerprint.kt:55-97 的口径）。 */
-    fun fingerprint(canonical: String): String {
-        val d = MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray(Charsets.UTF_8))
-        return d.joinToString("") { "%02x".format(it.toInt() and 0xff) }
-    }
+    /** SHA-256 十六进制小写（同 LinkFingerprint 的口径）。 */
+    fun fingerprint(canonical: String, hashing: HashingPort = defaultHashingPort()): String =
+        hashing.sha256Hex(canonical.encodeToByteArray())
 
     /**
      * 写侧自回路：把规范串解回五要素（判据 1 往返；也是读侧格式的对拍基准）。
@@ -167,7 +167,7 @@ object SignatureExport {
      */
     fun export(sources: List<Source>): Map<String, String> {
         val out = LinkedHashMap<String, String>(sources.size)
-        for (s in sources) out[s.key.uppercase(Locale.ROOT)] = render(s.signature)
+        for (s in sources) out[s.key.uppercase()] = render(s.signature)
         return out.toSortedMap()
     }
 
@@ -200,7 +200,7 @@ object SignatureExport {
 
     /** 形参名 → 参数类型：ARGS = 字符串桶、ARGF = 浮点通道、ARG = 整型桶，其余 UNKNOWN。 */
     fun paramTypeOf(name: String): ParamType {
-        val u = name.uppercase(Locale.ROOT)
+        val u = name.uppercase()
         return when {
             u.startsWith("ARGS") -> ParamType.STR
             u.startsWith("ARGF") -> ParamType.FLOAT

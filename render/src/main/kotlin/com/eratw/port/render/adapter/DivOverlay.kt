@@ -1,3 +1,4 @@
+/** C 档：依赖 core.host 尚未上移 commonMain */
 package com.eratw.port.render.adapter
 
 import com.eratw.port.core.host.DisplayDivBlock
@@ -120,11 +121,14 @@ class DivOverlayPlanner(
         val depth: Int,
         /** margin 收缩后的矩形（DrawBorder 的入参，ConsoleDivPart.cs:181-186）。 */
         val borderRectPx: Rect,
-        /** 块底色 ARGB；null = Transparent（CDP :70 的 else 支），不画底。 */
+        /** 块底色 ARGB；null = Transparent（CDP :19 的 else 支），不画底。
+         *  alpha 段**原样透传**给绘制侧：CDP :19 `Color.FromArgb(color)` 保住解析出的 alpha，
+         *  CDP :197-199 用 `new SKPaint { Color = backgroundColor.ToSKColor() }` 铺底 ——
+         *  原版因此能画半透明块，本层不得再补 `| 0xFF000000`（`Raster` 已按 alpha 混合）。 */
         val backgroundArgb: Int?,
         /** 四边宽（设备像素；CSS 序 top/right/bottom/left，0 = 该边不画，DrawBorder :92/:109）。 */
         val borderWidthsPx: List<Int>,
-        /** 四边框色 ARGB（CDP :90-98 的 `| 0xFF000000`；空表 = bcolor 没写，绘制侧回落
+        /** 四边框色 ARGB（CDP :44 `Color.FromArgb(box.color[i])`，同样保住 alpha；空表 = bcolor 没写，绘制侧回落
          *   `Config.ForeColor`，DrawBorder :94/:111）。 */
         val borderColorArgb: List<Int>,
         /** 四角圆角半径（设备像素；DrawBorder :38-68 逐角判 radius[i]==0 走直角）。 */
@@ -207,7 +211,9 @@ class DivOverlayPlanner(
                 blockRect(block, anchorTopPx, anchorPointXPx, canvasHeightPx),
                 block.margin.map { scale(it) },
             )
-            val bg = block.backgroundColor?.let { (0xFF shl 24) or (it and 0xFFFFFF) }
+            // 色值已是 parseColor 产出的完整 ARGB（≤6 位十六进制由它补满 alpha），此处**只透传**：
+            // 再补一次 `| 0xFF000000` 会把 8 位写法的 alpha 抹掉，半透明块就退化成不透明块。
+            val bg = block.backgroundColor
             val borderW = block.border.map { scale(it) }
             val afterBorder = shrink(borderRect, block.border.map { scale(it) })
             val contentBox = shrink(afterBorder, block.padding.map { scale(it) })
@@ -237,7 +243,7 @@ class DivOverlayPlanner(
                 borderRectPx = borderRect,
                 backgroundArgb = bg,
                 borderWidthsPx = borderW,
-                borderColorArgb = block.borderColors.map { (0xFF shl 24) or (it and 0xFFFFFF) },
+                borderColorArgb = block.borderColors,
                 radiusPx = block.radius.map { scale(it) },
                 contentBoxPx = contentBox,
                 children = children,

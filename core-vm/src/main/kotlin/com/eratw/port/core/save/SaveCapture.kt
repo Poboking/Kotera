@@ -1,5 +1,6 @@
 package com.eratw.port.core.save
 
+import com.eratw.port.core.data.save.ByteArraySink
 import com.eratw.port.core.data.save.CharaFileIO
 import com.eratw.port.core.data.save.SaveData
 import com.eratw.port.core.data.save.SaveFormat
@@ -186,11 +187,11 @@ object SaveCapture {
         emData: EmDataNames,
         body: (SaveFormat.SaveWriter) -> Unit,
     ): SaveData {
-        val baos = java.io.ByteArrayOutputStream(BYTE_SINK_CAPACITY)
-        SaveFormat.writeStreaming(compressed, baos) { w -> body(w) }
+        val sink = ByteArraySink(BYTE_SINK_CAPACITY)
+        SaveFormat.writeStreaming(compressed, sink) { w -> body(w) }
         val declaredEm = emNameSet(emData)
         return SaveFormat.read(
-            baos.toByteArray(),
+            sink.toByteArray(),
             keepKey = { key -> store.registry.def(key) != null || store.userVar(key, null) != null },
             emKeepKey = { key -> key in declaredEm },
         )
@@ -380,7 +381,7 @@ private fun emitUnclaimedSlices(
         SaveDiagnostics.note(
             if (global) "SAVEGLOBAL" else "SAVEDATA",
             "unclaimed",
-            "未认领键切片丢弃：${e.javaClass.simpleName}: ${e.message}",
+            "未认领键切片丢弃：${e::class.simpleName}: ${e.message}",
         )
         return
     }
@@ -420,7 +421,7 @@ private fun emitUnclaimedEm(
         SaveDiagnostics.note(
             if (global) "SAVEGLOBAL" else "SAVEDATA",
             "unclaimed",
-            "EM 段未认领切片丢弃：${e.javaClass.simpleName}: ${e.message}",
+            "EM 段未认领切片丢弃：${e::class.simpleName}: ${e.message}",
         )
         return
     }
@@ -527,7 +528,7 @@ private fun charaSlicePlan(store: VariableStore): CharaSlicePlan {
         SaveDiagnostics.note(
             "SAVEDATA",
             "unclaimed",
-            "角色块未认领切片丢弃：${e.javaClass.simpleName}: ${e.message}",
+            "角色块未认领切片丢弃：${e::class.simpleName}: ${e.message}",
         )
         emptyMap()
     }

@@ -1,3 +1,4 @@
+/** C 档：引 mod-api jvmMain 的 ModCarrierDeclaration（ModCarrier.kt）与 core-vm jvmMain 未上移的 core.mod/core.patch。 */
 package com.eratw.port.modtesting
 
 import com.eratw.port.core.mod.KojoRouteRegistry

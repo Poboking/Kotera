@@ -4,7 +4,6 @@ import com.eratw.port.core.host.RuntimeAux
 import com.eratw.port.core.vars.ModCsvInjectionPlan
 import com.eratw.port.core.vars.ModCsvValueBag
 import com.eratw.port.core.vars.VariableStore
-import java.nio.file.Path
 
 /**
  * 一次槽档抓取的分片分组：激活分片与孤儿分片（`SidecarSaveBundle` 的容器口径）。
@@ -104,10 +103,15 @@ interface CrossDeviceSidecarStoragePort : SidecarStoragePort {
  *   null = 未接线 ⇒ 不采集、不截断 `.sav`、不应用 `.rt2` 里的 CSV 段（字节与改动前一致）
  * @property csvKeywordIndex 存档期关键字 → 当下注册表下标的查询面（生产 = 冻结快照的
  *   `csvKeywordIndex`）；与 [csvPlan] 同为 null 才全链 no-op
+ *
+ * C 档（M5）：`transactionRoot: Path`（第 110 行）暂留 jvmMain。阻断符号：app 装配侧
+ * `ModRuntimeAssembly` 直接 `new SidecarSaveWiring(port, transactionRoot, ...)`（app 禁改），
+ * 公开构造器形参为 `java.nio.file.Path`；FileSystemPort 路径面是 String，需集成波同步改
+ * app 装配签名后才能迁。
  */
 class SidecarSaveWiring(
     val port: SidecarStoragePort,
-    val transactionRoot: Path,
+    val transactionRoot: String,
     val csvPlan: ModCsvInjectionPlan? = null,
     val csvKeywordIndex: ((table: String, keyword: String) -> Int?)? = null,
 ) {

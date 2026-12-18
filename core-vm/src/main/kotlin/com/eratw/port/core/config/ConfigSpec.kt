@@ -1,7 +1,5 @@
 package com.eratw.port.core.config
 
-import java.util.Locale
-
 /** 条目所属数组 —— C# `ConfigData` 的三个列表，决定它由哪个文件喂、以及键匹配走哪条查找。 */
 enum class ConfigGroup {
 
@@ -60,8 +58,8 @@ data class ConfigSpec(
         get() = key.name
 
     /** 注册期大写化后的日/英标签 —— 对应 `AConfigItem.cs:22-23` 在构造里存下来的形状。 */
-    val upperJpLabel: String = jpLabel.uppercase(Locale.ROOT)
-    val upperEnLabel: String = enLabel.uppercase(Locale.ROOT)
+    val upperJpLabel: String = jpLabel.uppercase()
+    val upperEnLabel: String = enLabel.uppercase()
 
     /**
      * 键匹配 —— C# 的 `GetConfigItem(string)` / `GetReplaceItem(string)` / `GetDebugItem(string)`

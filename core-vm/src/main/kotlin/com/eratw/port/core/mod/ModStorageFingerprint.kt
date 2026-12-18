@@ -1,9 +1,9 @@
 package com.eratw.port.core.mod
 
+import com.eratw.port.core.proc.defaultHashingPort
 import com.eratw.port.modapi.EraMod
 import com.eratw.port.modapi.ModValue
-import java.security.MessageDigest
-import java.util.Locale
+import com.eratw.port.spi.HashingPort
 
 /**
  * 宿主保留键：某包的「实现指纹」（Wave 2G 防串档）。
@@ -31,12 +31,13 @@ internal const val MOD_STORAGE_PACKAGE_FINGERPRINT_KEY: String = "__eratw.pkgHas
  *
  * 稳定性：SHA-256 只依赖字符串内容，跨会话、跨进程、跨设备一致（不掺任何本地状态）。
  */
-internal fun packageFingerprintOf(packageId: String, mod: EraMod): String {
+internal fun packageFingerprintOf(
+    packageId: String,
+    mod: EraMod,
+    hashing: HashingPort = defaultHashingPort(),
+): String {
     val identity = packageId + '\u0000' + mod.javaClass.name
-    val digest = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray(Charsets.UTF_8))
-    return buildString(digest.size * 2) {
-        for (byte in digest) append("%02x".format(Locale.ROOT, byte))
-    }
+    return hashing.sha256Hex(identity.encodeToByteArray())
 }
 
 /**
@@ -64,9 +65,10 @@ internal fun storageFingerprintMismatch(
     packageId: String,
     mod: EraMod,
     store: ModStorageStore,
+    hashing: HashingPort = defaultHashingPort(),
 ): ModPackageFingerprintMismatchException? {
     val stored = store.peekReservedKey(packageId, MOD_STORAGE_PACKAGE_FINGERPRINT_KEY) ?: return null
-    val current = packageFingerprintOf(packageId, mod)
+    val current = packageFingerprintOf(packageId, mod, hashing)
     return if (stored == current) null else ModPackageFingerprintMismatchException(packageId, stored, current)
 }
 
@@ -79,8 +81,12 @@ internal fun storageFingerprintMismatch(
  * 任何一次作者写落盘，否则 onLoad 半途失败留下的数据会没有归属记录。**不覆盖不同指纹** ——
  * 那种情况上游闸已拒载，本函数不会被叫到；若将来调用点变动，这里也守住「换实现不换记账」。
  */
-internal fun ModStorageStore.recordStorageFingerprint(packageId: String, mod: EraMod): Boolean {
-    val current = packageFingerprintOf(packageId, mod)
+internal fun ModStorageStore.recordStorageFingerprint(
+    packageId: String,
+    mod: EraMod,
+    hashing: HashingPort = defaultHashingPort(),
+): Boolean {
+    val current = packageFingerprintOf(packageId, mod, hashing)
     if (peekReservedKey(packageId, MOD_STORAGE_PACKAGE_FINGERPRINT_KEY) == current) return false
     putReservedKey(packageId, MOD_STORAGE_PACKAGE_FINGERPRINT_KEY, current)
     return true

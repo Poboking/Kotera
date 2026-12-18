@@ -209,7 +209,7 @@ class TurnLatencyProbeTest {
     ): RoundMetrics {
         val t0 = System.nanoTime()
         val program = loadForProbe(erbcDir)
-        val metadata = BootMetadata.read(erbcDir.resolve("program.meta"))
+        val metadata = BootMetadata.read((erbcDir.resolve("program.meta")).toString())
         val session = GameSession(
             gameRoot = gameRoot,
             program = program,
@@ -351,7 +351,7 @@ class TurnLatencyProbeTest {
 
         val t0 = System.nanoTime()
         val program = loadForProbe(erbcDir!!)
-        val metadata = BootMetadata.read(erbcDir.resolve("program.meta"))
+        val metadata = BootMetadata.read((erbcDir.resolve("program.meta")).toString())
         val loadMs = (System.nanoTime() - t0) / 1_000_000L
         val session = GameSession(
             gameRoot = gameRoot!!,
@@ -452,7 +452,7 @@ class TurnLatencyProbeTest {
      */
     private fun probeSession(gameRoot: Path, erbcDir: Path, save: Path, expectCharaNum: Long) {
         val program = loadForProbe(erbcDir)
-        val metadata = BootMetadata.read(erbcDir.resolve("program.meta"))
+        val metadata = BootMetadata.read((erbcDir.resolve("program.meta")).toString())
         val session = GameSession(
             gameRoot = gameRoot,
             program = program,
@@ -588,7 +588,7 @@ class TurnLatencyProbeTest {
         val warmup = System.getenv("ERATW_HOT_AB_WARMUP")?.toIntOrNull() ?: 3
 
         val program = loadForProbe(erbcDir!!)
-        val metadata = BootMetadata.read(erbcDir.resolve("program.meta"))
+        val metadata = BootMetadata.read((erbcDir.resolve("program.meta")).toString())
         val sessions = HashMap<Boolean, GameSession>()
         val counters = HashMap<Boolean, LongArray>()
         try {

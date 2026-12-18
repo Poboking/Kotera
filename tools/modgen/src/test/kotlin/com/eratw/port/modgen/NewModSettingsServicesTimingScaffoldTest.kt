@@ -97,9 +97,9 @@ class NewModSettingsServicesTimingScaffoldTest {
         )
 
         // 服务面：onLoad 发布后能从同一注册表 find 回来，owner 是本包。
-        val published = assertNotNull(registry.find(SmokeWorldService::class.java), "服务没发布")
+        val published = assertNotNull(registry.find(SmokeWorldService::class), "服务没发布")
         assertEquals(0L, published.tickCount(), "发布时 tickCount 应为 0")
-        assertEquals(listOf(SmokeDeclarations.PACKAGE_ID), registry.owners(SmokeWorldService::class.java))
+        assertEquals(listOf(SmokeDeclarations.PACKAGE_ID), registry.owners(SmokeWorldService::class))
         assertTrue(
             bare.logEntries.any { entry -> entry.message.contains("服务自检通过") },
             "onLoad 的服务回读自检没打日志",
@@ -158,17 +158,17 @@ class NewModSettingsServicesTimingScaffoldTest {
 
 /** 只做「按接口类型存/取」的最小服务注册表：替身不实现多发布方冲突等宿主语义。 */
 private class InMemoryServiceRegistry : ModServiceRegistry {
-    private val entries = LinkedHashMap<Class<*>, Pair<Any, String>>()
+    private val entries = LinkedHashMap<kotlin.reflect.KClass<*>, Pair<Any, String>>()
 
-    override fun <T : Any> publish(type: Class<T>, service: T, owner: String) {
+    override fun <T : Any> publish(type: kotlin.reflect.KClass<out T>, service: T, owner: String) {
         entries[type] = service to owner
     }
 
-    override fun <T : Any> find(type: Class<T>): T? = entries[type]?.let { entry -> type.cast(entry.first) }
+    override fun <T : Any> find(type: kotlin.reflect.KClass<T>): T? = entries[type]?.let { entry -> type.java.cast(entry.first) }
 
-    override fun <T : Any> owners(type: Class<T>): List<String> = listOfNotNull(entries[type]?.second)
+    override fun <T : Any> owners(type: kotlin.reflect.KClass<T>): List<String> = listOfNotNull(entries[type]?.second)
 
-    override fun publishedTypes(): Set<String> = entries.keys.map { type -> type.name }.toSet()
+    override fun publishedTypes(): Set<String> = entries.keys.map { type -> type.java.name }.toSet()
 }
 
 /** 固定读数：测试要断言「读到最慢 scope 并打日志」，不依赖真宿主的记账时序。 */

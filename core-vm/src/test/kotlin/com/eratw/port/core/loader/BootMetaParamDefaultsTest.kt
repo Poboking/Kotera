@@ -359,7 +359,7 @@ class BootMetaParamDefaultsTest {
         val metaPath = realMetaPath("ERATW_ERBC_DIR", allowFile = true)
             ?: realMetaPath("ERATW_ERBC", allowFile = true)
         assumeTrue(metaPath != null, "未设置 ERATW_ERBC_DIR（含 program.meta 的目录），跳过真产物用例")
-        val m = BootMetadata.read(metaPath!!)
+        val m = BootMetadata.read((metaPath!!).toString())
 
         // ① 全量语料必然两段都有内容（缺省实参 948 量级 / 方法 4216 条）。
         // 空表就说明 CorpusCompile 没把数据喂进来 —— 这是「段存在但恒空」的静默失败面。
@@ -434,7 +434,7 @@ class BootMetaParamDefaultsTest {
             else
                 "ERATW_ERBC_LEGACY_DIR=$legacyRaw 下没有可读的 program.meta：跳过旧侧车真产物用例",
         )
-        val m = BootMetadata.read(metaPath!!)
+        val m = BootMetadata.read((metaPath!!).toString())
         assertEquals(emptyMap(), m.paramDefaults, "旧侧车缺段 ⇒ 空表")
         assertEquals(emptyMap(), m.methodTypes, "旧侧车缺段 ⇒ 空表")
         // 旧侧车该有的东西一条不少（证明「装得上」不是靠提前返回某条路径实现的）

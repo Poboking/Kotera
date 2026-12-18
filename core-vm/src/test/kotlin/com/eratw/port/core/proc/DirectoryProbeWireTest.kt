@@ -32,7 +32,7 @@ class DirectoryProbeWireTest {
     fun `空目录经生产装饰器仍判为目录 EXISTFILE=0 ENUMFILES=0`() {
         withTempRoot("eratw-dirprobe-empty") { root ->
             Files.createDirectory(root.resolve("emptydir"))
-            val host = ConsoleBuiltinHost(root)
+            val host = ConsoleBuiltinHost((root).toString())
 
             // (1) 装饰器必须是能力位的实现者，否则 as? 恒落空
             assertTrue(host.fileOps is DirectoryProbeFileOps, "生产装饰器应实现 DirectoryProbeFileOps")
@@ -68,7 +68,7 @@ class DirectoryProbeWireTest {
     fun `普通文件与不存在路径口径不变（防过度修复）`() {
         withTempRoot("eratw-dirprobe-file") { root ->
             Files.write(root.resolve("plain.txt"), "x".toByteArray())
-            val host = ConsoleBuiltinHost(root)
+            val host = ConsoleBuiltinHost((root).toString())
             val store = VariableStore()
             val ctx = BuiltinEvalContext(TestEvalContext(store), store, host)
 

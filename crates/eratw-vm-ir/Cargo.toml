@@ -1,0 +1,13 @@
+[package]
+name = "eratw-vm-ir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "eratw VM 内核装载面：erbc v2 只读容器/串池/侧车解码、BootMeta、块内扁平 IR、BlockWindow 预算"
+
+[lib]
+name = "eratw_vm_ir"
+path = "src/lib.rs"
+
+[dependencies]

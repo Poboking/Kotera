@@ -85,7 +85,7 @@ class GlyphHostWireTest {
     /** 缺省不注入：provider 在位但属性 null ⇒ GDRAWTEXT 回落推进盒（不抛、不猜宿主）。 */
     @Test
     fun `RootedBuiltinHost 缺省无字形宿主`() = withTempRoot { root ->
-        val host: BuiltinHost = RootedBuiltinHost(root)
+        val host: BuiltinHost = RootedBuiltinHost((root).toString())
         assertNotNull(host as? GlyphMaskHostProvider, "RootedBuiltinHost 必须实现 provider 接口")
         assertNull(glyphViaConsumer(host))
     }
@@ -94,7 +94,7 @@ class GlyphHostWireTest {
     @Test
     fun `RootedBuiltinHost 透出注入实例本身`() = withTempRoot { root ->
         val fake = FakeGlyphHost()
-        val host: BuiltinHost = RootedBuiltinHost(root, glyphMaskHost = fake)
+        val host: BuiltinHost = RootedBuiltinHost((root).toString(), glyphMaskHost = fake)
         val got = glyphViaConsumer(host)
         assertSame(fake, got, "透出的必须是注入的那一个实例")
         val req = GlyphRequest(fontName = "黑体", sizePx = 16f, styleMask = 1)
@@ -115,15 +115,15 @@ class GlyphHostWireTest {
     @Test
     fun `ConsoleBuiltinHost 经委托转发同一实例`() = withTempRoot { root ->
         val fake = FakeGlyphHost()
-        val delegate = RootedBuiltinHost(root, glyphMaskHost = fake)
-        val host: BuiltinHost = ConsoleBuiltinHost(root, null, delegate)
+        val delegate = RootedBuiltinHost((root).toString(), glyphMaskHost = fake)
+        val host: BuiltinHost = ConsoleBuiltinHost((root).toString(), null, delegate)
         assertSame(fake, glyphViaConsumer(host), "委托转发了实例本身，不是第二份包装")
     }
 
     /** 缺省 delegate（无注入）：provider 在位、读数 null，与未接线口径一致。 */
     @Test
     fun `ConsoleBuiltinHost 未注入时给 null`() = withTempRoot { root ->
-        val host: BuiltinHost = ConsoleBuiltinHost(root)
+        val host: BuiltinHost = ConsoleBuiltinHost((root).toString())
         assertNotNull(host as? GlyphMaskHostProvider, "ConsoleBuiltinHost 必须带上 provider 能力面")
         assertNull(glyphViaConsumer(host))
     }

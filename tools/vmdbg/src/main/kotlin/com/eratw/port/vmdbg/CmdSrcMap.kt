@@ -201,7 +201,7 @@ object CmdSrcMap {
         val path = erbcDir(a).resolve("program.meta")
         if (!Files.isRegularFile(path)) throw CliError("侧车缺失: $path（正式产物必须带 program.meta）")
         return try {
-            BootMetadata.read(path)
+            BootMetadata.read(path.toString())
         } catch (e: Exception) {
             throw CliError("侧车读取失败: $path（${e.message}）", e)
         }

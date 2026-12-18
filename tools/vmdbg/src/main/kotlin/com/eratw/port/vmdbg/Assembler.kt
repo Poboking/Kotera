@@ -1,12 +1,13 @@
 package com.eratw.port.vmdbg
 
 import com.eratw.port.core.code.Program
-import com.eratw.port.core.code.VirtualMachine
 import com.eratw.port.core.host.FileOps
 import com.eratw.port.core.host.InputOutcome
 import com.eratw.port.core.host.InputRequest
 import com.eratw.port.core.host.InputSink
 import com.eratw.port.core.host.NoopTimerSink
+import com.eratw.port.core.host.ResourceContents
+import com.eratw.port.core.host.SpritePool
 import com.eratw.port.core.host.TimerSink
 import com.eratw.port.core.loader.BootMetadata
 import com.eratw.port.core.loader.LoadStageMark
@@ -14,10 +15,15 @@ import com.eratw.port.core.loader.ProgramLoader
 import com.eratw.port.core.proc.GameSession
 import com.eratw.port.core.proc.ProcessRuntime
 import com.eratw.port.core.proc.RootedFileOps
+import com.eratw.port.core.proc.SessionIdentity
+import com.eratw.port.core.proc.SessionRuntime
+import com.eratw.port.core.proc.SessionUi
+import com.eratw.port.core.proc.VmIntrospection
 import com.eratw.port.core.save.FileSystemOps
 import com.eratw.port.core.save.RootedSaveFileIo
 import com.eratw.port.core.save.SaveFileIo
 import com.eratw.port.core.save.SaveFolderIo
+import com.eratw.port.render.jvm.JvmResourceFileHost
 import com.eratw.port.core.sem.SystemOps
 import com.eratw.port.core.sql.SqlDriver
 import java.io.PrintStream
@@ -26,6 +32,12 @@ import java.nio.file.Path
 
 /** 纳秒 → 毫秒的整数除（装配期分段计时用；命名常量避免裸魔数）。 */
 private const val NS_PER_MS = 1_000_000L
+
+/** `store.aux` 里精灵池的槽名（与 `render-jvm` 的 `JvmImageFrames.SLOT_SPRITE` 同值）。 */
+private const val SPRITE_SLOT = "sprite"
+
+/** 资源表装载告警的预览条数（全量进 Report，控制台只打前 N 条）。 */
+private const val RESOURCE_WARN_PREVIEW = 10
 
 /**
  * 会话装配（CONTRACT-DBG1 路2；所有子命令共用）。
@@ -242,10 +254,12 @@ object Assembler {
                 sink = effectiveSink,
                 sessionStageMark = observers.sessionStageMark,
                 sqlDriver = sqlDriver,
+                consoleWidth = a.value("--columns")?.toIntOrNull() ?: GameSession.DEFAULT_CONSOLE_WIDTH,
             ),
         )
         emitPhase(observers.phaseMark, "GameSession.assemble", tSession)
         session = s
+        installResourceTables(gameRoot, s, out)
         // AWAIT 族的墙钟兜底：AWAIT 是让出边界（重置步数闸，StatementExecutor.kt:1022）、
         // 又不经输入 sink —— 不挂这里，`AWAIT` 空转循环就是第三类无界点。call/trace 不装
         // WallBudget（sink.budget 为 null ⇒ 全部空操作），行为与缺省 NoopTimerSink 等价。
@@ -260,6 +274,37 @@ object Assembler {
         val phaseMark: ((String, Long) -> Unit)? = null,
         val sessionStageMark: ((String) -> Unit)? = null,
     )
+
+
+    /**
+     * 把 `<game>/resources` 的 CSV 资源表装进会话的精灵池（`store.aux["sprite"]`）。
+     *
+     * 桌面侧此前没有任何 [com.eratw.port.core.host.ResourceFileHost] 实现，精灵池恒空 ——
+     * `SPRITECREATED` 一律 0，`--shot` 画不出立绘（2026-12-13 实测：`立绘审阅_单角色` 打
+     * 「无基础立绘，跳过审阅」）。这里接的装载点与产品侧 `GameHost.installGraphics` 同一条
+     * `ResourceContents.load`，不另造 CSV 解析。
+     *
+     * 目录不存在（例如只跑产物、不带语料）⇒ 打 `resources=skipped`，行为与改前逐字相同。
+     */
+    private fun installResourceTables(gameRoot: Path, session: GameSession, out: PrintStream?) {
+        val resourcesDir = gameRoot.resolve("resources")
+        if (!Files.isDirectory(resourcesDir)) {
+            out?.println("resources=skipped reason=no-resources-dir")
+            return
+        }
+        val started = System.nanoTime()
+        val pool = session.store.aux.slot(SPRITE_SLOT) { SpritePool() }
+        val report = ResourceContents.load(pool, JvmResourceFileHost(gameRoot))
+        val ms = (System.nanoTime() - started) / NS_PER_MS
+        out?.println(
+            "resources=loaded files=" + report.fileCount +
+                " sprites=" + report.spriteCount +
+                " anime=" + report.animeCount +
+                " warnings=" + report.warnings.size +
+                " elapsedMs=" + ms,
+        )
+        report.warnings.take(RESOURCE_WARN_PREVIEW).forEach { out?.println("resources.warn=" + it) }
+    }
 
     private fun emitPhase(mark: ((String, Long) -> Unit)?, name: String, startNs: Long) {
         if (mark != null) mark(name, (System.nanoTime() - startNs) / NS_PER_MS)
@@ -364,7 +409,7 @@ object Assembler {
     }
 
     fun readMetadata(metaPath: Path): BootMetadata = runCatching {
-        BootMetadata.read(metaPath)
+        BootMetadata.read(metaPath.toString())
     }.getOrElse { e ->
         if (e is Exception) throw CliError("侧车读取失败: $metaPath（${e.message}）", e)
         throw e
@@ -412,22 +457,31 @@ object Assembler {
         val sink: InputSink,
         val sessionStageMark: ((String) -> Unit)?,
         val sqlDriver: SqlDriver,
+        /** 控制台折行宽度（半角格）：--columns 注入，缺省 = 产品缺省 1800。 */
+        val consoleWidth: Int = GameSession.DEFAULT_CONSOLE_WIDTH,
     )
 
     /** 会话构造（观察者 stageMark 直通 GameSession；null = 构造路径逐字不变）。 */
     fun createSession(inp: SessionInputs): GameSession = runCatching {
         GameSession(
-            gameRoot = inp.gameRoot,
-            program = inp.program,
-            metadata = inp.metadata,
-            maxStepsPerRun = inp.maxSteps,
-            maxRunMillis = inp.stepWallMs,
-            randSeed = Cli.RAND_SEED,
-            systemOps = inp.systemOps,
-            frameGateEnabled = false,
-            inputSinkOverride = inp.sink,
-            stageMark = inp.sessionStageMark,
-            sqlDriver = inp.sqlDriver,
+            sessionIdentity = SessionIdentity(
+                gameRoot = inp.gameRoot,
+                program = inp.program,
+                metadata = inp.metadata,
+            ),
+            sessionRuntime = SessionRuntime(
+                maxStepsPerRun = inp.maxSteps,
+                maxRunMillis = inp.stepWallMs,
+                randSeed = Cli.RAND_SEED,
+                systemOps = inp.systemOps,
+                sqlDriver = inp.sqlDriver,
+            ),
+            sessionUi = SessionUi(
+                consoleWidth = inp.consoleWidth,
+                frameGateEnabled = false,
+                inputSinkOverride = inp.sink,
+                stageMark = inp.sessionStageMark,
+            ),
         )
     }.getOrElse { e ->
         if (e is Exception) throw CliError("会话装配失败: ${e.message}", e)
@@ -499,7 +553,7 @@ class DeferredSandboxSystemOps(
     sessionRef: () -> GameSession,
 ) : SystemOps {
 
-    private val io = SandboxedSaveFileIo(gameRoot, sandboxDir, RootedFileOps(gameRoot))
+    private val io = SandboxedSaveFileIo(gameRoot, sandboxDir, RootedFileOps(gameRoot.toString()))
 
     private val delegate: FileSystemOps by lazy {
         val s = sessionRef()
@@ -657,14 +711,9 @@ class ScriptedInputSink(private val script: List<String>) : InputSink {
  */
 object StepReader {
 
-    private val vmField = runCatching {
-        ProcessRuntime::class.java.getDeclaredField("vm").apply { isAccessible = true }
-    }.getOrNull()
-
     /** 最近一次 [ProcessRuntime] 的单 run 步数；null = 反射不可用。 */
     fun executedSteps(rt: ProcessRuntime): Long? {
-        val f = vmField ?: return null
-        val vm = runCatching { f.get(rt) as? VirtualMachine }.getOrNull() ?: return null
+        val vm = VmIntrospection.vmOf(rt) ?: return null
         return vm.executedSteps
     }
 }

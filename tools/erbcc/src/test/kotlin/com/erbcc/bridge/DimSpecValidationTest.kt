@@ -132,7 +132,7 @@ class DimSpecValidationTest {
         Assumptions.assumeTrue(!raw.isNullOrBlank(), "未提供语料路径，跳过全量读数")
         val corpus = Path.of(raw!!)
         Assumptions.assumeTrue(Files.isDirectory(corpus), "语料目录不存在: $corpus")
-        val table = LabelTable.build(corpus, sizeConsts = ::sizeConsts)
+        val table = LabelTable.build((corpus).toString(), sizeConsts = ::sizeConsts)
         val consts = sizeConsts(table)
         val folder = DimFunctionFolders.pureStatic(DimVarSizes.systemSnapshot(corpus.parent?.resolve("CSV")))
         var total = 0

@@ -147,7 +147,7 @@ class ModCsvValueSaveTest {
             PackageShortIdRegistry(),
         )
         val port = CodecPort(service, { holder }, { holder = it }, { activeIds })
-        SidecarSaveWiring.install(store, SidecarSaveWiring(port, temp, plan, keywordIndex))
+        SidecarSaveWiring.install(store, SidecarSaveWiring(port, (temp).toString(), plan, keywordIndex))
         val fs = FileSystemOps(
             store,
             RootedSaveFileIo(temp),

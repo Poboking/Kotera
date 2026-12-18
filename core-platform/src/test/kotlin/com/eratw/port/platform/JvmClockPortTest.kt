@@ -1,6 +1,5 @@
-package com.eratw.port.platform
-
-import com.eratw.port.platform.jvm.JvmClockPort
+package com.eratw.port.spi
+import com.eratw.port.spi.jvm.JvmClockPort
 import org.junit.jupiter.api.Test
 import kotlin.test.assertTrue
 

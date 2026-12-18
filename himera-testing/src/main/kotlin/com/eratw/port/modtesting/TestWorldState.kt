@@ -1,3 +1,4 @@
+/** C 档：引 core-vm jvmMain 未上移的 core.mod/core.patch（KojoRouteRegistry 等），并用 java.io.File/java.nio.file.Files。 */
 package com.eratw.port.modtesting
 
 import com.eratw.port.core.mod.KojoRouteRegistry

@@ -82,7 +82,7 @@ class EnumFilesOffsetTest {
         val expected = threeFiles(tmp)
         val store = VariableStore()
         seedResults(store)
-        val ctx = enumCtx(RootedFileOps(tmp), store)
+        val ctx = enumCtx(RootedFileOps((tmp).toString()), store)
         // 原版 :370 取整份 RESULTS（不是 RESULTS:5 起始的子段），:372 从 0 起拷。
         assertEquals(
             3L,
@@ -100,7 +100,7 @@ class EnumFilesOffsetTest {
         val expected = threeFiles(tmp)
         val store = VariableStore()
         seedResults(store)
-        val ctx = enumCtx(RootedFileOps(tmp), store)
+        val ctx = enumCtx(RootedFileOps((tmp).toString()), store)
         assertEquals(
             3L,
             enumCall(ctx, StrLiteral("d"), StrLiteral("*.txt"), IntLiteral(0), strRef("RESULTS")),
@@ -119,7 +119,7 @@ class EnumFilesOffsetTest {
         store.declareUserVar(DimSpec("SMALL", isStr = true, dims = intArrayOf(2)))
         store.writeStr("SMALL", longArrayOf(0), "OLD0")
         store.writeStr("SMALL", longArrayOf(1), "OLD1")
-        val ctx = enumCtx(RootedFileOps(tmp), store)
+        val ctx = enumCtx(RootedFileOps((tmp).toString()), store)
         // 显式下标 1 不是起点：两个格都从 0 起被覆写成前两个文件。
         assertEquals(
             2L,
@@ -141,7 +141,7 @@ class EnumFilesOffsetTest {
     fun `带显式下标不改变目录不存在返回 -1`(@TempDir tmp: Path) {
         val store = VariableStore()
         seedResults(store)
-        val ctx = enumCtx(RootedFileOps(tmp), store)
+        val ctx = enumCtx(RootedFileOps((tmp).toString()), store)
         // :355-357 的 -1 分支先于第 4 参取数组（:370），与下标形态无关。
         assertEquals(
             -1L,

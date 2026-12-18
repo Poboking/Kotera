@@ -16,6 +16,12 @@ import java.lang.reflect.Modifier
 import java.nio.file.Path
 
 /**
+ * C 档：反射。
+ * 为什么不能走端口：本文件依赖 `java.lang.reflect.Modifier` 运行期反射读取修饰符（`java.nio.file.Path`
+ * 仅为探针落盘路径形参），属 JVM 自省 / 文件通道能力，通用端口无法等价承载反射面。
+ * iOS 侧替代 API：Kotlin/Native 无通用反射，改编译期静态表或 `@SymbolName` 导出的常量；
+ * 确需运行期自省时经 cinterop 走 Objective-C Runtime（`class_copyIvarList` 等）。
+ *
  * Program 级诊断探针（ARCH1-P2a：宿主诊断下沉 core）。
  *
  * ## 来源与接线

@@ -1,3 +1,15 @@
+/**
+ * C 档：公开入口大量带 java.nio.file.Path（loadFile:232、probeFile:235、
+ * estimateHeap:311、mapped:549、probeMapped:558、loadMapped:582/585/602、
+ * open:766、deferredMapped:774、deferredDirectory:785、loadDirectory:841、
+ * artifactFiles:852）；私有实现用 Files.readAllBytes:997、Files.size:324、
+ * Files.walk:854。调用横跨 app（GameHost.kt:1483、:2337，
+ * ModBaseCompileContext.kt:100）、desktop（DesktopBootMain.kt:217、:231）、
+ * tools/erbcc（SymbolLinkAudit.kt:497、:546）与 core-vm 测试
+ * （ErbcRoundTripIdentityTest、BootMetaExprRoundTripTest）；Path 改 String 或端口化
+ * 需三模块以上同步，PlatformPorts 生产装配尚未建立。
+ * 解锁前置：先定 FileSystemPort 装配与 Path 到 String 的签名迁移波次。
+ */
 package com.eratw.port.core.loader
 
 import com.eratw.port.core.code.ErbcDecodeException
@@ -9,9 +21,10 @@ import com.eratw.port.core.code.FlatPoolBudget
 import com.eratw.port.core.code.Program
 import com.eratw.port.core.code.ProgramBase
 import com.eratw.port.core.host.MemoryTier
-import java.io.IOException
-import java.nio.file.Files
-import java.nio.file.Path
+import com.eratw.port.core.proc.defaultFileSystemPort
+import com.eratw.port.spi.FileSystemPort
+import com.eratw.port.spi.PortIoException
+import com.eratw.port.core.host.typeSimpleName
 
 /**
  * 装载期错误（路径 + 原因）。继承 [ErbcFormatException]，调用方可以只捕基类。
@@ -146,6 +159,12 @@ data class LoadedProgram(
  */
 object ProgramLoader {
 
+    /**
+     * 过渡文件系统端口（K1-P7）：object 静态入口无构造注入，用装配根默认工厂；
+     * 生产装配后续经 PlatformPorts 显式下传。端口无状态，每次调用新建一套。
+     */
+    private val files: FileSystemPort = defaultFileSystemPort()
+
     /** 产物后缀。目录装载只认这个后缀，续片（`.erbc.p1`）不参与。 */
     const val ARTIFACT_SUFFIX = ".erbc"
 
@@ -174,16 +193,16 @@ object ProgramLoader {
             ErbcReader.decode(bytes)
         } catch (e: ErbcFormatException) {
             throw withSource(e, source)
-        } catch (e: IOException) {
+        } catch (e: java.io.IOException) {
             // 严格 UTF-8 解码抛 CharacterCodingException（IOException 支，不是 RuntimeException）：
             // 类内三处字符串表视图已把它包成 ErbcDecodeException，这里再兜一层防新增解码路径漏网。
             throw ErbcLoadException(
-                "${prefix(source)}解码中断（${e.javaClass.simpleName}: ${e.message}）",
+                "${prefix(source)}解码中断（${e.typeSimpleName()}: ${e.message}）",
                 e,
             )
         } catch (e: RuntimeException) {
             throw ErbcLoadException(
-                "${prefix(source)}解码中断（${e.javaClass.simpleName}: ${e.message}）",
+                "${prefix(source)}解码中断（${e.typeSimpleName()}: ${e.message}）",
                 e,
             )
         } catch (e: StackOverflowError) {
@@ -219,7 +238,7 @@ object ProgramLoader {
         throw withSource(e, source)
     } catch (e: RuntimeException) {
         throw ErbcLoadException(
-            "${prefix(source)}文件头无法解析（${e.javaClass.simpleName}: ${e.message}）",
+            "${prefix(source)}文件头无法解析（${e.typeSimpleName()}: ${e.message}）",
             e,
         )
     }
@@ -229,10 +248,16 @@ object ProgramLoader {
     // ------------------------------------------------------------------
 
     /** 单文件装载（一次读全量字节）。 */
-    fun loadFile(path: Path): Program = load(fileBytes(path), path.toString())
+    fun loadFile(path: String): Program = load(fileBytes(path), path)
+
+    /** 过渡重载：调用方仍传 java.nio.file.Path；待跨模块调用点迁 String 后删除。 */
+    fun loadFile(path: java.nio.file.Path): Program = loadFile(path.toString())
 
     /** 单文件只读文件头。 */
-    fun probeFile(path: Path): ErbcHeader = probe(fileBytes(path), path.toString())
+    fun probeFile(path: String): ErbcHeader = probe(fileBytes(path), path)
+
+    /** 过渡重载：调用方仍传 java.nio.file.Path；待跨模块调用点迁 String 后删除。 */
+    fun probeFile(path: java.nio.file.Path): ErbcHeader = probeFile(path.toString())
 
     // ------------------------------------------------------------------
     // 装载前堆预检（M6-GAMEROOT）
@@ -309,8 +334,8 @@ object ProgramLoader {
      *   报出的 258 MiB 判不足（产品护栏），池不会被建，无需另加预算。
      */
     fun estimateHeap(
-        programPath: Path,
-        metaPath: Path,
+        programPath: String,
+        metaPath: String,
         maxMemoryOverride: Long? = null,
         flatStatements: Boolean = false,
     ): HeapEstimate {
@@ -319,9 +344,12 @@ object ProgramLoader {
         // 小包 / 手工删文件）时，抛出的 NoSuchFileException 指向 `program.meta` ⇒
         // 宿主 `BootFailures.classify` 把「缺产物」报成「缺 meta」，失败屏文案与真实缺口
         // 对不上。装载主链（[loadMapped]）本来就是先解码产物再读侧车，此处同序。
-        val mapped = MappedErbc.open(programPath)
+        val mapped = MappedErbc.open(java.nio.file.Path.of(programPath))
         return try {
-            val metaBytes = Files.size(metaPath)
+            // 端口 size 对缺失返回 -1（对齐 File.length）；预检口径要求 meta 缺失当场抛
+            // NoSuchFileException（P12 次序：先 erbc 后 meta，BootFailure 据此报缺 meta）。
+            val metaBytes = files.size(metaPath).takeIf { it >= 0L }
+                ?: throw java.nio.file.NoSuchFileException(metaPath)
             // CMP-23：与装载同式。段布局不符（含撒谎的 CODE 计数）在这里就抛
             // ErbcDecodeException（ErbcFormatException 族）⇒ CORRUPT_ARTIFACT，
             // 不会走到「按条数估需求」那一步。
@@ -360,6 +388,15 @@ object ProgramLoader {
             mapped.close()
         }
     }
+
+    /** 过渡重载：调用方仍传 java.nio.file.Path；待跨模块调用点迁 String 后删除。 */
+    fun estimateHeap(
+        programPath: java.nio.file.Path,
+        metaPath: java.nio.file.Path,
+        maxMemoryOverride: Long? = null,
+        flatStatements: Boolean = false,
+    ): HeapEstimate =
+        estimateHeap(programPath.toString(), metaPath.toString(), maxMemoryOverride, flatStatements)
 
     /**
      * 常驻堆需求的经验估算（唯一实现，[estimateHeap] 与单测共用）。
@@ -546,7 +583,10 @@ object ProgramLoader {
      * 打开只读文件头那 38 字节：段表读数（[MappedErbc.instructionCount] 等）
      * 全部按段现取现映射，不把整份文件读进堆。
      */
-    fun mapped(path: Path): MappedErbc = MappedErbc.open(path)
+    fun mapped(path: String): MappedErbc = MappedErbc.open(java.nio.file.Path.of(path))
+
+    /** 过渡重载：调用方仍传 java.nio.file.Path；待跨模块调用点迁 String 后删除。 */
+    fun mapped(path: java.nio.file.Path): MappedErbc = mapped(path.toString())
 
     /**
      * 映射口径的 [probeFile]：只读文件头 + 段表，堆成本 = 38 字节 + 一个 [ErbcHeader]。
@@ -555,9 +595,12 @@ object ProgramLoader {
      * `core/code/ErbcReader.kt:307-351`（`MmapLoaderTest` 用畸形输入面做差分）。
      * 与 [probeFile] 一样**不做**段长校验 —— 要那层判定用 [MappedErbc.checkSectionLayout]。
      */
-    fun probeMapped(path: Path): ErbcHeader = withProbeSource(path) {
-        MappedErbc.open(path).use { it.header }
+    fun probeMapped(path: String): ErbcHeader = withProbeSource(path) {
+        MappedErbc.open(java.nio.file.Path.of(path)).use { it.header }
     }
+
+    /** 过渡重载：调用方仍传 java.nio.file.Path；待跨模块调用点迁 String 后删除。 */
+    fun probeMapped(path: java.nio.file.Path): ErbcHeader = probeMapped(path.toString())
 
     /**
      * 映射口径的 [loadFile]：解出与 [loadFile] **逐字段一致**的 [Program]。
@@ -579,13 +622,22 @@ object ProgramLoader {
      * 段布局层保持**不加前缀**（[load] 里的 `validateSections` 同样不加），
      * 解码层与 [load] 共用同一条 `withSource` / 「解码中断」收口（[decodeMapped]）。
      */
-    fun loadMapped(path: Path): Program = loadMapped(path, compat = false)
+    fun loadMapped(path: String): Program = loadMapped(path, compat = false)
+
+    /** 过渡重载：调用方仍传 java.nio.file.Path；待跨模块调用点迁 String 后删除。 */
+    fun loadMapped(path: java.nio.file.Path): Program = loadMapped(path.toString())
 
     /** 兼容档引入前的双参形态（既有测试/装置按第二位置传 mark 的调用点走这条）。 */
     fun loadMapped(
-        path: Path,
+        path: String,
         mark: LoadStageMark?,
     ): Program = loadMapped(path, compat = false, mark = mark)
+
+    /** 过渡重载：调用方仍传 java.nio.file.Path；待跨模块调用点迁 String 后删除。 */
+    fun loadMapped(
+        path: java.nio.file.Path,
+        mark: LoadStageMark?,
+    ): Program = loadMapped(path.toString(), mark)
 
     /**
      * 带**装载分段 mark** 的 [loadMapped]（M10-MEM 判据③）。
@@ -600,7 +652,7 @@ object ProgramLoader {
      * 兼容档时踩过：compat 放末位会打碎全部尾随 lambda 调用点）。
      */
     fun loadMapped(
-        path: Path,
+        path: String,
         /**
          * 兼容装载档（2026-10-28 低端机 OOM）：true = 解码期去重与校验串行（不起
          * `erbc-intern-seed` 并行线程），装载变慢但校验趟期间的并发分配少一路。
@@ -615,10 +667,22 @@ object ProgramLoader {
         flatStatements: Boolean = true,
         mark: LoadStageMark? = null,
     ): Program {
-        val program = loadMappedHandle(withProbeSource(path) { MappedErbc.open(path) }, mark, compat)
+        val program = loadMappedHandle(
+            withProbeSource(path) { MappedErbc.open(java.nio.file.Path.of(path)) },
+            mark,
+            compat,
+        )
         program.flatStatementsEnabled = flatStatements
         return program
     }
+
+    /** 过渡重载：调用方仍传 java.nio.file.Path；待跨模块调用点迁 String 后删除。 */
+    fun loadMapped(
+        path: java.nio.file.Path,
+        compat: Boolean = false,
+        flatStatements: Boolean = true,
+        mark: LoadStageMark? = null,
+    ): Program = loadMapped(path.toString(), compat, flatStatements, mark)
 
     /**
      * [loadMapped] 的实现主体（internal 只为测试能在**失败路径**上断言映射已关闭）：
@@ -651,13 +715,24 @@ object ProgramLoader {
      * 对照档（M10-MEM 差分装置专用，**不进生产路径**）：映射装载但段 3 整池顺序解码，
      * 即改造前的形态。`LazyStatementDecodeTest` 用它逐条核对「惰性化没改任何判定与报错」。
      */
-    internal fun loadMappedEager(path: Path): Program = withProbeSource(path) { MappedErbc.open(path) }.use { m ->
-        m.toProgram(lazyStatements = false)
-    }
+    internal fun loadMappedEager(path: String): Program =
+        withProbeSource(path) { MappedErbc.open(java.nio.file.Path.of(path)) }.use { m ->
+            m.toProgram(lazyStatements = false)
+        }
+
+    /** 过渡重载：测试仍传 java.nio.file.Path；待调用点迁 String 后删除。 */
+    internal fun loadMappedEager(path: java.nio.file.Path): Program = loadMappedEager(path.toString())
 
     /** 对照档的延迟句柄（同 [loadMappedEager]，走 [MappedProgramSource] 生命周期）。 */
-    internal fun deferredMappedEager(path: Path): MappedProgramSource =
-        MappedProgramSource(withProbeSource(path) { MappedErbc.open(path) }, eagerStatements = true)
+    internal fun deferredMappedEager(path: String): MappedProgramSource =
+        MappedProgramSource(
+            withProbeSource(path) { MappedErbc.open(java.nio.file.Path.of(path)) },
+            eagerStatements = true,
+        )
+
+    /** 过渡重载：测试仍传 java.nio.file.Path；待调用点迁 String 后删除。 */
+    internal fun deferredMappedEager(path: java.nio.file.Path): MappedProgramSource =
+        deferredMappedEager(path.toString())
 
     /**
      * 解码层收口（[MappedErbc.toProgram] 与 [load] 共用同一套包装）：格式异常加来源前缀，
@@ -695,16 +770,16 @@ object ProgramLoader {
             ErbcStreamDecoder.decode(m, null, mark, lazyStatements, stmtOffsets, maxEnsureDepth, serialPhases, base)
         } catch (e: ErbcFormatException) {
             throw withSource(e, source)
-        } catch (e: IOException) {
+        } catch (e: java.io.IOException) {
             // 与 [load] 同一条收口：严格 UTF-8 的 CharacterCodingException 是 IOException 支，
             // 若哪条解码路径没包成 ErbcDecodeException，也不许以裸 IOException 冒到宿主。
             throw ErbcLoadException(
-                "${prefix(source)}解码中断（${e.javaClass.simpleName}: ${e.message}）",
+                "${prefix(source)}解码中断（${e.typeSimpleName()}: ${e.message}）",
                 e,
             )
         } catch (e: RuntimeException) {
             throw ErbcLoadException(
-                "${prefix(source)}解码中断（${e.javaClass.simpleName}: ${e.message}）",
+                "${prefix(source)}解码中断（${e.typeSimpleName()}: ${e.message}）",
                 e,
             )
         } catch (e: StackOverflowError) {
@@ -763,7 +838,10 @@ object ProgramLoader {
      *
      * @throws ErbcFormatException 文件缺失以外的头/段表畸形（与 [probeMapped] 同一收口）
      */
-    fun open(path: Path): MappedProgramSource = deferredMapped(path)
+    fun open(path: String): MappedProgramSource = deferredMapped(path)
+
+    /** 过渡重载：调用方仍传 java.nio.file.Path；待跨模块调用点迁 String 后删除。 */
+    fun open(path: java.nio.file.Path): MappedProgramSource = open(path.toString())
 
     /**
      * 延迟物化句柄：打开即有段表，[MappedProgramSource.program] 第一次被调用时才真的解码。
@@ -771,8 +849,11 @@ object ProgramLoader {
      * 这是「装机后只对清单、不把所有 Program 拉进堆」的入口（规约 §7 的 probe 口子）。
      * 调用方负责 [MappedProgramSource.close]。
      */
-    fun deferredMapped(path: Path): MappedProgramSource =
-        MappedProgramSource(withProbeSource(path) { MappedErbc.open(path) })
+    fun deferredMapped(path: String): MappedProgramSource =
+        MappedProgramSource(withProbeSource(path) { MappedErbc.open(java.nio.file.Path.of(path)) })
+
+    /** 过渡重载：调用方仍传 java.nio.file.Path；待跨模块调用点迁 String 后删除。 */
+    fun deferredMapped(path: java.nio.file.Path): MappedProgramSource = deferredMapped(path.toString())
 
     /**
      * 目录里全部产物的延迟句柄（清单对账用，顺序与 [artifactFiles] 一致）。
@@ -782,8 +863,8 @@ object ProgramLoader {
      * 旧写法把已开的列表直接丢给 GC —— 装机首启一目录几千个产物就是几千个 fd，
      * Android 的 fd 上限先到，屏上只剩一句含糊的「装载失败」，看不出是哪个文件坏。
      */
-    fun deferredDirectory(dir: Path): List<MappedProgramSource> {
-        val root = dir.toAbsolutePath().normalize()
+    fun deferredDirectory(dir: String): List<MappedProgramSource> {
+        val root = files.normalize(dir)
         val opened = ArrayList<MappedProgramSource>()
         try {
             for (p in artifactFiles(root)) opened += deferredMapped(p)
@@ -793,6 +874,10 @@ object ProgramLoader {
             throw t
         }
     }
+
+    /** 过渡重载：调用方仍传 java.nio.file.Path；待跨模块调用点迁 String 后删除。 */
+    fun deferredDirectory(dir: java.nio.file.Path): List<MappedProgramSource> =
+        deferredDirectory(dir.toString())
 
     /**
      * 逐个关句柄（[deferredDirectory] 的失败回滚口）。
@@ -816,17 +901,17 @@ object ProgramLoader {
      * 其它运行期异常包成 [ErbcLoadException]。
      */
     private fun <R> withProbeSource(
-        path: Path,
+        path: String,
         block: () -> R,
     ): R {
-        val source = path.toString()
+        val source = path
         try {
             return block()
         } catch (e: ErbcFormatException) {
             throw if (e is ErbcLoadException) e else withSource(e, source)
         } catch (e: RuntimeException) {
             throw ErbcLoadException(
-                "${prefix(source)}文件头无法解析（${e.javaClass.simpleName}: ${e.message}）",
+                "${prefix(source)}文件头无法解析（${e.typeSimpleName()}: ${e.message}）",
                 e,
             )
         }
@@ -838,29 +923,36 @@ object ProgramLoader {
      * 排序是稳定输出的一部分：调用方拿到的列表顺序只由路径决定，与文件系统遍历顺序无关。
      * 续片（`.erbc.p1`）不以 [ARTIFACT_SUFFIX] 结尾，天然被排除。
      */
-    fun loadDirectory(dir: Path): List<LoadedProgram> {
-        val root = dir.toAbsolutePath().normalize()
-        val paths = if (Files.isDirectory(root)) artifactFiles(root) else emptyList()
+    fun loadDirectory(dir: String): List<LoadedProgram> {
+        val root = files.normalize(dir)
+        val paths = if (files.isDirectory(root)) artifactFiles(root) else emptyList()
         return paths.map { p ->
-            val rel = root.relativize(p.toAbsolutePath().normalize()).toString().replace('\\', '/')
+            val rel = relativizeUnderRoot(root, p)
             val bytes = fileBytes(p)
             LoadedProgram(rel, bytes.size, load(bytes, "$root/$rel"))
         }
     }
 
+    /** 过渡重载：调用方仍传 java.nio.file.Path；待跨模块调用点迁 String 后删除。 */
+    fun loadDirectory(dir: java.nio.file.Path): List<LoadedProgram> = loadDirectory(dir.toString())
+
     /** 目录下的产物清单（递归、按相对路径排序；不读内容）。 */
-    fun artifactFiles(dir: Path): List<Path> {
-        val root = dir.toAbsolutePath().normalize()
-        if (!Files.isDirectory(root)) return emptyList()
-        val out = ArrayList<Path>()
-        Files.walk(root).use { s ->
-            s.filter { Files.isRegularFile(it) }
-                .filter { it.fileName.toString().lowercase().endsWith(ARTIFACT_SUFFIX) }
-                .forEach { out.add(it.toAbsolutePath().normalize()) }
-        }
-        out.sortBy { root.relativize(it).toString().replace('\\', '/') }
+    fun artifactFiles(dir: String): List<String> {
+        val root = files.normalize(dir)
+        if (!files.isDirectory(root)) return emptyList()
+        val out = files.walkFiles(root)
+            .filter { files.baseName(it).lowercase().endsWith(ARTIFACT_SUFFIX) }
+            .toMutableList()
+        out.sortBy { relativizeUnderRoot(root, it) }
         return out
     }
+
+    /** 过渡重载：调用方仍传 java.nio.file.Path；待跨模块调用点迁 String 后删除。 */
+    fun artifactFiles(dir: java.nio.file.Path): List<String> = artifactFiles(dir.toString())
+
+    /** 绝对路径 [abs] 相对根 [root] 的 '/' 分隔路径（等价旧 `root.relativize(p)` 口径）。 */
+    private fun relativizeUnderRoot(root: String, abs: String): String =
+        java.nio.file.Path.of(root).relativize(java.nio.file.Path.of(abs)).toString().replace('\\', '/')
 
     // ------------------------------------------------------------------
     // 段布局校验（补 reader 的剩余长度只到文件尾这一层）
@@ -993,10 +1085,10 @@ object ProgramLoader {
     // 小工具
     // ------------------------------------------------------------------
 
-    private fun fileBytes(path: Path): ByteArray = try {
-        Files.readAllBytes(path)
-    } catch (e: java.io.IOException) {
-        throw ErbcLoadException("$path: 读取失败（${e.javaClass.simpleName}: ${e.message}）", e)
+    private fun fileBytes(path: String): ByteArray = try {
+        files.readBytes(path)
+    } catch (e: PortIoException) {
+        throw ErbcLoadException("$path: 读取失败（${e.typeSimpleName()}: ${e.message}）", e)
     }
 
     private fun u32(bytes: ByteArray, at: Int): Int {

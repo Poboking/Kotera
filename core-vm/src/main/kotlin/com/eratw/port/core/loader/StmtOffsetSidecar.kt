@@ -1,3 +1,18 @@
+/**
+ * C 档：公开面绑定 Path 与 ByteBuffer：pathFor:100、programPathFor:103、
+ * readHeader:110、read:166、openMapped:242、write:280 均带 Path；
+ * SidecarOffsets 构造吃 ByteBuffer（:376-381）、RecordOffsets.mapped 吃 ByteBuffer（:411）；
+ * 私有 FileChannel/ByteBuffer/CRC32 见 :114-345。FileWindowPort 与 CompressionPort.crc32
+ * 可替代底层，但 StmtOffsetSidecarTest.kt 有 56 处代码调用（测试不可改），且 ErbcStream（M5）
+ * 与 tools ErbcArtifacts.kt:201、ArtifactFreshness.kt:494-505 依赖公开面。
+ * 解锁前置：M5 ErbcStream 与测试波先定端口化契约。
+ *
+ * C 档：mmap-堆外。
+ * 为什么不能走端口：本文件依赖 `ByteBuffer` / `FileChannel` 映射与位置读承载语句偏移侧车，
+ * 属 JVM 专有内存映射 / 堆外缓冲能力；通用端口逐字段拷贝会改变侧车装载热路径，不能等价替换。
+ * iOS 侧替代 API：`NSData(contentsOfFile:options:.mappedIfSafe)` 内存映射，或 `NSFileHandle`
+ * 按偏移位置读；堆外缓冲改用 `NSMutableData` 托管。
+ */
 package com.eratw.port.core.loader
 
 import com.eratw.port.core.code.ErbcFormat
@@ -9,6 +24,7 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.util.zip.CRC32
+import com.eratw.port.core.host.typeSimpleName
 
 /**
  * 段 3（语句池）「语句记录偏移表」侧车（2026-10-23 装载提速）。
@@ -288,7 +304,7 @@ object StmtOffsetSidecar {
         } catch (e: RuntimeException) {
             throw IllegalStateException(
                 "侧车不能无配对凭证落盘：读不到同目录 $PROGRAM_FILE_NAME 的段 3 记录区" +
-                    "（$programPath：${e.javaClass.simpleName}: ${e.message}）",
+                    "（$programPath：${e.typeSimpleName()}: ${e.message}）",
                 e,
             )
         }
@@ -348,7 +364,8 @@ object StmtOffsetSidecar {
         while (pos < to) {
             val len = minOf(CRC_CHUNK, to - pos)
             val win = mapped.mapWindow(pos, pos + len)
-            win.get(buf, 0, len)
+            // ReadWindow 绝对批量读（窗口内偏移 0 → buf[0..len)），等价旧 ByteBuffer 相对 get。
+            win.readInto(buf, 0, len, 0)
             crc.update(buf, 0, len)
             pos += len
         }

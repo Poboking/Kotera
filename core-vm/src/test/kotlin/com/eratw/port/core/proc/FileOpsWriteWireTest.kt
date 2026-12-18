@@ -37,7 +37,7 @@ class FileOpsWriteWireTest {
 
     @Test
     fun `缺省无 writeRoot 时写请求仍被拒并计数`() = withTempRoot("eratw-wire-default") { root ->
-        val host = ConsoleBuiltinHost(root)
+        val host = ConsoleBuiltinHost((root).toString())
         assertEquals(0, host.writes.blockedWrites)
 
         assertFalse(host.fileOps.writeText("out.txt", "X", append = false), "FileOps 直写应被拒")
@@ -54,7 +54,7 @@ class FileOpsWriteWireTest {
     fun `缺省 OUTPUTLOG 被闸拒写 不落盘仍返回 1`() = withTempRoot("eratw-wire-default-log") { root ->
         val console = LineBufferConsoleSink(clientWidth = 199)
         console.printLine("LINE-A")
-        val host = ConsoleBuiltinHost(root, console)
+        val host = ConsoleBuiltinHost((root).toString(), console)
         // 写失败 = outputLog 的 catch 分支（EmueraConsole.cs:3450-3454）→ OutputLog 返回 false，
         // 函数恒返回 1（FunctionMethodCreator.cs:8765，fn 层既有口径）。
         assertEquals(1L, wireInt(host, "OUTPUTLOG", str("GOLDEN_LOG.txt")))
@@ -66,7 +66,7 @@ class FileOpsWriteWireTest {
 
     @Test
     fun `注入 writeRoot 后 SAVETEXT 真写且带 UTF-8 BOM`() = withTempRoot("eratw-wire-savetext") { root ->
-        val host = ConsoleBuiltinHost(root, writeRoot = root)
+        val host = ConsoleBuiltinHost((root).toString(), writeRoot = (root).toString())
         assertEquals(1L, wireInt(host, "SAVETEXT", str("ABC"), str("out.txt")))
 
         val bytes = Files.readAllBytes(root.resolve("out.txt"))
@@ -86,7 +86,7 @@ class FileOpsWriteWireTest {
     fun `注入 writeRoot 后 OUTPUTLOG 真写日志`() = withTempRoot("eratw-wire-outputlog") { root ->
         val console = LineBufferConsoleSink(clientWidth = 199)
         console.printLine("LINE-A")
-        val host = ConsoleBuiltinHost(root, console, writeRoot = root)
+        val host = ConsoleBuiltinHost((root).toString(), console, writeRoot = (root).toString())
         assertEquals(1L, wireInt(host, "OUTPUTLOG", str("GOLDEN_LOG.txt")))
 
         // GetLog 的显示行循环（EmueraConsole.cs:3540-3542）+ UTF8BOMEncoding（:3449）
@@ -100,7 +100,7 @@ class FileOpsWriteWireTest {
     fun `注入后出根路径仍被拒`() = withTempRoot("eratw-wire-escape") { root ->
         val outside = Files.createTempDirectory("eratw-wire-outside")
         try {
-            val host = ConsoleBuiltinHost(root, writeRoot = root)
+            val host = ConsoleBuiltinHost((root).toString(), writeRoot = (root).toString())
             // 相对路径上跳出根（normalize 后越过根）⇒ resolvePath null ⇒ 拒写
             assertFalse(host.fileOps.writeText("../escape.txt", "X", append = false))
             // 多级上跳同样拒（".." 逐段归一后仍在根外）
@@ -129,7 +129,7 @@ class FileOpsWriteWireTest {
         withTempRoot("eratw-wire-noconsole") { root ->
             // 注入 writeRoot 只解决写路径；consoleLines 缺失的口径不变
             // （fn 层 DebugMiscMethods.outputLog 的「控制台行缓冲尚未接线」分支）
-            val host = ConsoleBuiltinHost(root, null, writeRoot = root)
+            val host = ConsoleBuiltinHost((root).toString(), null, writeRoot = (root).toString())
             val e = assertFailsWith<CodeEE> { wireInt(host, "OUTPUTLOG", str("x.log")) }
             assertTrue(e.message!!.contains("BuiltinHost.consoleLines"), "实际：${e.message}")
             assertFalse(Files.exists(root.resolve("x.log")), "报错前不应落盘")

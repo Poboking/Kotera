@@ -1,3 +1,4 @@
+/** C 档：引 mod-api jvmMain 的 ModLogger/RuntimeScheduler（ModContext.kt，mod-api jvmMain）。 */
 package com.eratw.port.modtesting
 
 import com.eratw.port.modapi.ModLogger

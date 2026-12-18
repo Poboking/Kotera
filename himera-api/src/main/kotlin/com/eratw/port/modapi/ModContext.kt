@@ -9,6 +9,10 @@ import com.eratw.port.modapi.render.RenderApi
  * 内部 `VariableStore` 实现对象（§18.2 铁边界）——各 API 都是 facade，wrap 引擎内部、藏实现细节。
  *
  * @property packageId 本 mod 的包身份（声明事务/存档分片/注册隔离都按它隔离，§5/§8）。
+ *
+ * C 档（源集连带）：本接口聚合 actions（ActionApi，C 档 java.util.concurrent.CancellationException）
+ * 与 timing（TimingApi，C 档 System.nanoTime）两个 JVM-only 面，故暂留 jvmMain；
+ * iOS 侧随上述 C 档端口一并迁入 commonMain。
  */
 interface ModContext {
     val packageId: String
@@ -210,8 +214,8 @@ interface ModContext {
     /**
      * 跨 mod Kotlin 服务注册面（RT2 P1 工程契约；会话级一份，全链共享）。
      *
-     * 发布方在 `onLoad` 里 `publish(SomeApi::class.java, impl)`，消费方在**自己的 `onLoad`
-     * 里晚于对方** `find(SomeApi::class.java)`；装载顺序经 Manifest 的 `loadAfter` 声明。
+     * 发布方在 `onLoad` 里 `publish(SomeApi::class, impl)`，消费方在**自己的 `onLoad`
+     * 里晚于对方** `find(SomeApi::class)`；装载顺序经 Manifest 的 `loadAfter` 声明。
      * 四条契约边界（线程 / 顺序 / 同类型唯一发布方 / 卸载即撤销）见 [ModServiceRegistry]。
      *
      * 装配状态：宿主在 `onLoad` 之前注入会话级注册表；**未装配时本属性是显式 fail-closed 桩** ——

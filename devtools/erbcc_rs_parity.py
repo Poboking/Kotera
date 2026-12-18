@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """erbcc Rust 化波的双跑对拍闸 + 每台机基准重生成 + ERBCC_CLASSPATH 产出方。
 
-RUST1-B `rust-gradle` 车道的入口脚本（契约 `docs/agent/CONTRACT-RUST1.md` §7）。
+RUST1-B `rust-gradle` 车道的入口脚本（契约 `docs/CONTRACT-RUST1.md` §7）。
 Kotlin 侧/`src/*.rs` 一个字节都不碰：本脚本只是**编排 + 读数**，判据全部落在
 「两侧产物文件的 sha256 逐字节相等」上。
 

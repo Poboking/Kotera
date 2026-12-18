@@ -94,7 +94,7 @@ class GameSessionBootConfigSnapshotTest {
      */
     private fun snapshotOf(root: Path, windowWidthScriptPx: Long = 0L, backfill: Boolean = true): BootViewMetrics {
         val store = ConfigStore()
-        val host = RootedBuiltinHost(root)
+        val host = RootedBuiltinHost((root).toString())
         host.applyChainTo(store)
         if (backfill) ConfigMethods.backfillWindowWidth(store, windowWidthScriptPx)
         val effective = EffectiveConfig.of(store)

@@ -1,8 +1,24 @@
+/**
+ * C 档（准入类别：线程池 / Thread）：本文件在装载热路径真用 JVM 线程，commonMain 无等价物——
+ * 并行工作线程池 ErbcStream.kt:1702（arrayOfNulls 持有 Thread、:1706 Thread 启动）、
+ * 语句段 3 预取线程 :4039/:4042（stmt3Thread）与段 4/6/7 预取线程 :4093（prefetchThread，
+ * join 与中断收口见 :4185-4311）、字符串驻留线程 :4452（internThread，:4459 isDaemon、:4460 start）。
+ * 线程生命周期、interrupt、join 是 JVM 平台能力，K1 归零阶段保留 jvmMain。
+ *
+ * K1 归零（wave/k1-pk）：原三条非 C 残留已拆——
+ * - ByteBuffer：SectionWindow 全程改用 core-platform 的 [ReadWindow]（MappedErbc.mapWindow 返回
+ *   端口类型，JVM 适配内部仍走 FileChannel.map 的 mmap）；
+ * - AtomicReferenceArray：BlockRefs/BlockU32s 改用 kotlin.concurrent.atomics 的 AtomicArray
+ *   （loadAt/storeAt/compareAndSetAt，无锁 CAS 发布语义不变）；
+ * - CharacterCodingException：StrictUtf8 冷路径归一抛 common 的 StrictUtf8DecodeException。
+ * 本文件仍因装载热路径真用 JVM 线程（见上）保留 jvmMain 与 C 档线程准入。
+ */
 package com.eratw.port.core.loader
 
 import com.eratw.port.core.code.CallArg
 import com.eratw.port.core.code.CodeCacheCensus
 import com.eratw.port.core.code.StatementCacheHooks
+import com.eratw.port.core.nativevm.NativeFlatBridge
 import com.eratw.port.core.code.CallArgIndex
 import com.eratw.port.core.code.CallArgSource
 import com.eratw.port.core.code.ConstantPool
@@ -47,7 +63,9 @@ import com.eratw.port.core.expr.Ternary
 import com.eratw.port.core.expr.Unary
 import com.eratw.port.core.expr.UnaryAfter
 import com.eratw.port.core.expr.VarRef
+import com.eratw.port.core.host.DecodeGate
 import com.eratw.port.core.host.HeapReserve
+import com.eratw.port.core.host.MemoryGovernor
 import com.eratw.port.core.stmt.ArgInterner
 import com.eratw.port.core.stmt.ArgType
 import com.eratw.port.core.stmt.ArgValueType
@@ -142,12 +160,24 @@ import com.eratw.port.core.stmt.VarDeclStmt
 import com.eratw.port.core.stmt.VoidArgument
 import com.eratw.port.core.stmt.WendStmt
 import com.eratw.port.core.stmt.WhileStmt
-import java.nio.ByteBuffer
-import java.nio.charset.CharacterCodingException
-import java.util.concurrent.atomic.AtomicReferenceArray
+import com.eratw.port.spi.ReadWindow
+import kotlin.concurrent.atomics.AtomicArray
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.concurrent.atomics.atomicArrayOfNulls
+import com.eratw.port.core.host.typeSimpleName
 
 /**
  * 按段流式解码 `.erbc` → [Program]：段数据只按窗口映射，堆上不留整份产物字节。
+ *
+ * C 档（M5）：本文件暂留 jvmMain、本波不改任何逻辑。真实阻断符号：
+ * 1. `java.nio.ByteBuffer`（import 第 145 行）用于状态化窗口缓冲：`SectionWindow.pinned`
+ *    （第 404 行）、`buf.duplicate()` 视图（第 474 行）、position / 绝对 get 与 Android 兼容分支
+ *    （第 470、531 行），不是单纯字节序读写，ByteReader/ByteWriter 无状态化窗口 / duplicate 语义；
+ * 2. `java.util.concurrent.atomic.AtomicReferenceArray`（import 第 147 行）用于 `BlockRefs`
+ *    块内元素的 volatile 读写（第 1994、2011 行），无对应端口原语；
+ * 3. `java.nio.charset.CharacterCodingException`（import 第 146 行，第 1117 行 catch）属严格
+ *    UTF-8 字符集解码面，不在本次四类目标（zip / io / nio.file / ByteBuffer 字节序）内。
+ * 另：本文件是 `core/code/ErbcReader.kt` 的机械副本（见下），改动需双份同步；M5 仅加本注释。
  *
  * ## 为什么存在（判据 = CONTRACT-M6-A §2.1）
  *
@@ -187,6 +217,9 @@ import java.util.concurrent.atomic.AtomicReferenceArray
 /** 段窗口大小：一次映射覆盖一段里的连续 8 MiB（顺序读摊到每 8 MiB 一次 mmap）。 */
 internal const val WINDOW_BYTES: Int = 8 shl 20
 
+/** 线格式上一个 u32 占 4 字节（偏移表 / 下标表每项宽度）。 */
+internal const val U32_WIRE_BYTES: Int = 4
+
 /** 装载分段 mark 的段内块数（索引趟每 1/8 条带报一次；与 [RecordSource.buildRecordOffsets] 同源）。 */
 internal const val BLOCK_MARKS: Int = 8
 
@@ -200,6 +233,24 @@ internal const val MAX_VALIDATE_WORKERS: Int = 6
 
 /** 每条校验线程至少分到的函数记录数：低于它就退回单线程（小产物不值得起线程）。 */
 internal const val RECORDS_PER_VALIDATE_WORKER: Int = 4096
+
+/** 线格式上一条函数标签记录的宽度：`u32 名字下标 + i32 pc`。 */
+private const val LABEL_WIRE_BYTES: Int = 8
+
+/** 十六进制展开的基数（标志位/摘要这类诊断文案用）。 */
+private const val HEX_RADIX: Int = 16
+
+/**
+ * 畸形产物的统一出口：`throw` 只长在这里。
+ *
+ * 逐条判界的地方要连着报五六种不同字段的错误，每处各写一条 `throw` 会让「这一趟判了
+ * 几条界」淹没在样板里（也过不了 diff 闸的 `ThrowsCount`）；文案与偏移仍在**调用点**
+ * 逐字拼好，[ErbcDecodeException] 的类型/消息/位置与改造前逐字相同。
+ */
+private fun decodeFail(offset: Int, message: String): Nothing = throw ErbcDecodeException(offset, message)
+
+/** 校验趟标签暂存的初始容量（超出即整条重开，按需增长；成功路径只在第一次用到时分配一次）。 */
+private const val LABEL_SCAN_INITIAL: Int = 8
 
 /**
  * 惰性节点重建的递归上限（M10-MEM；CMP-21 起**可配**且默认值回到 ART 安全区）。
@@ -398,7 +449,7 @@ internal class SectionWindow private constructor(
      * 堆内常驻 = 0，代价是一段地址空间（全量语料的语句段 196,193,040 B ≈ 187 MiB），
      * 见 [LazyStatementRecords] 类末的 TODO(verify)。
      */
-    private val pinned: ByteBuffer?,
+    private val pinned: ReadWindow?,
     private val pinnedFrom: Int,
 ) {
     constructor(
@@ -413,7 +464,7 @@ internal class SectionWindow private constructor(
         file: MappedErbc,
         start: Int,
         end: Int,
-        pinned: ByteBuffer,
+        pinned: ReadWindow,
         pinnedFrom: Int,
     ) : this(file, start, end, WINDOW_BYTES, pinned, pinnedFrom)
 
@@ -421,7 +472,7 @@ internal class SectionWindow private constructor(
      * 同一段区间上的**另一个独立窗口**（游标与换块状态互不干扰）。
      *
      * 只给「同一份只读产物上的并行装载趟」用（装载期引用范围校验的函数记录条带）：
-     * 每个线程拿一份自己的 fork，[buf]/[view]/[base]/[limit] 全部实例私有；
+     * 每个线程拿一份自己的 fork，[buf]/[base]/[limit] 全部实例私有；
      * 共享的只有 [pinned] 那份只读映射（只读、无游标），因此不会互相踩。
      * 非 pinned 档各 fork 各自按 [chunk] 映射，地址空间开销与线程数成正比（条带数 ≤ 8）。
      */
@@ -447,28 +498,27 @@ internal class SectionWindow private constructor(
      */
     internal val isPinnedWhole: Boolean get() = pinned != null
 
+    /** 只读产物文件路径（原生扁平块构建器据此打开自己的映射视图）。 */
+    internal val sourcePath: String get() = file.path.toString()
+
     internal fun pinnedCovers(
         from: Int,
         u32Count: Int,
     ): Boolean {
-        val buf = pinned ?: return false
+        val pin = pinned ?: return false
         if (u32Count <= 0 || from < pinnedFrom) return false
         return from.toLong() + u32Count.toLong() * 4L <=
-            pinnedFrom.toLong() + buf.limit().toLong()
+            pinnedFrom.toLong() + pin.limit.toLong()
     }
 
     private var base = if (pinned == null) 0 else pinnedFrom
-    private var limit = if (pinned == null) 0 else pinnedFrom + pinned.limit()
-    private var buf: ByteBuffer = pinned ?: ByteBuffer.allocate(0)
+    private var limit = if (pinned == null) 0 else pinnedFrom + pinned.limit
+    // 当前块窗口（端口类型）。非整段 pin 时首块在 offsetIn 未命中分支映射；命中分支沿用既有块。
+    private var buf: ReadWindow? = pinned
 
-    /**
-     * [buf] 的独立游标副本，供 [readInto] 的「按起始位置批量读」使用。
-     *
-     * Android 的 `ByteBuffer` 没有 Java 13 才加的 `get(int, byte[], int, int)`（真机实测抛
-     * `NoSuchMethodError`），所以走 `duplicate() + position() + 相对 get`。副本只在换块时重建，
-     * 装载链是单线程，游标无并发写。
-     */
-    private var view: ByteBuffer = buf.duplicate()
+    /** offsetIn 之后取当前块；正常装载路径下 offsetIn 必已赋值，null 只可能是编程错误。 */
+    private val current: ReadWindow
+        get() = checkNotNull(buf) { "SectionWindow 窗口尚未映射" }
 
     /**
      * 保证 `[pos, pos + n)` 落在当前块里；不在就从 [pos] 起重映射一块够长的。
@@ -478,35 +528,38 @@ internal class SectionWindow private constructor(
         if (pos >= base && pos.toLong() + n <= limit.toLong()) return pos - base
         val want = maxOf(chunk.toLong(), n.toLong())
         val to = minOf(end.toLong(), pos.toLong() + want, file.byteSize.toLong()).toInt()
-        buf = file.mapWindow(pos, maxOf(to, pos + n))
-        view = buf.duplicate()
+        val mapped = file.mapWindow(pos, maxOf(to, pos + n))
+        buf = mapped
         base = pos
-        limit = base + buf.limit()
+        limit = base + mapped.limit
         return pos - base
     }
 
     fun byteAt(pos: Int): Int {
         val i = offsetIn(pos, 1)
-        return buf.get(i).toInt() and 0xFF
+        return current.get(i).toInt() and BYTE_MASK
     }
 
     fun u16At(pos: Int): Int {
         val i = offsetIn(pos, 2)
-        return (buf.get(i).toInt() and 0xFF) or ((buf.get(i + 1).toInt() and 0xFF) shl 8)
+        return (current.get(i).toInt() and BYTE_MASK) or
+            ((current.get(i + 1).toInt() and BYTE_MASK) shl BITS_PER_BYTE)
     }
 
     fun u32At(pos: Int): Int {
         val i = offsetIn(pos, 4)
-        return (buf.get(i).toInt() and 0xFF) or
-            ((buf.get(i + 1).toInt() and 0xFF) shl 8) or
-            ((buf.get(i + 2).toInt() and 0xFF) shl 16) or
-            ((buf.get(i + 3).toInt() and 0xFF) shl 24)
+        return (current.get(i).toInt() and BYTE_MASK) or
+            ((current.get(i + 1).toInt() and BYTE_MASK) shl BITS_PER_BYTE) or
+            ((current.get(i + 2).toInt() and BYTE_MASK) shl SHIFT_16) or
+            ((current.get(i + U32_LAST_INDEX).toInt() and BYTE_MASK) shl SHIFT_24)
     }
 
     fun i64At(pos: Int): Long {
         val i = offsetIn(pos, 8)
         var x = 0L
-        for (k in 7 downTo 0) x = (x shl 8) or (buf.get(i + k).toLong() and 0xFFL)
+        for (k in I64_LAST_INDEX downTo 0) {
+            x = (x shl BITS_PER_BYTE) or (current.get(i + k).toLong() and BYTE_MASK_LONG)
+        }
         return x
     }
 
@@ -524,12 +577,9 @@ internal class SectionWindow private constructor(
     ) {
         if (len == 0) return
         val i = offsetIn(pos, len)
-        // 经父类 Buffer 调 position(int)：Kotlin/JDK17 编译下 `view.position(i)` 的调用点
-        // 签名是协变版 `ByteBuffer.position(I)Ljava/nio/ByteBuffer;`（Java 9+ 才有）——
-        // android.jar 编译面没有它，minSdk 21 的老 ART（OpenJDK 7 底座）运行时解析即抛
-        // NoSuchMethodError。平台 API 兼容闸（AndroidApiCompatTest）首跑抓获，2026-10-22。
-        (view as java.nio.Buffer).position(i)
-        view.get(dst, 0, len)
+        // 端口绝对批量读：等价旧 duplicate().position(i).get(dst, 0, len)，零拷贝、不移动共享游标；
+        // JVM 适配内部用 duplicate 只读副本实现，不分配目标字节数组（dst 由调用方持有）。
+        current.readInto(dst, 0, len, i)
     }
 
     /**
@@ -589,6 +639,41 @@ internal class SectionWindow private constructor(
      */
     fun closeUnderlying() {
         file.close()
+    }
+
+    private companion object {
+        /** 小端线格式单字节无符号掩码。 */
+        private const val BYTE_MASK: Int = 0xFF
+
+        /** 每字节位数，小端拼装的移位步长。 */
+        private const val BITS_PER_BYTE: Int = 8
+
+        private const val SHIFT_16: Int = BITS_PER_BYTE * 2
+        private const val SHIFT_24: Int = BITS_PER_BYTE * 3
+
+        /** u32 末字节下标（小端第 4 字节）。 */
+        private const val U32_LAST_INDEX: Int = 3
+
+        /** i64 最高字节下标（小端第 8 字节）。 */
+        private const val I64_LAST_INDEX: Int = 7
+
+        /** i64 小端拼装的 Long 字节掩码。 */
+        private const val BYTE_MASK_LONG: Long = 0xFFL
+    }
+}
+
+/**
+ * 批量表分配上界守卫：字节数超过 JVM 单数组上界时抛解码异常，避免 `toInt()` 截断成小数组后
+ * 解释循环越界。Long 乘法在 [StreamCursor.u32Array] 里防了溢出，这里再卡 Int.MAX 上界。
+ */
+internal object ErbcArraySizeGuard {
+    fun requireMaxArrayBytes(bytes: Long, what: String, offset: Int) {
+        if (bytes > Int.MAX_VALUE) {
+            throw ErbcDecodeException(
+                offset,
+                "$what 计数对应 $bytes 字节，超出单个数组上界 ${Int.MAX_VALUE}（每项 4 字节）",
+            )
+        }
     }
 }
 
@@ -665,10 +750,11 @@ internal class StreamCursor(
      * [need] 抛「u32 需要 4 字节，文件只剩 N 字节」；调用方（如 `readStringTable`）本来就会
      * 在这之前用更具体的文案挡一次截断，所以畸形产物的报错点/文案不变。
      */
-    fun u32Array(count: Int): IntArray {
-        if (count < 0) need(4, "u32")
-        val bytes = count.toLong() * 4L
-        if (bytes > remaining.toLong()) need(4, "u32")
+    fun u32Array(count: Int, what: String = "u32 表"): IntArray {
+        if (count < 0) need(U32_WIRE_BYTES, what)
+        val bytes = count.toLong() * U32_WIRE_BYTES.toLong()
+        if (bytes > remaining.toLong()) need(U32_WIRE_BYTES, what)
+        ErbcArraySizeGuard.requireMaxArrayBytes(bytes, what, pos)
         val n = bytes.toInt()
         if (n == 0) return IntArray(0)
         val raw = ByteArray(n)
@@ -700,16 +786,30 @@ internal class StreamCursor(
     fun count(
         what: String,
         minBytesPerItem: Int = 1,
-    ): Int {
+    ): Int = countAt({ what }, minBytesPerItem)
+
+    /**
+     * [count] 的**惰性文案**版本：`what` 只在判界失败时求值。
+     *
+     * 存在理由（装载 churn 的同型面）：逐条记录那几处写的是 `"函数 $name 的标签数"` ——
+     * 那句拼接在**成功路径**上也会为 11 万条函数记录各造一个短命 String。判界口径与
+     * 字符串版**同一个实现**（[countAt]），只有文案求值时机不同 ⇒ 报错点/文案逐字不变。
+     */
+    fun count(
+        what: () -> String,
+        minBytesPerItem: Int = 1,
+    ): Int = countAt(what, minBytesPerItem)
+
+    private fun countAt(what: () -> String, minBytesPerItem: Int): Int {
         val v = u32()
-        if (v < 0) throw ErbcDecodeException(pos - 4, "$what 计数越界(u32=$v)")
-        if (v > remaining) throw ErbcDecodeException(pos - 4, "$what 计数($v)大于剩余字节数($remaining)")
+        if (v < 0) decodeFail(pos - U32_WIRE_BYTES, "${what()} 计数越界(u32=$v)")
+        if (v > remaining) decodeFail(pos - U32_WIRE_BYTES, "${what()} 计数($v)大于剩余字节数($remaining)")
         if (minBytesPerItem > 1) {
             val need = v.toLong() * minBytesPerItem
             if (need > remaining) {
-                throw ErbcDecodeException(
-                    pos - 4,
-                    "$what 计数($v)至少需要 $need 字节（每项 ≥ $minBytesPerItem 字节），剩余 $remaining 字节",
+                decodeFail(
+                    pos - U32_WIRE_BYTES,
+                    "${what()} 计数($v)至少需要 $need 字节（每项 ≥ $minBytesPerItem 字节），剩余 $remaining 字节",
                 )
             }
         }
@@ -1002,6 +1102,56 @@ internal class StreamStringTable(
      */
     private var shortCache: Array<String?>? = null
 
+    /**
+     * 短串备忘的上界（条目下标；**-1 = 用缺省 [SHORT_MEMO_ENTRY_LIMIT]**，0 = 整条快路关掉）。
+     *
+     * 诊断 / A-B 专用（PERF-STRMEMO）：缺省闸只覆盖语句段局部池的前 262,144 项，而池子
+     * 实测 1,679,631 项 —— 放宽它 = 让更长段的下标也享受「解一次、之后同实例」，
+     * 代价是引用槽与命中的短串本体常驻。写入时把已建的备忘表丢掉（旧表按旧上界分配，
+     * 留着只会让新上界看不出来）。
+     */
+    internal var shortMemoLimitForDiag: Int = -1
+        set(value) {
+            if (field == value) return
+            field = value
+            shortCache = null
+        }
+
+    /** 生效的短串备忘上界（[shortMemoLimitForDiag] 未设时取缺省常量）。 */
+    private val shortMemoLimit: Int
+        get() = if (shortMemoLimitForDiag < 0) SHORT_MEMO_ENTRY_LIMIT else shortMemoLimitForDiag
+
+    /**
+     * **直接映射短串缓存**的槽数（0 = 关，走 [shortCache] 的下标截断档）。诊断 / A-B 专用。
+     *
+     * 存在理由（PERF-STRMEMO 桌面四档读数，2026-12-12）：[shortCache] 的闸按**下标**取前
+     * 262,144 项，等于假设「池子前段的串才高频」—— 而串表下标是编译期写入顺序，与取用频次
+     * 无关。同一组簇形长页上：闸关 162.6 µs/条、262k 截断 9.9、1M 4.9、2M（覆盖全表）3.7。
+     * 放大闸有效，但代价是命中的短串本体常驻（2M 档约 +55 MiB）。
+     *
+     * 本条改成 `槽 = 下标 and (槽数 - 1)` 的**直接映射**：容量固定、命中由访问分布自己决定。
+     * 槽数取 2 的幂；key 数组初值 -1 = 空槽（下标恒 ≥ 0，无歧义）。结构上不保证「同下标恒
+     * 同实例」（撞槽会把旧项顶掉），但**取值语义不变** —— 每次命中的都是同一条下标解出的
+     * 同一串字节，[get] 的判界与报错口径一字不改。
+     *
+     * **缺省改成开**（PERF-STRMEMO-MIN，2026-12-12 设备热态实测）：预热后按「档位轮转 ×
+     * 三轮、min 与 avg 同时看」，直接映射 262,144 槽 8.65 µs/条（avg）、截断 262,144 档
+     * 9.83、截断 1,048,576 档 9.79 —— 直映射省 12%，且槽表只要 2 MiB（截断 1M 档要常驻
+     * 1M 个串本体）。注意这条结论只在**预热后**成立：同一组向量在 JIT 未编译时读出来是
+     * 「三档无差 30 µs 上下」，之前据此判「只值 5%」是量错了状态。
+     */
+    internal var shortMemoDirectSlotsForDiag: Int = SHORT_MEMO_DIRECT_SLOTS
+        set(value) {
+            if (field == value) return
+            field = value
+            directKeys = null
+            directVals = null
+        }
+
+    private var directKeys: IntArray? = null
+
+    private var directVals: Array<String?>? = null
+
     /** 只做下标判界（与 [get] 的第一句同一条文案与位置），**不解码** —— 边界扫描趟用。 */
     internal fun checkIndex(i: Int) {
         if (i < 0 || i >= count) throw ErbcDecodeException(-1, "字符串表下标越界: $i（共 $count 项）")
@@ -1015,9 +1165,24 @@ internal class StreamStringTable(
             return it
         }
         // 惰性档的短串快路（见 [shortCache]）：命中即免解码、免分配。
-        if (memo == null && i < SHORT_MEMO_ENTRY_LIMIT) {
+        // 直接映射档优先（见 [shortMemoDirectSlotsForDiag]）：一槽一 key，撞槽即顶掉。
+        val directSlots = if (memo == null) shortMemoDirectSlotsForDiag else 0
+        if (directSlots > 0) {
+            val keys = directKeys
+                ?: IntArray(directSlots) { -1 }.also {
+                    directKeys = it
+                    directVals = arrayOfNulls(directSlots)
+                }
+            val slot = i and (directSlots - 1)
+            if (keys[slot] == i) {
+                stats?.onStringHit()
+                return directVals!![slot]!!
+            }
+        }
+        val shortLimit = if (memo == null) shortMemoLimit else 0
+        if (memo == null && i < shortLimit) {
             val sc = shortCache
-                ?: arrayOfNulls<String>(minOf(count, SHORT_MEMO_ENTRY_LIMIT)).also { shortCache = it }
+                ?: arrayOfNulls<String>(minOf(count, shortLimit)).also { shortCache = it }
             sc[i]?.let {
                 stats?.onStringHit()
                 return it
@@ -1034,11 +1199,10 @@ internal class StreamStringTable(
             stats?.onStringDecode(len)
             try {
                 // 严格 UTF-8：手写结构校验 + `String` 快路径（每次省掉 CharsetDecoder/CharBuffer，
-                // 见 [StrictUtf8]）；非法序列的异常由 JDK 解码器原样产出，与上游逐字相同。
+                // 见 [StrictUtf8]）；非法序列由 StrictUtf8 抛 common 失败信号。
                 StrictUtf8.decode(scratch, 0, len)
-            } catch (e: CharacterCodingException) {
-                // 与 `ErbcFormat.kt` 的 ErbcStringView 同一收口：严格解码抛的是
-                // CharacterCodingException（IOException 支），必须在装载层包成
+            } catch (e: StrictUtf8DecodeException) {
+                // 与 `ErbcFormat.kt` 的 ErbcStringView 同一收口：严格解码失败必须在装载层包成
                 // ErbcDecodeException —— 否则它越过 ProgramLoader 的异常收口，
                 // BootFailures.classify 会把畸形产物误判成 OTHER。
                 throw ErbcDecodeException(from, "字符串表第 $i 项不是合法 UTF-8", e)
@@ -1047,7 +1211,17 @@ internal class StreamStringTable(
         if (memo != null) {
             memo.set(i, s)
         } else if (len <= SHORT_MEMO_MAX_BYTES) {
-            shortCache?.let { if (i < it.size) it[i] = s }
+            if (directSlots > 0) {
+                // 先写值再写 key：key 是唯一命中判据，顺序反了会让「旧 key + 新值」被读成命中。
+                val keys = directKeys
+                if (keys != null) {
+                    val slot = i and (directSlots - 1)
+                    directVals!![slot] = s
+                    keys[slot] = i
+                }
+            } else {
+                shortCache?.let { if (i < it.size) it[i] = s }
+            }
         }
         return s
     }
@@ -1122,7 +1296,7 @@ private fun readStringTable(
     // 表落在已 pin 的整段映射页上时，构造完就地弃掉（`useMappedOffsets`）。
     val indexFrom = cur.pos
     val indexEntries = count + 1
-    val offsets = cur.u32Array(indexEntries)
+    val offsets = cur.u32Array(indexEntries, "字符串表偏移表")
     if (count == 0) {
         if (dataLen != 0) throw ErbcDecodeException(cur.pos - 4, "空字符串表的数据长度应为 0，实为 $dataLen")
         // 空表没有字节要读 ⇒ 运行期不碰通道，按「无回读」放行（channelFree = true）
@@ -1604,10 +1778,8 @@ private class MappedFunctionTable(
             n / RECORDS_PER_VALIDATE_WORKER,
         ).coerceAtLeast(1)
         if (workers <= 1) {
-            for (i in 0 until n) {
-                // 不写回缓存：校验趟的对象解完即弃，装载完 materializedCount 仍是 0。
-                validateFunctionRecord(cache[i] ?: decode(i), instructionCount, pcFrom)
-            }
+            val labels = LabelScan()
+            for (i in 0 until n) validateRecordAt(i, window, strings, instructionCount, labels)
             return
         }
         val errors = arrayOfNulls<Throwable>(workers)
@@ -1619,9 +1791,8 @@ private class MappedFunctionTable(
                 try {
                     val win = window.fork()
                     val str = strings.threadView()
-                    for (i in lo until hi) {
-                        validateFunctionRecord(cache[i] ?: decodeInto(i, win, str), instructionCount, pcFrom)
-                    }
+                    val labels = LabelScan()
+                    for (i in lo until hi) validateRecordAt(i, win, str, instructionCount, labels)
                 } catch (t: Throwable) {
                     errors[w] = t
                 }
@@ -1639,6 +1810,94 @@ private class MappedFunctionTable(
             if (prev == null) first = e else prev.addSuppressed(e)
         }
         first?.let { throw it }
+    }
+
+    /**
+     * 单条函数记录的**偏移趟**判界：不构造 [FunctionInfo]、不建 [Label]、不求形参名清单。
+     *
+     * 为什么不是「解出对象再验」（2026-12-13 改）：旧写法每条记录解一只 `FunctionInfo`
+     * + 每个标签一只 `Label` + 一句 `"函数 $name 的标签数"` 文案，验完即弃 —— 11 万条
+     * 记录在真机上就是 **+70~81 MiB 一次性垃圾**（报告 `xref：0.2.490 两趟峰值 +70 / +81`），
+     * 且它落在装载链最后一个回收点之后的窗口里，直接把 512 MiB 档顶到 86%。
+     * 校验需要的只是 `entryPc / arity / slotCount / 标签 pc` 四个数，**按偏移读就够**。
+     *
+     * ## 读序与报错口径（不许漂）
+     *
+     * 逐条读序 = [decodeInto]：名字下标 → entryPc → arity → slotCount → flags → 标签数 →
+     * （标签名下标, pc）×N；**先走完整条记录、再做范围判界**，所以「记录区截断/坏下标」
+     * 永远先于「entryPc 越界」报出。四条范围判界的条目序与文案逐字沿用改造前的
+     * `validateFunctionRecord`（函数名/标签名只在**报错路径**解串，成功路径零字符串分配）。
+     *
+     * 名字下标本身不解串：函数名与每个标签名在下标趟（[index]）已按同一读序解过一次
+     * （坏下标/非 UTF-8 在那里就拒），故这里只做 [StreamStringTable.checkIndex] 判界 ——
+     * 报错形态与 `get` 的第一句完全相同。
+     */
+    private fun validateRecordAt(
+        index: Int,
+        win: SectionWindow,
+        str: StreamStringTable,
+        instructionCount: Int,
+        labels: LabelScan,
+    ) {
+        val cur = StreamCursor(win, recordOffsets[index], fileSize)
+        val nameIndex = cur.u32()
+        val entryPc = cur.i32()
+        val arity = cur.i32()
+        val slotCount = cur.i32()
+        val funcFlags = cur.u32()
+        if (funcFlags != 0) {
+            decodeFail(
+                cur.pos - U32_WIRE_BYTES,
+                "函数 ${str[nameIndex]} 带标志位(0x${funcFlags.toString(HEX_RADIX)})，" +
+                    "但 FunctionInfo 无对应字段（规约 §5.5 / §9）",
+            )
+        }
+        val labelCount = cur.count({ "函数 ${str[nameIndex]} 的标签数" }, LABEL_WIRE_BYTES)
+        labels.ensure(labelCount)
+        for (j in 0 until labelCount) {
+            val labelName = cur.u32()
+            str.checkIndex(labelName)
+            labels.names[j] = labelName
+            labels.pcs[j] = cur.i32()
+        }
+        if (entryPc !in pcFrom until instructionCount) {
+            decodeFail(0, "函数 ${str[nameIndex]} 的 entryPc=$entryPc 越界（指令数 $instructionCount）")
+        }
+        if (arity < 0 || slotCount < 0) {
+            decodeFail(0, "函数 ${str[nameIndex]} 的 arity/slotCount 为负: $arity/$slotCount")
+        }
+        // 跨字段不变量（与 `ErbcReader.validate` 逐字同款）：arity 是被调帧 R0..R(arity-1)
+        // 的实参落位数，必须 <= 帧槽数 slotCount；否则 VM 建帧时实参复制会越出被调帧。
+        // 整池档与惰性档必须同判，否则「同一畸形产物两条装载路径读出的异常」会出现分叉。
+        if (arity > slotCount) {
+            decodeFail(
+                0,
+                "函数 ${str[nameIndex]} 的 arity($arity) 大于 slotCount($slotCount)：" +
+                    "实参复制会越出被调帧槽区间（畸形产物）",
+            )
+        }
+        for (j in 0 until labelCount) {
+            val pc = labels.pcs[j]
+            if (pc !in pcFrom until instructionCount) {
+                decodeFail(
+                    0,
+                    "函数 ${str[nameIndex]} 的标签 \$${str[labels.names[j]]} 的 pc=$pc 越界（指令数 $instructionCount）",
+                )
+            }
+        }
+    }
+
+    /** 校验趟的标签暂存：每条记录复用、按需增长 ⇒ 成功路径零分配（只读两个 IntArray）。 */
+    private class LabelScan {
+        var pcs: IntArray = IntArray(LABEL_SCAN_INITIAL)
+        var names: IntArray = IntArray(LABEL_SCAN_INITIAL)
+
+        fun ensure(n: Int) {
+            if (n > pcs.size) {
+                pcs = IntArray(n)
+                names = IntArray(n)
+            }
+        }
     }
 
     override fun hasAnyParamNames(): Boolean = paramNames?.hasAny() ?: false
@@ -1901,16 +2160,18 @@ internal object LoadStages {
  *   并发首次写同一块时不会有人拿到一块**没发布出去的**空块而当 miss 用（两个块实例并存
  *   只会让同一下标解出两个实例，那种并发本就不被承诺）。
  */
+@OptIn(ExperimentalAtomicApi::class)
 internal class BlockRefs<T : Any>(val size: Int) {
 
-    private val blocks = AtomicReferenceArray<Any?>(if (size <= 0) 0 else ((size - 1) shr BLOCK_SHIFT) + 1)
+    // 块表本体：每个槽装一块 AtomicArray<T?>（块内引用槽）；JVM actual = JDK AtomicReferenceArray。
+    private val blocks = atomicArrayOfNulls<Any>(if (size <= 0) 0 else ((size - 1) shr BLOCK_SHIFT) + 1)
 
     /** 块位数（= 表长换算出来的块数；perf 装置按「块位数 × 4 B」算块表本体常驻）。 */
-    val blockCount: Int get() = blocks.length()
+    val blockCount: Int get() = blocks.size
 
     operator fun get(index: Int): T? {
-        val b = blocks.get(index shr BLOCK_SHIFT) ?: return null
-        return castBlock(b).get(index and BLOCK_MASK)
+        val b = blocks.loadAt(index shr BLOCK_SHIFT) ?: return null
+        return castBlock(b).loadAt(index and BLOCK_MASK)
     }
 
     operator fun set(
@@ -1918,17 +2179,22 @@ internal class BlockRefs<T : Any>(val size: Int) {
         value: T,
     ) {
         val bi = index shr BLOCK_SHIFT
-        var b = blocks.get(bi)
-        if (b == null) {
-            val fresh = AtomicReferenceArray<T?>(blockLength(bi))
-            b = if (blocks.compareAndSet(bi, null, fresh)) fresh else blocks.get(bi) ?: fresh
+        val existing = blocks.loadAt(bi)
+        val b: Any = if (existing == null) {
+            // 内层块运行时就是 AtomicReferenceArray（泛型擦除），用具体 Any 经 reified 工厂构造，
+            // 再由 castBlock 的 unchecked cast 转回 AtomicArray<T?>；与外层块表 AtomicArray<Any?> 同型。
+            val fresh = atomicArrayOfNulls<Any>(blockLength(bi))
+            // CAS 发布：null → fresh；竞争失败取赢家块，仍为空时回退 fresh（与旧实现同口径）。
+            if (blocks.compareAndSetAt(bi, null, fresh)) fresh else blocks.loadAt(bi) ?: fresh
+        } else {
+            existing
         }
-        castBlock(b).set(index and BLOCK_MASK, value)
+        castBlock(b).storeAt(index and BLOCK_MASK, value)
     }
 
     /** 整表清空（[RecordSource.enableLazyNodes] / [RecordSource.discardBuiltNodes]）：块一并弃掉。 */
     fun clear() {
-        for (i in 0 until blocks.length()) blocks.set(i, null)
+        for (i in 0 until blocks.size) blocks.storeAt(i, null)
     }
 
     /**
@@ -1936,7 +2202,7 @@ internal class BlockRefs<T : Any>(val size: Int) {
      * 其余块与其中的实例原样保留。被逐出块里的实例只要还被语句/片持有就照常活着。
      */
     fun clearBlock(blockIndex: Int) {
-        blocks.set(blockIndex, null)
+        blocks.storeAt(blockIndex, null)
     }
 
     /**
@@ -1946,7 +2212,7 @@ internal class BlockRefs<T : Any>(val size: Int) {
      * 16,400 B 的分配，而堆贴顶时正是这一下失败（真机报告 B：语句 1195043、16,400 B）。
      * 已经分配的块再写槽只改已有数组元素、不再分配 —— 所以只有「块缺席」才需要过保留线。
      */
-    fun hasBlock(blockIndex: Int): Boolean = blocks.get(blockIndex) != null
+    fun hasBlock(blockIndex: Int): Boolean = blocks.loadAt(blockIndex) != null
 
     /**
      * 单块内**按槽**清空（堆压回收的细粒度补充）：[keep] 返回 true 的槽保留，其余置空；
@@ -1955,13 +2221,13 @@ internal class BlockRefs<T : Any>(val size: Int) {
      * 返回清掉的槽数。与 [clearBlock] 的分工：块里没有钉住实例时整块弃更彻底，有钉住时走这条。
      */
     fun clearSlots(blockIndex: Int, keep: (Int) -> Boolean): Int {
-        val b = blocks.get(blockIndex) ?: return 0
+        val b = blocks.loadAt(blockIndex) ?: return 0
         val arr = castBlock(b)
         val base = blockIndex shl BLOCK_SHIFT
         var cleared = 0
-        for (j in 0 until arr.length()) {
-            if (arr.get(j) != null && !keep(base + j)) {
-                arr.set(j, null)
+        for (j in 0 until arr.size) {
+            if (arr.loadAt(j) != null && !keep(base + j)) {
+                arr.storeAt(j, null)
                 cleared++
             }
         }
@@ -1970,10 +2236,10 @@ internal class BlockRefs<T : Any>(val size: Int) {
 
     /** 升序遍历**已物化**的条目（释放原文一类批处理；不再白扫 171 万个空槽）。 */
     fun forEachActive(block: (T) -> Unit) {
-        for (i in 0 until blocks.length()) {
-            val b = blocks.get(i) ?: continue
+        for (i in 0 until blocks.size) {
+            val b = blocks.loadAt(i) ?: continue
             val arr = castBlock(b)
-            for (j in 0 until arr.length()) arr.get(j)?.let(block)
+            for (j in 0 until arr.size) arr.loadAt(j)?.let(block)
         }
     }
 
@@ -1985,9 +2251,9 @@ internal class BlockRefs<T : Any>(val size: Int) {
      * 判据不看 LRU 戳（戳在武装之前填的块上恒 0，按戳判会把它们整片跳过）。
      */
     fun isEmptyBlock(blockIndex: Int): Boolean {
-        val arr = blocks.get(blockIndex)?.let { castBlock(it) }
+        val arr = blocks.loadAt(blockIndex)?.let { castBlock(it) }
         var empty = true
-        if (arr != null) for (j in 0 until arr.length()) if (arr.get(j) != null) {
+        if (arr != null) for (j in 0 until arr.size) if (arr.loadAt(j) != null) {
             empty = false
             break
         }
@@ -1997,7 +2263,7 @@ internal class BlockRefs<T : Any>(val size: Int) {
     /** 已分配的块数（perf 装置按「块数 × 块宽」算常驻）。 */
     fun allocatedBlocks(): Int {
         var n = 0
-        for (i in 0 until blocks.length()) if (blocks.get(i) != null) n++
+        for (i in 0 until blocks.size) if (blocks.loadAt(i) != null) n++
         return n
     }
 
@@ -2006,7 +2272,7 @@ internal class BlockRefs<T : Any>(val size: Int) {
         minOf(BLOCK.toLong(), size.toLong() - blockIndex.toLong() * BLOCK).toInt()
 
     @Suppress("UNCHECKED_CAST")
-    fun castBlock(b: Any): AtomicReferenceArray<T?> = b as AtomicReferenceArray<T?>
+    fun castBlock(b: Any): AtomicArray<T?> = b as AtomicArray<T?>
 
     internal companion object {
         /** 块宽 4,096 槽 = 16 KiB 背衬：全量语料三张表各 202～419 个块位，块表本体 ≤ 2 KiB。 */
@@ -2059,20 +2325,22 @@ internal class BlockRefs<T : Any>(val size: Int) {
  * - 块内容是从映射页**拷进堆**的 `IntArray`，之后与映射生命周期解耦：通道关掉、窗口换掉
  *   都不影响已灌的那一块（判据用例见 `ProgramMmapReleaseTest` 的「稀疏块与映射生命周期解耦」）。
  */
+@OptIn(ExperimentalAtomicApi::class)
 internal class BlockU32s(
     private val win: SectionWindow,
     private val from: Int,
     val size: Int,
 ) {
-    private val blocks = AtomicReferenceArray<IntArray>(if (size <= 0) 0 else ((size - 1) shr IBLOCK_SHIFT) + 1)
+    // 块表本体：每个槽装一块已灌满的 IntArray；JVM actual = JDK AtomicReferenceArray。
+    private val blocks = atomicArrayOfNulls<IntArray>(if (size <= 0) 0 else ((size - 1) shr IBLOCK_SHIFT) + 1)
 
     /** 块位数（perf 装置按「块位数 × 4 B」算块表本体常驻）。 */
-    val blockCount: Int get() = blocks.length()
+    val blockCount: Int get() = blocks.size
 
     /** 已灌满的块数（装载后 = 0；每条被取到的项只给自己那一块付一次 16 KiB）。 */
     fun filledBlocks(): Int {
         var n = 0
-        for (i in 0 until blocks.length()) if (blocks.get(i) != null) n++
+        for (i in 0 until blocks.size) if (blocks.loadAt(i) != null) n++
         return n
     }
 
@@ -2082,10 +2350,13 @@ internal class BlockU32s(
 
     operator fun get(index: Int): Int {
         val bi = index shr IBLOCK_SHIFT
-        var b = blocks.get(bi)
-        if (b == null) {
+        val existing = blocks.loadAt(bi)
+        val b: IntArray = if (existing == null) {
             val fresh = fill(bi)
-            b = if (blocks.compareAndSet(bi, null, fresh)) fresh else blocks.get(bi) ?: fresh
+            // CAS 发布：null → fresh；竞争失败取赢家块，仍为空时回退 fresh（与旧实现同口径）。
+            if (blocks.compareAndSetAt(bi, null, fresh)) fresh else blocks.loadAt(bi) ?: fresh
+        } else {
+            existing
         }
         return b[index and IBLOCK_MASK]
     }
@@ -2255,7 +2526,7 @@ internal class MaterializationFailures(private val gate: RuntimeMaterializationG
     fun converged(key: Int, what: String, cause: Throwable, line: () -> Int = { -1 }): CodeEE =
         synchronized(map) {
             map[key] ?: CodeEE(
-                "产物损坏：$what $key 物化失败（${gate.source}）：${cause.message ?: cause.javaClass.simpleName}",
+                "产物损坏：$what $key 物化失败（${gate.source}）：${cause.message ?: cause.typeSimpleName()}",
                 line = runCatching(line).getOrDefault(-1),
             )
                 .apply { initCause(cause) }
@@ -2285,7 +2556,7 @@ internal class MaterializationFailures(private val gate: RuntimeMaterializationG
     fun outOfMemory(key: Int, what: String, cause: Throwable, line: () -> Int = { -1 }): CodeEE =
         try {
             CodeEE(
-                "内存不足：$what $key 物化中断（${gate.source}）：${cause.message ?: cause.javaClass.simpleName}",
+                "内存不足：$what $key 物化中断（${gate.source}）：${cause.message ?: cause.typeSimpleName()}",
                 line = runCatching(line).getOrDefault(-1),
             ).apply { initCause(cause) }
         } catch (_: OutOfMemoryError) {
@@ -2553,6 +2824,21 @@ internal class LazyStatementRecords(
         runtimeInternEnabled = enabled
     }
 
+    /** 诊断 / A-B：转发到记源串表的短串备忘上界（PERF-STRMEMO）。 */
+    override fun setRuntimeShortMemoLimitForDiag(limit: Int) {
+        arena.setRuntimeShortMemoLimitForDiag(limit)
+    }
+
+    /** 诊断 / A-B：转发到记源串表的直接映射短串缓存槽数（PERF-STRMEMO）。 */
+    override fun setRuntimeShortMemoDirectSlotsForDiag(slots: Int) {
+        arena.setRuntimeShortMemoDirectSlotsForDiag(slots)
+    }
+
+    /** 诊断 / A-B：物化时跳过源码行解码（PERF-RAW-LAZY）。 */
+    override fun setRuntimeSkipRawForDiag(skip: Boolean) {
+        arena.setRuntimeSkipRawForDiag(skip)
+    }
+
     /**
      * 本回合**触及过**的语句块位图（PERF-TURN-PROFILE 第二轮，2026-12-11）。
      *
@@ -2603,6 +2889,33 @@ internal class LazyStatementRecords(
     /** 原文是否已被释放（`Program.releaseStatementRaws` 转发过来）。 */
     private var rawsReleased = false
 
+    // ---- 诊断计时（PERF-STMT-SPLIT，2026-12-11）----
+    //
+    // 回答「设备上一条 22 µs 的冷物化花在哪」：解码（readStatement 的参数树递归）与
+    // 堆准入 + 写缓存 + 记账各占多少。只在探针打开开关时取时钟，产品路径零成本。
+    @Volatile
+    private var diagTiming = false
+    private var diagDecodeNs = 0L
+    private var diagAdmissionNs = 0L
+    private var diagStoreNs = 0L
+    private var diagPaths = 0L
+
+    override fun setRuntimeProfileForDiag(enabled: Boolean) {
+        diagTiming = enabled
+        if (enabled) synchronized(materializeLock) {
+            diagDecodeNs = 0L
+            diagAdmissionNs = 0L
+            diagStoreNs = 0L
+            diagPaths = 0L
+        }
+    }
+
+    override fun runtimeProfileForDiag(): LongArray? =
+        if (!diagTiming && diagPaths == 0L) {
+            null
+        } else {
+            longArrayOf(diagDecodeNs, diagAdmissionNs, diagStoreNs, diagPaths)
+        }
     /** 已物化条数（诊断/perf 装置读数用；不参与任何取值）。 */
     @Volatile
     override var materializedCount: Int = 0
@@ -2655,11 +2968,15 @@ internal class LazyStatementRecords(
                 hit
             } else {
                 decoded = 1L
+                val timing = diagTiming
+                val admissionStart = if (timing) System.nanoTime() else 0L
                 // 堆准入（OOM-B2）：解码前先还一次缓存；堆已进保留线且还不回来 ⇒ 本条直通
                 // （不写条目缓存），解码本身照做 —— 见 [CacheAdmission] 的语义代价一节。
                 val bypassCache = admission.beforeDecode()
+                val decodeStart = if (timing) System.nanoTime() else 0L
                 try {
                     val s = arena.readStatement(StreamCursor(window, recordOffsets.get(index), fileSize))
+                    val decodeEnd = if (timing) System.nanoTime() else 0L
                     // 按条规范化去重：与改造前整池一次遍历共用同一张表，只是把每条的工作挪到物化时
                     if (runtimeInternEnabled) interner.internOne(s)
                     if (rawsReleased) s.releaseRaw()
@@ -2670,12 +2987,42 @@ internal class LazyStatementRecords(
                         if (!bypassCache &&
                             admission.admitBlock(cached.hasBlock(block), BlockRefs.BLOCK_BYTES.toLong())
                         ) {
-                            cached.set(index, s)
-                            blockLru.touchOnFill(block)
-                            markTouched(block)
+                            // MEMBUDGET-1 接线（A 相，2026-12-18）：语句块缓存落块前过门禁
+                            // （账本 = MemoryGovernor 唯一实例；cap = 代码缓存档，未接时回落临时档）。
+                            // 只有**新分配**一块才算峰值（块已存在 = 复用，0 字节）；未武装时
+                            // request 必发票据，行为与接线前逐字相同；武装后拿不到额度抛
+                            // ImageLoadFailure —— 在本 try 内被 convergeOrRethrow 收敛（运行期）
+                            // 或原样上抛（装载/诊断门关），不会留下半写的块缓存。
+                            val newBlock = !cached.hasBlock(block)
+                            val ledger = MemoryGovernor.ledger
+                            val grant = DecodeGate.acquire(
+                                ledger = ledger,
+                                resource = "erbc:block:$block",
+                                peak = if (newBlock) BlockRefs.BLOCK_BYTES.toLong() else 0L,
+                                cap = MemoryGovernor.statementBlockCapBytes(),
+                                shed = MemoryGovernor::shed,
+                            )
+                            try {
+                                cached.set(index, s)
+                                blockLru.touchOnFill(block)
+                                markTouched(block)
+                                DecodeGate.settle(
+                                    ledger, grant, success = true,
+                                    finalBytes = if (newBlock) BlockRefs.BLOCK_BYTES.toLong() else 0L,
+                                )
+                            } catch (t: Throwable) {
+                                DecodeGate.settle(ledger, grant, success = false)
+                                throw t
+                            }
                         }
                     }
                     materializedCount++
+                    if (timing) {
+                        diagAdmissionNs += decodeStart - admissionStart
+                        diagDecodeNs += decodeEnd - decodeStart
+                        diagStoreNs += System.nanoTime() - decodeEnd
+                        diagPaths++
+                    }
                     s
                 } catch (e: Throwable) {
                     // 门关（装载/诊断）原样上抛、门开（运行期首次物化）收敛 CodeEE —— 口径与
@@ -2775,25 +3122,32 @@ internal class LazyStatementRecords(
         var builtCount = 0L
         val built = synchronized(materializeLock) {
             if (watch !== null) acquiredNs = System.nanoTime()
-            val builder = FlatStatements.Builder(initialStatements = until - from)
-            // 复用同一个元素表，避免 171.7 万次 List 分配（`interner.run` 只吃 Iterable）
-            val one = ArrayList<Statement>(1)
-            arena.setLoadReplayIterative(true)
-            try {
-                for (i in from until until) {
-                    val s = arena.readStatement(StreamCursor(window, recordOffsets.get(i), fileSize))
-                    if (rawsReleased) s.releaseRaw()
-                    one.clear()
-                    one.add(s)
-                    interner.run(one)
-                    builder.append(s)
+            val native = NativeFlatBridge.buildBlock(window.sourcePath, arena, from, until)
+            if (native != null) {
+                // tag = 本段在锁内构建的语句条数（原生直编路径与外层口径一致）。
+                if (watch !== null) builtCount = (until - from).toLong()
+                native
+            } else {
+                val builder = FlatStatements.Builder(initialStatements = until - from)
+                // 复用同一个元素表，避免 171.7 万次 List 分配（`interner.run` 只吃 Iterable）
+                val one = ArrayList<Statement>(1)
+                arena.setLoadReplayIterative(true)
+                try {
+                    for (i in from until until) {
+                        val s = arena.readStatement(StreamCursor(window, recordOffsets.get(i), fileSize))
+                        if (rawsReleased) s.releaseRaw()
+                        one.clear()
+                        one.add(s)
+                        interner.run(one)
+                        builder.append(s)
+                    }
+                } finally {
+                    arena.setLoadReplayIterative(false)
                 }
-            } finally {
-                arena.setLoadReplayIterative(false)
+                // tag = 本段在锁内解码的语句条数（逐条物化恒 1；装载趟压扁段 = 本趟条数）。
+                if (watch !== null) builtCount = (until - from).toLong()
+                builder.build()
             }
-            // tag = 本段在锁内解码的语句条数（逐条物化恒 1；装载趟压扁段 = 本趟条数）。
-            if (watch !== null) builtCount = (until - from).toLong()
-            builder.build()
         }
         if (watch !== null) {
             watch.noteSegment(
@@ -2837,7 +3191,7 @@ internal class LazyStatementRecords(
         if (divisor > 1) {
             // 分片档（页中还在跑）：只还最冷的 1/divisor 块，且第一趟跳过本窗口内摸过的块。
             // 钉住实例所在块一律不整块弃（它们的身份契约要求原下标恒同一实例）。
-            val quota = maxOf(1, blockLru.liveBlockCount() / divisor)
+            val quota = maxOf(1, blockLru.liveBlockCount / divisor)
             val stmtBlocks = blockLru.dropColdestBlocks(quota) { block ->
                 pins.hasPinnedIn(block shl shift, (block + 1) shl shift)
             }
@@ -2855,7 +3209,13 @@ internal class LazyStatementRecords(
             var stmtEntries = 0
             for (bi in 0 until cached.blockCount) {
                 // 非空块才有槽可清；判据不看 LRU 戳（武装之前填的块戳恒 0，按戳判会整片漏清）。
-                if (!cached.isEmptyBlock(bi)) stmtEntries += cached.clearSlots(bi, keepPinned)
+                if (!cached.isEmptyBlock(bi)) {
+                    val cleared = cached.clearSlots(bi, keepPinned)
+                    stmtEntries += cleared
+                    // 按条记账（PERF-STMT-BUDGET-ENTRIES）：按槽清掉的条数要从块与全表的总数里扣，
+                    // 否则逐出闸会把「已经还回去的条目」继续算作驻留。
+                    blockLru.noteSlotsCleared(bi, cleared)
+                }
                 // 钉住实例本来就不进块表（pins.put 命中即不入 cached），所以按槽清完的块通常是
                 // 空壳：空背衬一并弃掉，既省 16 KiB，也别让 census 把空壳读成「条目缓存还在」。
                 if (cached.isEmptyBlock(bi)) {
@@ -3002,12 +3362,26 @@ internal class LazyStatementRecords(
  * 一次 `LongArray` 写（与节点表 `nodeAt` 同口径：最坏只是戳略旧一点，不影响上界）。
  * [evictions] 与 [evictionSink] 用 @Volatile 发布，因为 census 读出面可能在别的线程（回调本身由调用方在物化锁内安装）。
  */
-private class StatementBlockLru(
+internal class StatementBlockLru(
     /** 逐出一块时的回收动作（`BlockRefs.clearBlock`）。 */
     private val clearBlock: (Int) -> Unit,
 ) {
-    /** 块数上界（0 = 未武装 = 无界；装载趟与编译器档口径）。 */
-    private var runtimeBlockBudget = 0
+    /**
+     * 条目数上界（0 = 未武装 = 无界；装载趟与编译器档口径）。
+     *
+     * **按条记账**（2026-12-11，PERF-STMT-BUDGET-ENTRIES）：判据是「本表**实际物化**的语句
+     * 条数之和」，不是「已分配块数 × 4,096」。旧口径把条目预算折成块数上界，块内填充稀疏时
+     * 有效容量被砍到零头 —— 设备实测一个 30 万条聚簇长页触及 491 块、平均每块只落 609 条
+     * （≈15% 填充），于是 131,072 条的账面预算实际只装得下 32×609 ≈ 1.95 万条真条目，
+     * 逐出闸被提前触发约 6.7 倍。改按条记账后同样账面预算装同样的真条目，**内存上界不变**。
+     */
+    private var runtimeEntryBudget = 0
+
+    /** 本表当前实际物化条数（[runtimeEntryBudget] 的被比较量；只在物化锁内写）。 */
+    private var liveEntries = 0
+
+    /** 每块已物化条数（按块下标；逐出/按槽清时扣减，与块槽表同源）。 */
+    private var filledPerBlock = IntArray(0)
 
     /** LRU 时钟（每次 touch 自增；Long 不回绕）。 */
     private var blockClock = 0L
@@ -3052,12 +3426,17 @@ private class StatementBlockLru(
      * @param blockCount 本表的总块数（[BlockRefs.blockCount]）
      */
     fun arm(maxEntries: Int, blockCount: Int) {
-        runtimeBlockBudget = ((maxEntries + BlockRefs.BLOCK - 1) / BlockRefs.BLOCK).coerceAtLeast(2)
+        // 条目预算按条记账（见 runtimeEntryBudget 的 KDoc）：maxEntries 直接就是条数上界，
+        // 不再折成块数。`coerceAtLeast(2 块)` 的病根（正在跑的块 + 即将填的块互相顶掉）在
+        // 按条记账下自然成立，无需再抬。
+        runtimeEntryBudget = maxEntries.coerceAtLeast(BlockRefs.BLOCK * 2)
         blockStamps = LongArray(blockCount)
         refBits = BooleanArray(blockCount)
+        filledPerBlock = IntArray(blockCount)
         hand = 0
         blockClock = 0L
         liveBlocks = 0
+        liveEntries = 0
     }
 
     /** 摸一块（命中与填块都调）：刷新访问戳并置第二机会位。未武装（戳表未分配）零成本直返。 */
@@ -3067,19 +3446,41 @@ private class StatementBlockLru(
         refBits[bi] = true
     }
 
-    /** 填块路径：新块计入 [liveBlocks]，超预算就按二次机会逐出一块。 */
+    /** 填一条进块 [bi]：条数记账 + 刷戳；超条目预算就按二次机会逐出一块。 */
     fun touchOnFill(bi: Int) {
         if (blockStamps.isEmpty()) return
         if (blockStamps[bi] == 0L) liveBlocks++
+        filledPerBlock[bi]++
+        liveEntries++
         touch(bi)
-        if (liveBlocks > runtimeBlockBudget) evictSecondChance()
+        if (liveEntries > runtimeEntryBudget) evictSecondChance()
+    }
+
+    /**
+     * 按槽清空后的记账（[LazyStatementRecords.runtimeCacheRelease] 的分片档/按槽档）：
+     * 清掉 [n] 条就从块 [bi] 与本表的总数里扣掉，否则按条记账的上界会虚高。
+     */
+    fun noteSlotsCleared(bi: Int, n: Int) {
+        if (n <= 0 || bi !in filledPerBlock.indices) return
+        val drop = minOf(n, filledPerBlock[bi])
+        filledPerBlock[bi] -= drop
+        liveEntries -= drop
+    }
+
+    /** 逐出一块时扣掉它名下记着的条数（[clearBlock] 之前调）。 */
+    private fun releaseBlockEntries(bi: Int) {
+        val n = filledPerBlock[bi]
+        if (n > 0) {
+            filledPerBlock[bi] = 0
+            liveEntries -= n
+        }
     }
 
     /**
      * 逐出一块：CLOCK 扫描，带第二机会位的块先清位留到下一圈；扫完一圈全带位 ⇒ 退化为最冷块。
      *
-     * 与旧 [evictColdest] 的差别只在**选谁**：戳清零、liveBlocks 递减、evictions 累计、
-     * [evictionSink] 触发这四条逐字同源。
+     * 与旧实现（单独的「逐出最冷块」函数）的差别只在**选谁**，戳清零、条数扣减、
+     * `liveBlocks` 递减、`evictions` 累计、[evictionSink] 触发这几条逐字同源。
      */
     private fun evictSecondChance() {
         val n = blockStamps.size
@@ -3098,31 +3499,21 @@ private class StatementBlockLru(
             }
         }
         if (victim < 0) {
-            evictColdest()
-        } else {
-            clearBlock(victim)
-            blockStamps[victim] = 0L
-            refBits[victim] = false
-            liveBlocks--
-            evictions++
-            evictionSink?.invoke()
-        }
-    }
-
-    /** 逐出最冷块（戳最小者）；只作 [evictSecondChance] 的退化档（整圈全带二次机会位时）。 */
-    private fun evictColdest() {
-        var coldest = -1
-        var coldestStamp = Long.MAX_VALUE
-        for (i in blockStamps.indices) {
-            val s = blockStamps[i]
-            if (s != 0L && s < coldestStamp) {
-                coldestStamp = s
-                coldest = i
+            // 退化档：整圈全带二次机会位 ⇒ 直接选最冷块（戳最小者）。
+            var coldestStamp = Long.MAX_VALUE
+            for (i in blockStamps.indices) {
+                val s = blockStamps[i]
+                if (s != 0L && s < coldestStamp) {
+                    coldestStamp = s
+                    victim = i
+                }
             }
+            if (victim < 0) return
         }
-        if (coldest < 0) return
-        clearBlock(coldest)
-        blockStamps[coldest] = 0L
+        releaseBlockEntries(victim)
+        clearBlock(victim)
+        blockStamps[victim] = 0L
+        refBits[victim] = false
         liveBlocks--
         evictions++
         // 纪元 ++ 在调用方的物化锁内 ⇒ 「块已清空」与「纪元已变」对别的线程是同一次发布，
@@ -3133,7 +3524,7 @@ private class StatementBlockLru(
     /**
      * 堆压回收：把**所有**已分配的块整块清掉（[keep] 返回 true 的块留下），返回清掉的块数。
      *
-     * 与 [evictColdest] 的区别只有触发源（堆水位 vs 超额填块）与粒度（全部 vs 最冷一块）：
+     * 与 [evictSecondChance] 的区别只有触发源（堆水位 vs 超额填块）与粒度（全部 vs 最冷一块）：
      * 戳清零同样成立「有戳 ⟺ 已分配」不变式，[evictions] 同样累计，[evictionSink] 同样在
      * 调用方的物化锁内触发一次（让 VM 的语句备忘整表失效 —— 清的可能不止一块）。
      *
@@ -3144,6 +3535,7 @@ private class StatementBlockLru(
         var cleared = 0
         for (i in blockStamps.indices) {
             if (blockStamps[i] != 0L && !keep(i)) {
+                releaseBlockEntries(i)
                 clearBlock(i)
                 blockStamps[i] = 0L
                 refBits[i] = false
@@ -3159,7 +3551,15 @@ private class StatementBlockLru(
     }
 
     /** 当前已分配（有戳）的块数（部分回收取配额用）。 */
-    fun liveBlockCount(): Int = liveBlocks
+    val liveBlockCount: Int get() = liveBlocks
+
+    /**
+     * 当前实际驻留条目数（按条记账口径的诊断读数）。
+     *
+     * 与 [liveBlockCount] 的差别就是这次改造的理由：块宽 4,096，稀疏填充时块数 × 4,096
+     * 会高估驻留量数倍 —— 诊断面用这条判断「预算真的用满了，还是被稀疏块账面吃掉了」。
+     */
+    val liveEntryCount: Int get() = liveEntries
 
     /**
      * 堆压回收的**分片档**：只清最冷的 [limit] 块（[skip] 返回 true 的块跳过，调用方用来避开
@@ -3190,6 +3590,7 @@ private class StatementBlockLru(
             if (coldest < 0) {
                 pass++
             } else {
+                releaseBlockEntries(coldest)
                 clearBlock(coldest)
                 blockStamps[coldest] = 0L
                 refBits[coldest] = false
@@ -3205,8 +3606,11 @@ private class StatementBlockLru(
     }
 
     /**
-     * 按槽回收的记账（[dropAll] 之外的另一半）：块里的钉住实例还要留在原下标上，
+     * 按槽回收的纪元回调（[dropAll] 之外的另一半）：块里的钉住实例还要留在原下标上，
      * 所以只清槽不弃块 —— 但清掉的槽照样让 VM 的 L1 备忘失效，故触发一次纪元回调。
+     *
+     * 条数记账由 [noteSlotsCleared] 单点扣减（块内条数与全表总数）；这里**不再**重复减
+     * [liveEntries] —— 否则按槽释放的条目会被扣两次，账面驻留偏低、准入闸延迟逐出。
      */
     fun releaseSlots(count: Int) {
         if (count <= 0) return
@@ -3214,11 +3618,15 @@ private class StatementBlockLru(
     }
 
     /**
-     * 弃掉一个已清空的块：戳清零、[liveBlocks] 递减、[evictions] 累计，与 [evictColdest] 同口径。
+     * 弃掉一个已清空的块：戳清零、[liveBlocks] 递减、[evictions] 累计，与 [evictSecondChance] 同口径。
      * 戳本就 0（武装前就填过 / 已被 [dropAll] 弃掉）时只清戳、不动计数 —— 那种块没有计数可减。
+     *
+     * 按条记账后块可能「戳在、槽已空」，这里一并把它名下残留条数清零（正常情况下
+     * [noteSlotsCleared] 已经扣干净，这一句只是幂等兜底）。
      */
     fun dropEmptied(bi: Int) {
         if (bi in blockStamps.indices && blockStamps[bi] != 0L) {
+            releaseBlockEntries(bi)
             blockStamps[bi] = 0L
             refBits[bi] = false
             liveBlocks--
@@ -3969,7 +4377,7 @@ internal class ErbcStreamDecoder private constructor(
                     // 不该拖到运行期才爆。
                     // 注意：扫描走的是**另一个**游标（上面新建的），`cur` 仍停在节点表起点；
                     // 池根表必须从算好的 `rootsStart` 读（扫描自检已保证它就是正确边界）。
-                    val roots = StreamCursor(win, rootsStart, fileSize).u32Array(poolCount)
+                    val roots = StreamCursor(win, rootsStart, fileSize).u32Array(poolCount, "表达式池根下标表")
                     for (k in roots.indices) {
                         val r = roots[k]
                         if (r < 0 || r >= nodeCount) {
@@ -4986,6 +5394,27 @@ internal class RecordSource(
     /** 当前已分配（有背衬数组）的块数（census 取数面；O(块位表) 扫描，恒廉价）。 */
     fun cachedNodeBlocks(): Int = nodes.allocatedBlocks()
 
+    /**
+     * 诊断 / A-B 专用：切串表短串备忘上界（见 [StreamStringTable.shortMemoLimitForDiag]）。
+     * 缺省不调用 ⇒ 生产口径一字不变。
+     */
+    internal fun setRuntimeShortMemoLimitForDiag(limit: Int) {
+        strings.shortMemoLimitForDiag = limit
+    }
+
+    /** 诊断 / A-B 专用：切直接映射短串缓存槽数（见 [StreamStringTable.shortMemoDirectSlotsForDiag]）。 */
+    internal fun setRuntimeShortMemoDirectSlotsForDiag(slots: Int) {
+        strings.shortMemoDirectSlotsForDiag = slots
+    }
+
+    /** 诊断 / A-B 专用：物化时跳过源码行解码（见 [skipRawForDiag]）。 */
+    internal fun setRuntimeSkipRawForDiag(skip: Boolean) {
+        skipRawForDiag = skip
+    }
+
+    /** PERF-RAW-LAZY 探针开关，缺省 false（原样解码 `raw`）。 */
+    private var skipRawForDiag = false
+
     /** 装载收尾武装（`armRuntimeBudgets` 接线）；对未武装实例零影响。 */
     fun armRuntimeNodeBudget(maxEntries: Int) {
         val budgetBlocks = ((maxEntries + BlockRefs.BLOCK - 1) / BlockRefs.BLOCK).coerceAtLeast(2)
@@ -5322,7 +5751,7 @@ internal class RecordSource(
     ): VarRef {
         val e = child(self, index)
         return e as? VarRef
-            ?: throw ErbcDecodeException(0, "节点 $index 应为 VarRef，实为 ${e.javaClass.simpleName}")
+            ?: throw ErbcDecodeException(0, "节点 $index 应为 VarRef，实为 ${e.typeSimpleName()}")
     }
 
     private fun varRefOpt(
@@ -5785,7 +6214,14 @@ internal class RecordSource(
     fun readStatement(cur: StreamCursor): Statement {
         val tag = cur.u8()
         val line = cur.i32()
-        val raw = str(cur.u32())
+        // PERF-RAW-LAZY 探针开关：`raw` 是整行源码（长串，短路备忘覆盖不到），只在报错面被读。
+        // 跳过解码时游标必须照常前进，否则后面所有字段错位。
+        val raw = if (skipRawForDiag) {
+            cur.u32()
+            ""
+        } else {
+            str(cur.u32())
+        }
         val codeName = str(cur.u32())
         val code = functionCode(codeName)
         val s: Statement = when (tag) {
@@ -5863,10 +6299,10 @@ internal class RecordSource(
         // 引用比较与 `s.code.name != codeName` 等价：枚举是单例，同名必同实例 —— 省掉每条语句
         // 一次字符串比较（`functionCode` 已给出 `code`，这里是同一实例的快路径）。
         if (s.code !== code) {
-            throw ErbcDecodeException(0, "语句 ${s.javaClass.simpleName} 的 code(${s.code.name}) 与记录里的 $codeName 不符")
+            throw ErbcDecodeException(0, "语句 ${s.typeSimpleName()} 的 code(${s.code.name}) 与记录里的 $codeName 不符")
         }
         if (s.raw != raw) {
-            throw ErbcDecodeException(0, "语句 ${s.javaClass.simpleName} 的 raw 与记录不一致")
+            throw ErbcDecodeException(0, "语句 ${s.typeSimpleName()} 的 raw 与记录不一致")
         }
         return s
     }
@@ -5937,3 +6373,9 @@ private const val SHORT_MEMO_MAX_BYTES = 24
 
 /** 惰性档短串备忘的条目下标闸：引用槽至多 1 MiB（256 K 项 × 4 B）。 */
 private const val SHORT_MEMO_ENTRY_LIMIT = 1 shl 18
+
+/**
+ * 直接映射短串缓存的缺省槽数（PERF-STRMEMO-MIN）：262,144 槽 = key 1 MiB + 值引用 1 MiB，
+ * 设备热态实测 avg 8.65 µs/条，比同容量的下标截断档 9.83 省 12%。0 = 退回下标截断档。
+ */
+private const val SHORT_MEMO_DIRECT_SLOTS = 1 shl 18

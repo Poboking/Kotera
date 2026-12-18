@@ -190,6 +190,17 @@ object Cli {
   explore ... --boot-only
       只引导不跑局（obs-compat512）：引导到落 <out>/seed.dbg 即收工，不跑任何局；
       与 --soak-min 互斥。缺省关 = 既有行为
+  bench-load
+      性能度量：走真实装配链（loadMapped + BootMetadata.read + GameSession 装配）只装载不执行，
+      输出 phase=<名> ms=<值> 与 bench=load status=PASS elapsedMs=<值>（供 devtools/perf_vm.py）
+  bench-exec
+      性能度量：编译内置固定 ERB 脚本并调用入口函数一次（无输入等待、不选选项），
+      输出 bench=exec status=PASS steps=<值> elapsedMs=<值> nsPerStep=<值>
+  kernel-oracle --fixture <file.erb|目录> --out <目录> [--entry MAIN]
+      M0 golden 捕获（CONTRACT-RUST-KERNEL §4.4）：在内存中编译 fixture ERB 并调用入口，
+      写 <out>/events.jsonl（print/newline 事件，UTF-16LE 小写 hex）与 <out>/state.json
+      （return_int/rng_state_hex/pc/call_depth）。--fixture 缺省目录时取其中的 m0_flow.erb。
+      退出码 0 成功 / 1 用法或装配错误 / 2 fixture 不存在。
   help
 """
 
@@ -210,6 +221,7 @@ object Cli {
                 "vars" -> CmdVars.run(parsed, out, err)
                 "disasm" -> CmdDisasm.run(parsed, out, err)
                 "srcmap" -> CmdSrcMap.run(parsed, out, err)
+                "shots" -> CmdShots.run(parsed, out)
                 "sweep" -> CmdSweep.run(parsed, out, err)
                 "recheck" -> CmdRecheck.run(parsed, out, err)
                 "ledger" -> CmdLedger.run(parsed, out, err)
@@ -221,6 +233,9 @@ object Cli {
                 "heap" -> CmdHeap.run(out)
                 "moddiag" -> CmdModDiag.run(parsed, out)
                 "modlist" -> CmdModList.run(parsed, out)
+                "bench-load" -> CmdBench.runLoad(parsed, out)
+                "bench-exec" -> CmdBench.runExec(parsed, out)
+                "kernel-oracle" -> CmdKernelOracle.run(parsed, out, err)
                 "log" -> CmdLog.run(args, out, err)
                 "explore" -> run {
                     CmdExplore.policyFactory = CmdExplore.PolicyFactory { name, seed -> createExplorePolicy(name, seed) }
@@ -268,6 +283,10 @@ class Args private constructor(
             "--tags", "--watch", "--max",
             // DBG-TOOLING 波：recheck 的状态过滤条；产物新鲜度校验的源码树根（缺省自动定位）。
             "--status", "--source-root",
+            // SCREENSHOT-SWEEP：call --shot 的出图旋钮（渲染口径与 :desktop / uipreview 同源）。
+            "--shot", "--screen", "--columns", "--dpi", "--plan", "--frames", "--seed", "--png-encoder", "--load-slot",
+            // WAVE-18 kernel-oracle 子命令：M0 夹具与 golden 输出目录、入口函数。
+            "--fixture", "--entry",
         ) + CmdExplore.VALUE_OPTS_NEEDED + CmdSrcMap.VALUE_OPTS_NEEDED
 
         fun parse(tokens: List<String>): Args {

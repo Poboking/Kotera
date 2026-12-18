@@ -10,7 +10,7 @@ package com.eratw.port.modapi
  *
  * ## 为什么 mod 侧另有一套声明类型（不复用 core 类型）
  *
- * §18.2 铁边界：mod 作者只依赖 :himera-api，不依赖 :core-vm。故声明形态在 facade 侧独立定义
+ * §18.2 铁边界：mod 作者只依赖 :mod-api，不依赖 :core-vm。故声明形态在 facade 侧独立定义
  * （干净语义），由适配器翻译进 core 权威类型（`ComponentSchema`/`EntityArchetype`/
  * `RelationshipSchema`/`CsvKeywordPatch`/`CsvValuePatch`/`DimSpec`）。完整校验（字段去重、
  * entityRef⇒整型、op/value 配对、autoInverse 反向边可解析、CSV 两阶段动态 ID）由 core 类型

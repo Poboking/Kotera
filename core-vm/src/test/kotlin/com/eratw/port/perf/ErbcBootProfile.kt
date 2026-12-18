@@ -70,7 +70,7 @@ fun main() {
 
     // ---- 2) meta（49MB 侧车解析）----
     val tMeta = System.nanoTime()
-    val metadata = if (Files.isRegularFile(metaFile)) BootMetadata.read(metaFile) else error("缺 program.meta")
+    val metadata = if (Files.isRegularFile(metaFile)) BootMetadata.read((metaFile).toString()) else error("缺 program.meta")
     val metaMs = (System.nanoTime() - tMeta) / 1_000_000L
 
     // ---- 3) 会话装配（CSV 总装 + #DIM 安装 + ProcessRuntime 建表）----

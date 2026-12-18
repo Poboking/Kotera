@@ -58,7 +58,7 @@ enum class ModPermission(
     /** 角色实体（`EntityApi`）：新增 / 改动角色与关系。 */
     ENTITY("entity"),
 
-    /** 随机数（`RandomApi`）：需要与引擎同一条 RNG 流。 */
+    /** 随机数（`RandomApi`）：独立 SFMT19937 派生流，不与引擎主 RNG 共流。 */
     RANDOM("random"),
 
     /** 音频（`AudioApi`）：播放 / 注册音效与 BGM。 */

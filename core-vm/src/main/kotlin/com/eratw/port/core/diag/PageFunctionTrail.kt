@@ -1,5 +1,7 @@
 package com.eratw.port.core.diag
 
+import kotlin.concurrent.Volatile
+
 /**
  * 「本页函数流水」：最近 N 次**进帧**的 ERB 函数下标环形流水（观察面，非语义）。
  *

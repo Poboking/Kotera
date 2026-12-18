@@ -203,7 +203,7 @@ private class AggregateSqlEnv(root: Path) {
     init {
         val base = AggregateBaseCtx()
         base.variables = store
-        ctx = BuiltinEvalContext(base, store, AggregateHost(RootedFileOps(root), driver))
+        ctx = BuiltinEvalContext(base, store, AggregateHost(RootedFileOps((root).toString()), driver))
     }
 
     /** 取 `store.aux` 的 `"sql"` 槽；没建过 / 被 clear 后为 null。 */

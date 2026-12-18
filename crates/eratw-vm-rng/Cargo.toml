@@ -1,0 +1,9 @@
+[package]
+name = "eratw-vm-rng"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "SFMT19937（原版 MTRandom）逐位复刻：状态 = 624×u32 + idx，零依赖"
+
+[dependencies]

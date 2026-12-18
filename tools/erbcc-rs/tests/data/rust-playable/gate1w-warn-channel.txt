@@ -13,7 +13,7 @@
 两腿告警文本逐字相等：True
 load_warnings_count 4　sha256 8c1ad5ae22b22668ff45e319a36f9b67b374b172dbaaf0cb7d9959d1bde1ef9b
 
-## 基准（docs/agent/golden-pc-loadwarnings.txt）的第二列，逐行原样
+## 基准（docs/golden-pc-loadwarnings.txt）的第二列，逐行原样
 基准 函数"@G12_FUNC"已经被定义过(GOLDEN_12_SYMBOLS.ERB的39行)
 基准 函数"@G12_PLAIN"已经被定义过(GOLDEN_12_SYMBOLS.ERB的48行)
 基准 函数"@G12_PLAIN"已经被定义过(GOLDEN_12_SYMBOLS.ERB的48行)

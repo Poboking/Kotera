@@ -15,7 +15,7 @@ import com.eratw.port.modapi.JobHandler
 import com.eratw.port.modapi.PhaseContext
 import com.eratw.port.modapi.PhaseHandler
 import com.eratw.port.modapi.Registration
-import java.util.Locale
+import com.eratw.port.core.host.TextCase
 
 /**
  * 游戏相位派发器（§20.2，ABI-10 Candidate；纯 JVM，无静态可变全局）。
@@ -161,7 +161,7 @@ class PhaseRegistry private constructor(
             key = phase,
             outcome = DiagnosticOutcome.FAILED,
             reasonCode = "HANDLER_THREW",
-            detail = { cause.javaClass.simpleName.ifEmpty { cause.javaClass.name } },
+            detail = { cause::class.simpleName.orEmpty().ifEmpty { cause::class.qualifiedName.orEmpty() } },
         )
     }
 
@@ -203,7 +203,7 @@ class PhaseRegistry private constructor(
             diagnostics: RuntimeDiagnostics? = null,
         ): PhaseRegistry = PhaseRegistry(declarations.toList(), packageOrder, diagnostics)
 
-        private fun canonical(name: String): String = name.trim().uppercase(Locale.ROOT)
+        private fun canonical(name: String): String = TextCase.upper(name.trim())
     }
 }
 
@@ -615,7 +615,7 @@ class JobScheduler private constructor(
                 key = key,
                 outcome = outcome,
                 reasonCode = reasonCode,
-                detail = { cause.javaClass.simpleName.ifEmpty { cause.javaClass.name } },
+                detail = { cause::class.simpleName.orEmpty().ifEmpty { cause::class.qualifiedName.orEmpty() } },
             )
         }
     }
@@ -855,7 +855,7 @@ class JobScheduler private constructor(
             return JobScheduler(slots, nextFire, templateSlots, restored, seq, diagnostics)
         }
 
-        private fun canonical(name: String): String = name.trim().uppercase(Locale.ROOT)
+        private fun canonical(name: String): String = TextCase.upper(name.trim())
 
         private fun keyOf(packageId: String, jobId: String): String = "$packageId::$jobId"
 

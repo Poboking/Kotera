@@ -1,8 +1,7 @@
 package com.eratw.port.core.config
 
-import java.nio.charset.StandardCharsets
-import java.nio.file.Files
-import java.nio.file.Path
+import com.eratw.port.core.proc.defaultFileSystemPort
+import com.eratw.port.spi.FileSystemPort
 
 /**
  * 原版 `setting.json`（`JSONConfigData`）里本引擎**有消费点**的开关。
@@ -81,27 +80,41 @@ data class JsonSetting(
             return out
         }
 
-        fun loadFile(path: Path): JsonSetting {
-            // Files.readString 是 Java 11 API（android.jar 编译面没有，真机必 NoSuchMethodError）
-            // —— 平台 API 兼容闸（AndroidApiCompatTest）已抓过 EmueraConfigParser 的同形病灶
-            // （见该文件 readConfigLines 的注释，2026-10-22）。这里改走同一口径：
-            // readAllBytes + UTF-8 严格解码（REPORT），非法字节回落缺省 —— 与下方 catch 的
-            // 「读失败一律回落」语义一致（setting.json 原版就是 System.Text.Json 容忍缺文件/坏文件）。
-            val bytes = if (Files.isRegularFile(path)) {
-                runCatching { Files.readAllBytes(path) }.getOrNull() ?: return JsonSetting()
+        fun loadFile(
+            path: String,
+            files: FileSystemPort = defaultFileSystemPort(),
+        ): JsonSetting {
+            // 读字节走 FileSystemPort；UTF-8 严格解码（REPORT），非法字节/读失败一律回落缺省
+            // （setting.json 原版就是 System.Text.Json 容忍缺文件/坏文件）。
+            val bytes = if (files.isFile(path)) {
+                runCatching { files.readBytes(path) }.getOrNull()
             } else {
-                return JsonSetting()
+                null
             }
-            val text = runCatching {
-                StandardCharsets.UTF_8.newDecoder()
-                    .decode(java.nio.ByteBuffer.wrap(bytes))
-                    .toString()
-            }.getOrNull() ?: return JsonSetting()
-            return parse(text)
+            val text = bytes?.let {
+                runCatching {
+                    java.nio.charset.StandardCharsets.UTF_8.newDecoder()
+                        .decode(java.nio.ByteBuffer.wrap(it))
+                        .toString()
+                }.getOrNull()
+            }
+            return if (text == null) JsonSetting() else parse(text)
         }
 
         /** `<gameRoot>/setting.json`（原版 `Program.ExeDir + "setting.json"`）。 */
-        fun loadGameDir(gameRoot: Path): JsonSetting = loadFile(gameRoot.resolve(FILE_NAME))
+        fun loadGameDir(
+            gameRoot: String,
+            files: FileSystemPort = defaultFileSystemPort(),
+        ): JsonSetting {
+            val target = files.resolve(gameRoot, FILE_NAME) ?: return JsonSetting()
+            return loadFile(target, files)
+        }
+
+        /** 过渡重载：GameSession 等仍传 java.nio.file.Path；跨模块调用方迁 String 后删除。 */
+        fun loadFile(path: java.nio.file.Path): JsonSetting = loadFile(path.toString())
+
+        /** 过渡重载：GameSession 等仍传 java.nio.file.Path；跨模块调用方迁 String 后删除。 */
+        fun loadGameDir(gameRoot: java.nio.file.Path): JsonSetting = loadGameDir(gameRoot.toString())
 
         const val FILE_NAME: String = "setting.json"
     }

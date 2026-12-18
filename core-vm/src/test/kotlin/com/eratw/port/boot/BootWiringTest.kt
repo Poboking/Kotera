@@ -98,7 +98,7 @@ class BootWiringTest {
             Files.createDirectories(root.resolve("resources/sub"))
             Files.writeString(root.resolve("resources/sub/a.xml"), "<sprites/>")
             Files.writeString(root.resolve("resources/sub/b.txt"), "keep")
-            val host = ConsoleBuiltinHost(root)
+            val host = ConsoleBuiltinHost((root).toString())
             val ops = host.fileOps
             assertNotNull(ops, "RootedBuiltinHost 必须给出 fileOps")
             // 读相对 ExeDir 解析（原版 Program.ExeDir 口径，core/proc/BootHosts.kt:19-33）

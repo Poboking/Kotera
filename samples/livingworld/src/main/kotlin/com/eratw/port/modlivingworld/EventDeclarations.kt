@@ -1,3 +1,10 @@
+/**
+ * C 档：引 mod-api jvmMain 的 EraMod（mod-api/src/jvmMain/kotlin/com/eratw/port/modapi/EraMod.kt）；ModCarrier、
+ * ModCarrierDeclaration（mod-api/src/jvmMain/kotlin/com/eratw/port/modapi/ModCarrier.kt）；依赖 jvmMain 生成代码
+ * LwEventKeys（samples/livingworld/src/generated/kotlin/com/eratw/port/modlivingworld/generated/LwEvent.kt；
+ * generated 仅经 jvmMain srcDir 接入）；依赖同模块 jvmMain 兄弟
+ * EventMod（samples/livingworld/src/jvmMain/kotlin/com/eratw/port/modlivingworld/EventMod.kt）
+ */
 package com.eratw.port.modlivingworld
 
 import com.eratw.port.modapi.EraMod

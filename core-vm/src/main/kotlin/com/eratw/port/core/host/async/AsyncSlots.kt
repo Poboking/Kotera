@@ -1,6 +1,7 @@
 package com.eratw.port.core.host.async
 
 import com.eratw.port.core.host.RuntimeAux
+import kotlin.concurrent.Volatile
 
 /**
  * [AsyncDispatcher] 在每 VM 一份的 [RuntimeAux] 上的装配槽名（与 `sharpMethods` /

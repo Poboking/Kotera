@@ -1,7 +1,6 @@
-package com.eratw.port.platform
-
-import com.eratw.port.platform.jvm.JvmFileSystemPort
-import com.eratw.port.platform.jvm.classifyIo
+package com.eratw.port.spi
+import com.eratw.port.spi.jvm.JvmFileSystemPort
+import com.eratw.port.spi.jvm.classifyIo
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.IOException

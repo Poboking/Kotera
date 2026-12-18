@@ -19,6 +19,8 @@ dependencies {
     api(project(":render"))
     // 公开签名也暴露 core-vm 的类型（SpritePool / RuntimeAux / GraphicsBuffer / GraphicsSink）。
     implementation(project(":core-vm"))
+    implementation(project(":render-ir"))
+    implementation(libs.twelvemonkeys.webp)
     testImplementation(kotlin("test"))
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)

@@ -1,5 +1,4 @@
-package com.eratw.port.platform
-
+package com.eratw.port.spi
 import org.junit.jupiter.api.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream

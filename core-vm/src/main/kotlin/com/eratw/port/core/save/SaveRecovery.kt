@@ -1,7 +1,5 @@
 package com.eratw.port.core.save
 
-import java.util.Locale
-
 /**
  * 存档事务的**恢复判定核心**（ERA Runtime 2.0 §8；ABI-6 的决策面）。
  *
@@ -260,6 +258,6 @@ object SaveRecovery {
         for (ch in raw) {
             require(ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F') { "$what 含非十六进制字符: $ch" }
         }
-        return raw.lowercase(Locale.ROOT)
+        return raw.lowercase()
     }
 }

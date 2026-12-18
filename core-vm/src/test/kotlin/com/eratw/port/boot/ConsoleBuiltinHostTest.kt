@@ -84,7 +84,7 @@ class ConsoleBuiltinHostTest {
             console.setAlignment(Alignment.CENTER)
             console.setRedraw(1)
 
-            val host: BuiltinHost = ConsoleBuiltinHost(root, console)
+            val host: BuiltinHost = ConsoleBuiltinHost((root).toString(), console)
 
             // 接口委托的默认实现会在 RootedBuiltinHost 上求值 → null；显式覆写必须给出本类的 sink。
             assertSame(console, host.consoleSink, "consoleSink 被转发给了委托对象")
@@ -113,7 +113,7 @@ class ConsoleBuiltinHostTest {
     fun `lineIsEmpty 跟随 printingBufferEmpty 而不是显示行`() =
         withTempRoot("eratw-console-buffer") { root ->
             val console = LineBufferConsoleSink(clientWidth = 200)
-            val host: BuiltinHost = ConsoleBuiltinHost(root, console)
+            val host: BuiltinHost = ConsoleBuiltinHost((root).toString(), console)
 
             assertTrue(console.printingBufferEmpty)
             assertTrue(host.lineIsEmpty, "初始无待决内容 → LINEISEMPTY=1")
@@ -141,8 +141,8 @@ class ConsoleBuiltinHostTest {
                     "DEFAULT ANSI ENCODING:CHINESE_HANS\n" +
                     "VALID EXTENSIONS FOR LOADTEXT AND SAVETEXT:xml,txt,json\n",
             )
-            val delegate = RootedBuiltinHost(root) { 1_234_567L }
-            val host: BuiltinHost = ConsoleBuiltinHost(root, null, delegate)
+            val delegate = RootedBuiltinHost((root).toString()) { 1_234_567L }
+            val host: BuiltinHost = ConsoleBuiltinHost((root).toString(), null, delegate)
 
             // 同源 = 同一个 Map 实例：显式转发，而不是在委托对象之外再装配一份表。
             assertSame(
@@ -168,7 +168,7 @@ class ConsoleBuiltinHostTest {
             Files.writeString(root.resolve("resources/sub/a.xml"), "<sprites/>")
             Files.writeString(root.resolve("resources/sub/b.txt"), "keep")
 
-            val host = ConsoleBuiltinHost(root)
+            val host = ConsoleBuiltinHost((root).toString())
             val ops = host.fileOps
 
             // 读 / 存在 / 递归枚举（ENUMFILES 口径）原样透传 RootedFileOps。
@@ -195,7 +195,7 @@ class ConsoleBuiltinHostTest {
     @Test
     fun `textBox 覆写后控制台状态可读写`() =
         withTempRoot("eratw-console-textbox") { root ->
-            val host: BuiltinHost = ConsoleBuiltinHost(root)
+            val host: BuiltinHost = ConsoleBuiltinHost((root).toString())
             val box = assertNotNull(host.textBox, "经 BuiltinHost 接口读到本类覆写，而不是委托的 null")
             box.setText("hello")
             assertEquals("hello", box.text)
@@ -209,7 +209,7 @@ class ConsoleBuiltinHostTest {
     @Test
     fun `无控制台时三项控制台属性按未接线口径回答`() =
         withTempRoot("eratw-console-none") { root ->
-            val host: BuiltinHost = ConsoleBuiltinHost(root)
+            val host: BuiltinHost = ConsoleBuiltinHost((root).toString())
             assertNull(host.consoleSink)
             assertNull(host.consoleStyle, "consoleSink 为 null 时不许编造快照")
             assertFalse(host.lineIsEmpty, "未接线 → false（BuiltinHost 的缺省口径）")
@@ -220,7 +220,7 @@ class ConsoleBuiltinHostTest {
     @Test
     fun `缺省像素尺度保持出厂值 headless 零行为差`() =
         withTempRoot("eratw-console-metrics-default") { root ->
-            val host: BuiltinHost = ConsoleBuiltinHost(root)
+            val host: BuiltinHost = ConsoleBuiltinHost((root).toString())
             // 出厂缺省逐项钉死：ConfigData.cs:66 FontSize=18、:56 WindowX=760、
             // :57,67 WindowY(480)-LineHeight(19)=461。经接口引用读 —— 构造属性覆写
             // 不许落在委托（RootedBuiltinHost）上，否则注入值全部失踪。
@@ -239,7 +239,7 @@ class ConsoleBuiltinHostTest {
             // 互不影响（折行口径不动，GFX-06 只换 CLIENTWIDTH 一族的读数）。
             val console = LineBufferConsoleSink(clientWidth = 110)
             val host: BuiltinHost = ConsoleBuiltinHost(
-                root,
+                (root).toString(),
                 console,
                 fontSize = 42,
                 clientWidth = 2400,
@@ -261,7 +261,7 @@ class ConsoleBuiltinHostTest {
     @Test
     fun `注入的 fontSize 进入 HTML 家族换算基准`() =
         withTempRoot("eratw-console-metrics-font") { root ->
-            val host: BuiltinHost = ConsoleBuiltinHost(root, null, fontSize = 42)
+            val host: BuiltinHost = ConsoleBuiltinHost((root).toString(), null, fontSize = 42)
             val ctx = hostCtx(host)
             // HTML_STRINGLEN 第二参非 0 = 原始像素宽（HtmlMethods.kt:72-83，spec
             // FunctionMethodCreator.cs:58-66）；宿主未接 measureText 时走内置等宽近似

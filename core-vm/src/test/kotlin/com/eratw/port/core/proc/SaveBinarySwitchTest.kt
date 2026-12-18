@@ -247,7 +247,7 @@ class SaveBinarySwitchTest {
         Assumptions.assumeTrue(corpus != null && corpus.isNotEmpty(), "未设 ERATW_CORPUS：跳过真实 emuera.config 读数")
         val erbRoot = Path.of(corpus!!)
         val gameRoot = erbRoot.parent ?: erbRoot
-        val overrides = RootedBuiltinHost(gameRoot).configOverrides
+        val overrides = RootedBuiltinHost((gameRoot).toString()).configOverrides
         val raw = overrides.entries.firstOrNull {
             it.key.trim().uppercase() == "USE THE BINARY FORMAT FOR SAVING DATA"
         }
@@ -265,7 +265,7 @@ class SaveBinarySwitchTest {
         val gameRoot = erbRoot.parent ?: erbRoot
         val cfg = DimParseConfig(
             systemSaveInBinary = SystemVariableBootstrap.systemSaveInBinaryFrom(
-                RootedBuiltinHost(gameRoot).configOverrides,
+                RootedBuiltinHost((gameRoot).toString()).configOverrides,
             ),
         )
         val store = VariableStore()

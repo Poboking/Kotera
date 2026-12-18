@@ -8,7 +8,7 @@
 #   registrations 投影 declaredTargetKey、L7 装配序（已知函数目录 → 首取 pipeline → install）、
 #   L8 集成测试、L11 vmdbg 输出、L12 架构文档。
 #   唯一未验证边界：语料 / 真机纵向对拍缺席（语料根为空，跑到真实 hook 调用序列的端到端对拍缺席），见第十节。
-# 契约来源：docs/agent/CONTRACT-HOOKGLOB1.md（§1 S1–S12、§3 manifest 最终口径）。
+# 契约来源：docs/CONTRACT-HOOKGLOB1.md（§1 S1–S12、§3 manifest 最终口径）。
 # 兄弟规约：specs/patch-format.yaml（补丁容器）、specs/loader.md（装载相位）、specs/erbm-format.md。
 # 术语：
 #   目标键   = 作者写在 manifest hook 声明里的函数名原文（大小写/空白未归一）
@@ -24,7 +24,7 @@
 schema: 1
 
 meta:
-  contract: docs/agent/CONTRACT-HOOKGLOB1.md
+  contract: docs/CONTRACT-HOOKGLOB1.md
   decision: 'ABI-9 函数 hook：槽声明来自链接期冻结的声明事务快照，运行期只绑定不新增（fail-closed）'
   implementation:
     - core-vm/src/main/kotlin/com/eratw/port/core/mod/HookTargetSelector.kt

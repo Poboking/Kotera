@@ -110,7 +110,7 @@ class ErbcArtifactManifestTest {
         }
 
         // ---- 装载侧读回：侧车摘要与清单摘要同源 ----
-        val loaded = BootMetadata.read(metaPath)
+        val loaded = BootMetadata.read((metaPath).toString())
         assertEquals(report.artifact.sha256, loaded.programSha256, "装回来的 programSha256 必须与 list 条目一致")
     }
 }

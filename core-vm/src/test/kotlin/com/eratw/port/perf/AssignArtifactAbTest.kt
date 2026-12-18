@@ -37,7 +37,7 @@ class AssignArtifactAbTest {
 
     private fun openSession(gameRoot: Path, dir: Path, save: Path): GameSession {
         val program = load(dir)
-        val metadata = BootMetadata.read(dir.resolve("program.meta"))
+        val metadata = BootMetadata.read((dir.resolve("program.meta")).toString())
         val session = GameSession(
             gameRoot = gameRoot,
             program = program,

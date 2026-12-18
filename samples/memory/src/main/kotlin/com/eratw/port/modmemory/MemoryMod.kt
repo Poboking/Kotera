@@ -1,3 +1,11 @@
+/**
+ * C 档：引 mod-api jvmMain 的 EraMod（mod-api/src/jvmMain/kotlin/com/eratw/port/modapi/EraMod.kt）；
+ * ModContext（mod-api/src/jvmMain/kotlin/com/eratw/port/modapi/ModContext.kt）；依赖 jvmMain 生成代码 MemoryFacade、
+ * MemoryKeys、MemoryView（samples/memory/src/generated/kotlin/com/eratw/port/modmemory/generated/Memory.kt；
+ * generated 仅经 jvmMain srcDir 接入）；依赖同模块 jvmMain 兄弟
+ * FactValues（samples/memory/src/jvmMain/kotlin/com/eratw/port/modmemory/FactValues.kt）；MemoryDeclarations、
+ * Provenance（samples/memory/src/jvmMain/kotlin/com/eratw/port/modmemory/MemoryDeclarations.kt）
+ */
 package com.eratw.port.modmemory
 
 import com.eratw.port.modapi.EntityId

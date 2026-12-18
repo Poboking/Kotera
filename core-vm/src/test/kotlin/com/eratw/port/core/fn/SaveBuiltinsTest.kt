@@ -170,7 +170,7 @@ class SaveBuiltinsTest {
     @Test
     fun `CHKDATA 三态与 RESULTS 描述`(@TempDir root: Path) {
         val store = VariableStore()
-        val host = RootedBuiltinHost(root)
+        val host = RootedBuiltinHost((root).toString())
         val ctx = builtinCtx(store, host)
 
         // ① 未存过
@@ -199,7 +199,7 @@ class SaveBuiltinsTest {
      */
     @Test
     fun `CHKDATA 非法参数回 Lang 原文`(@TempDir root: Path) {
-        val ctx = builtinCtx(VariableStore(), RootedBuiltinHost(root))
+        val ctx = builtinCtx(VariableStore(), RootedBuiltinHost((root).toString()))
         val neg = assertFailsWith<CodeEE> { ctx.callFunction("CHKDATA", listOf(Value.IntV(-1))) }
         assertEquals("CHKDATA函数: 第1个参数被是负值(-1)", neg.message)
         val big = assertFailsWith<CodeEE> {
@@ -223,7 +223,7 @@ class SaveBuiltinsTest {
         Files.writeString(root.resolve("emuera.config"), "USE SAV FOLDER:YES\n")
         val on = VariableStore()
         SaveWiring.install(on, SaveConfig(systemSaveInBinary = true, zipSaveData = true, useSaveFolder = true), 20)
-        val onHost = RootedBuiltinHost(root)
+        val onHost = RootedBuiltinHost((root).toString())
         assertTrue(onHost.useSaveFolder, "宿主条目必须与 SaveConfig 同向（生产里两者同源于开局三层链）")
         val onCtx = builtinCtx(on, onHost)
         assertTrue(fs(on, root, SaveConfig.ERATW).saveData(4, "in-sav"))
@@ -240,7 +240,7 @@ class SaveBuiltinsTest {
         Files.writeString(root.resolve("emuera.config"), "USE SAV FOLDER:NO\n")
         val off = VariableStore()
         SaveWiring.install(off, SaveConfig(systemSaveInBinary = true, zipSaveData = true, useSaveFolder = false), 20)
-        val offCtx = builtinCtx(off, RootedBuiltinHost(root))
+        val offCtx = builtinCtx(off, RootedBuiltinHost((root).toString()))
         assertEquals(0L, iv(offCtx.callFunction("CHKDATA", listOf(Value.IntV(3)))))
         assertEquals("in-sav", off.readStr("RESULTS", longArrayOf(0)))
         assertEquals(1L, iv(offCtx.callFunction("CHKDATA", listOf(Value.IntV(4)))))
@@ -255,10 +255,10 @@ class SaveBuiltinsTest {
     fun `SAVENOS 读 SaveWiring 的生效值否则回落宿主`(@TempDir root: Path) {
         val wired = VariableStore()
         SaveWiring.install(wired, SaveConfig.ERATW, 80)
-        assertEquals(80L, iv(builtinCtx(wired, RootedBuiltinHost(root)).callFunction("SAVENOS", emptyList())))
+        assertEquals(80L, iv(builtinCtx(wired, RootedBuiltinHost((root).toString())).callFunction("SAVENOS", emptyList())))
 
         val bare = VariableStore()
-        assertEquals(20L, iv(builtinCtx(bare, RootedBuiltinHost(root)).callFunction("SAVENOS", emptyList())))
+        assertEquals(20L, iv(builtinCtx(bare, RootedBuiltinHost((root).toString())).callFunction("SAVENOS", emptyList())))
     }
 
     // ------------------------------------------------------------------

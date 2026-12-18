@@ -10,8 +10,6 @@ import com.eratw.port.core.vars.DimVarSizes
 import com.eratw.port.core.vars.VariableRegistry
 import com.eratw.port.core.vars.VariableStore
 import com.eratw.port.core.vars.withPureStaticDimFolders
-import java.util.Locale
-
 /**
  * 全局 `#DIM` / `#DIMS` 原文 → [VariableStore] 的装载器（ERH 常量 + 全局变量）。
  *
@@ -175,7 +173,7 @@ object SystemVariableBootstrap {
         // 关键字归一必须锁 Locale.ROOT：tr/az locale 下默认 uppercase 会把 'i' 变 'İ'
         //（带组合点），`#dimf` 归一不出 `#DIMF` ⇒ 声明静默丢弃。与 erbcc 侧
         // CorpusCompile.splitDeclaration 的 CMP-44 承诺同口径（2026-11-02 审查修正）。
-        val keyword = text.substring(0, sp).uppercase(Locale.ROOT)
+        val keyword = text.substring(0, sp).uppercase()
         // `#DIMF` 是 4.981 fork 的浮点声明，与 #DIM 共用其余关键字规则（DimParser 同一分支）；
         // ERB 预扫描与运行期装配必须是同一份关键字集，否则「编译过、运行期未定义」。
         if (keyword != "#DIM" && keyword != "#DIMS" && keyword != "#DIMF") return null

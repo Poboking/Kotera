@@ -1,7 +1,5 @@
 package com.eratw.port.core.patch
 
-import java.util.Locale
-
 /**
  * 扩展能力声明（§20，ABI-9/10/11）—— 进声明事务的引擎侧权威形态（era-arch-v61u.md §20.4）。
  *
@@ -28,7 +26,7 @@ object BuiltinPhases {
 
     val ALL: Set<String> = setOf(DAY_START, DAY_END, ACTION)
 
-    fun canonical(name: String): String = name.trim().uppercase(Locale.ROOT)
+    fun canonical(name: String): String = name.trim().uppercase()
 }
 
 /**
@@ -68,7 +66,7 @@ data class HookDeclaration(
         require(!(allowEmpty && minMatches > 0)) { "allowEmpty=true 与 minMatches>0 互斥" }
     }
 
-    fun normalizedTargetKey(): String = targetKey.trim().uppercase(Locale.ROOT)
+    fun normalizedTargetKey(): String = targetKey.trim().uppercase()
 }
 
 /** 交互阶段钩子声明（§20.3，ABI-11）。 */

@@ -52,6 +52,13 @@ const IGNORE_TRIPLE_SYMBOL: KeySpec = KeySpec {
     en_text: "DO NOT PROCESS TRIPLE SYMBOLS INSIDE FORM",
 };
 
+/// `Config.UseERD`：spec: `ConfigData.cs:116`，出厂 `true`。
+const USE_ERD: KeySpec = KeySpec {
+    name: "USEERD",
+    jp_text: "ERD機能を利用する",
+    en_text: "USE ERD",
+};
+
 /// 词法阶段吃到的两条系统开关。缺省值 = `ConfigData` 的出厂值（spec: `ConfigData.cs:106` / `:116`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SystemLexerFlags {
@@ -86,16 +93,6 @@ impl SystemLexerFlags {
     pub fn from_config_text(text: &str) -> (Self, Vec<String>) {
         let mut flags = Self::default();
         let mut warnings = Vec::new();
-        flags.apply_config_text(text, &mut warnings);
-        (flags, warnings)
-    }
-
-    /// 单层文本 → 就地写入自身（三层链逐层调用；后层覆盖前层）。
-    ///
-    /// 与 [Self::from_config_text] 的差别只有「不清回出厂值」：链上每一层是**增量**应用
-    /// （spec: `ConfigData.cs:491-493` 的三次 `LoadConfig` 落在同一个 `ConfigData` 单例上）。
-    fn apply_config_text(&mut self, text: &str, warnings: &mut Vec<String>) {
-        let flags = self;
         let mut seen: Vec<&'static str> = Vec::new();
         for (idx, raw) in text.lines().enumerate() {
             match flags.apply_line(raw) {
@@ -114,6 +111,7 @@ impl SystemLexerFlags {
                 )),
             }
         }
+        (flags, warnings)
     }
 
     /// 读一个 config 文件（缺文件 → `io::Error`，由调用方决定是硬错还是退回出厂值）。
@@ -122,29 +120,15 @@ impl SystemLexerFlags {
         Ok(Self::from_config_text(&text))
     }
 
-    /// 从游戏根目录读**配置链**（原版 `ConfigData.LoadConfig` 的三层口径，
-    /// spec: `ConfigData.cs:479-510`；Kotlin 同位 `EmueraConfigParser.loadChainFromDisk`，
-    /// 消费点 `CorpusCompile.kt:624-626` → `LexerConfig.fromConfigStore`）。
+    /// 从游戏根目录读 `emuera.config`（`ConfigData.configPath` 的落点：`Program.CsvDir` = 根）。
     ///
-    /// 层序与优先级（[chain_files] 给出层文件）：
-    /// `CsvDir/_default.config`（缺则 `default.config`）→ `ExeDir/emuera.config` →
-    /// `CsvDir/_fixed.config`（缺则 `fixed.config`），后层覆盖前层，缺层**静默跳过**。
-    ///
-    /// 为什么必须是三层而不是 `<root>/emuera.config` 一层：第三方语料常把词法开关写在
-    /// `CSV/_fixed.config` 里。判例 eraMaouEx：根下无 `emuera.config`，而
-    /// `CSV/_fixed.config` 有 `FORM中の三連記号を展開しない:YES` ⇒ 只看一层会退回出厂
-    /// `ignore_triple_symbol=false`，FORM 串里的 `==============` / `***` 被当三连记号的
-    /// 展开点（`lexer.rs` 的 `analyse_formatted_string`），产物段 3 少 124 B、meta 多 8 B。
+    /// 文件不存在时返回出厂值 + 一条告警 —— 原版此时会 `SaveConfig()` 落一份新文件
+    /// （spec: `ConfigData.cs:726-730`），移植侧不写盘，只把「没有配置文件」讲清楚。
     pub fn from_game_root(root: &Path) -> (Self, Vec<String>) {
-        let mut flags = Self::default();
-        let mut warnings = Vec::new();
-        for (_, path) in chain_files(root) {
-            match fs::read_to_string(&path) {
-                Ok(text) => flags.apply_config_text(&text, &mut warnings),
-                Err(e) => warnings.push(format!("读 {} 失败（{e}），按上一层处理", path.display())),
-            }
+        match Self::from_config_file(&root.join("emuera.config")) {
+            Ok(v) => v,
+            Err(e) => (Self::default(), vec![format!("读 {} 失败（{e}），按出厂值处理", root.join("emuera.config").display())]),
         }
-        (flags, warnings)
     }
 
     /// 解析单行并写入自身（供 [`Self::from_config_text`] 与单测复用）。
@@ -227,6 +211,52 @@ fn parse_bool(value: &str) -> Option<bool> {
     }
 }
 
+/// 读 `Config.UseERD`：`--require-fold` 的 ERD 分档闸（Kotlin `CorpusCompile.kt:669`）。
+///
+/// 读链照 `EmueraConfigParser.loadChainFromDisk`（jvmMain `config/ConfigSpec.kt`）：
+/// `<CSV>/_default.config|default.config` → `<game>/emuera.config` →
+/// `<CSV>/_fixed.config|fixed.config`（后层覆盖前层；缺层静默跳过）。
+/// 值非法 / 行形状畸形一律保留旧值（同 `ConfigItem.tryParse` 失败口径）。
+/// `CSV` 目录取 `<game>/CSV`，不存在时退回 `<game>` 自身。
+pub fn use_erd_enabled(game_root: &Path) -> bool {
+    let csv = if game_root.join("CSV").is_dir() {
+        game_root.join("CSV")
+    } else {
+        game_root.to_path_buf()
+    };
+    let pick = |dir: &Path, names: &[&str]| -> Option<PathBuf> {
+        names.iter().map(|n| dir.join(n)).find(|p| p.is_file())
+    };
+    let layers: Vec<PathBuf> = [
+        pick(&csv, &["_default.config", "default.config"]),
+        Some(game_root.join("emuera.config")).filter(|p| p.is_file()),
+        pick(&csv, &["_fixed.config", "fixed.config"]),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut value = true;
+    for path in layers {
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        for (idx, raw) in text.lines().enumerate() {
+            let line = if idx == 0 { raw.trim_start_matches('\u{feff}') } else { raw };
+            let Some((key_text, value_text)) = split_entry(line) else {
+                continue;
+            };
+            let key = key_text.to_uppercase();
+            if matches_key(&key, &USE_ERD) {
+                if let Some(b) = parse_bool(value_text) {
+                    value = b;
+                }
+            }
+        }
+    }
+    value
+}
+
 /// 一组 dump 命令共用的「读配置」入口：`--emuera-config <file>` 优先，
 /// 否则 `--game-root <dir>` 找 `emuera.config`，两者都没给就退回出厂值。
 ///
@@ -288,90 +318,6 @@ pub fn describe_flags(flags: SystemLexerFlags, source: &str) -> String {
 /// 便捷：`emuera.config` 里 `Program.CsvDir` 的同义路径（游戏根下的 `emuera.config`）。
 pub fn config_path_of_game_root(root: &Path) -> PathBuf {
     root.join("emuera.config")
-}
-
-/// 配置链里的一层：`(角色, 层文件)`。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ChainRole {
-    /// `CsvDir/_default.config`（缺则 `CsvDir/default.config`）—— 最低优先级。
-    Default,
-    /// `ExeDir/emuera.config`（玩家侧）。
-    Emuera,
-    /// `CsvDir/_fixed.config`（缺则 `CsvDir/fixed.config`）—— 最高优先级。
-    Fixed,
-}
-
-/// 三层链的层文件（**按读取序**；不存在的层不在返回值里）。
-///
-/// 逐条对照 `EmueraConfigParser.kt:283-330`（spec: `ConfigData.cs:479-510`）：
-/// 1. **下划线形优先**：`_default.config` 存在就用它，**不再看** `default.config`
-///    （spec: `:483-486` 是 `if (!File.Exists(text)) text = …`，不是「两个都读」）；
-///    `_fixed.config` 同理（`:487-490`）。
-/// 2. **缺层静默跳过**（spec: `:514-517` 的 `if (!File.Exists(confPath)) return false`）——
-///    不告警、不填默认值，条目停在出厂值。
-/// 3. `Program.CsvDir` 的字面量是 `"csv"`（`Program.cs:207`），Windows 大小写不敏感，
-///    故 `CSV` 与 `csv` 等价；JVM 侧要 `resolveCsvDir` 做不敏感匹配，这里两种名字都试。
-pub fn chain_files(root: &Path) -> Vec<(ChainRole, PathBuf)> {
-    let csv = csv_dir(root);
-    let pick = |dir: &Path, names: [&str; 2]| -> Option<PathBuf> {
-        // 先试下划线形（`names[0]`），再试无下划线形（`names[1]`）。
-        for n in names {
-            let p = dir.join(n);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-        None
-    };
-    let mut out: Vec<(ChainRole, PathBuf)> = Vec::with_capacity(3);
-    if let Some(p) = pick(&csv, ["_default.config", "default.config"]) {
-        out.push((ChainRole::Default, p));
-    }
-    let emuera = root.join("emuera.config");
-    if emuera.is_file() {
-        out.push((ChainRole::Emuera, emuera));
-    }
-    if let Some(p) = pick(&csv, ["_fixed.config", "fixed.config"]) {
-        out.push((ChainRole::Fixed, p));
-    }
-    out
-}
-
-/// `Program.CsvDir`：游戏根下的 `CSV` 目录（大小写不敏感匹配，缺目录时退回 `root/CSV`）。
-fn csv_dir(root: &Path) -> PathBuf {
-    let exact = root.join("CSV");
-    if exact.is_dir() {
-        return exact;
-    }
-    if let Ok(rd) = fs::read_dir(root) {
-        for ent in rd.flatten() {
-            if ent.file_type().map(|t| t.is_dir()).unwrap_or(false)
-                && ent.file_name().to_string_lossy().eq_ignore_ascii_case("CSV")
-            {
-                return ent.path();
-            }
-        }
-    }
-    exact
-}
-
-/// 配置链上某个键的最终取值（`None` = 三层都没命中）。
-///
-/// `keys` 是同一配置项的全部标签（`ConfigData.cs:425-440` 认 `Name` / `Text` / `EngText`
-/// 三者，大写比较）。后层覆盖前层；同层内后写覆盖先写（与 `ConfigItem.set` 一致）。
-pub fn chain_value(root: &Path, keys: &[&str]) -> Option<String> {
-    let mut value: Option<String> = None;
-    for (_, path) in chain_files(root) {
-        let Ok(text) = fs::read_to_string(&path) else { continue };
-        for line in text.lines() {
-            let Some((k, v)) = line.split_once(':') else { continue };
-            let key = k.trim().to_uppercase();
-            if keys.iter().any(|want| key == want.to_uppercase()) {
-                value = Some(v.trim().to_string());
-            }
-        }
-    }
-    value
 }
 
 // ======================== ERH `#DEFINE` 宏表装载（RUST4-C） ========================
@@ -442,20 +388,17 @@ fn list_erh_files(root: &Path) -> Vec<PathBuf> {
 /// TODO(verify)：文件序用「路径排序」，而原版是 `ErhLoader.LoadHeaderFiles` 的
 /// `Config.GetFiles` 序（`erhOrder`）。仅当**跨文件重名**时才影响「谁先到」，本语料实测 0 例
 /// 重名（`issues` 里可查）；`lazyloadingfiles.dat` 索引序接入后按原版替换。
-pub fn load_erh_macros(corpus_root: &Path) -> ErhMacroTable {
+pub fn load_erh_macros(corpus_root: &Path) -> Result<ErhMacroTable, String> {
     let mut table = ErhMacroTable::default();
     let files = list_erh_files(corpus_root);
     table.files = files.len();
+    let mut read_failures: Vec<(PathBuf, String)> = Vec::new();
     for path in files {
         let bytes = match crate::corpus_cache::read_cow(&path) {
             Ok(b) => b,
             Err(e) => {
-                table.issues.push(crate::logical::ErhIssue {
-                    line_no: 0,
-                    message: format!("读盘失败 {}: {e}", path.display()),
-                });
-                table.aborted_at = Some(path);
-                break;
+                read_failures.push((path, e.to_string()));
+                continue;
             }
         };
         let text = crate::logical::decode_bytes_to_text(&bytes);
@@ -474,12 +417,19 @@ pub fn load_erh_macros(corpus_root: &Path) -> ErhMacroTable {
             break;
         }
     }
-    table
+    if !read_failures.is_empty() {
+        let shown: Vec<String> = read_failures
+            .iter()
+            .map(|(p, e)| format!("读 {} 失败: {e}", p.display()))
+            .collect();
+        return Err(shown.join("; "));
+    }
+    Ok(table)
 }
 
 /// 把宏表灌进 [`crate::lexer::LexerConfig`]（`macro_ignore_case` 恒真，见 `Config.StrComper`）。
-pub fn attach_erh_macros(cfg: &mut crate::lexer::LexerConfig, corpus_root: &Path) -> ErhMacroTable {
-    let table = load_erh_macros(corpus_root);
+pub fn attach_erh_macros(cfg: &mut crate::lexer::LexerConfig, corpus_root: &Path) -> Result<ErhMacroTable, String> {
+    let table = load_erh_macros(corpus_root)?;
     cfg.macro_ignore_case = true;
     cfg.macros = std::sync::Arc::new(table.macros.clone());
     // 预置归一化查找表（键全大写）：`expand_macros` 每次 `analyse` 都重扫重键曾是 macros
@@ -487,7 +437,7 @@ pub fn attach_erh_macros(cfg: &mut crate::lexer::LexerConfig, corpus_root: &Path
     cfg.macro_lookup = Some(std::sync::Arc::new(
         table.macros.iter().map(|(k, v)| (k.to_uppercase(), v.clone())).collect(),
     ));
-    table
+    Ok(table)
 }
 
 #[cfg(test)]
@@ -546,13 +496,11 @@ mod tests {
         assert!(w[0].contains("SYSTEMALLOWFULLSPACE"), "{w:?}");
     }
 
-    /// 三层全缺 ⇒ 出厂值、**零告警**（spec: `ConfigData.cs:514-517` 的缺层 `return false`
-    /// 不告警、不填默认值；Kotlin `EmueraConfigParser.loadChainFromDisk` 同一条 `continue`）。
     #[test]
-    fn missing_chain_falls_back_to_defaults_silently() {
+    fn missing_file_falls_back_to_defaults_with_warning() {
         let (f, w) = SystemLexerFlags::from_game_root(Path::new("/definitely/not/here"));
         assert_eq!(f, SystemLexerFlags::default());
-        assert!(w.is_empty(), "缺层静默跳过：{w:?}");
+        assert_eq!(w.len(), 1);
     }
 
     #[test]
@@ -591,7 +539,7 @@ mod tests {
     #[test]
     fn load_erh_macros_reads_all_erh_and_expands_uppercase() {
         let root = temp_corpus("basic");
-        let t = load_erh_macros(&root);
+        let t = load_erh_macros(&root).expect("ERH 宏表装载应成功");
         assert_eq!(t.files, 2, "只剩两份 ERH（`.ERB` 不算）");
         assert_eq!(t.macros.get("A1").map(String::as_str), Some("7"));
         assert_eq!(t.macros.get("A2").map(String::as_str), Some("1 + 2"));
@@ -607,7 +555,7 @@ mod tests {
     fn attach_erh_macros_fills_lexer_config() {
         let root = temp_corpus("attach");
         let mut cfg = crate::lexer::LexerConfig::default();
-        let t = attach_erh_macros(&mut cfg, &root);
+        let t = attach_erh_macros(&mut cfg, &root).expect("ERH 宏表装载应成功");
         assert!(cfg.macro_ignore_case, "原版 Config.StrComper = OrdinalIgnoreCase");
         assert_eq!(cfg.macros.len(), t.macros.len());
         assert_eq!(cfg.macros.get("A1").map(String::as_str), Some("7"));
@@ -615,106 +563,9 @@ mod tests {
         let empty = std::env::temp_dir().join(format!("erbcc-macro-empty-{}", std::process::id()));
         std::fs::create_dir_all(&empty).unwrap();
         let mut cfg2 = crate::lexer::LexerConfig::default();
-        let t2 = attach_erh_macros(&mut cfg2, &empty);
+        let t2 = attach_erh_macros(&mut cfg2, &empty).expect("ERH 宏表装载应成功");
         assert!(t2.macros.is_empty() && cfg2.macros.is_empty());
         assert!(t2.abort_note().is_none());
-        let _ = std::fs::remove_dir_all(&root);
-        let _ = std::fs::remove_dir_all(&empty);
-    }
-    // ---------------- 三层配置链（`ConfigData.cs:479-510`） ----------------
-
-    /// 造一个游戏根（含 `CSV/`）：给定各层文本，空串 = 不落该文件。
-    fn temp_game(tag: &str, default_cfg: &str, emuera_cfg: &str, fixed_cfg: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("erbcc-chain-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("CSV")).unwrap();
-        std::fs::create_dir_all(root.join("ERB")).unwrap();
-        if !default_cfg.is_empty() {
-            std::fs::write(root.join("CSV/_default.config"), default_cfg).unwrap();
-        }
-        if !emuera_cfg.is_empty() {
-            std::fs::write(root.join("emuera.config"), emuera_cfg).unwrap();
-        }
-        if !fixed_cfg.is_empty() {
-            std::fs::write(root.join("CSV/_fixed.config"), fixed_cfg).unwrap();
-        }
-        root
-    }
-
-    /// eraMaouEx 的真实形态：根下**没有** `emuera.config`，开关只在 `CSV/_fixed.config`
-    /// （`FORM中の三連記号を展開しない:YES`）。只看一层的旧实现会退回出厂 `false`，
-    /// 于是 FORM 串里的 `==============` / `***` 被当三连记号展开点（段 3 差 124 B）。
-    #[test]
-    fn chain_reads_fixed_layer_when_root_config_absent() {
-        let root = temp_game(
-            "maou",
-            "大文字小文字の違いを無視する:YES\n",
-            "",
-            "FORM中の三連記号を展開しない:YES\n",
-        );
-        let (f, w) = SystemLexerFlags::from_game_root(&root);
-        assert!(f.ignore_triple_symbol, "CSV/_fixed.config 的日文键必须被读到");
-        assert!(w.is_empty(), "缺层静默跳过，不告警：{w:?}");
-        let names: Vec<String> = chain_files(&root)
-            .iter()
-            .map(|(_, p)| p.file_name().unwrap().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(names, vec!["_default.config", "_fixed.config"], "缺 emuera 层");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// 顺序即优先级（spec: `ConfigData.cs:491-493`）：default → emuera → fixed，后层覆盖前层。
-    #[test]
-    fn chain_later_layer_overrides_earlier() {
-        let root = temp_game(
-            "order",
-            "FORM中の三連記号を展開しない:NO\n",
-            "FORM中の三連記号を展開しない:NO\n",
-            "FORM中の三連記号を展開しない:YES\n",
-        );
-        let (f, _) = SystemLexerFlags::from_game_root(&root);
-        assert!(f.ignore_triple_symbol, "fixed 层压过前两层");
-        std::fs::write(root.join("emuera.config"), "FORM中の三連記号を展開しない:YES\n").unwrap();
-        let _ = std::fs::remove_file(root.join("CSV/_fixed.config"));
-        let (f2, _) = SystemLexerFlags::from_game_root(&root);
-        assert!(f2.ignore_triple_symbol, "缺 fixed 层时 emuera 层生效");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// 下划线形优先：`_default.config` 存在就**不再看** `default.config`（spec: `:483-486`）；
-    /// `_fixed.config` 同理（`:487-490`）。
-    #[test]
-    fn chain_prefers_underscore_variant_and_ignores_plain_one() {
-        let root = temp_game("underscore", "全角スペースをホワイトスペースに含める:NO\n", "", "");
-        // 无下划线形写相反值：若被读了就会翻成 true。
-        std::fs::write(
-            root.join("CSV/default.config"),
-            "全角スペースをホワイトスペースに含める:YES\n",
-        )
-        .unwrap();
-        let (f, _) = SystemLexerFlags::from_game_root(&root);
-        assert!(!f.allow_full_space, "只看 `_default.config`");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// `chain_value`：同一条配置项的多栏标签（`Name` / 日文 / 英文）都认，三层链折最终值。
-    /// 判例 = meta 的 `dim-config` 位（`セーブデータをバイナリ形式で保存する`）。
-    #[test]
-    fn chain_value_folds_any_label_over_three_layers() {
-        let root = temp_game(
-            "value",
-            "USE THE BINARY FORMAT FOR SAVING DATA:NO\n",
-            "",
-            "セーブデータをバイナリ形式で保存する:YES\n",
-        );
-        let keys = [
-            "USE THE BINARY FORMAT FOR SAVING DATA",
-            "セーブデータをバイナリ形式で保存する",
-        ];
-        assert_eq!(chain_value(&root, &keys).as_deref(), Some("YES"));
-        let empty = std::env::temp_dir().join(format!("erbcc-chain-empty-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&empty);
-        assert_eq!(chain_value(&empty, &keys), None, "三层全缺 = 无命中（不发明默认值）");
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&empty);
     }

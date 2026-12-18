@@ -7,7 +7,8 @@ import com.eratw.port.core.lexer.SubWord
 import com.eratw.port.core.lexer.Token
 import com.eratw.port.core.lexer.TripleSymbolSubWord
 import com.eratw.port.core.lexer.YenAtSubWord
-import java.nio.charset.Charset
+import com.eratw.port.core.proc.defaultTextCodecPort
+import com.eratw.port.spi.TextCharset
 
 /**
  * 格式化字符串的组成部件：常量文本段与内嵌表达式段按序交替。
@@ -98,15 +99,14 @@ data class FormStringTerm(
      * 浮点走 `GetFloatValue(exm).ToString()`（:237），其余（解析期已保证只剩 Integer）走
      * `GetIntValue(exm).ToString()`（:239）。
      *
-     * `TODO(verify)` 文案差：fork 的 `double.ToString()` 是 .NET「最短可回环」形且**随当前文化**
-     * （`1.0` → `"1"`），JVM 的 `Double.toString()` 恒带小数点与 `E`（`1.0` → `"1.0"`）。
-     * 本仓其余浮点→字符串出口（`fn/XmlMethods.kt:140`、`proc/ProcessRuntime.kt:1713`、
-     * `sql/SqlMethods.kt:191`）都是 JVM 口径，本路不单独另起一套格式化器（那会变成「同一台
-     * 机器两种浮点文案」），先与既有口径对齐；要按 .NET 形收口属跨文件统一改造，见交付回执。
+     * 浮点字符串化统一走 [DotNetDoubleFormat]（.NET 无参 `double.ToString()` 最短回环形）：
+     * 4.981 `Emuera/Program.cs:57-58` 进程级 `InvariantCulture` ⇒ `1.0` → `"1"`、
+     * `1e-5` → `"1E-05"`。与 `fn/XmlMethods.kt`、`proc/ProcessRuntime.kt`、
+     * `sql/SqlMethods.kt` 的浮点出口共用同一口径。
      */
     private fun formatCurlyBrace(expr: Expr, c: FormConversion.Curly, ctx: EvalContext): String {
         val text = if (expr.operandType == OperandType.FLOAT)
-            expr.getFloatValue(ctx).toString()   // spec: fork StrForm.cs:236-237 —— GetFloatValue().ToString()
+            DotNetDoubleFormat.format(expr.getFloatValue(ctx))   // spec: fork StrForm.cs:236-237 —— GetFloatValue().ToString()
         else
             expr.getIntValue(ctx).toString()     // spec: StrForm.cs:49 / fork :239 —— int→string（Long.ToString 与 C# long.ToString 的 "G" 输出一致）
         val w = c.width ?: return text               // spec: StrForm.cs:50-53
@@ -386,10 +386,9 @@ internal class LangCodec private constructor(
     val useLanguage: String,
     /** 原版 `LangManager.setEncode` 收到的码页号（932 / 949 / 936 / 950）。 */
     val codepage: Int,
-    /** JDK 侧选用的字符集名（实测理由见类 KDoc）。 */
-    val charsetName: String,
+    /** 界面语言码页对应的端口字符集；JVM 别名回退链由 JvmTextCodecPort 统一解析。 */
+    val textCharset: TextCharset,
 ) {
-    val charset: Charset = Charset.forName(charsetName)
 
     /**
      * 整串字节数。spec: LangManager.cs:15-22（Ascii.IsValid 快路径 + GetByteCount）。
@@ -407,7 +406,7 @@ internal class LangCodec private constructor(
         if (str.all { it.code < 0x80 }) return str.length
         // 无代理对时整串编码与逐码元累加同值（CP932/936/949/950 都是无状态码页，每个码元
         // 独立编码），走整串快路径保住热点的分配次数；这条分支与原实现逐字节一致。
-        if (str.none { it.isHighSurrogate() || it.isLowSurrogate() }) return str.toByteArray(charset).size
+        if (str.none { it.isHighSurrogate() || it.isLowSurrogate() }) return encodeWidth(str, textCharset)
         var bytes = 0
         for (c in str) bytes += charWidth(c)
         return bytes
@@ -417,7 +416,23 @@ internal class LangCodec private constructor(
      * 单字符字节数。spec: LangManager.cs:39/74/90 —— 原版逐字符 `GetByteCount(str[num].ToString())`，
      * 代理对的两半各自单独成串（各自不可映射 ⇒ 按替换字符计 1），这里保持同款逐码元口径。
      */
-    fun charWidth(c: Char): Int = c.toString().toByteArray(charset).size
+    fun charWidth(c: Char): Int = encodeWidth(c.toString(), textCharset)
+
+    /**
+     * 码页字节宽：走 [defaultTextCodecPort] 的**宽松编码** `TextCodecPort.encode`
+     * （不可映射字符 / 孤立代理对按默认替换字节计，与旧 `String.toByteArray(Charset)` 同口径）。
+     * 不能用 `encodeOrThrow`：宽度测量是 lenient 回退语义，旧实现对代理对两半、半角假名等
+     * 不可映射码元各计 1 个替换字节，strict REPORT 编码器会直接抛异常。
+     */
+    private fun encodeWidth(text: String, charset: TextCharset): Int =
+        defaultTextCodecPort().encode(text, charset).size
+
+    /**
+     * 单码元能否严格编码（对应旧 `charset.newEncoder().canEncode(c)`，供 TOFULL/TOHALF
+     * 的「装不下 ⇒ 回退 0x3F」判定）：strict 编码成功即可编码，抛 INVALID_ENCODING 即否。
+     */
+    fun canEncode(c: Char): Boolean =
+        runCatching { defaultTextCodecPort().encodeOrThrow(c.toString(), textCharset) }.isSuccess
 
     /** 字节下标 → 字符下标。spec: LangManager.cs:24-47 GetUFTIndex（官方边界怪行为原样复刻）。 */
     fun uftIndex(str: String, langIndex: Int): Int {
@@ -461,36 +476,14 @@ internal class LangCodec private constructor(
         return sb.toString()
     }
 
-    override fun toString(): String = "$useLanguage(cp$codepage/$charsetName)"
+    override fun toString(): String = "$useLanguage(cp$codepage/$textCharset)"
 
     companion object {
         // 分派表：spec: Config.cs:412-430 的四条 case，出厂默认 JAPANESE（ConfigData.cs:103）。
-        val JAPANESE = LangCodec("JAPANESE", 932, "windows-31J")
-        val KOREAN = LangCodec("KOREAN", 949, firstSupportedCharset("Cp949", "x-windows-949"))
-        val CHINESE_HANS = LangCodec("CHINESE_HANS", 936, "GBK")
-        val CHINESE_HANT = LangCodec("CHINESE_HANT", 950, firstSupportedCharset("Cp950", "Big5"))
-
-        /**
-         * 码页名 → JDK/Android 实际支持的字符集名。
-         *
-         * 原版 `LangManager.setEncode` 直接把码页号交给 `Encoding.GetEncoding(code)`
-         * （LangManager.cs:9-12），CP949 / CP950 在 .NET 侧必然存在；JVM 侧同一码页的
-         * 名字是 **实现相关的别名**：Android 的 charsets 是裁剪过的，`Cp949` / `Cp950`
-         * 这两个 Windows 风格别名可能不在表里，`Charset.forName` 会抛
-         * UnsupportedCharsetException —— 而 [KOREAN] / [CHINESE_HANT] 是 companion 的
-         * 属性初始化，异常会让 [LangCodec] 类初始化直接失败（连 `GBK` 路径也用不了）。
-         *
-         * 因此先试原代码页名，失败再试语义等价的规范名（`x-windows-949` / `Big5`，
-         * 后者是 CP950 的超集，与原版 `GetEncoding(950)` 的日文/繁中混排口径一致）。
-         * 两者都没有时返回原名，让构造函数的 `Charset.forName` 照旧抛出 —— 不静默
-         * 换成某个「能跑但字节数不对」的字符集。
-         */
-        private fun firstSupportedCharset(primary: String, fallback: String): String =
-            when {
-                runCatching { Charset.forName(primary) }.isSuccess -> primary
-                runCatching { Charset.forName(fallback) }.isSuccess -> fallback
-                else -> primary
-            }
+        val JAPANESE = LangCodec("JAPANESE", 932, TextCharset.CP932)
+        val KOREAN = LangCodec("KOREAN", 949, TextCharset.CP949)
+        val CHINESE_HANS = LangCodec("CHINESE_HANS", 936, TextCharset.CP936)
+        val CHINESE_HANT = LangCodec("CHINESE_HANT", 950, TextCharset.CP950)
 
         /** 配置没写、写歪了、或宿主没接线时的回落 —— 原版 `ConfigData.cs:103` 的出厂默认。 */
         val DEFAULT: LangCodec = JAPANESE

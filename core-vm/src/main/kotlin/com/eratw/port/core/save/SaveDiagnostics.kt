@@ -1,5 +1,7 @@
 package com.eratw.port.core.save
 
+import kotlin.concurrent.Volatile
+
 /**
  * 存档写失败的留痕口（**只诊断，不改语义**）。
  *
@@ -170,7 +172,7 @@ object SaveDiagnostics {
         // 所以留痕的自我要求是：**永远不抛**，做不到就静默。
         runCatching {
             val line = "$PREFIX $op 失败 stage=$stage path=$path " +
-                "${error.javaClass.name}: ${error.message}"
+                "${error::class.qualifiedName}: ${error.message}"
             synchronized(last) {
                 last.addLast(line)
                 while (last.size > RING) last.removeFirst()
@@ -189,12 +191,22 @@ object SaveDiagnostics {
     /** [report] 的通知步；用 runCatching 兜住 Throwable（含 Error），见 [report] 里的两条理由。 */
     private fun notifyFailure(op: String, path: String, stage: String, error: Throwable) {
         val observer = onFailure ?: return
-        runCatching { observer(Failure(op, path, stage, error.javaClass.name, error.message)) }
+        runCatching {
+            observer(
+                Failure(
+                    op,
+                    path,
+                    stage,
+                    error::class.qualifiedName ?: error::class.simpleName.orEmpty(),
+                    error.message,
+                ),
+            )
+        }
             .onFailure { t ->
                 // 连 Error 一起吞：这是宿主上报链，失败只值得一行证据，不值得第二场事故。
                 runCatching {
                     System.err.println(
-                        "$PREFIX 失败观察者抛异常（已忽略）：${t.javaClass.name}: ${t.message}"
+                        "$PREFIX 失败观察者抛异常（已忽略）：${t::class.qualifiedName}: ${t.message}"
                     )
                 }
             }

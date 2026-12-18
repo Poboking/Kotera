@@ -1,11 +1,13 @@
-package com.eratw.port.platform
-
-import com.eratw.port.platform.jvm.JvmClockPort
-import com.eratw.port.platform.jvm.JvmCompressionPort
-import com.eratw.port.platform.jvm.JvmFileSystemPort
-import com.eratw.port.platform.jvm.JvmHashingPort
-import com.eratw.port.platform.jvm.JvmLogPort
-import com.eratw.port.platform.jvm.JvmTextCodecPort
+package com.eratw.port.spi
+import com.eratw.port.spi.jvm.JvmClockPort
+import com.eratw.port.spi.jvm.JvmCompressionPort
+import com.eratw.port.spi.jvm.JvmFileSystemPort
+import com.eratw.port.spi.jvm.JvmHashingPort
+import com.eratw.port.spi.jvm.JvmLogPort
+import com.eratw.port.spi.jvm.JvmTextCodecPort
+import com.eratw.port.spi.jvm.JvmLockPort
+import com.eratw.port.spi.jvm.JvmExecutorPort
+import com.eratw.port.spi.jvm.JvmHostEnvPort
 import org.junit.jupiter.api.Test
 import kotlin.test.assertSame
 
@@ -19,7 +21,7 @@ class PlatformPortsTest {
         val hashing = JvmHashingPort()
         val clock = JvmClockPort()
         val log = JvmLogPort()
-        val ports = PlatformPorts(files, text, compression, hashing, clock, log)
+        val ports = PlatformPorts(files, text, compression, hashing, clock, log, JvmLockPort(), JvmExecutorPort(), JvmHostEnvPort())
         assertSame(files, ports.files)
         assertSame(text, ports.text)
         assertSame(compression, ports.compression)

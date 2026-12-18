@@ -48,7 +48,7 @@ class ModCsvInjectionLoadTest {
         // CSTR：charaStr1D 与 maxDataList[17] 出厂都是 100 ⇒ 150 号位两侧都要扩到 151。
         val plan = plan(varName = "CSTR", table = "CSTR", base = 100, index = 150)
 
-        val data = GameDataLoader.load(temp, plan)
+        val data = GameDataLoader.load((temp).toString(), plan)
         assertNotNull(data)
         assertEquals(151, data.registry.def("CSTR")!!.dims[0], "列块长必须抬到 151（CharacterTable.blockSize 派生）")
         assertEquals(151, data.registry.csvTable("CSTR").size, "名字表容量必须抬到 151（CsvNameTable.capacity）")
@@ -60,7 +60,7 @@ class ModCsvInjectionLoadTest {
         // CFLAG：charaInt1D[9] 与 maxDataList[15] 出厂都是 1000 ⇒ 1500 号位两侧都抬到 1501。
         val plan = plan(varName = "CFLAG", table = "CFLAG", base = 1000, index = 1500)
 
-        val data = GameDataLoader.load(temp, plan)
+        val data = GameDataLoader.load((temp).toString(), plan)
         assertNotNull(data)
         assertEquals(1501, data.registry.def("CFLAG")!!.dims[0], "列块长抬到 1501")
         assertEquals(1501, data.registry.csvTable("CFLAG").size, "名字表容量取 max(Base, required)")
@@ -70,7 +70,7 @@ class ModCsvInjectionLoadTest {
     @Test
     fun `Base 布局零变化 - 空计划与单趟装载逐项一致`() {
         val plain = GameDataLoader.load(temp)!!
-        val empty = GameDataLoader.load(temp, ModCsvInjectionPlan.EMPTY)!!
+        val empty = GameDataLoader.load((temp).toString(), ModCsvInjectionPlan.EMPTY)!!
 
         for (slot in GameDataLoader.SLOT_FILES.indices) {
             assertEquals(
@@ -90,7 +90,7 @@ class ModCsvInjectionLoadTest {
     fun `C_INT2 整表排除 - 不扩容也不登记且逐表警告`() {
         val plan = plan(varName = "CDFLAG", table = "CDFLAG1", base = 1, index = 5)
 
-        val data = GameDataLoader.load(temp, plan)
+        val data = GameDataLoader.load((temp).toString(), plan)
         assertNotNull(data)
         assertEquals(listOf(1, 1), data.registry.def("CDFLAG")!!.dims.toList(), "C_INT2 不扩容（裁定 5）")
         assertNull(data.registry.csvTable("CDFLAG1").keywordIndex("KOJO_A"), "C_INT2 关键字不登记")
@@ -125,7 +125,7 @@ class ModCsvInjectionLoadTest {
         // GLOBAL 是系统 1 维（不是 C_INT1/C_STR1）：本波不扩，必须警告而不是静默跳过。
         val plan = plan(varName = "GLOBAL", table = "GLOBAL", base = 1000, index = 1200)
 
-        val data = GameDataLoader.load(temp, plan)
+        val data = GameDataLoader.load((temp).toString(), plan)
         assertNotNull(data)
         assertTrue(
             data.warnings.any { it.contains("不是角色 1 维变量") },
@@ -137,7 +137,7 @@ class ModCsvInjectionLoadTest {
     @Test
     fun `扩容在 store 里生效 - 注入位可读写且不越界`() {
         val plan = plan(varName = "CFLAG", table = "CFLAG", base = 1000, index = 1500)
-        val data = GameDataLoader.load(temp, plan)!!
+        val data = GameDataLoader.load((temp).toString(), plan)!!
 
         val store = VariableStore(registry = data.registry)
         val def = data.registry.def("CFLAG")!!
@@ -151,6 +151,6 @@ class ModCsvInjectionLoadTest {
     @Test
     fun `装载目录缺失 - 返回 null 与单趟语义一致`() {
         val missing = Files.createDirectories(temp.resolve("gone")).resolve("nope")
-        assertNull(GameDataLoader.load(missing, plan("CSTR", "CSTR", 100, 150)))
+        assertNull(GameDataLoader.load((missing).toString(), plan("CSTR", "CSTR", 100, 150)))
     }
 }

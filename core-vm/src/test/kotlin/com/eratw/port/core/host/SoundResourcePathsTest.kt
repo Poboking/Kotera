@@ -25,7 +25,7 @@ class SoundResourcePathsTest {
     fun `原名精确命中不列目录`() {
         val sound = root()
         val hit = File(sound, "hit.mp3").apply { writeText("x") }
-        assertEquals(hit.canonicalFile, SoundResourcePaths.resolve(sound, "hit.mp3")?.canonicalFile)
+        assertEquals(hit.canonicalPath, SoundResourcePaths.resolve(sound.toString(), "hit.mp3")?.let { File(it).canonicalPath })
     }
 
     @Test
@@ -33,7 +33,7 @@ class SoundResourcePathsTest {
         val sound = root()
         val hit = File(sound, "bad-apple-audio.mp3").apply { writeText("x") }
         // 语料实形：TITLE.ERB:132 `PLAYSOUND "bad-apple-audio.MP3"`
-        assertEquals(hit.canonicalFile, SoundResourcePaths.resolve(sound, "bad-apple-audio.MP3")?.canonicalFile)
+        assertEquals(hit.canonicalPath, SoundResourcePaths.resolve(sound.toString(), "bad-apple-audio.MP3")?.let { File(it).canonicalPath })
     }
 
     @Test
@@ -44,48 +44,48 @@ class SoundResourcePathsTest {
             writeText("x")
         }
         // 语料实形：M_KOJO_K54_2_事件系.ERB:200-231 的 `小图书馆/姆Q.MP3`
-        assertEquals(hit.canonicalFile, SoundResourcePaths.resolve(sound, "小图书馆/姆Q.MP3")?.canonicalFile)
+        assertEquals(hit.canonicalPath, SoundResourcePaths.resolve(sound.toString(), "小图书馆/姆Q.MP3")?.let { File(it).canonicalPath })
         // 目录段大小写不一致同样命中（ASCII 目录名）
         val ascii = File(File(sound, "Library"), "sfx.ogg").apply {
             parentFile.mkdirs()
             writeText("x")
         }
-        assertEquals(ascii.canonicalFile, SoundResourcePaths.resolve(sound, "library/SFX.OGG")?.canonicalFile)
+        assertEquals(ascii.canonicalPath, SoundResourcePaths.resolve(sound.toString(), "library/SFX.OGG")?.let { File(it).canonicalPath })
     }
 
     @Test
     fun `真名不存在时仍判不存在`() {
         val sound = root()
         File(sound, "hit.mp3").writeText("x")
-        assertNull(SoundResourcePaths.resolve(sound, "nope.mp3"))
-        assertNull(SoundResourcePaths.resolve(sound, "HIT.MP3X"))
+        assertNull(SoundResourcePaths.resolve(sound.toString(), "nope.mp3"))
+        assertNull(SoundResourcePaths.resolve(sound.toString(), "HIT.MP3X"))
     }
 
     @Test
     fun `目录形态不是文件`() {
         val sound = root()
         File(sound, "folder.mp3").mkdirs()
-        assertNull(SoundResourcePaths.resolve(sound, "folder.mp3"))
+        assertNull(SoundResourcePaths.resolve(sound.toString(), "folder.mp3"))
     }
 
     @Test
     fun `折叠点点但不逃出根目录`() {
         val sound = root()
         val hit = File(sound, "a.mp3").apply { writeText("x") }
-        assertEquals(hit.canonicalFile, SoundResourcePaths.resolve(sound, "sub/../a.mp3")?.canonicalFile)
-        assertNull(SoundResourcePaths.resolve(sound, "../secret.mp3"))
-        assertNull(SoundResourcePaths.resolve(sound, "sub/../../secret.mp3"))
+        assertEquals(hit.canonicalPath, SoundResourcePaths.resolve(sound.toString(), "sub/../a.mp3")?.let { File(it).canonicalPath })
+        assertNull(SoundResourcePaths.resolve(sound.toString(), "../secret.mp3"))
+        assertNull(SoundResourcePaths.resolve(sound.toString(), "sub/../../secret.mp3"))
     }
 
     @Test
     fun `绝对路径盘符与空名一律拒绝`() {
         val sound = root()
         File(sound, "a.mp3").writeText("x")
-        assertNull(SoundResourcePaths.resolve(sound, File(sound, "a.mp3").absolutePath))
-        assertNull(SoundResourcePaths.resolve(sound, "/etc/passwd"))
-        assertNull(SoundResourcePaths.resolve(sound, "C:audio.mp3"))
-        assertNull(SoundResourcePaths.resolve(sound, ""))
-        assertNull(SoundResourcePaths.resolve(sound, "."))
+        assertNull(SoundResourcePaths.resolve(sound.toString(), File(sound, "a.mp3").absolutePath))
+        assertNull(SoundResourcePaths.resolve(sound.toString(), "/etc/passwd"))
+        assertNull(SoundResourcePaths.resolve(sound.toString(), "C:audio.mp3"))
+        assertNull(SoundResourcePaths.resolve(sound.toString(), ""))
+        assertNull(SoundResourcePaths.resolve(sound.toString(), "."))
     }
 
     @Test
@@ -95,6 +95,6 @@ class SoundResourcePathsTest {
             parentFile.mkdirs()
             writeText("x")
         }
-        assertEquals(hit.canonicalFile, SoundResourcePaths.resolveInGameRoot(gameRoot, "BGM.WAV")?.canonicalFile)
+        assertEquals(hit.canonicalPath, SoundResourcePaths.resolveInGameRoot(gameRoot.toString(), "BGM.WAV")?.let { File(it).canonicalPath })
     }
 }

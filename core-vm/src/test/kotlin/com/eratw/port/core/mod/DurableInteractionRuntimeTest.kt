@@ -314,7 +314,7 @@ class DurableInteractionRuntimeTest {
 
             override fun warn(message: String) { warnings += message }
         }
-        SidecarSaveWiring.install(variables, SidecarSaveWiring(port, temp))
+        SidecarSaveWiring.install(variables, SidecarSaveWiring(port, (temp).toString()))
         val files = FileSystemOps(variables, RootedSaveFileIo(temp), SaveConfig(systemSaveInBinary = true, zipSaveData = true))
         assertTrue(files.saveData(0, "first"))
         assertTrue(Files.exists(temp.resolve("save00.sav")))

@@ -1,3 +1,9 @@
+/**
+ * C 档：依赖 jvmMain 生成代码 FamilyFacade、FamilyKeys、
+ * FamilyView（samples/family/src/generated/kotlin/com/eratw/port/modfamily/generated/Family.kt；generated 仅经
+ * jvmMain srcDir 接入）；依赖同模块 jvmMain 兄弟
+ * FamilyDeclarations（samples/family/src/jvmMain/kotlin/com/eratw/port/modfamily/FamilyDeclarations.kt）
+ */
 package com.eratw.port.modfamily
 
 import com.eratw.port.modapi.EntityApi

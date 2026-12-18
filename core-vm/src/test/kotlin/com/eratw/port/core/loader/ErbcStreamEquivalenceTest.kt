@@ -414,12 +414,12 @@ class ErbcStreamEquivalenceTest {
             n++
             Files.writeString(f, payload)
             val whole = metaCapture { BootMetadata.parse(payload) }
-            val streamed = metaCapture { BootMetadata.read(f) }
+            val streamed = metaCapture { BootMetadata.read((f).toString()) }
             assertEquals(whole, streamed, "$name：read(按行流式) 必须与 parse(整文) 逐字相同")
         }
         val f = dir.resolve("round.meta")
         Files.writeString(f, text)
-        assertEquals(text, BootMetadata.read(f).encodeText(), "LF 侧车往返")
-        assertTrue(BootMetadata.read(f).functions.single().key == "MAIN")
+        assertEquals(text, BootMetadata.read((f).toString()).encodeText(), "LF 侧车往返")
+        assertTrue(BootMetadata.read((f).toString()).functions.single().key == "MAIN")
     }
 }

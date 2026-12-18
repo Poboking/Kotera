@@ -1,11 +1,11 @@
 package com.eratw.port.core.config
 
-import java.nio.charset.Charset
-import java.nio.charset.MalformedInputException
-import java.nio.charset.StandardCharsets
-import java.nio.file.Files
-import java.nio.file.Path
-import java.util.Locale
+import com.eratw.port.core.host.TextCase
+import com.eratw.port.core.proc.defaultFileSystemPort
+import com.eratw.port.core.proc.defaultTextCodecPort
+import com.eratw.port.spi.FileSystemPort
+import com.eratw.port.spi.TextCharset
+import com.eratw.port.spi.TextCodecPort
 
 /** 一个待读取的配置文件：文件名（进告警定位）+ 已解码好的行（不含换行符）。 */
 data class ConfigFile(val name: String, val lines: List<String>) {
@@ -189,7 +189,7 @@ object EmueraConfigParser {
                 records += ConfigLineRecord(lineNo, rawLine, ConfigLineStatus.NO_SEPARATOR)
                 continue // ConfigData.cs:535-538
             }
-            val item = resolve(parts[0].trim().uppercase(Locale.ROOT)) // :539（大写化在 GetConfigItem 里，:264）
+            val item = resolve(TextCase.upper(parts[0].trim())) // :539（大写化在 GetConfigItem 里，:264）
             if (item == null) {
                 records += ConfigLineRecord(lineNo, rawLine, ConfigLineStatus.UNMATCHED_KEY)
                 continue // :540-543
@@ -310,16 +310,18 @@ object EmueraConfigParser {
      * 且依赖 ERB/CSV 时间戳异或，属宿主层职责（同 [loadGameChain] 的说明）。
      */
     fun loadChainFromDisk(
-        gameDir: Path,
+        gameDir: String,
         store: ConfigStore = ConfigStore(),
-        csvDir: Path? = null,
+        csvDir: String? = null,
         analysisMode: Boolean = false,
+        files: FileSystemPort = defaultFileSystemPort(),
+        text: TextCodecPort = defaultTextCodecPort(),
     ): ConfigChainLoad {
-        val csv = csvDir ?: resolveCsvDir(gameDir)
+        val csv = csvDir ?: resolveCsvDir(gameDir, files)
         val layers = listOf(
-            locateLayer(ConfigChainRole.DEFAULT, csv, DEFAULT_CONFIG_CANDIDATES),
-            locateLayer(ConfigChainRole.EMUERA, gameDir, EMUERA_CONFIG_CANDIDATES),
-            locateLayer(ConfigChainRole.FIXED, csv, FIXED_CONFIG_CANDIDATES),
+            locateLayer(ConfigChainRole.DEFAULT, csv, DEFAULT_CONFIG_CANDIDATES, files, text),
+            locateLayer(ConfigChainRole.EMUERA, gameDir, EMUERA_CONFIG_CANDIDATES, files, text),
+            locateLayer(ConfigChainRole.FIXED, csv, FIXED_CONFIG_CANDIDATES, files, text),
         )
         val results = ArrayList<ConfigFileLoadResult>(layers.size)
         for (layer in layers) {
@@ -464,7 +466,8 @@ object EmueraConfigParser {
      * Windows 的不可感知差异）。找不到任何 `csv` 目录时返回字面 `"csv"` 的路径 ——
      * 它不存在，于是两层 CSV 文件都判 `ABSENT`，正是原版「目录都没有」时的行为。
      */
-    fun resolveCsvDir(exeDir: Path): Path = resolveSubDir(exeDir, CSV_DIR_NAME)
+    fun resolveCsvDir(exeDir: String, files: FileSystemPort = defaultFileSystemPort()): String =
+        resolveSubDir(exeDir, CSV_DIR_NAME, files)
 
     /**
      * `DebugDir` 的大小写不敏感定位（spec: `Program.cs:213-215` 的 `Path.Combine(ExeDir, "debug")`）。
@@ -472,30 +475,32 @@ object EmueraConfigParser {
      * 不可分辨，JVM 侧大小写敏感。语料实测**没有** debug 目录（只有 `DEBUG_MODE.bat` 这一支
      * 带 `-debug` 启动的脚本），所以本层在真语料上恒判 `ABSENT`。
      */
-    fun resolveDebugDir(exeDir: Path): Path = resolveSubDir(exeDir, DEBUG_DIR_NAME)
+    fun resolveDebugDir(exeDir: String, files: FileSystemPort = defaultFileSystemPort()): String =
+        resolveSubDir(exeDir, DEBUG_DIR_NAME, files)
 
     /** 子目录定位的共用实现；找不到时返回**字面名**的路径（不存在 ⇒ 上层判 `ABSENT`）。 */
-    private fun resolveSubDir(exeDir: Path, name: String): Path {
-        val literal = exeDir.resolve(name)
-        if (Files.isDirectory(literal)) return literal
-        val upper = exeDir.resolve(name.uppercase(Locale.ROOT))
-        if (Files.isDirectory(upper)) return upper
-        val match = runCatching {
-            Files.list(exeDir).use { stream ->
-                stream.filter { Files.isDirectory(it) }
-                    .filter { it.fileName.toString().equals(name, ignoreCase = true) }
-                    .findFirst()
-                    .orElse(null)
-            }
-        }.getOrNull()
-        return match ?: literal
+    private fun resolveSubDir(exeDir: String, name: String, files: FileSystemPort): String {
+        val literal = files.resolve(exeDir, name) ?: files.normalize("$exeDir/$name")
+        val upperName = TextCase.upper(name)
+        val upper = files.resolve(exeDir, upperName) ?: files.normalize("$exeDir/$upperName")
+        // 先认字面名与大写名两个直拼候选（保持原优先级），再退到目录列举做忽略大小写匹配。
+        val direct = listOf(literal, upper).firstOrNull { files.isDirectory(it) }
+        val matched = direct ?: files.list(exeDir).firstOrNull { child ->
+            child.equals(name, ignoreCase = true) &&
+                (files.resolve(exeDir, child)?.let { files.isDirectory(it) } ?: false)
+        }?.let { files.resolve(exeDir, it) }
+        return matched ?: literal
     }
 
     /** 按候选名顺序取**第一个存在**的文件（spec: `ConfigData.cs:483-490` 的 `File.Exists` 链）。 */
-    fun locateFirstExisting(dir: Path, candidates: List<String>): Path? {
+    fun locateFirstExisting(
+        dir: String,
+        candidates: List<String>,
+        files: FileSystemPort = defaultFileSystemPort(),
+    ): String? {
         for (name in candidates) {
-            val p = dir.resolve(name)
-            if (Files.isRegularFile(p)) return p // File.Exists 对目录返回 false，这里同口径
+            val p = files.resolve(dir, name) ?: continue
+            if (files.isFile(p)) return p // File.Exists 对目录返回 false，这里同口径
         }
         return null
     }
@@ -520,34 +525,21 @@ object EmueraConfigParser {
      * @return null 表示「读不动」：不存在或解码失败，一律按原版 `return false` 静默跳过
      *   （spec: `ConfigData.cs:514-522`）
      */
-    fun readConfigLines(file: Path): List<String>? {
-        // Files.readString 是 Java 11 API（android.jar 编译面没有，真机必 NoSuchMethodError）；
-        // 且外层 runCatching 会把它吞成 null ⇒ emuera.config 整份静默丢失（码页/白名单全回
-        // 出厂）——「降级后语义不完整」的典型，正是 ADR-008 点名的病灶形态。改用 Java 7 的
-        // readAllBytes + CharsetDecoder（编译面有）。
-        // 解码必须保持**严格**口径（HostContractAuditTest 钉死）：decoder 默认
-        // REPORT —— 非法字节抛异常，与 Files.readString 行为一致；不能用
-        // String(bytes, cs)（REPLACE 语义，会变 PRESENT）。
-        // 平台 API 兼容闸（AndroidApiCompatTest）首跑抓获，2026-10-22。
-        val bytes = runCatching { Files.readAllBytes(file) }.getOrNull() ?: return null
-        val utf8 = runCatching {
-            StandardCharsets.UTF_8.newDecoder()
-                .decode(java.nio.ByteBuffer.wrap(bytes))
-                .toString()
-        }
-        val text = utf8.getOrElse { err ->
-            // 原版 EncodingHandler.DetectEncoding 在 UTF-8 严格解码失败时回落到
-            // shift_jis = GetEncoding(932)（EncodingHandler.cs:15-41、:11）；
-            // 无 BOM 且非 UTF-8 的 emuera.config（日文 Windows 另存）走的就是这一支。
-            // UTF-8 能解的部分（含 BOM 前缀）一律保持上面的结果，不走这里。
-            if (err !is MalformedInputException) return null
-            runCatching {
-                Charset.forName("windows-31J").newDecoder()
-                    .decode(java.nio.ByteBuffer.wrap(bytes))
-                    .toString()
-            }.getOrNull() ?: return null
-        }
-        return splitReadAllLines(text)
+    fun readConfigLines(
+        file: String,
+        files: FileSystemPort = defaultFileSystemPort(),
+        text: TextCodecPort = defaultTextCodecPort(),
+    ): List<String>? {
+        // 配置文件体积小（数十 KB 级），整份 readBytes 进堆无 49 MB 侧车那种瞬时分配风险；
+        // 解码必须保持**严格**口径（HostContractAuditTest 钉死）：decodeStrict 遇坏序列返回
+        // null，不能用 decodeLenient（REPLACE 语义，会变 PRESENT）。
+        val bytes = runCatching { files.readBytes(file) }.getOrNull() ?: return null
+        // 整份严格 UTF-8 成功即用；失败再按原版 EncodingHandler.DetectEncoding 回落
+        // shift_jis = GetEncoding(932)（EncodingHandler.cs:15-41、:11），CP932 同样严格，
+        // 两条都失败才是 UNREADABLE。
+        val decoded = text.decodeStrict(bytes, 0, TextCharset.UTF8)
+            ?: text.decodeStrict(bytes, 0, TextCharset.CP932)
+        return decoded?.let { splitReadAllLines(it) }
     }
 
     /**
@@ -582,11 +574,30 @@ object EmueraConfigParser {
     }
 
     /** 定位 + 读出一层；读不到的层只带 [ConfigLayerPresence]，不带行。 */
-    private fun locateLayer(role: ConfigChainRole, dir: Path, candidates: List<String>): ConfigChainLayer {
-        val path = locateFirstExisting(dir, candidates) ?: return ConfigChainLayer(role, dir, candidates, ConfigLayerPresence.ABSENT, null, null)
-        val lines = readConfigLines(path)
-            ?: return ConfigChainLayer(role, dir, candidates, ConfigLayerPresence.UNREADABLE, null, path)
-        return ConfigChainLayer(role, dir, candidates, ConfigLayerPresence.PRESENT, ConfigFile(path.fileName.toString(), lines), path)
+    private fun locateLayer(
+        role: ConfigChainRole,
+        dir: String,
+        candidates: List<String>,
+        files: FileSystemPort,
+        text: TextCodecPort,
+    ): ConfigChainLayer {
+        val path = locateFirstExisting(dir, candidates, files)
+        val layer = when {
+            path == null ->
+                ConfigChainLayer(role, dir, candidates, ConfigLayerPresence.ABSENT, null, null)
+            else -> {
+                val lines = readConfigLines(path, files, text)
+                if (lines == null) {
+                    ConfigChainLayer(role, dir, candidates, ConfigLayerPresence.UNREADABLE, null, path)
+                } else {
+                    ConfigChainLayer(
+                        role, dir, candidates, ConfigLayerPresence.PRESENT,
+                        ConfigFile(files.baseName(path), lines), path,
+                    )
+                }
+            }
+        }
+        return layer
     }
 
     /**
@@ -612,7 +623,7 @@ object EmueraConfigParser {
                 records += ConfigLineRecord(lineNo, rawLine, ConfigLineStatus.NO_SEPARATOR)
                 continue // :682
             }
-            val item = store.resolveDebug(parts[0].trim().uppercase(Locale.ROOT)) // :684 + :332
+            val item = store.resolveDebug(TextCase.upper(parts[0].trim())) // :684 + :332
             if (item == null) {
                 records += ConfigLineRecord(lineNo, rawLine, ConfigLineStatus.UNMATCHED_KEY)
                 continue
@@ -656,16 +667,18 @@ object EmueraConfigParser {
      * 反过来 `GAME` 组条目本层也一条都写不到。官方分区，原样保留（ADR-005）。
      */
     fun loadDebugFromDisk(
-        gameDir: Path,
+        gameDir: String,
         store: ConfigStore = ConfigStore(),
-        debugDir: Path? = null,
+        debugDir: String? = null,
+        files: FileSystemPort = defaultFileSystemPort(),
+        text: TextCodecPort = defaultTextCodecPort(),
     ): ConfigDebugLoad {
-        val dir = debugDir ?: resolveDebugDir(gameDir)
-        val path = dir.resolve(DEBUG_CONFIG_FILE_NAME)
-        if (!Files.isRegularFile(path)) {
+        val dir = debugDir ?: resolveDebugDir(gameDir, files)
+        val path = files.resolve(dir, DEBUG_CONFIG_FILE_NAME)
+        if (path == null || !files.isFile(path)) {
             return ConfigDebugLoad(store, dir, ConfigLayerPresence.ABSENT, null, null, null) // :670 的 File.Exists 短路
         }
-        val lines = readConfigLines(path)
+        val lines = readConfigLines(path, files, text)
             ?: return ConfigDebugLoad(store, dir, ConfigLayerPresence.UNREADABLE, null, path, null) // :670 的 Open 失败
         val file = ConfigFile(DEBUG_CONFIG_FILE_NAME, lines)
         return ConfigDebugLoad(store, dir, ConfigLayerPresence.PRESENT, file, path, loadDebugFile(file, store))
@@ -702,16 +715,18 @@ object EmueraConfigParser {
      * 条目表读的是同一批字节。
      */
     fun loadReplaceFromDisk(
-        gameDir: Path,
+        gameDir: String,
         store: ConfigStore = ConfigStore(),
-        csvDir: Path? = null,
+        csvDir: String? = null,
+        files: FileSystemPort = defaultFileSystemPort(),
+        text: TextCodecPort = defaultTextCodecPort(),
     ): ConfigReplaceLoad {
-        val csv = csvDir ?: resolveCsvDir(gameDir)
-        val path = csv.resolve(REPLACE_FILE_NAME)
-        if (!Files.isRegularFile(path)) {
+        val csv = csvDir ?: resolveCsvDir(gameDir, files)
+        val path = files.resolve(csv, REPLACE_FILE_NAME)
+        if (path == null || !files.isFile(path)) {
             return ConfigReplaceLoad(store, csv, ConfigLayerPresence.ABSENT, null, null, null) // Process.cs:240 的 File.Exists 短路
         }
-        val lines = readConfigLines(path)
+        val lines = readConfigLines(path, files, text)
             ?: return ConfigReplaceLoad(store, csv, ConfigLayerPresence.UNREADABLE, null, path, null) // LoadReplaceFile 的 Open 失败
         val file = ConfigFile(REPLACE_FILE_NAME, lines)
         return ConfigReplaceLoad(store, csv, ConfigLayerPresence.PRESENT, file, path, loadReplaceFile(file, store))
@@ -768,7 +783,7 @@ object EmueraConfigParser {
                 records += ConfigLineRecord(lineNo, rawLine, ConfigLineStatus.EMPTY_VALUE, rawValue = value)
                 continue // :620
             }
-            val item = store.resolveReplace(key.uppercase(Locale.ROOT)) // :622 + :300
+            val item = store.resolveReplace(TextCase.upper(key)) // :622 + :300
             if (item == null) {
                 records += ConfigLineRecord(lineNo, rawLine, ConfigLineStatus.UNMATCHED_KEY, rawValue = value)
                 continue // :622 的 `?.` 让查不到条目时静默跳过
@@ -844,13 +859,13 @@ enum class ConfigLayerPresence {
 /** [EmueraConfigParser.loadChainFromDisk] 里一层的完整读数。 */
 data class ConfigChainLayer(
     val role: ConfigChainRole,
-    val directory: Path,
+    val directory: String,
     val candidates: List<String>,
     val presence: ConfigLayerPresence,
     /** 解析输入；[presence] 不是 `PRESENT` 时为 null（不发明内容）。 */
     val file: ConfigFile?,
     /** 命中的磁盘路径；未命中为 null。 */
-    val resolvedPath: Path?,
+    val resolvedPath: String?,
 ) {
     /** 本层读到的**行数**（`ReadLine` 口径，尾随换行不计）；缺文件为 0。 */
     val lineCount: Int get() = file?.lines?.size ?: 0
@@ -865,7 +880,7 @@ data class ConfigChainLoad(
     val layers: List<ConfigChainLayer>,
     /** 只含 `PRESENT` 的层，顺序同 [layers]（spec: `ConfigData.cs:491-493` 的三次调用）。 */
     val results: List<ConfigFileLoadResult>,
-    val csvDir: Path,
+    val csvDir: String,
     /** 装载时用的分析模式开关（原版 `-a`/带文件参数，spec: `Program.cs:87-91`；`MaxLog` 改写依据）。 */
     val analysisMode: Boolean = false,
 ) {
@@ -940,11 +955,11 @@ const val REPLACE_FILE_NAME: String = "_Replace.csv"
 /** 一次 `debug.config` 装载的读数（层定位结果 + 逐行记录；缺文件时只有 [presence]）。 */
 data class ConfigDebugLoad(
     val store: ConfigStore,
-    val debugDir: Path,
+    val debugDir: String,
     val presence: ConfigLayerPresence,
     /** 读到的行；[presence] 不是 `PRESENT` 时为 null（不发明内容）。 */
     val file: ConfigFile?,
-    val resolvedPath: Path?,
+    val resolvedPath: String?,
     /** 逐行结果；只有 [presence] 为 `PRESENT` 时非 null（spec: `ConfigData.cs:670` 的两级短路）。 */
     val result: ConfigFileLoadResult?,
 ) {
@@ -964,11 +979,11 @@ data class ConfigDebugLoad(
  */
 data class ConfigReplaceLoad(
     val store: ConfigStore,
-    val csvDir: Path,
+    val csvDir: String,
     val presence: ConfigLayerPresence,
     /** 读到的行；[presence] 不是 `PRESENT` 时为 null（不发明内容）。 */
     val file: ConfigFile?,
-    val resolvedPath: Path?,
+    val resolvedPath: String?,
     /** 逐行结果；只有 [presence] 为 `PRESENT` 时非 null（spec: `Process.cs:240` 的 File.Exists 短路）。 */
     val result: ConfigFileLoadResult?,
 ) {

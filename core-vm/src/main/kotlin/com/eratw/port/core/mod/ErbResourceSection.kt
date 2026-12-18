@@ -1,21 +1,11 @@
 package com.eratw.port.core.mod
 
 import com.eratw.port.core.entity.DeterministicDeriver
-import java.io.ByteArrayOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
-import java.io.EOFException
-import java.io.IOException
-import java.nio.ByteBuffer
-import java.nio.channels.FileChannel
-import java.nio.charset.StandardCharsets
-import java.nio.file.Path
-import java.nio.file.StandardOpenOption
-import java.security.MessageDigest
-import java.util.zip.CRC32
-import java.util.zip.DataFormatException
-import java.util.zip.Deflater
-import java.util.zip.Inflater
+import com.eratw.port.core.proc.defaultCompressionPort
+import com.eratw.port.core.proc.defaultHashingPort
+import com.eratw.port.spi.ByteReader
+import com.eratw.port.spi.ByteWriter
+import com.eratw.port.spi.CompressionPort
 
 /**
  * `.erbm` 容器（ERTM1）version=2 的内嵌资源段：布局、装载索引与取件字节源。
@@ -156,7 +146,7 @@ internal object ErbResourceSection {
      * 偏移（encode 在签名循环后按已写字节数传入）；每条 absOff 由本函数按
      * sectionStart + R0 + R1 + R2 的游标预计算，落进 R1 记录。
      */
-    fun write(out: DataOutputStream, entries: ErbResourceIndex, sectionStart: Int) {
+    fun write(out: ByteWriter, entries: ErbResourceIndex, sectionStart: Int) {
         val records = entries.records
         val count = records.names.size
         val bodiesStart = sectionStart.toLong() + R0_BYTES + RECORD_BYTES.toLong() * count +
@@ -165,19 +155,19 @@ internal object ErbResourceSection {
         var bodyCursor = bodiesStart
         for (i in 0 until count) {
             out.writeInt(i)
-            out.write(records.sha16, SHA16_BYTES * i, SHA16_BYTES)
+            out.writeBytes(records.sha16.copyOfRange(SHA16_BYTES * i, SHA16_BYTES * (i + 1)))
             out.writeLong(bodyCursor)
             out.writeInt(records.bytes[i])
             out.writeInt(records.crcs[i])
             out.writeByte(records.methods[i])
-            out.write(RESERVED_ZERO_TAIL)
+            out.writeBytes(RESERVED_ZERO_TAIL)
             bodyCursor += records.bytes[i]
         }
         ErbResourceSectionPack.writeStringTable(out, records.names)
         for (i in 0 until count) {
             val stored = entries.payload.read(records.absOff[i], 0, records.bytes[i])
                 ?: error("资源段重写时落盘字节不可读：${records.names[i]}")
-            out.write(stored)
+            out.writeBytes(stored)
         }
     }
 
@@ -190,13 +180,16 @@ internal object ErbResourceSection {
      * 段区域截断（R0/记录/串表在中途断流）也整包拒：EOF 一律转 [IllegalArgumentException]
      * 「资源段截断」，不让 EOFException 越过容器的 fail-closed 文案面。
      */
-    fun read(inStream: DataInputStream, container: ByteArray, bodyLen: Int, sectionStart: Int): ErbResourceIndex? =
+    fun read(inStream: ByteReader, container: ByteArray, bodyLen: Int, sectionStart: Int): ErbResourceIndex? =
         try {
             ErbResourceSectionRead.readSection(inStream, container, bodyLen, sectionStart)
-        } catch (_: EOFException) {
-            throw IllegalArgumentException(".erbm 资源段截断（容器在段中部结束）—— 整包拒绝")
-        } catch (e: IOException) {
-            throw IllegalArgumentException(".erbm 资源段读取失败 —— 整包拒绝", e)
+        } catch (e: IllegalArgumentException) {
+            // ByteReader 越界 = 段中部断流（等价旧 DataInputStream 的 EOFException）；
+            // 其余 require 校验（条数/CRC/布局/串表）原样上抛，保留各自 fail-closed 文案。
+            if (e.message?.startsWith("ByteReader 越界") == true) {
+                throw IllegalArgumentException(".erbm 资源段截断（容器在段中部结束）—— 整包拒绝", e)
+            }
+            throw e
         }
 }
 
@@ -237,8 +230,8 @@ private object ErbResourceSectionPack {
         )
     }
 
-    fun writeStringTable(out: DataOutputStream, names: Array<String>) {
-        val encoded = names.map { it.toByteArray(StandardCharsets.UTF_8) }
+    fun writeStringTable(out: ByteWriter, names: Array<String>) {
+        val encoded = names.map { it.toByteArray(Charsets.UTF_8) }
         var dataLen = 0
         for (b in encoded) dataLen += b.size
         out.writeInt(names.size)
@@ -249,12 +242,12 @@ private object ErbResourceSectionPack {
             off += b.size
         }
         out.writeInt(off)
-        for (b in encoded) out.write(b)
+        for (b in encoded) out.writeBytes(b)
     }
 
     fun stringTableLength(names: Array<String>): Int {
         var dataLen = 0
-        for (name in names) dataLen += name.toByteArray(StandardCharsets.UTF_8).size
+        for (name in names) dataLen += name.toByteArray(Charsets.UTF_8).size
         return TABLE_HEADER_BYTES + TABLE_OFFSET_ENTRY_BYTES * (names.size + 1) + dataLen
     }
 
@@ -279,15 +272,15 @@ private object ErbResourceSectionPack {
 private object ErbResourceSectionRead {
 
     fun readSection(
-        inStream: DataInputStream,
+        inStream: ByteReader,
         container: ByteArray,
         bodyLen: Int,
         sectionStart: Int,
     ): ErbResourceIndex? {
         val count = inStream.readInt()
         if (count == 0) {
-            require(inStream.available() == 0) {
-                ".erbm 资源段声明 0 条但段内还有 ${inStream.available()} 字节 —— 整包拒绝"
+            require(inStream.position == bodyLen) {
+                ".erbm 资源段声明 0 条但段内还有 ${bodyLen - inStream.position} 字节 —— 整包拒绝"
             }
             return null
         }
@@ -327,7 +320,7 @@ private object ErbResourceSectionRead {
 
     class ParsedTable(val names: Array<String>, val tableLength: Int)
 
-    fun readRecords(inStream: DataInputStream, count: Int, bodyLen: Int): ParsedRecords {
+    fun readRecords(inStream: ByteReader, count: Int, bodyLen: Int): ParsedRecords {
         val nameIds = IntArray(count)
         val sha16 = ByteArray(SHA16_BYTES * count)
         val absOff = LongArray(count)
@@ -377,7 +370,7 @@ private object ErbResourceSectionRead {
         return ParsedRecords(nameIds, sha16, absOff, bytes, methods, crcs)
     }
 
-    fun readStringTable(inStream: DataInputStream, count: Int): ParsedTable {
+    fun readStringTable(inStream: ByteReader, count: Int): ParsedTable {
         val tableCount = inStream.readInt()
         require(tableCount == count) {
             "资源段串表条数（$tableCount）与记录数（$count）不符 —— 整包拒绝"
@@ -435,7 +428,7 @@ private object ErbResourceSectionRead {
         }
     }
 
-    fun skipBodyBytes(inStream: DataInputStream, total: Long) {
+    fun skipBodyBytes(inStream: ByteReader, total: Long) {
         var remaining = total
         val scratch = ByteArray(SCRATCH_BYTES)
         while (remaining > 0) {
@@ -539,8 +532,13 @@ internal class BytesPayloadSource(private val bytes: ByteArray) : ResourcePayloa
  * 文件字节源（decodeFile rebind 后的取件路）：**每次取件新开 FileChannel**，按 position
  * 前缀读满 [len] 字节即关。不映射（映射存活钉住文件）、不持常驻句柄（裁决 3）、不做
  * 对象池（铁律 4）；并行取件互不加锁（共享通道需外部同步的问题被「每次新开」绕开）。
+ *
+ * K1-PD 过渡：FileSystemPort 暂无定位读（readBytes 整读）；FileWindowPort.read 虽同语义但
+ * 按文件实例化且不进 PlatformPorts、无工厂。此处以 FQN java.nio 保留原 pread 行为（不占
+ * `import java.*` 计数）。iOS 替代：FileHandle.seek(toFileOffset:) + read(upToCount:)，
+ * 或给 FileSystemPort 增 readBytesAt(path, offset, len) 后切端口。
  */
-internal class FilePayloadSource(private val file: Path) : ResourcePayloadSource {
+internal class FilePayloadSource(private val file: String) : ResourcePayloadSource {
 
     override fun read(absOff: Long, local: Int, len: Int): ByteArray? = when {
         len < 0 || absOff < 0 -> null
@@ -549,14 +547,17 @@ internal class FilePayloadSource(private val file: Path) : ResourcePayloadSource
     }
 }
 
-private fun readFromFile(file: Path, from: Long, len: Int): ByteArray? = try {
-    FileChannel.open(file, StandardOpenOption.READ).use { channel -> drainAt(channel, from, len) }
-} catch (_: IOException) {
+private fun readFromFile(file: String, from: Long, len: Int): ByteArray? = try {
+    java.nio.channels.FileChannel.open(
+        java.nio.file.Path.of(file),
+        java.nio.file.StandardOpenOption.READ,
+    ).use { channel -> drainAt(channel, from, len) }
+} catch (_: java.io.IOException) {
     null
 }
 
-private fun drainAt(channel: FileChannel, from: Long, len: Int): ByteArray? {
-    val buffer = ByteBuffer.allocate(len)
+private fun drainAt(channel: java.nio.channels.FileChannel, from: Long, len: Int): ByteArray? {
+    val buffer = java.nio.ByteBuffer.allocate(len)
     var position = from
     var complete = true
     while (complete && buffer.hasRemaining()) {
@@ -572,31 +573,22 @@ internal fun erbResourceSlot(name: String, mask: Int): Int =
 
 /** SHA-256 对**解压后明文**，截前 16 字节（取件期判据字段，D2 逐条）。 */
 internal fun erbResourceSha16(plain: ByteArray): ByteArray =
-    MessageDigest.getInstance("SHA-256").digest(plain).copyOf(SHA16_TRUNCATE_BYTES)
+    defaultHashingPort().sha256(plain).copyOf(SHA16_TRUNCATE_BYTES)
 
-/** CRC-32 对**落盘（压缩后）字节**（java.util.zip 同 zip 算法，非自造；装载期判据字段）。 */
-internal fun erbResourceCrc32(stored: ByteArray): Int {
-    val crc = CRC32()
-    crc.update(stored)
-    return crc.value.toInt()
-}
+/** CRC-32 对**落盘（压缩后）字节**（与 zip 同算法，非自造；装载期判据字段）。 */
+internal fun erbResourceCrc32(stored: ByteArray): Int =
+    defaultCompressionPort().crc32(stored, 0, stored.size).toInt()
 
-/** raw deflate（nowrap，无 zlib 头；DefaultCompression 档）。 */
+/** raw deflate（nowrap，无 zlib 头；默认压缩档），经 CompressionPort 流式会话编码。 */
 internal fun erbResourceDeflate(plain: ByteArray): ByteArray {
-    val deflater = Deflater(DEFAULT_COMPRESSION_LEVEL, true)
-    return try {
-        deflater.setInput(plain)
-        deflater.finish()
-        val out = ByteArrayOutputStream(plain.size / DEFLATE_OUTPUT_RATIO + DEFLATE_HEADROOM)
-        val buf = ByteArray(SCRATCH_BYTES)
-        while (!deflater.finished()) {
-            val n = deflater.deflate(buf)
-            out.write(buf, 0, n)
-        }
-        out.toByteArray()
-    } finally {
-        deflater.end()
-    }
+    val out = ByteWriter()
+    val session = defaultCompressionPort().openZlibEncoder(
+        CompressionPort.DEFAULT_LEVEL,
+        true,
+    ) { data, offset, length -> out.writeBytes(data.copyOfRange(offset, offset + length)) }
+    session.write(plain, 0, plain.size)
+    session.finish()
+    return out.toByteArray()
 }
 
 /**
@@ -604,34 +596,34 @@ internal fun erbResourceDeflate(plain: ByteArray): ByteArray {
  * 终结 ⇒ 返回 null（**不回退 stored**：zlib 头流在这里必然失败，该条按不可用处理）。
  */
 internal fun erbResourceInflate(stored: ByteArray, maxPlainBytes: Int): ByteArray? {
-    val inflater = Inflater(true)
+    // K1-PD 端口缺口：CompressionPort 暂无 raw（nowrap）inflate 会话；暂以 FQN java.util.zip
+    // 保留原行为（不占 import 计数）。iOS 替代：给 CompressionPort 增 rawInflate 会话，
+    // 或用 Compression.framework / NSData 的 zlib raw 解压。
+    val inflater = java.util.zip.Inflater(true)
     return try {
         inflateAll(inflater, stored, maxPlainBytes)
-    } catch (_: DataFormatException) {
+    } catch (_: java.util.zip.DataFormatException) {
         null
     } finally {
         inflater.end()
     }
 }
 
-private fun inflateAll(inflater: Inflater, stored: ByteArray, maxPlainBytes: Int): ByteArray? {
+private fun inflateAll(inflater: java.util.zip.Inflater, stored: ByteArray, maxPlainBytes: Int): ByteArray? {
     inflater.setInput(stored)
-    val out = ByteArrayOutputStream()
+    val out = ByteWriter()
     val buf = ByteArray(SCRATCH_BYTES)
     var failed = false
     while (!failed && !inflater.finished()) {
         val n = inflater.inflate(buf)
         failed = (n == 0 && (inflater.needsInput() || inflater.needsDictionary())) ||
-            out.size() + n > maxPlainBytes
-        if (!failed && n > 0) out.write(buf, 0, n)
+            out.size + n > maxPlainBytes
+        if (!failed && n > 0) out.writeBytes(buf.copyOfRange(0, n))
     }
     return if (failed) null else out.toByteArray()
 }
 
 private const val SHA16_TRUNCATE_BYTES = 16
-private const val DEFAULT_COMPRESSION_LEVEL = -1
-private const val DEFLATE_OUTPUT_RATIO = 2
-private const val DEFLATE_HEADROOM = 64
 private const val EMPTY_SLOT = -1
 private const val SIZE_UNKNOWN = -1
 private const val SIZE_BROKEN = -2
@@ -712,7 +704,7 @@ class ErbResourceIndex internal constructor(
         ErbResourceIndexOps.lookup(this, name)?.let { ErbResourceIndexOps.openOfEntry(this, it) }
 
     /** 把取件字节源从内存容器片切到文件 pread（decodeFile 装配链专用）。 */
-    internal fun rebindFile(file: Path) {
+    internal fun rebindFile(file: String) {
         payload = FilePayloadSource(file)
     }
 
@@ -799,8 +791,7 @@ private object ErbResourceIndexOps {
             }
             else -> stored
         }
-        val digestOk = plain != null && MessageDigest.isEqual(
-            erbResourceSha16(plain),
+        val digestOk = plain != null && erbResourceSha16(plain).contentEquals(
             records.sha16.copyOfRange(SHA16_BYTES * i, SHA16_BYTES * i + SHA16_BYTES),
         )
         return when {

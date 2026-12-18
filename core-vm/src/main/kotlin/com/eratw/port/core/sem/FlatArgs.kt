@@ -382,7 +382,7 @@ internal class FlatArgs(private val src: FlatStmtSource, start: Int, private val
         val idx = p
         val e = exprNN()
         return e as? VarRef
-            ?: throw ErbcDecodeException(idx, "扁平参数记录表达式应为 VarRef，实为 ${e.javaClass.simpleName}")
+            ?: throw ErbcDecodeException(idx, "扁平参数记录表达式应为 VarRef，实为 ${e::class.simpleName}")
     }
 
     /** 1 槽：表达式池下标；`-1` = null，其余必须是 `VarRef`（对偶 `addExprOpt` + `varRefOptAt`）。 */
@@ -390,7 +390,7 @@ internal class FlatArgs(private val src: FlatStmtSource, start: Int, private val
         val idx = p
         val e = expr() ?: return null
         return e as? VarRef
-            ?: throw ErbcDecodeException(idx, "扁平参数记录表达式应为 VarRef，实为 ${e.javaClass.simpleName}")
+            ?: throw ErbcDecodeException(idx, "扁平参数记录表达式应为 VarRef，实为 ${e::class.simpleName}")
     }
 
     // ------------------------------------------------------------------

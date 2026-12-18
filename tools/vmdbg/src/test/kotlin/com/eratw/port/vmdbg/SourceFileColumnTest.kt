@@ -80,7 +80,7 @@ class SourceFileColumnTest {
     @Test
     fun disasm每条指令的file等于该pc所属函数的position文件() {
         val program = ProgramLoader.loadMapped(built.erbcDir.resolve("program.erbc"))
-        val metadata = BootMetadata.read(built.erbcDir.resolve("program.meta"))
+        val metadata = BootMetadata.read((built.erbcDir.resolve("program.meta")).toString())
         val (code, text) = run(*MiniCorpus.args(built, work, "disasm", "0", "-n", "4"))
         assertEquals(0, code, text)
 

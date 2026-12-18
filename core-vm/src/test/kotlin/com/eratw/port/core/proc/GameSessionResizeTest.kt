@@ -145,7 +145,7 @@ class GameSessionResizeTest {
         // 回落口径回归：screenState = null（既有装配与既有用例的形状）时，
         // 两个读数必须逐字等于构造参数 —— 这同时钉住「同名构造参数 → 私有回落字段」那一跳
         // 取的是参数而不是属性自身（自递归会读成 0）。
-        val host = ConsoleBuiltinHost(dir, clientWidth = 2400L, clientHeight = 1100L)
+        val host = ConsoleBuiltinHost((dir).toString(), clientWidth = 2400L, clientHeight = 1100L)
         assertEquals(2400L, host.clientWidth)
         assertEquals(1100L, host.clientHeight)
         val ctx = hostCtx(host)
@@ -157,7 +157,7 @@ class GameSessionResizeTest {
     fun `注入状态后两条读数跟随活状态而不是构造参数`() {
         val state = ScriptScreenState()
         val host = ConsoleBuiltinHost(
-            dir,
+            (dir).toString(),
             clientWidth = 2400L,
             clientHeight = 1100L,
             screenState = state,
@@ -270,7 +270,7 @@ class GameSessionResizeTest {
         // screenState = null 的装配（既有测试形状）也要能折算：分母取 fontSize（配置字号），
         // 分子取注入的设备字号。字号未给时仍是恒等（与改造前逐字相同）。
         val host = ConsoleBuiltinHost(
-            dir,
+            (dir).toString(),
             clientWidth = 2400L,
             clientHeight = 1100L,
             fontSize = 18L,

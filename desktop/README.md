@@ -13,7 +13,7 @@
 ## 边界（重要）
 
 - **本模块不建窗口**：AWT 壳层已删除（2026-12-08）。窗口与呈现归 `eratw-render` crate
-  （`docs/agent/CONTRACT-RENDER-WGPU-1.md` §6，R5a 落地）。本模块保留 `--pump` 帧泵
+  （`docs/CONTRACT-RENDER-WGPU-1.md` §6，R5a 落地）。本模块保留 `--pump` 帧泵
   （`ScreenAssembly.pump` → PNG / 压测读数）供无人值守核对；DS-3 的 headless 渲染事件捕获仍在。
 - **不改 core-vm / app / platform**：desktop 只 `implementation(project(":core-vm"))`，
   走 core-vm main 公共 API（`ProgramLoader` / `BootMetadata` / `GameSession` /

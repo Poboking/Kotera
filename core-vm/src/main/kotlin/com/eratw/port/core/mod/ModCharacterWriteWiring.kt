@@ -150,10 +150,10 @@ internal class FailClosedArrayWriteApi(private val packageId: String) : ArrayWri
  *
  * 宿主装配相位构造一份（与 [ModDx4WriteApplier] 同处、同一个 `store`），
  * [ModDx4WriteApplier.scoped] 登记后由 install 在 onLoad 之前按包扇出
- * （[adopt] 绑包身份 + 该 context 的调度器）。
+ * （[claim] 绑包身份 + 该 context 的调度器）。
  *
  * public 而非 internal：`:app` 装配侧要构造它（跨模块注入缝，与 `ModResourceStore` 同口径）；
- * [adopt] 保持 internal（扇出只在本模块 install 内发生）。
+ * [claim] 保持 internal（扇出只在本模块 install 内发生）。
  */
 class ModScopedWriteApplier(
     val gate: ModScopedWriteGate,
@@ -163,7 +163,7 @@ class ModScopedWriteApplier(
     val applyIntAt: (String, LongArray, Long) -> Unit,
 ) {
     /** 给一个已装配 context 注入两个写面（onLoad 之前调用；未调用即 fail-closed 桩）。 */
-    internal fun adopt(context: ModContextImpl, packageId: String) {
+    internal fun claim(context: ModContextImpl, packageId: String) {
         val write = ModScopedWrite(packageId, gate, context.runtime, applyIntAt)
         context.characterWriteApi = StoreCharacterWriteApi(store, write)
         context.arrayWriteApi = StoreArrayWriteApi(store, write)

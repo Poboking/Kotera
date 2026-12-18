@@ -1,0 +1,12 @@
+[package]
+name = "eratw-vm-builtins"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "eratw VM pure expression builtins, dispatched from generated kernel tables"
+
+[dependencies]
+eratw-vm-types = { path = "../eratw-vm-types" }
+eratw-vm-text = { path = "../eratw-vm-text" }
+eratw-vm-tables = { path = "../eratw-vm-tables" }

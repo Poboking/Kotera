@@ -7,6 +7,9 @@ import com.eratw.port.core.loader.ProgramLoader
 import com.eratw.port.core.proc.FuncMeta
 import com.eratw.port.core.proc.GameSession
 import com.eratw.port.core.proc.NoSaveSystemOps
+import com.eratw.port.core.proc.SessionIdentity
+import com.eratw.port.core.proc.SessionRuntime
+import com.eratw.port.core.proc.SessionUi
 import com.eratw.port.core.vars.VariableStore
 import com.eratw.port.erbcc.compile.CompileResult
 import com.eratw.port.erbcc.compile.CorpusCompile
@@ -209,14 +212,20 @@ object SymbolLinkAudit {
         }
 
         val session = GameSession(
-            gameRoot = game,
-            program = program,
-            metadata = result.bootMetadata,
-            // 与 erbcc 侧车同一把尺：全局 #DIM 的 GETLINESTR 折叠发生在运行期
-            // （元数据只存原文），宽度不一致会让审计报出假的 GLOBAL_DIM_REJECTED。
-            consoleWidth = CorpusCompile.FOLD_CONSOLE_WIDTH_CELLS,
-            systemOps = NoSaveSystemOps,
-            randSeed = 0L,
+            sessionIdentity = SessionIdentity(
+                gameRoot = game,
+                program = program,
+                metadata = result.bootMetadata,
+            ),
+            sessionRuntime = SessionRuntime(
+                systemOps = NoSaveSystemOps,
+                randSeed = 0L,
+            ),
+            sessionUi = SessionUi(
+                // 与 erbcc 侧车同一把尺：全局 #DIM 的 GETLINESTR 折叠发生在运行期
+                // （元数据只存原文），宽度不一致会让审计报出假的 GLOBAL_DIM_REJECTED。
+                consoleWidth = CorpusCompile.FOLD_CONSOLE_WIDTH_CELLS,
+            ),
         )
         val store = session.store
         val findings = ArrayList<Finding>()
@@ -495,7 +504,7 @@ object SymbolLinkAudit {
                 memoryProgram = program,
                 memoryMeta = result.bootMetadata,
                 loadedProgram = ProgramLoader.loadFile(write.artifactPath),
-                loadedMeta = BootMetadata.read(metaPath),
+                loadedMeta = BootMetadata.read(metaPath.toString()),
                 game = game,
                 artifactPath = write.artifactPath,
                 metaPath = metaPath,
@@ -544,7 +553,7 @@ object SymbolLinkAudit {
             memoryProgram = program,
             memoryMeta = memoryMeta,
             loadedProgram = ProgramLoader.loadFile(artifact),
-            loadedMeta = BootMetadata.read(meta),
+            loadedMeta = BootMetadata.read(meta.toString()),
             game = gameRoot.toAbsolutePath().normalize(),
             artifactPath = artifact,
             metaPath = meta,
@@ -742,13 +751,19 @@ object SymbolLinkAudit {
      */
     private fun readNamespace(program: Program, metadata: BootMetadata, game: Path): NamespaceReadings {
         val session = GameSession(
-            gameRoot = game,
-            program = program,
-            metadata = metadata,
-            // 与 erbcc 侧车同一把尺（见 [audit] 的注释）
-            consoleWidth = CorpusCompile.FOLD_CONSOLE_WIDTH_CELLS,
-            systemOps = NoSaveSystemOps,
-            randSeed = 0L,
+            sessionIdentity = SessionIdentity(
+                gameRoot = game,
+                program = program,
+                metadata = metadata,
+            ),
+            sessionRuntime = SessionRuntime(
+                systemOps = NoSaveSystemOps,
+                randSeed = 0L,
+            ),
+            sessionUi = SessionUi(
+                // 与 erbcc 侧车同一把尺（见 [audit] 的注释）
+                consoleWidth = CorpusCompile.FOLD_CONSOLE_WIDTH_CELLS,
+            ),
         )
         try {
             val uses = SymbolUses()

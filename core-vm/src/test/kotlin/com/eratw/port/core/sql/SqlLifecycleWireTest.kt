@@ -54,7 +54,7 @@ class SqlLifecycleWireTest {
     @Test
     fun `RootedBuiltinHost 透出注入的 sqlDriver`(@TempDir root: Path) {
         val driver = FakeDriver("rooted")
-        val host = RootedBuiltinHost(root, sqlDriver = driver)
+        val host = RootedBuiltinHost((root).toString(), sqlDriver = driver)
 
         assertSame(driver, host.sqlDriver, "RootedBuiltinHost 必须原样透出注入实例")
     }
@@ -63,15 +63,15 @@ class SqlLifecycleWireTest {
     fun `ConsoleBuiltinHost 自己的注入压过 delegate 并回落到 delegate`(@TempDir root: Path) {
         val rootedDriver = FakeDriver("rooted")
         val consoleDriver = FakeDriver("console")
-        val rooted = RootedBuiltinHost(root, sqlDriver = rootedDriver)
+        val rooted = RootedBuiltinHost((root).toString(), sqlDriver = rootedDriver)
 
-        val own = ConsoleBuiltinHost(root, null, rooted, sqlDriver = consoleDriver)
+        val own = ConsoleBuiltinHost((root).toString(), null, rooted, sqlDriver = consoleDriver)
         assertSame(consoleDriver, own.sqlDriver, "Console 自己的注入必须压过 BuiltinHost by delegate 的转发")
 
-        val fallback = ConsoleBuiltinHost(root, null, rooted)
+        val fallback = ConsoleBuiltinHost((root).toString(), null, rooted)
         assertSame(rootedDriver, fallback.sqlDriver, "未注入时必须回落到 delegate.sqlDriver")
 
-        assertNull(ConsoleBuiltinHost(root).sqlDriver, "两层都没接线 ⇒ null，SQL_* 抛 CodeEE")
+        assertNull(ConsoleBuiltinHost((root).toString()).sqlDriver, "两层都没接线 ⇒ null，SQL_* 抛 CodeEE")
         assertNull(object : BuiltinHost {}.sqlDriver, "BuiltinHost 出厂缺省 = 未接线")
     }
 

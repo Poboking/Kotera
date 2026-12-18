@@ -1,3 +1,4 @@
+/** C 档：引 mod-api jvmMain 的 ActionApi/ModContext/TimingApi 等、core.mod.ModRandomApi（均 jvmMain）；canonical 已去 Locale.ROOT。 */
 package com.eratw.port.modtesting
 
 import com.eratw.port.core.mod.ModRandomApi
@@ -49,8 +50,6 @@ import com.eratw.port.modapi.StorageApi
 import com.eratw.port.modapi.StringsApi
 import com.eratw.port.modapi.TimingApi
 import com.eratw.port.modapi.UiApi
-import java.util.Locale
-
 /**
  * 内存版 [ModContext]：把 mod 的业务逻辑装进一个不需要引擎的上下文里跑。
  *
@@ -246,7 +245,7 @@ class TestContext internal constructor(
             // 拼错闸与生产同构：目录非空时接管目录外的键当场拒绝——闸体收在
             // KojoRouteRegistry.claimFunctionKey（最近候选文案单源），台架不另写一份。
             val known = world.hookTable.knownFunctionKeysSnapshot
-            val key = functionKey.trim().uppercase(Locale.ROOT)
+            val key = functionKey.trim().uppercase()
             return track(world.kojoRoutes.claimFunctionKey(key, packageId, handler, known))
         }
 
@@ -550,7 +549,7 @@ internal class BenchWriteAuth(
         val EMPTY = BenchWriteAuth(emptyMap(), emptyMap())
 
         /** 键的大写归一（生产 NamePolicy.canonical 同口径：trim + 大写）。 */
-        internal fun canonical(name: String): String = name.trim().uppercase(java.util.Locale.ROOT)
+        internal fun canonical(name: String): String = name.trim().uppercase()
     }
 }
 

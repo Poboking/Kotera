@@ -1,3 +1,4 @@
+/** C 档：java.util.IdentityHashMap（对象身份键，commonMain 无等价）+ core.host jvmMain 依赖，待端口化。 */
 package com.eratw.port.render.adapter
 
 import com.eratw.port.core.host.Alignment
@@ -343,19 +344,25 @@ object ConsoleAdapter {
         folder: LineFolder,
         lines: List<RenderLine>,
         drawableWidthCells: Int = folder.clientWidth,
-    ): List<DisplayRow> = lines.flatMap { line ->
-        val rows = folder.fold(line, noBr = line.noBreak)
-        if (rows.isEmpty()) {
-            emptyList()
-        } else {
-            val perRow = if (line.divBlocks.isEmpty()) null else assignDivRows(rows, line.divBlocks)
-            rows.mapIndexed { index, row ->
-                row.copy(
-                    align = line.align,
-                    temporary = line.temporary,
-                    indentCells = alignmentShift(line.align, row.cells, drawableWidthCells),
-                    divBlocks = perRow?.getOrNull(index) ?: emptyList(),
-                )
+        budget: RenderBudget = RenderBudget.shared,
+    ): List<DisplayRow> {
+        if (!budget.tryAdmit(RenderBudget.STAGE_FOLD, RenderBudget.estimateFoldBytes(lines))) {
+            return emptyList()
+        }
+        return lines.flatMap { line ->
+            val rows = folder.fold(line, noBr = line.noBreak)
+            if (rows.isEmpty()) {
+                emptyList()
+            } else {
+                val perRow = if (line.divBlocks.isEmpty()) null else assignDivRows(rows, line.divBlocks)
+                rows.mapIndexed { index, row ->
+                    row.copy(
+                        align = line.align,
+                        temporary = line.temporary,
+                        indentCells = alignmentShift(line.align, row.cells, drawableWidthCells),
+                        divBlocks = perRow?.getOrNull(index) ?: emptyList(),
+                    )
+                }
             }
         }
     }

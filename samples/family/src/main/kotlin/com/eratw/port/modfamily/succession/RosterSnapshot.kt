@@ -1,3 +1,8 @@
+/**
+ * C 档：引 mod-api jvmMain 的 ModLogger（mod-api/src/jvmMain/kotlin/com/eratw/port/modapi/ModContext.kt）；依赖 jvmMain
+ * 生成代码 FamilyFacade（samples/family/src/generated/kotlin/com/eratw/port/modfamily/generated/Family.kt；generated 仅经
+ * jvmMain srcDir 接入）
+ */
 package com.eratw.port.modfamily.succession
 
 import com.eratw.port.modapi.EntityApi

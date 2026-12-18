@@ -9,11 +9,9 @@ import com.eratw.port.core.expr.OperandType
 import com.eratw.port.core.expr.Value
 import com.eratw.port.core.expr.VarRef
 import com.eratw.port.core.host.FileOps
+import com.eratw.port.core.host.PortTime
 import com.eratw.port.core.host.SoundResourcePaths
 import com.eratw.port.core.save.SaveWiring
-import java.io.File
-import java.time.Instant
-import java.time.ZoneId
 
 /**
  * 第三批：依赖宿主/注入资源的函数（RAND——ADR-001 RNG 契约、时间家族、少量配置读取），
@@ -67,7 +65,9 @@ internal fun registerHostMethods(r: BuiltinRegistry) {
     // 就会出现「EXISTSOUND=0 但能播出声」的自相矛盾。
     r.register(BuiltinMethod("EXISTSOUND", I, 1, 1) { c, a ->
         val name = requiredStrArg(a, 0, "EXISTSOUND")
-        val root = c.host.soundDir ?: File("sound")
+        // 过渡：soundDir 与 SoundResourcePaths.resolve 仍是 java.io.File 链（音频/宿主 lane），
+        // 本波只去 import、用 FQN 保编译；待音频 lane 把根路径改 String + FileSystemPort 后收掉。
+        val root = c.host.soundDir ?: java.io.File("sound")
         Value.IntV(if (SoundResourcePaths.resolve(root, name) != null) 1L else 0L)
     })
 
@@ -141,11 +141,12 @@ internal fun registerHostMethods(r: BuiltinRegistry) {
 
     // spec: FunctionMethodCreator.cs:3967-3982 GettimeMethod —— 逐字段读 `DateTime.Now`
     //   后拼 yyyymmddhhmmssmmm（:3978）。`DateTime.Now` 是 .NET 的**本地墙上时间**，
-    //   移植侧的「本地」由宿主回答，与 TimeMethods 族同一条协议（Builtins.kt:37-48）：
-    //   时刻取 [BuiltinHost.clockMillis]、时区取 [BuiltinHost.zoneId]。
+    //   移植侧的「本地」由宿主回答，与 TimeMethods 族同一条协议：
+    //   时刻取 [BuiltinHost.clockMillis]、偏移取 [BuiltinHost.zoneOffsetSeconds]（PortTime 折算）。
     //   时区不许再从 `Calendar.getInstance()` 的进程默认区读（FN-09：两族口径不一致）。
     r.register(BuiltinMethod("GETTIME", I, 0, 0) { c, _ ->
-        Value.IntV(timeFields(c.host.clockMillis(), c.host.zoneId()).let { t ->
+        val now = c.host.clockMillis()
+        Value.IntV(timeFields(now, c.host.zoneOffsetSeconds(now)).let { t ->
             t[0] * 10000000000000L + t[1] * 100000000000L + t[2] * 1000000000L +
                 t[3] * 10000000L + t[4] * 100000L + t[5] * 1000L + t[6]
         })
@@ -158,8 +159,8 @@ internal fun registerHostMethods(r: BuiltinRegistry) {
     // ⇒ Asia/Shanghai 下比原版小 28 800 000（8 小时）。
     // GETTIMES 另有一处：它是**零参返回单个** `yyyy/MM/dd HH:mm:ss` 串
     // （:3987 `Array.Empty<Type>()`、:3991-3994），旧注释里的「九个元素」与反编译不符。
-    // GETTIME（:3967-3982）仍留在本文件，但时区同样走宿主注入点 [BuiltinHost.zoneId]
-    // （缺省 = ZoneId.systemDefault，Builtins.kt:48 ⇒ 未覆写的宿主行为不变）。
+    // GETTIME（:3967-3982）仍留在本文件，但时区同样走宿主注入点 [BuiltinHost.zoneOffsetSeconds]
+    // （缺省 = JvmClockPort 系统默认时区偏移，未覆写的宿主行为不变）。
 
     // LINEISEMPTY()：打印缓冲是否为空。spec: FunctionMethodCreator.cs:5596-5610 LineIsEmptyMethod
     r.register(BuiltinMethod("LINEISEMPTY", I, 0, 0) { c, _ ->
@@ -469,34 +470,31 @@ private fun hasValidExtension(p: String, valid: List<String>): Boolean = valid.c
  * `Config.CreateSavDir()` / `Directory.CreateDirectory`，:7996-8007）。
  */
 private fun saveDataTextPath(c: BuiltinContext, index: Int, force: Boolean): String =
-    (if (force) "sav/" else ConfigMethods.saveFolderPrefix(c)) + "txt%02d.txt".format(java.util.Locale.ROOT, index)
+    (if (force) "sav/" else ConfigMethods.saveFolderPrefix(c)) + "txt${index.toString().padStart(2, '0')}.txt"
 
 /**
- * epoch 毫秒 → [年, 月(1-12), 日, 时, 分, 秒, 毫秒]，按 [zone] 取日历字段。
+ * epoch 毫秒 → [年, 月(1-12), 日, 时, 分, 秒, 毫秒]，按 [zoneOffsetSeconds] 取本地日历字段。
  *
  * 字段来源是原版 `GettimeMethod.GetIntValue` 里逐个读的 `DateTime.Now`
  * （spec: `FunctionMethodCreator.cs:3978` 的 `Year/Month/Day/Hour/Minute/Second/Millisecond`）；
  * `DateTime.Now` 是 .NET 的本地墙上时间，其「本地」在移植侧由宿主回答
- * （[BuiltinHost.zoneId]，Builtins.kt:37-48），与 `TimeMethods` 族同一口径
- * （TimeMethods.kt:119-142）—— 不再由 `Calendar.getInstance()` 偷读 JVM 进程默认时区。
+ * （[BuiltinHost.zoneOffsetSeconds]，Builtins.kt），与 `TimeMethods` 族同一口径，
+ * 民用折算走 [PortTime]（common 纯 Kotlin，不依赖 java.time）。
  *
- * 用 java.time 而不是 `Calendar.getInstance()`：后者的缺省时区是 JVM 进程默认区，
- * 正是 FN-09 的缺陷来源；这里的折算与 `TimeMethods` 的纯折算函数同一条 JDK 口径
- * （TimeMethods.kt:190-211，同样吃注入的 [ZoneId]）。
  * 一次 `clockMillis()` 读一个时刻、只拆一次字段，保持既有的单快照口径。
  * TODO(verify): 原版 :3978 在一行里调用 `DateTime.Now` 七次（理论上可跨秒/毫秒边界，
  * 卡点：是否要按 ADR-005 复刻该竞态 —— 本路只修时区，未动取钟次数）。
  */
-private fun timeFields(millis: Long, zone: ZoneId): LongArray {
-    val t = Instant.ofEpochMilli(millis).atZone(zone)
+private fun timeFields(millis: Long, zoneOffsetSeconds: Int): LongArray {
+    val t = PortTime.civilDateTimeFromEpochMillis(millis, zoneOffsetSeconds)
     return longArrayOf(
         t.year.toLong(),
-        t.monthValue.toLong(),
-        t.dayOfMonth.toLong(),
+        t.month.toLong(),
+        t.day.toLong(),
         t.hour.toLong(),
         t.minute.toLong(),
         t.second.toLong(),
-        (t.nano / 1_000_000).toLong(),
+        t.millisecond.toLong(),
     )
 }
 

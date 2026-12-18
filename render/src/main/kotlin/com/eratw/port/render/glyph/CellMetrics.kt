@@ -1,3 +1,4 @@
+/** commonMain（R14 由 jvmMain 迁入）：纯算术，零 AWT / 零 `java.lang.Character`，故三端同源。 */
 package com.eratw.port.render.glyph
 
 import com.eratw.port.render.Grid
@@ -235,12 +236,12 @@ class CellMetrics(
         if (codePoint in 0..0xFFFF) {
             return Grid.cellWidth(codePoint.toChar())
         }
-        if (codePoint < Character.MIN_SUPPLEMENTARY_CODE_POINT || codePoint > Character.MAX_CODE_POINT) {
+        if (codePoint < MIN_SUPPLEMENTARY_CODE_POINT || codePoint > MAX_CODE_POINT) {
             return FULL_WIDTH_CELLS
         }
         // 一个增补码位 = 高位 + 低位代理项各一个 UTF-16 码元，各按全角 2 格累加（= 4）。
-        return Grid.cellWidth(Character.highSurrogate(codePoint)) +
-            Grid.cellWidth(Character.lowSurrogate(codePoint))
+        return Grid.cellWidth(highSurrogate(codePoint)) +
+            Grid.cellWidth(lowSurrogate(codePoint))
     }
 
     /**
@@ -271,7 +272,7 @@ class CellMetrics(
      * 的像素读数可对拍，等真机截图复核。
      */
     fun fallbackClassOf(codePoint: Int): FallbackWidthClass = when {
-        codePoint < 0 || codePoint > Character.MAX_CODE_POINT -> FallbackWidthClass.FULL
+        codePoint < 0 || codePoint > MAX_CODE_POINT -> FallbackWidthClass.FULL
         isZeroWidth(codePoint) -> FallbackWidthClass.ZERO
         codePoint <= 0x001F -> FallbackWidthClass.HALF
         codePoint == 0x007F || codePoint == 0x0080 -> FallbackWidthClass.HALF
@@ -322,6 +323,36 @@ class CellMetrics(
         /** 非法/表外码位的兜底格宽（全角）；增补平面码位按两个码元累加成 4，见 [cellsOf]。 */
         const val FULL_WIDTH_CELLS: Int = 2
 
+        /**
+         * Unicode 码位上限（`U+10FFFF`）。
+         *
+         * 不用 `java.lang.Character.MAX_CODE_POINT`：那是 JVM-only（`java.lang` 隐式用法在
+         * commonMain 编译全绿、iOS klib 编译才炸，见 `devtools/check_common_purity.py` 判据三）。
+         * 值就是标准常量，写死不会漂。
+         */
+        const val MAX_CODE_POINT: Int = 0x10FFFF
+
+        /** 增补平面起点（`U+10000`）：以下都是 BMP，单码元。 */
+        const val MIN_SUPPLEMENTARY_CODE_POINT: Int = 0x10000
+
+        /** 增补码位的高位代理项（`Character.highSurrogate` 的同式实现，common 版）。 */
+        fun highSurrogate(codePoint: Int): Char =
+            (((codePoint - MIN_SUPPLEMENTARY_CODE_POINT) shr SURROGATE_SHIFT) + HIGH_SURROGATE_BASE)
+                .toChar()
+
+        /** 增补码位的低位代理项（`Character.lowSurrogate` 的同式实现，common 版）。 */
+        fun lowSurrogate(codePoint: Int): Char =
+            ((codePoint - MIN_SUPPLEMENTARY_CODE_POINT) and LOW_SURROGATE_MASK).let {
+                (it + LOW_SURROGATE_BASE).toChar()
+            }
+
+        private const val HIGH_SURROGATE_BASE: Int = 0xD800
+        private const val LOW_SURROGATE_BASE: Int = 0xDC00
+
+        /** 高位代理项里放「码位 − 0x10000」的高 10 位（Unicode 代理对布局）。 */
+        private const val SURROGATE_SHIFT: Int = 10
+        private const val LOW_SURROGATE_MASK: Int = 0x3FF
+
         /** 基准 PC 跑的默认字体名（spec: `fixtures/golden/baseline/pc-golden-root.txt:279-280`）。 */
         const val DEFAULT_FONT_NAME: String = "黑体"
 
@@ -330,19 +361,3 @@ class CellMetrics(
     }
 }
 
-/**
- * 缺字形时的宽度档位（GFX-12）—— 半角格数就是全部语义，判定式只有 [CellMetrics.fallbackClassOf] 一处。
- *
- * `tools/fontsubset/probe_fallback.py` 里有一份逐值同表的 Python 转写（用来出可复跑的缺字读数），
- * 两处改一处就会漂：改档位必须同批改脚本，并让 `FallbackWidthTest` 的逐档断言跟着走。
- */
-enum class FallbackWidthClass(val cells: Int) {
-    /** 组合附加符号 / 变体选择符：并进基字簇，不另占位。 */
-    ZERO(0),
-
-    /** CP932 单字节档：C0/DEL/`U+0080`、ASCII 可打印、`U+00A5`、半角假名。 */
-    HALF(1),
-
-    /** 其余一律全角：东亚宽字符区、假名、CJK、私用区、增补平面 emoji、非法码位。 */
-    FULL(2),
-}

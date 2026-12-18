@@ -69,7 +69,7 @@ class MilestoneRegistry {
                     runCatching { sink.handler.onDaily(context) }.onFailure { t ->
                         logSink(
                             "[${sink.packageId}][WARN] milestone 日拍 handler 异常已隔离 " +
-                                "chara=$chara day=$day cause=${t.javaClass.simpleName}: ${t.message}",
+                                "chara=$chara day=$day cause=${t::class.simpleName}: ${t.message}",
                         )
                     }
                     dispatched += 1

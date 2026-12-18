@@ -2,8 +2,6 @@ package com.eratw.port.core.debug
 
 import com.eratw.port.core.code.Program
 import com.eratw.port.core.loader.BootMetadata
-import java.util.Locale
-
 /** 反查未命中的共享空数组（不分配）。 */
 private val EMPTY_PCS = IntArray(0)
 
@@ -167,7 +165,7 @@ class SourceMap private constructor(
             var s = path.trim()
             while (hasDotSlashPrefix(s)) s = s.substring(2)
             s = s.replace('\\', '/')
-            return s.lowercase(Locale.ROOT)
+            return s.lowercase()
         }
 
         /** 正式入口：`Program`（函数表 + 逐 pc 行号）+ `BootMetadata`（逐函数 position）。 */
@@ -350,11 +348,11 @@ internal class FnTable(
      */
     private val byUpperName: Map<String, Int> by lazy {
         val out = HashMap<String, Int>(slots.size * 2)
-        for (s in slots) out.putIfAbsent(s.name.uppercase(Locale.ROOT), s.funcIndex)
+        for (s in slots) out.putIfAbsent(s.name.uppercase(), s.funcIndex)
         out
     }
 
-    fun findFunction(name: String): Int? = byUpperName[name.uppercase(Locale.ROOT)]
+    fun findFunction(name: String): Int? = byUpperName[name.uppercase()]
 
     fun summarize(funcIndex: Int): FuncSummary? {
         val slot = slots.getOrNull(funcIndex)

@@ -1,5 +1,7 @@
 package com.eratw.port.core.lexer
 
+
+import kotlin.math.pow
 /**
  * C# `(long)(double)` 在 x64 上的**越界口径**，供三处「数字 × 底^指数 → Long」的读入器共用
  * （本文件的 [ErbLexer.readInt64]、`data/csv/CharaCsvLoader`、`host/ButtonStringCreator`）。
@@ -146,7 +148,7 @@ class ErbLexer(private val config: LexerConfig = LexerConfig()) {
         val endPos = st.currentPosition
         var result = value
         if (expBase != 0 && exp != 0) {
-            val d = value * Math.pow(expBase.toDouble(), exp.toDouble())
+            val d = value * expBase.toDouble().pow(exp.toDouble())
             if (d.isNaN() || d.isInfinite() || d > 9.223372036854776E18 || d < -9.223372036854776E18) {
                 // 官方口径（ADR-005）照抄：LexicalAnalyzer.cs:85 把**结束位置**当 Substring 的
                 // 第二参（长度）传入，再经 CharStream.cs:88-99 的越界钳制（start+length > len
@@ -725,12 +727,12 @@ class ErbLexer(private val config: LexerConfig = LexerConfig()) {
         val macros = config.macros
         if (macros.isEmpty()) return tokens
         val lookup: Map<String, String> = if (config.macroIgnoreCase) {
-            macros.entries.associate { it.key.uppercase(java.util.Locale.ROOT) to it.value }
+            macros.entries.associate { it.key.uppercase() to it.value }
         } else {
             macros
         }
         fun keyOf(name: String): String =
-            if (config.macroIgnoreCase) name.uppercase(java.util.Locale.ROOT) else name
+            if (config.macroIgnoreCase) name.uppercase() else name
 
         var current: MutableList<Token> = tokens
         var expanded = 0

@@ -137,12 +137,6 @@ compile 选项（全量语料 → .erbc 产物 + 确定性 manifest，规约见 
                 输出目标档缺口报告（形状契约见 ENGCOMPAT §8.0.3；必须与 --engine-profile
                 同用，否则退出码 2）。即使 compile 按 strict 模式解析失败退出非零，
                 报告也完整写出已收集的全部 unknown 命中（先写报告、后取退出码）。
-                报告 v1.1 起追加 unsupported（构造/命令/函数缺口）与 nativeFunctions
-                （缺失/宿主/可用）两段，旧字段名与顺序不变。
-  --engine-report-md <md 路径>
-                把同一份报告渲染成 Markdown（人类可读；段与取值口径见扩展段契约）。
-                必须与 --engine-profile 同用；可与 --engine-report 同给或单独给，
-                缺省不落盘（旧命令行行为零变化）。
   退出码        0 = 成功并落盘；1 = 编译/构建失败（stderr 逐条给 文件:行号，不落盘）；2 = 参数错误
   侧车          program.meta 是装载期元数据（函数元数据 / #DIM / 标签 / 数据节 / 宏表），
                 与 program.erbc 成对分发；装载侧用 ProgramLoader + BootMetadata.read 一起读。
@@ -370,7 +364,11 @@ private fun cmdSymbols(args: List<String>) {
 
     // `#DIM CONST` 求值留在本模块（core 侧 `build` 的注入点无缺省值，ADR-010）；
     // 本函数后文另有一个同名局部 `sizeConsts`，故此处用显式 lambda 而非 `::sizeConsts`。
-    val table = LabelTable.build(corpusDir, config) { m, d -> com.erbcc.bridge.sizeConsts(m, d) }
+    val table = LabelTable.build(
+        corpusDir.toString(),
+        config,
+        sizeConsts = { m, d -> com.erbcc.bridge.sizeConsts(m, d) },
+    )
     val st = table.stats()
     println("=== 符号表 ===")
     println("配置: IgnoreCase=${table.config.ignoreCase} SortFilenames=${table.config.sortFilenames} " +
@@ -426,7 +424,11 @@ private fun cmdSymbols(args: List<String>) {
 
     if (collatorCheck) {
         // spec: Config.cs:681 culture 排序的近似性自检（ADR-006）
-        val c = LabelTable.collatorCheck(corpusDir, config) { m, d -> com.erbcc.bridge.sizeConsts(m, d) }
+        val c = LabelTable.collatorCheck(
+            corpusDir.toString(),
+            config,
+            sizeConsts = { m, d -> com.erbcc.bridge.sizeConsts(m, d) },
+        )
         println()
         println("=== 比较器自检（ja-JP Collator vs ORDINAL）===")
         println("文件数 ${c.files}  绝对位置位移 ${c.shiftedFiles}（含被动位移，仅供观察）")
@@ -525,8 +527,6 @@ internal fun cmdCompile(args: List<String>): Int {
     var foreignCorpus = false
     var engineProfile: String? = null
     var engineReport: Path? = null
-    /** Markdown 渲染落点（可选；与 [engineReport] 同一份内存报告的另一个人读出口）。 */
-    var engineReportMd: Path? = null
     /** 本次启用的 NativePlugin id 逗号表；缺省 = 账本 `enabled: true` 的集合
      *  （[NativePluginData.ENABLED_IDS]，与 app / 出包脚本同一个单源）。
      *  显式传 none/off/0/false = 不启用任何插件（仅回归对拍用）；未知 id 退出码 2。 */
@@ -554,8 +554,6 @@ internal fun cmdCompile(args: List<String>): Int {
             "--foreign-corpus" -> foreignCorpus = true
             "--engine-profile" -> engineProfile = args.getOrNull(++i) ?: err("--engine-profile 需要参数")
             "--engine-report" -> engineReport = Path(args.getOrNull(++i) ?: err("--engine-report 需要参数"))
-            "--engine-report-md" ->
-                engineReportMd = Path(args.getOrNull(++i) ?: err("--engine-report-md 需要参数"))
             else -> err("无法识别的 compile 参数: ${args[i]}")
         }
         i++
@@ -565,10 +563,7 @@ internal fun cmdCompile(args: List<String>): Int {
     if (mode == "strict" && allowList != null) {
         err("strict 档不接受容错清单（要容错请用 --mode compat --allow-parse-failures <清单>）")
     }
-    engineReportArgError(
-        reportGiven = engineReport != null || engineReportMd != null,
-        profileGiven = engineProfile != null,
-    )
+    engineReportArgError(reportGiven = engineReport != null, profileGiven = engineProfile != null)
         ?.let { err(it) }
     val profileArg = parseEngineProfileArg(engineProfile)
     if (profileArg is EngineProfileArg.Bad) err(profileArg.message)
@@ -641,50 +636,29 @@ internal fun cmdCompile(args: List<String>): Int {
         return 1
     }
     val st = result.stats
-    // --engine-report / --engine-report-md：先写报告、后取退出码（strict 解析失败也要完整落盘
-    // 已收集的命中）。unknownCommands / unknownFunctions 由 CorpusCompile 的目标档视图收集
-    // （行首预识别 + builtinUnknownSink）；扩展段由既有数据面二次投影（装配单点 =
-    // EngineReportCompat）：构造缺口来自 result.failures，原生函数定性查 Builtins 注册表。
-    val reportRequested = engineReport != null || engineReportMd != null
-    if (profile != null && reportRequested) {
-        // 能力面按档位单点取（SCHEMA-CONTRACT §5：唯一入口 = EngineProfiles 公开门面；
-        // 未知档返回空能力，不抛）。报告只读不门控，不改变编译行为。
-        val capabilities = EngineProfiles.capabilitiesOfProfile(profile.target.profileId)
-        val report = EngineReport(
-            profile = profile.target.profileId,
-            engine = profile.target.engine,
-            version = profile.target.version,
+    // --engine-report：先写报告、后取退出码（strict 解析失败也要完整落盘已收集的命中）。
+    // unknownCommands / unknownFunctions 由 CorpusCompile 的目标档视图收集（行首预识别 +
+    // builtinUnknownSink），此处只做形状契约的写出端。
+    profile?.let { view ->
+        EngineReport(
+            profile = view.target.profileId,
+            engine = view.target.engine,
+            version = view.target.version,
             corpusRoot = root,
             files = st.corpusFiles,
             compiled = st.compiled,
             parseFailures = st.parseFailures,
             unknownCommands = result.unknownCommands,
             unknownFunctions = result.unknownFunctions,
-            unsupported = EngineReportCompat.unsupported(
-                result.unknownCommands,
-                result.unknownFunctions,
-                result.failures,
-                capabilities,
-            ),
-            nativeFunctions = EngineReportCompat.nativeFunctions(
-                result.unknownFunctions,
-                capabilities = capabilities,
-            ),
-        )
-        engineReport?.let { out ->
-            report.writeJson(out)
-            System.err.println(
-                "[engine-profile] 报告已写出: ${out.toAbsolutePath().normalize()}" +
-                    "（unknownCommands ${result.unknownCommands.size} 条 / " +
-                    "unknownFunctions ${result.unknownFunctions.size} 条 / " +
-                    "unsupported ${report.unsupported.size} 条 / " +
-                    "nativeFunctions ${report.nativeFunctions.size} 条）",
-            )
-        }
-        engineReportMd?.let { out ->
-            out.parent?.let { Files.createDirectories(it) }
-            Files.writeString(out, EngineReportMarkdown.render(report))
-            System.err.println("[engine-profile] Markdown 报告已写出: ${out.toAbsolutePath().normalize()}")
+        ).let { report ->
+            engineReport?.let { out ->
+                report.writeJson(out)
+                System.err.println(
+                    "[engine-profile] 报告已写出: ${out.toAbsolutePath().normalize()}" +
+                        "（unknownCommands ${result.unknownCommands.size} 条 / " +
+                        "unknownFunctions ${result.unknownFunctions.size} 条）",
+                )
+            }
         }
     }
     System.err.println("编译档：$mode")
@@ -774,7 +748,7 @@ internal fun cmdCompile(args: List<String>): Int {
         result.dimWarnings.take(50).forEach { System.err.println("  $it") }
     }
     // 装载/解析期告警（原版 ParserMediator.Warn 族；level 1，不中断装载、不改退出码）。
-    // 文案与行号口径对齐 PC 基准 `docs/agent/golden-pc-loadwarnings.txt` 的前两列
+    // 文案与行号口径对齐 PC 基准 `docs/golden-pc-loadwarnings.txt` 的前两列
     // （`文件:行 | 文案`），见 CompileResult.warnings 的 KDoc。
     if (result.warnings.isNotEmpty()) {
         System.err.println("装载期告警 ${result.warnings.size} 条（至多列 50 条）:")
@@ -893,8 +867,8 @@ internal fun cmdCompileModule(args: List<String>): Int {
  *
  * 判据全部在 [ArtifactFreshness]（可执行代码）：容器字节数/摘要/段表、每个源文件摘要、
  * `program.meta` 的 `program-sha256`、`program.stmt.idx` 的语句条数、以及**编译器指纹**
- * `compiler-digest` × 当前编译器源码树（`core-vm/src/main/kotlin` + `tools/erbcc/src/main/kotlin`
- * 两根，`ErbcCompilerDigest` 口径；清单无此行或不等 ⇒ 旧产物）。**不重编**。
+ * `compiler-digest` × 当前编译器源码树（`core-vm/src/commonMain/kotlin` + `core-vm/src/jvmMain/kotlin`
+ * + `tools/erbcc/src/main/kotlin` 三棵，`ErbcCompilerDigest` 口径；清单无此行或不等 ⇒ 旧产物）。**不重编**。
  *
  * `--engine-profile` 只做解析与校验（新鲜度检查不消费档位，无过滤面）；未知 id 退出码 2。
  */
@@ -1471,7 +1445,7 @@ private class ScanRunner(
         // TODO(verify): 本装置（ScanRunner，cmdScan 链路）不读游戏根（scan 子命令无
         // --game-root），没有可喂 LexerConfig.fromConfigStore 的 ConfigStore ——
         // reader 仍吃 LexerConfig 出厂默认（SystemAllowFullSpace=true）。
-        // 2026-10-26 复核波 A1 未接线，留待组长定补源方案。
+        // 2026-10-26 fixcore 波 A1 未接线，留待组长定补源方案。
         val reader = LogicalLineReader(
             physical,
             r.relPath,

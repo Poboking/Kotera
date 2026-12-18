@@ -1,3 +1,4 @@
+/** commonMain：纯 Kotlin 显示列表模型（InlineGraphic/DrawCmd），零 JVM-only 用法；与 TextRun 同批解环上移，jvmMain 可见 commonMain，调用点零改动。 */
 package com.eratw.port.render.displaylist
 
 import com.eratw.port.core.host.CellWidth

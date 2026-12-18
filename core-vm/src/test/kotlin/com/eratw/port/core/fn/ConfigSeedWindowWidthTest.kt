@@ -79,7 +79,7 @@ class ConfigSeedWindowWidthTest {
         windowWidthScriptPx: Long,
         fontSize: Long = 18L,
     ): ConsoleBuiltinHost = ConsoleBuiltinHost(
-        root,
+        (root).toString(),
         clientWidth = clientWidth,
         clientHeight = clientHeight,
         fontSize = fontSize,

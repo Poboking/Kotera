@@ -1,6 +1,9 @@
 package com.eratw.port.core.code
 
-import java.nio.charset.CharacterCodingException
+import com.eratw.port.core.proc.defaultTextCodecPort
+import com.eratw.port.spi.PortIoException
+import com.eratw.port.spi.TextCharset
+import com.eratw.port.spi.TextCodecPort
 
 /**
  * `.erbc` 容器常量 —— 规约正文见 `eratw-android/specs/erbc-format.md`（v2 定稿）。
@@ -732,7 +735,7 @@ internal class ErbcStringTable {
     /** 写入序去重：只用于查表，绝不参与迭代顺序（迭代一律走 [encoded] 的追加序）。 */
     fun intern(s: String): Int {
         index[s]?.let { return it }
-        val b = s.toByteArray(Charsets.UTF_8)
+        val b = s.encodeToByteArray()
         encoded.add(b)
         index[s] = encoded.size - 1
         return encoded.size - 1
@@ -759,6 +762,7 @@ internal class ErbcStringTable {
 internal class ErbcStringView(
     private val data: ByteArray,
     private val offsets: IntArray,
+    private val textCodec: TextCodecPort = defaultTextCodecPort(),
 ) {
     val count: Int get() = offsets.size - 1
 
@@ -768,18 +772,20 @@ internal class ErbcStringView(
         val to = offsets[i + 1]
         return try {
             // UTF-8 严格解码：非法序列直接报错，不允许悄悄变成替换字符（规约 §5.1）。
-            data.decodeToString(from, to, throwOnInvalidSequence = true)
-        } catch (e: CharacterCodingException) {
-            // Kotlin 的严格解码抛 CharacterCodingException（IOException 支）而不是
-            // IllegalArgumentException：只捕后者会让非法 UTF-8 原样漏出装载层，
-            // ProgramLoader 的「解码中断」收口与 BootFailures.classify 都接不住它。
+            textCodec.decodeStrictOrThrow(data, from, to - from, TextCharset.UTF8)
+        } catch (e: PortIoException) {
+            // 端口严格解码抛 PortIoException(INVALID_ENCODING)（包底层 CharacterCodingException）；
+            // 只捕 IAE 会让非法 UTF-8 原样漏出装载层，ProgramLoader 的「解码中断」收口接不住它。
             throw ErbcDecodeException(from, "字符串表第 $i 项不是合法 UTF-8", e)
         }
     }
 }
 
 /** 读一张字符串表（游标停在表首）。 */
-internal fun readStringTable(cur: ErbcCursor): ErbcStringView {
+internal fun readStringTable(
+    cur: ErbcCursor,
+    textCodec: TextCodecPort = defaultTextCodecPort(),
+): ErbcStringView {
     // 每项至少有 1 个 u32 偏移（count+1 张偏移表），先按 4 字节/项卡分配上界。
     val count = cur.count("字符串表项数", 4)
     val dataLen = cur.count("字符串表数据长度")
@@ -787,17 +793,26 @@ internal fun readStringTable(cur: ErbcCursor): ErbcStringView {
     for (i in 0..count) offsets[i] = cur.u32()
     if (count == 0) {
         if (dataLen != 0) throw ErbcDecodeException(cur.pos - 4, "空字符串表的数据长度应为 0，实为 $dataLen")
-        return ErbcStringView(EMPTY_BYTES, offsets)
+        return ErbcStringView(EMPTY_BYTES, offsets, textCodec)
     }
-    if (offsets[0] != 0) throw ErbcDecodeException(cur.pos - 4, "字符串表首偏移应为 0，实为 ${offsets[0]}")
-    if (offsets[count] != dataLen) {
-        throw ErbcDecodeException(cur.pos - 4, "字符串表末偏移(${offsets[count]})与数据长度($dataLen)不符")
-    }
-    for (i in 1..count) {
-        if (offsets[i] < offsets[i - 1]) throw ErbcDecodeException(cur.pos - 4, "字符串表偏移非单调: $i")
-    }
+    val errorPos = cur.pos - Int.SIZE_BYTES
+    validateStringTableBounds(count, dataLen, offsets, errorPos)
+    ensureMonotonicOffsets(offsets, errorPos)
     val from = cur.view(dataLen, "字符串表数据")
-    return ErbcStringView(cur.bytesRef().copyOfRange(from, from + dataLen), offsets)
+    return ErbcStringView(cur.bytesRef().copyOfRange(from, from + dataLen), offsets, textCodec)
+}
+
+private fun validateStringTableBounds(count: Int, dataLen: Int, offsets: IntArray, errorPos: Int) {
+    if (offsets[0] != 0) throw ErbcDecodeException(errorPos, "字符串表首偏移应为 0，实为 ${offsets[0]}")
+    if (offsets[count] != dataLen) {
+        throw ErbcDecodeException(errorPos, "字符串表末偏移(${offsets[count]})与数据长度($dataLen)不符")
+    }
+}
+
+private fun ensureMonotonicOffsets(offsets: IntArray, errorPos: Int) {
+    for (i in 1 until offsets.size) {
+        if (offsets[i] < offsets[i - 1]) throw ErbcDecodeException(errorPos, "字符串表偏移非单调: $i")
+    }
 }
 
 private val EMPTY_BYTES = ByteArray(0)

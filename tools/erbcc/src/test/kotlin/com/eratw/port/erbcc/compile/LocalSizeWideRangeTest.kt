@@ -54,7 +54,7 @@ class LocalSizeWideRangeTest {
             dir.resolve("out"), r.program!!, dir.resolve("corpus"), r.sourceFiles, r.stats, r.bootMetadata,
         )
         val metaPath = assertNotNull(report.metaPath, "落盘必须同时写侧车")
-        val loaded = assertNotNull(BootMetadata.read(metaPath).functions.firstOrNull { it.key == "BIG_LOCALS" })
+        val loaded = assertNotNull(BootMetadata.read((metaPath).toString()).functions.firstOrNull { it.key == "BIG_LOCALS" })
         assertEquals(3_000_000, loaded.localSize, "侧车装载回的 #LOCALSIZE 必须原值保留（不许截断）")
         assertEquals(2_999_999, loaded.localsSize, "侧车装载回的 #LOCALSSIZE 必须原值保留（不许截断）")
         assertEquals(3_000_000, loaded.floatLocalSize, "侧车装载回的 #LOCALFSIZE 必须原值保留（不许截断）")

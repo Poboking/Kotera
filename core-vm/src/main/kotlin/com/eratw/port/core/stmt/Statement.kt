@@ -105,7 +105,7 @@ sealed class Statement {
     /** 该开始语句期望的结束语句（仅 OPEN 有意义）。spec: FunctionIdentifier.cs:4144-4169 */
     val expectedClose: FunctionCode? get() = BlockTable.openToClose[code]
 
-    override fun toString(): String = "${javaClass.simpleName}(${code.name}, line=$line)"
+    override fun toString(): String = "${this::class.simpleName}(${code.name}, line=$line)"
 
     private companion object {
         /**

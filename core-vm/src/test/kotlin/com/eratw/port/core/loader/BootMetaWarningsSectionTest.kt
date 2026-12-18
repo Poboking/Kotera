@@ -17,7 +17,7 @@ import org.junit.jupiter.api.io.TempDir
  * 侧车 `load-warnings` 段（M11-E warnmeta：装载期告警进 `program.meta`）的编解码判据。
  *
  * 内容 = erbcc save-15a 的 `LoadWarning(file, line, message)`（golden 口径见
- * `docs/agent/golden-pc-loadwarnings.txt` 前两列）；原版不持久化装载告警
+ * `docs/golden-pc-loadwarnings.txt` 前两列）；原版不持久化装载告警
  * （只进控制台：EmueraConsole.cs:3064-3076，消费点 ParserMediator.cs:148），本段为
  * 移植侧扩展，兼容口径按 str-constants 的「尾部可选段」先例收紧：
  * - 段加在 `str-constants` 之后、`end` 之前（段序末尾）；
@@ -202,7 +202,7 @@ class BootMetaWarningsSectionTest {
         val text = m.encodeText()
         val path = dir.resolve("program.meta")
         Files.write(path, text.toByteArray(Charsets.UTF_8))
-        val read = BootMetadata.read(path)
+        val read = BootMetadata.read((path).toString())
         assertEquals(m.loadWarnings, read.loadWarnings, "read（流式）与 parse（整文）对告警段口径一致")
         assertEquals(text, read.encodeText(), "文件往返闭环")
         assertTrue(Files.readString(path).none { it == '\r' }, "裸 CR 不得进入侧车字节（message 里的 CR 已被 quote 转义）")

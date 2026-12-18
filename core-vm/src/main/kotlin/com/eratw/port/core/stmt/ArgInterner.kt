@@ -20,6 +20,12 @@ import java.lang.reflect.Field
 import java.lang.reflect.Modifier
 
 /**
+ * C 档：反射。
+ * 为什么不能走端口：本文件依赖 `java.lang.reflect.Field` / `Modifier` 运行期反射读取字段与修饰符，
+ * 属 JVM 自省能力，通用端口无法在不引入静态元数据表的前提下等价承载。
+ * iOS 侧替代 API：Kotlin/Native 无通用反射，改编译期静态表或 `@SymbolName` 导出的常量；
+ * 确需运行期自省时经 cinterop 走 Objective-C Runtime（`class_copyIvarList` 等）。
+ *
  * 语句参数子树的**规范化去重**（装载期一次摊销）。
  *
  * ## 问题

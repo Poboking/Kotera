@@ -1,5 +1,7 @@
 package com.eratw.port.core.host
 
+import kotlin.concurrent.Volatile
+
 /**
  * 统一内存账本（MEMBUDGET-1 / W1）：把「谁有多少额度」和「现在实际多少」收进**同一份口径**。
  *
@@ -509,6 +511,8 @@ object MemoryBudget {
         private var serial = 0L
         private var evictableBytes = 0L
         private var transferred = 0L
+        private var shedCredit = 0L
+        private var shedCredits = 0L
 
         /**
          * 门禁是否**已武装**（W3-b，接线前置安全条件）：默认 `false` = 只记账、永不拒。
@@ -543,7 +547,8 @@ object MemoryBudget {
             return synchronized(lock) {
                 if (bytes == 0L) {
                     Grant(0L, ++serial)
-                } else if (!enabled || (cap > 0L && bytes <= cap - inFlight)) {
+                } else if (!enabled || admitsLocked(bytes, cap)) {
+                    if (enabled) consumeShedCreditLocked(bytes, cap)
                     inFlight += bytes
                     enters++
                     serial++
@@ -553,6 +558,59 @@ object MemoryBudget {
                     denials++
                     null
                 }
+            }
+        }
+
+        /**
+         * 判式本体：`inFlight + bytes <= cap + shedCredit`（armed 时唯一放行口）。
+         *
+         * 去溢写法：先算有效上限（cap 与余量之和，饱和到 Long.MAX_VALUE），再判
+         * `bytes <= headroom` 与 `inFlight <= headroom - bytes`；`cap <= 0` 且无余量 ⇒ 拒。
+         */
+        private fun admitsLocked(bytes: Long, cap: Long): Boolean {
+            val baseCap = if (cap > 0L) cap else 0L
+            val headroom = if (shedCredit > Long.MAX_VALUE - baseCap) Long.MAX_VALUE else baseCap + shedCredit
+            return headroom > 0L && bytes <= headroom && inFlight <= headroom - bytes
+        }
+
+        /**
+         * 放款成功时核销 shed 余量：只核销「超出无抵免余量的那一截」（短缺口），
+         * 无抵免也装得下的放款不动余量。
+         */
+        private fun consumeShedCreditLocked(bytes: Long, cap: Long) {
+            if (shedCredit <= 0L) return
+            val baseCap = if (cap > 0L) cap else 0L
+            val plainRoom = if (baseCap > inFlight) baseCap - inFlight else 0L
+            val short = if (bytes > plainRoom) bytes - plainRoom else 0L
+            if (short > 0L) {
+                shedCredit = if (shedCredit > short) shedCredit - short else 0L
+            }
+        }
+
+        /**
+         * 把回收器（shed）**实际释放**的 [freedBytes] 回写到账本，让 armed 后的重申请
+         * 按新余量放行（不再拿旧的 inFlight / cap 保守误拒）。
+         *
+         * 同一临界区里分两段记：
+         * 1. 先下调 `inFlight`（最多减到 0）：已逐出的常驻字节与在飞额度共用同一份预算，
+         *    释放出的那一截先抵在飞账；
+         * 2. 超出在飞的部分进一次性容量余量 `shedCredit`，抬高下一次准入的有效上限
+         *    （`cap + shedCredit`），由 [request] 放款时按短缺口核销，不会永久抬高配置上限。
+         *
+         * 只认正数：`<= 0` 忽略并返回 0（不抛、不改账）。返回值恒为入参 `freedBytes`
+         * （饱和计数由内部字段承载），供调用方诊断留痕。
+         */
+        fun creditShed(freedBytes: Long): Long {
+            if (freedBytes <= 0L) return 0L
+            return synchronized(lock) {
+                val offInFlight = if (freedBytes < inFlight) freedBytes else inFlight
+                inFlight -= offInFlight
+                val rest = freedBytes - offInFlight
+                if (rest > 0L) {
+                    shedCredit = if (shedCredit > Long.MAX_VALUE - rest) Long.MAX_VALUE else shedCredit + rest
+                }
+                shedCredits++
+                freedBytes
             }
         }
 
@@ -624,6 +682,31 @@ object MemoryBudget {
 
         /** 原子转交次数（W3 出口的“成功解码”计数）。 */
         fun transferredCount(): Long = synchronized(lock) { transferred }
+
+        /** 尚未核销的 shed 回写余量（字节；见 [creditShed]）。 */
+        fun shedCreditBytes(): Long = synchronized(lock) { shedCredit }
+
+        /** shed 回写累计次数（诊断用；见 [creditShed]）。 */
+        fun shedCreditCount(): Long = synchronized(lock) { shedCredits }
+
+        /**
+         * 定向单测复位：计数清零、[enabled] 归 false。生产不调用（进程级账本由
+         * [MemoryGovernor] 持有，只有测试需要干净的起点）。
+         */
+        fun resetForTest() {
+            synchronized(lock) {
+                inFlight = 0L
+                peak = 0L
+                enters = 0L
+                denials = 0L
+                serial = 0L
+                evictableBytes = 0L
+                transferred = 0L
+                shedCredit = 0L
+                shedCredits = 0L
+                enabled = false
+            }
+        }
 
         /** 记账行：`scr in=12 peak=64 enters=7 denials=0 evict=96 xfer=7`（MiB）。 */
         fun describe(): String = synchronized(lock) {

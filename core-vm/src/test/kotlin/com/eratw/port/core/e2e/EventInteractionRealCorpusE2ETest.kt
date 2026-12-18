@@ -129,7 +129,7 @@ class EventInteractionRealCorpusE2ETest {
         private val metadata: BootMetadata by lazy {
             val path = erbcDir.resolve("program.meta")
             if (!Files.isRegularFile(path)) fail("真实语料 e2e 需要侧车 $path（请导出 ERATW_ERBC_DIR）")
-            BootMetadata.read(path)
+            BootMetadata.read((path).toString())
         }
 
         private fun requireEnvDir(name: String): Path {

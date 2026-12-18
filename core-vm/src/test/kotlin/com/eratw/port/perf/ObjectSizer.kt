@@ -31,7 +31,7 @@ internal class SizeModel(val refWidth: Int = 4) {
     fun shallowOf(c: Class<*>): Int = shallowCache.getOrPut(c) {
         var size = 12
         var cl: Class<*>? = c
-        while (cl != null && cl != Any::class.java) {
+        while (cl != null && cl != Any::class) {
             for (f in cl.declaredFields) {
                 if (Modifier.isStatic(f.modifiers)) continue
                 size += widthOf(f.type)
@@ -95,7 +95,7 @@ internal class SizeModel(val refWidth: Int = 4) {
         if (root is Class<*> || root is ClassLoader || root is Enum<*>) return sum
 
         var cl: Class<*>? = c
-        while (cl != null && cl != Any::class.java) {
+        while (cl != null && cl != Any::class) {
             for (f in cl.declaredFields) {
                 if (Modifier.isStatic(f.modifiers)) continue
                 if (f.type.isPrimitive) continue

@@ -16,10 +16,30 @@ import com.eratw.port.core.lexer.LexError
 import com.eratw.port.core.lexer.LangKey
 import com.eratw.port.core.expr.langCodecOf
 import com.eratw.port.core.expr.LangCodec
+import com.eratw.port.core.host.PortDecimal
 import com.eratw.port.core.stmt.BuiltinSymbols
-import java.math.BigDecimal
-import java.math.BigInteger
-import java.math.RoundingMode
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.log10
+import kotlin.math.pow
+import kotlin.math.sqrt
+import com.eratw.port.core.host.PortChars
+/** CBRT 的指数 1/3（等价 `Math.cbrt` 的 `pow(x, 1.0/3.0)` 路径）。 */
+private const val CUBE_ROOT_EXPONENT = 1.0 / 3.0
+
+// 自定义数字格式 / 字符串编码用到的具名常量（detekt MagicNumber：字面量集中到声明处）。
+private const val HALF_UNIT = 0.5
+private const val PERCENT_POWER = 2
+private const val PERMILLE_POWER = 3
+private const val RADIX_BINARY = 2
+private const val RADIX_OCTAL = 8
+private const val RADIX_HEX = 16
+private const val SUPPLEMENTARY_PLANE_BASE = 0x10000
+private const val HIGH_SURROGATE_SHIFT = 10
+private const val HIGH_SURROGATE_BASE = 0xD800
+private const val LOW_SURROGATE_BASE = 0xDC00
+private const val REPLACEMENT_CHAR = 0xFFFD
 
 // ---------------------------------------------------------------------------
 // 取参辅助
@@ -79,7 +99,7 @@ internal fun codeEE(fn: String, msg: String): CodeEE = CodeEE("函数 $fn：$msg
  * 小数点、百分号与千分号、字面量、单双引号与反斜杠转义、分号分节（正/负/零）。
  * 非法格式抛与原实现一致的 CodeEE 文案。
  *
- * 全程使用 BigInteger/BigDecimal，Long.MIN_VALUE 不经过取负，不会溢出。
+ * 全程使用纯 Kotlin PortDecimal（数字串 + scale），Long.MIN_VALUE 不经过取负，不会溢出。
  * 文化与 .NET InvariantCulture 对齐：货币符号 ¤、分组 ,、小数点 .、后缀 " %"。
  * TODO(verify)：Emuera 未显式设置 CurrentCulture，ja-JP 机器上的 C/P 符号会不同。
  */
@@ -135,7 +155,12 @@ private fun formatStandardNumber(value: Long, format: String, fn: String): Strin
 
 private fun numberSign(value: Long): String = if (value < 0) "-" else ""
 
-private fun absDigits(value: Long): String = BigInteger.valueOf(value).abs().toString()
+private fun absDigits(value: Long): String =
+    if (value == Long.MIN_VALUE) "9223372036854775808" else kotlin.math.abs(value).toString()
+
+/** 远离零舍入（非负 floor(x+0.5)、负向 ceil(x-0.5)），等价 BigDecimal HALF_UP 对 tie 的处理。 */
+private fun roundAwayFromZero(d: Double): Double =
+    if (d >= 0.0) kotlin.math.floor(d + HALF_UNIT) else kotlin.math.ceil(d - HALF_UNIT)
 
 private fun formatDecimalNumber(value: Long, precision: Int): String {
     val digits = absDigits(value)
@@ -144,7 +169,7 @@ private fun formatDecimalNumber(value: Long, precision: Int): String {
 }
 
 private fun formatHexNumber(value: Long, precision: Int, lower: Boolean): String {
-    val raw = java.lang.Long.toHexString(value)
+    val raw = value.toULong().toString(RADIX_HEX)
     val padded = if (raw.length >= precision) raw else "0".repeat(precision - raw.length) + raw
     return if (lower) padded else padded.uppercase()
 }
@@ -171,7 +196,7 @@ private fun formatCurrencyNumber(value: Long, decimals: Int): String {
 }
 
 private fun formatPercentNumber(value: Long, decimals: Int): String {
-    val digits = BigInteger.valueOf(value).multiply(BigInteger.valueOf(100)).abs().toString()
+    val digits = if (value == 0L) "0" else absDigits(value) + "00"
     val intPart = groupDigits(digits)
     val body = if (decimals > 0) intPart + "." + "0".repeat(decimals) else intPart
     return numberSign(value) + body + " %"
@@ -494,19 +519,19 @@ private class CustomSection(
     val hasDigitPlaceholder: Boolean = intPlaceholders.isNotEmpty() || fracPlaceholderCount > 0
 
     /** 按本段的口径做百分/千分放大、千分缩放，再舍入到本段小数位数。 */
-    fun scaledRounded(magnitude: BigInteger): BigDecimal {
-        var scaled = BigDecimal(magnitude)
-        if (percentCount > 0) scaled = scaled.multiply(BigDecimal(100).pow(percentCount))
-        if (permilleCount > 0) scaled = scaled.multiply(BigDecimal(1000).pow(permilleCount))
+    fun scaledRounded(magnitude: PortDecimal): PortDecimal {
+        var scaled = magnitude
+        if (percentCount > 0) scaled = scaled.multiplyPowerOf10(PERCENT_POWER * percentCount)
+        if (permilleCount > 0) scaled = scaled.multiplyPowerOf10(PERMILLE_POWER * permilleCount)
         if (scalingCommas > 0) scaled = scaled.movePointLeft(3 * scalingCommas)
-        return scaled.setScale(fracPlaceholderCount, RoundingMode.HALF_UP)
+        return scaled.setScaleHalfUp(fracPlaceholderCount)
     }
 
     /** .NET 用本段格式把非零值舍入成零时，会改走零段（或回退到第一段）。 */
-    fun roundsToZero(magnitude: BigInteger): Boolean {
-        if (magnitude.signum() == 0) return true
-        if (!hasDigitPlaceholder) return false
-        return scaledRounded(magnitude).signum() == 0
+    fun roundsToZero(magnitude: PortDecimal): Boolean = when {
+        magnitude.signum == 0 -> true
+        !hasDigitPlaceholder -> false
+        else -> scaledRounded(magnitude).signum == 0
     }
 }
 
@@ -596,7 +621,7 @@ private fun formatCustomNumber(value: Long, format: String): String {
     val rawSections = splitFormatSections(format)
     val expParts = rawSections.map { splitExponent(it) }
     val sections = rawSections.mapIndexed { i, raw -> parseCustomSection(raw, expParts[i]) }
-    val magnitude = BigInteger.valueOf(value).abs()
+    val magnitude = PortDecimal.fromAbsLong(value)
     val hasZeroSection = rawSections.size >= 3 && rawSections[2].isNotEmpty()
 
     var sectionIndex = 0
@@ -606,19 +631,19 @@ private fun formatCustomNumber(value: Long, format: String): String {
         if (rawSections.size >= 2 && rawSections[1].isNotEmpty()) {
             sectionIndex = 1
             if (sections[1].roundsToZero(magnitude)) {
-                numeric = BigInteger.ZERO
+                numeric = PortDecimal.ZERO
                 sectionIndex = if (hasZeroSection) 2 else 0
             }
         } else {
             autoMinus = true
             if (hasZeroSection && sections[0].roundsToZero(magnitude)) {
-                numeric = BigInteger.ZERO
+                numeric = PortDecimal.ZERO
                 sectionIndex = 2
                 autoMinus = false
             }
         }
     } else if (hasZeroSection && sections[0].roundsToZero(magnitude)) {
-        numeric = BigInteger.ZERO
+        numeric = PortDecimal.ZERO
         sectionIndex = 2
     }
     val chosen = sections[sectionIndex]
@@ -640,27 +665,27 @@ private fun formatCustomNumber(value: Long, format: String): String {
 private fun renderExponentialSection(
     section: CustomSection,
     exp: ExponentPart,
-    magnitude: BigInteger,
+    magnitude: PortDecimal,
     autoMinus: Boolean,
 ): String {
     val intDigits = section.intPlaceholders.size
     val fracDigits = section.fracPlaceholderCount
-    var scaled = BigDecimal(magnitude)
-    if (section.percentCount > 0) scaled = scaled.multiply(BigDecimal(100).pow(section.percentCount))
-    if (section.permilleCount > 0) scaled = scaled.multiply(BigDecimal(1000).pow(section.permilleCount))
+    var scaled = magnitude
+    if (section.percentCount > 0) scaled = scaled.multiplyPowerOf10(PERCENT_POWER * section.percentCount)
+    if (section.permilleCount > 0) scaled = scaled.multiplyPowerOf10(PERMILLE_POWER * section.permilleCount)
     if (section.scalingCommas > 0) scaled = scaled.movePointLeft(3 * section.scalingCommas)
     var exp10: Int
-    val mantissa: BigDecimal
-    if (magnitude.signum() == 0) {
+    val mantissa: PortDecimal
+    if (magnitude.signum == 0) {
         exp10 = 0
-        mantissa = BigDecimal.ZERO.setScale(fracDigits)
+        mantissa = PortDecimal.ZERO.setScaleHalfUp(fracDigits)
     } else {
-        val point = scaled.precision() - scaled.scale()
+        val point = scaled.precision - scaled.decimalScale
         exp10 = point - intDigits
-        var m = scaled.movePointRight(intDigits - point).setScale(fracDigits, RoundingMode.HALF_UP)
-        val carryLimit = BigDecimal.ONE.movePointRight(intDigits)
+        var m = scaled.movePointRight(intDigits - point).setScaleHalfUp(fracDigits)
+        val carryLimit = PortDecimal.onePowerOf10(intDigits)
         while (m.compareTo(carryLimit) >= 0) {
-            m = m.movePointLeft(1).setScale(fracDigits, RoundingMode.HALF_UP)
+            m = m.movePointLeft(1).setScaleHalfUp(fracDigits)
             exp10++
         }
         mantissa = m
@@ -681,9 +706,9 @@ private fun renderExponentialSection(
 
 private fun renderCustomSection(
     section: CustomSection,
-    magnitude: BigInteger,
+    magnitude: PortDecimal,
     autoMinus: Boolean,
-    preScaled: BigDecimal? = null,
+    preScaled: PortDecimal? = null,
 ): String {
     val tokens = section.tokens
     val pointIndex = section.pointIndex
@@ -737,7 +762,7 @@ private fun renderCustomSection(
 
     val totalIntDigits = slotTexts.sumOf { it.length }
     val sb = StringBuilder()
-    val showMinus = autoMinus && (rounded.signum() != 0 || !section.hasDigitPlaceholder)
+    val showMinus = autoMinus && (rounded.signum != 0 || !section.hasDigitPlaceholder)
     if (showMinus) sb.append('-')
     var slotIndex = 0
     var digitRank = 0
@@ -962,8 +987,7 @@ private val DAKUTEN_KANA = intArrayOf(
  * - JDK GBK 与 .NET CP936 编码集不同的 4 个码位：`U+2295`/`U+E76C`/`U+F8F5` 在 .NET 可编码、
  *   在 JDK GBK 不可；`U+2641` 相反。
  */
-private fun canEncodeIn(codec: LangCodec, c: Char): Boolean =
-    runCatching { codec.charset.newEncoder().canEncode(c) }.getOrDefault(false)
+private fun canEncodeIn(codec: LangCodec, c: Char): Boolean = codec.canEncode(c)
 
 // ---------------------------------------------------------------------------
 // REPLACE（spec: FunctionMethodCreator.cs:5611-5690 ReplaceMethod）
@@ -1340,14 +1364,14 @@ internal fun registerPure(r: BuiltinRegistry) {
     int("ABS", 1, 1) { a ->
         val v = requiredIntArg(a, 0, "ABS")
         if (v == Long.MIN_VALUE) throw codeEE("ABS", "不能对 -9223372036854775808 应用 ABS")
-        Math.abs(v)
+        abs(v)
     }
     // spec: FunctionMethodCreator.cs:5418-5478 PowerMethod —— 声明面 ReturnType=Integer 但
     // CanReturnFloat=true、两参 ArgType.Any（:5418-5436）；实参统一按 ToDouble 取值（:13424-13432），
     // 返回浮点还是整型由 HasFloatArg(:13434-13444) 分流：GetIntValue(:5438-5454) 额外查 Int64 越界，
     // GetFloatValue(:5456-5468) 只查 NaN/Inf。解析期类型晋升见 BuiltinSymbols.canReturnFloat。
     r.register(BuiltinMethod("POWER", I, 2, 2) { _, a ->
-        val d = Math.pow(dv(requiredValueArg(a, 0, "POWER")), dv(requiredValueArg(a, 1, "POWER")))
+        val d = dv(requiredValueArg(a, 0, "POWER")).pow(dv(requiredValueArg(a, 1, "POWER")))
         if (d.isNaN()) throw codeEE("POWER", "结果为 NaN")
         if (d.isInfinite()) throw codeEE("POWER", "结果为无穷大")
         if (a[0] is Value.FloatV || a[1] is Value.FloatV) {
@@ -1365,14 +1389,13 @@ internal fun registerPure(r: BuiltinRegistry) {
     // HasFloatArg（:4570-4576 GetReturnValue）分流：GetIntValue（:4558-4566）=
     // Math.Round(d, MidpointRounding.AwayFromZero) 后查 Int64 越界抛 CodeEE
     // （trerror.ResultIsOutOfTheRangeOfInt64）；GetFloatValue（:4568-4570）只回浮点。
-    // AwayFromZero 用 BigDecimal(d)（double 的精确十进制展开）+ HALF_UP 复刻：
-    // ±0.5/±2.5 这类可精确表示的 half 才会成 tie，BigDecimal 视角与 C# Math.Round 一致；
+    // AwayFromZero 用 floor(d+0.5)/ceil(d-0.5) 复刻（非负向上、负向向下，tie 远离零）：
+    // ±0.5/±2.5 这类可精确表示的 half 才会成 tie，与 C# Math.Round(AwayFromZero) 一致；
     // NaN/±Inf 按原样透传（Math.Round(NaN)=NaN、Round(±Inf)=±Inf），整型路的越界闸
     // 对 ±Inf 判抛、对 NaN 判不可达（ToDouble 出 NaN 的上游浮点路径在本引擎已先抛）。
     r.register(BuiltinMethod("ROUND", I, 1, 1) { _, a ->
         val d = dv(requiredValueArg(a, 0, "ROUND"))
-        val rounded = if (d.isNaN() || d.isInfinite()) d
-        else BigDecimal(d).setScale(0, RoundingMode.HALF_UP).toDouble()
+        val rounded = if (d.isNaN() || d.isInfinite()) d else roundAwayFromZero(d)
         if (a[0] is Value.FloatV) {
             Value.FloatV(rounded)
         } else {
@@ -1385,28 +1408,28 @@ internal fun registerPure(r: BuiltinRegistry) {
     int("SQRT", 1, 1) { a ->
         val v = requiredIntArg(a, 0, "SQRT")
         if (v < 0) throw codeEE("SQRT", "第 1 个参数 $v 为负数")
-        Math.sqrt(v.toDouble()).toLong()
+        sqrt(v.toDouble()).toLong()
     }
     // spec: FunctionMethodCreator.cs:4213-4232 CbrtMethod
     int("CBRT", 1, 1) { a ->
         val v = requiredIntArg(a, 0, "CBRT")
         if (v < 0) throw codeEE("CBRT", "第 1 个参数 $v 为负数")
-        Math.pow(v.toDouble(), 1.0 / 3.0).toLong()
+        v.toDouble().pow(CUBE_ROOT_EXPONENT).toLong()
     }
     // spec: FunctionMethodCreator.cs:4233-4277 LogMethod（LOG=自然对数，LOG10=以 10 为底）
     int("LOG", 1, 1) { a ->
         val v = requiredIntArg(a, 0, "LOG")
         if (v <= 0) throw codeEE("LOG", "第 1 个参数 $v 不大于 0")
-        Math.log(v.toDouble()).toLong()
+        ln(v.toDouble()).toLong()
     }
     int("LOG10", 1, 1) { a ->
         val v = requiredIntArg(a, 0, "LOG10")
         if (v <= 0) throw codeEE("LOG10", "第 1 个参数 $v 不大于 0")
-        Math.log10(v.toDouble()).toLong()
+        log10(v.toDouble()).toLong()
     }
     // spec: FunctionMethodCreator.cs:4278-4305 ExpMethod
     int("EXPONENT", 1, 1) { a ->
-        val d = Math.exp(requiredIntArg(a, 0, "EXPONENT").toDouble())
+        val d = exp(requiredIntArg(a, 0, "EXPONENT").toDouble())
         if (d.isNaN()) throw codeEE("EXPONENT", "结果为 NaN")
         if (d.isInfinite()) throw codeEE("EXPONENT", "结果为无穷大")
         if (d >= 9.223372036854776E18 || d <= -9.223372036854776E18)
@@ -1638,7 +1661,7 @@ internal fun registerPure(r: BuiltinRegistry) {
     // `ReturnType = EraType.Float`、`argumentTypeArray = [String]`（:6150）、`CanRestructure = true`。
     // 求值体（:6154-6164）：空串 → 0.0；`str.Length < GetStrlenLang(str)`（含多字节字符）→ 0.0；
     // 其余交给 `double.TryParse(str, out result)`（:6161，**不带** InvariantCulture）⇒ 解析失败 0.0，
-    // 不抛错。当前文化取 Locale.getDefault()，与存档浮点读写同口径（`SaveTextFormat` 的 locale 默认值）；
+    // 不抛错。KMP 迁移后文化符号默认 NumberCulture.ROOT（commonMain 无 Locale）；
     // 数字形态（分组符/小数点/特值/空白）逐条实测口径见 FloatConversion.kt 的 KDoc。
     // 1.824 的 FunctionMethodCreator 无此函数（reference/emuera-cs 0 命中）；4.981 语料 0 处调用
     // （DLC 的浮点用例走 `TOINT(LOCALF)`，不经过这里）。
@@ -1721,9 +1744,11 @@ internal fun registerPure(r: BuiltinRegistry) {
         if (s.isEmpty()) return@int 0L
         val c0 = s[0]
         when {
-            Character.isHighSurrogate(c0) && s.length >= 2 && Character.isLowSurrogate(s[1]) ->
-                s.codePointAt(0).toLong()
-            Character.isSurrogate(c0) -> 0xFFFDL
+            c0.isHighSurrogate() && s.length >= 2 && s[1].isLowSurrogate() ->
+                (SUPPLEMENTARY_PLANE_BASE +
+                    ((c0.code - HIGH_SURROGATE_BASE) shl HIGH_SURROGATE_SHIFT) +
+                    (s[1].code - LOW_SURROGATE_BASE)).toLong()
+            c0.isSurrogate() -> REPLACEMENT_CHAR.toLong()
             else -> c0.code.toLong()
         }
     }
@@ -1738,9 +1763,9 @@ internal fun registerPure(r: BuiltinRegistry) {
             // （zhs emuera-zhs.xml:927，{2} = "2, 8, 10, 16"）
             throw CodeEE("CONVERT函数: 传入第2个参数必须是2, 8, 10, 16的其中一个")
         when (radix.toInt()) {
-            2 -> java.lang.Long.toUnsignedString(v, 2)
-            8 -> java.lang.Long.toUnsignedString(v, 8)
-            16 -> java.lang.Long.toUnsignedString(v, 16)
+            RADIX_BINARY -> v.toULong().toString(RADIX_BINARY)
+            RADIX_OCTAL -> v.toULong().toString(RADIX_OCTAL)
+            RADIX_HEX -> v.toULong().toString(RADIX_HEX)
             else -> v.toString()
         }
     }
@@ -1774,7 +1799,7 @@ internal fun registerPure(r: BuiltinRegistry) {
         val idx = optInt(a, 1, 0)
         if (idx < 0) throw codeEE("ENCODETOUNI", "第 2 个参数 $idx 为负数")
         if (idx >= s.length) throw codeEE("ENCODETOUNI", "第 2 个参数 $idx 超出字符串 \"$s\" 的长度")
-        s.codePointAt(idx.toInt()).toLong()
+        PortChars.codePointAt(s, idx.toInt()).toLong()
     }
     // spec: FunctionMethodCreator.cs:5869-5893 CharAtMethod —— 越界返回空串
     str("CHARATU", 2, 2) { _, a ->

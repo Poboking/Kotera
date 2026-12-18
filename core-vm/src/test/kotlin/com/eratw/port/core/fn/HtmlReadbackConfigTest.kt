@@ -180,7 +180,7 @@ class HtmlReadbackConfigTest {
     fun `ConsoleBuiltinHost 回读链随 sink 的会话字号与焦点色`() = withTempRoot("eratw-html-rb-cfg") { root ->
         val imgSink = LineBufferConsoleSink(clientWidth = 199, scriptFontSize = 36, focusColor = 0x00FF00)
         imgSink.printHtml("<img src='a.png' height='50'>", option = false)
-        val imgHost: BuiltinHost = ConsoleBuiltinHost(root, imgSink)
+        val imgHost: BuiltinHost = ConsoleBuiltinHost((root).toString(), imgSink)
         assertEquals(
             "<img src='a.png' height='18'>",
             wireStr(imgHost, "GETDISPLAYLINE", num(0)),
@@ -189,7 +189,7 @@ class HtmlReadbackConfigTest {
 
         val shapeSink = LineBufferConsoleSink(clientWidth = 199, focusColor = 0x00FF00)
         shapeSink.printHtml("<shape type='space' param='10px' bcolor='#FFFF00'>", option = false)
-        val shapeHost: BuiltinHost = ConsoleBuiltinHost(root, shapeSink)
+        val shapeHost: BuiltinHost = ConsoleBuiltinHost((root).toString(), shapeSink)
         assertEquals(
             "<shape type='space' param='10px' bcolor='#FFFF00'>",
             wireStr(shapeHost, "GETDISPLAYLINE", num(0)),
@@ -214,7 +214,7 @@ class HtmlReadbackConfigTest {
         withTempRoot("eratw-html-rb-default") { root ->
             val sink = LineBufferConsoleSink(clientWidth = 199)
             sink.printHtml("<img src='a.png' height='50' ypos='25'>", option = false)
-            val host: BuiltinHost = ConsoleBuiltinHost(root, sink)
+            val host: BuiltinHost = ConsoleBuiltinHost((root).toString(), sink)
 
             assertEquals("<img src='a.png' height='9' ypos='4'>", wireStr(host, "GETDISPLAYLINE", num(0)))
             // 外壳 + 行体原文：`HTML_GETPRINTEDSTR` 的一次完整读数（改动前逐字节相同）。
@@ -225,7 +225,7 @@ class HtmlReadbackConfigTest {
 
             val shapeSink = LineBufferConsoleSink(clientWidth = 199)
             shapeSink.printHtml("<shape type='space' param='10px' bcolor='#FFFF00'>", option = false)
-            val shapeHost: BuiltinHost = ConsoleBuiltinHost(root, shapeSink)
+            val shapeHost: BuiltinHost = ConsoleBuiltinHost((root).toString(), shapeSink)
             assertEquals(
                 "<shape type='space' param='10px'>",
                 wireStr(shapeHost, "GETDISPLAYLINE", num(0)),
@@ -241,7 +241,7 @@ class HtmlReadbackConfigTest {
     fun `sink 无字号时回落宿主的 Config FontSize`() = withTempRoot("eratw-html-rb-hostfont") { root ->
         val sink = LineBufferConsoleSink(clientWidth = 199)
         sink.printHtml("<img src='a.png' height='50'>", option = false)
-        val host: BuiltinHost = ConsoleBuiltinHost(root, sink, fontSize = 36L)
+        val host: BuiltinHost = ConsoleBuiltinHost((root).toString(), sink, fontSize = 36L)
 
         assertEquals(
             "<img src='a.png' height='18'>",

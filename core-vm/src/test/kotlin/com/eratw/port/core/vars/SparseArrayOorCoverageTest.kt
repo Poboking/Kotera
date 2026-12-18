@@ -18,7 +18,7 @@ import kotlin.test.assertTrue
 /**
  * QB-A1 回归锁：4.981 稀疏 1 维背板**覆盖矩阵补口**（[SparseArrayOorTest] 未钉到的入口）。
  *
- * 范围契约 = `docs/agent/CONTRACT-QB-A1.md` 第三步：对 lane-C（`c45357a86` + Unary 通道
+ * 范围契约 = `docs/CONTRACT-QB-A1.md` 第三步：对 lane-C（`c45357a86` + Unary 通道
  * `660e3ef61`）落了稀疏补径、但尚无用例钉住的存取入口补锁；每条锁的 KDoc 写明反向证明
  * （撤掉补径该锁为什么立红），不动既有断言。权威口径：specs 下的 yaml `sparse_1d_backplane`
  * 与 `specs/verify-notes.md` 2026-11-17 稀疏条。

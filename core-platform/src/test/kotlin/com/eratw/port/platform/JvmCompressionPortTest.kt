@@ -1,6 +1,5 @@
-package com.eratw.port.platform
-
-import com.eratw.port.platform.jvm.JvmCompressionPort
+package com.eratw.port.spi
+import com.eratw.port.spi.jvm.JvmCompressionPort
 import org.junit.jupiter.api.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals

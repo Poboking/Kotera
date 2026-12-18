@@ -283,7 +283,7 @@ fun main() {
         // 侧车解析与下面的 program 解码**并发**。
         val parallelMeta = System.getenv("ERATW_PROBE_META")?.trim()?.lowercase() != "serial"
         val metaTask = if (parallelMeta && Files.isRegularFile(metaFile)) {
-            ParallelTask("eratw-meta") { BootMetadata.read(metaFile) }.start()
+            ParallelTask("eratw-meta") { BootMetadata.read((metaFile).toString()) }.start()
         } else {
             null
         }
@@ -328,7 +328,7 @@ fun main() {
         val metadata = if (metaTask != null) {
             metaTask.await() ?: error("meta 并行任务返回 null")
         } else {
-            BootMetadata.read(metaFile)
+            BootMetadata.read((metaFile).toString())
         }
         boundary("meta")
 

@@ -1,3 +1,4 @@
+/** commonMain：纯 Kotlin 声明（零 JVM-only 用法、依赖闭包全在 commonMain），由 jvmMain 同包迁入；jvmMain 可见 commonMain，调用点零改动。 */
 package com.eratw.port.render.glyph
 
 /**

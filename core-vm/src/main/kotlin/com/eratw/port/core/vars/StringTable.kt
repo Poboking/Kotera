@@ -1,5 +1,7 @@
 package com.eratw.port.core.vars
 
+import kotlin.concurrent.Volatile
+
 /**
  * 字符串驻留池（ADR-004：字符串走驻留池，变量槽只存 Int 索引）。
  *

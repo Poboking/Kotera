@@ -45,7 +45,7 @@ class CsvContinuationTest {
         )
         assertEquals(
             listOf("0,head", "1,body 2,tail ", "3,after"),
-            CsvLoader.readEnabledLines(p),
+            CsvLoader.readEnabledLines((p).toString()),
             "块内每行原样拼接并带一个尾随分隔符（EraStreamReader.cs:178-180）",
         )
     }
@@ -58,14 +58,14 @@ class CsvContinuationTest {
             }
             """.trimIndent(),
         )
-        val e = assertFailsWith<CodeEE> { CsvLoader.readEnabledLines(p) }
+        val e = assertFailsWith<CodeEE> { CsvLoader.readEnabledLines((p).toString()) }
         assertEquals("意料之外的行连接结束符号'}'（第2行）", e.message)
     }
 
     @Test
     fun `开始行夹带其它文字抛错`() {
         val p = write("{ 0,a")
-        val e = assertFailsWith<CodeEE> { CsvLoader.readEnabledLines(p) }
+        val e = assertFailsWith<CodeEE> { CsvLoader.readEnabledLines((p).toString()) }
         assertEquals("行连接开始符号'{'所在的行不能包含'{'以外的文字（第1行）", e.message)
     }
 
@@ -78,7 +78,7 @@ class CsvContinuationTest {
             } x
             """.trimIndent(),
         )
-        val e = assertFailsWith<CodeEE> { CsvLoader.readEnabledLines(p) }
+        val e = assertFailsWith<CodeEE> { CsvLoader.readEnabledLines((p).toString()) }
         assertEquals("行连接结束符号'}'所在的行不能包含'}'以外的文字（第3行）", e.message)
     }
 
@@ -92,7 +92,7 @@ class CsvContinuationTest {
             }
             """.trimIndent(),
         )
-        val e = assertFailsWith<CodeEE> { CsvLoader.readEnabledLines(p) }
+        val e = assertFailsWith<CodeEE> { CsvLoader.readEnabledLines((p).toString()) }
         assertEquals("意料之外的行连接开始符号'{'（第3行）", e.message)
     }
 
@@ -104,7 +104,7 @@ class CsvContinuationTest {
             1,a
             """.trimIndent(),
         )
-        val e = assertFailsWith<CodeEE> { CsvLoader.readEnabledLines(p) }
+        val e = assertFailsWith<CodeEE> { CsvLoader.readEnabledLines((p).toString()) }
         assertEquals("使用了行连接开始符号'{'但没有找到结束符号'}'（第2行）", e.message)
     }
 
@@ -117,16 +117,16 @@ class CsvContinuationTest {
               }   
             """.trimIndent(),
         )
-        assertEquals(listOf("1,a "), CsvLoader.readEnabledLines(p))
+        assertEquals(listOf("1,a "), CsvLoader.readEnabledLines((p).toString()))
     }
 
     @Test
     fun `双括号改名只在 useRename 为真时生效`() {
         val p = write("0,[[OLD]],1")
-        assertEquals(listOf("0,[[OLD]],1"), CsvLoader.readEnabledLines(p), "CSV 生产路径 useRename=false")
+        assertEquals(listOf("0,[[OLD]],1"), CsvLoader.readEnabledLines((p).toString()), "CSV 生产路径 useRename=false")
         assertEquals(
             listOf("0,NEW,1"),
-            CsvLoader.readEnabledLines(p, useRename = true, renameDic = mapOf("[[OLD]]" to "NEW")),
+            CsvLoader.readEnabledLines((p).toString(), useRename = true, renameDic = mapOf("[[OLD]]" to "NEW")),
         )
     }
 
@@ -141,7 +141,7 @@ class CsvContinuationTest {
         )
         assertEquals(
             listOf("1,NEW "),
-            CsvLoader.readEnabledLines(p, useRename = true, renameDic = mapOf("[[OLD]]" to "NEW")),
+            CsvLoader.readEnabledLines((p).toString(), useRename = true, renameDic = mapOf("[[OLD]]" to "NEW")),
             "块内 readLine 走同一条改名分支（EraStreamReader.cs:152-161）",
         )
     }

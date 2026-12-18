@@ -178,7 +178,7 @@ class FuncTableQueryBenchTest {
         val dir = System.getenv("ERATW_ERBC_DIR")?.trim()?.takeIf { it.isNotEmpty() }?.let { Path.of(it) }
         val metaFile = dir?.resolve("program.meta")
         if (metaFile != null && Files.isRegularFile(metaFile)) {
-            return com.eratw.port.core.loader.BootMetadata.read(metaFile).functions
+            return com.eratw.port.core.loader.BootMetadata.read((metaFile).toString()).functions
         }
         // 合成腿：11 万条、key 长度与语料同量级（大写）。
         return List(110_072) { i -> FuncMeta(index = i, key = "BENCH_FN_${i}_UPPER", defIndex = i) }

@@ -45,7 +45,7 @@ class OptionPatchPageProbeTest {
     fun probeOptionDlcPageRedraw() {
         val corpus = RealCorpus.load() ?: return
         val gameRoot = corpus.root.parent ?: corpus.root
-        val bootOverrides = loadConfigOverrides(gameRoot)
+        val bootOverrides = loadConfigOverrides((gameRoot).toString())
         val saveInBinary = SystemVariableBootstrap.systemSaveInBinaryFrom(bootOverrides)
         val bootParserConfig = RealCorpusCompile.parserConfigFromOverrides(bootOverrides)
         // 全量切片：Pt01 的 `#DIM C_List, VARSIZE("DLC_Toggle")` 需要 ERH 声明已注册的
@@ -68,8 +68,8 @@ class OptionPatchPageProbeTest {
         )
         val inputSink = QueueInputSink()
         val beginHost = ConsoleBeginHost(inputSink, console)
-        val host = ConsoleBuiltinHost(gameRoot, console)
-        val configStore = EmueraConfigParser.loadChainFromDisk(gameRoot).store
+        val host = ConsoleBuiltinHost((gameRoot).toString(), console)
+        val configStore = EmueraConfigParser.loadChainFromDisk((gameRoot).toString()).store
         val effective = EffectiveConfig.of(configStore)
         val gameData = GameDataLoader.load(gameRoot.resolve("CSV"))
         val store = VariableStore(
@@ -95,7 +95,7 @@ class OptionPatchPageProbeTest {
         val saveRoot = Path.of("build", "option-patch-probe-save").toAbsolutePath().normalize()
         runCatching { saveRoot.toFile().deleteRecursively() }
         Files.createDirectories(saveRoot)
-        val saveRooted = RootedBuiltinHost(saveRoot)
+        val saveRooted = RootedBuiltinHost((saveRoot).toString())
         val saveConfig = SaveConfig(
             systemSaveInBinary = effective.bool(ConfigKey.SystemSaveInBinary),
             zipSaveData = effective.bool(ConfigKey.ZipSaveData),

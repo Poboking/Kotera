@@ -360,11 +360,11 @@ object GoldenPipeline {
         val root = fixtureDir.toAbsolutePath().normalize()
 
         // 1) erbcc 符号表（装载序 = LabelTable.loadOrder；事件桶/重名规则在符号层已定）
-        val symbolTable = LabelTable.build(root, sizeConsts = ::sizeConsts)
+        val symbolTable = LabelTable.build((root).toString(), sizeConsts = ::sizeConsts)
         val allDefs = symbolTable.nameKeys.flatMap { symbolTable.defsOf(it) }.sortedBy { it.defIndex }
 
         // 2) 语句切片（与 corpus 验证器同口径：prescan + 预处理 + LineParser）
-        val files = LabelTable.loadOrder(root)
+        val files = LabelTable.loadOrder(root.toString()).map { Path.of(it) }
         val pre = CorpusValidator.prescan(files)
         val methodNames = pre.funcTypes.keys.mapTo(HashSet()) { it.uppercase() }
         // A16 接线：表达式位用户方法调用降级表（#FUNCTION=INT 才降级；#FUNCTIONS/未知保守不降级）。

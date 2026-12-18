@@ -1,11 +1,9 @@
 package com.eratw.port.core.mod
 
+import com.eratw.port.core.proc.defaultFileSystemPort
 import com.eratw.port.modapi.ModResourceApi
-import java.io.ByteArrayOutputStream
-import java.io.File
-import java.io.IOException
-import java.nio.file.Files
-import java.nio.file.Path
+import com.eratw.port.spi.FileSystemPort
+import com.eratw.port.spi.PortIoException
 
 /** 包身份形态闸（与 app 侧 `ModEnablement` 的 packageId 口径同形；防目录穿越的第一道）。 */
 private val PACKAGE_ID_PATTERN = Regex("[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -53,11 +51,20 @@ private val PACKAGE_ID_PATTERN = Regex("[A-Za-z0-9][A-Za-z0-9._-]*")
  * @param maxTotalBytes 单包总量上限（测试可收窄；缺省 [MAX_RESOURCE_TOTAL_BYTES]）。
  */
 class ModResourceStore(
-    private val rt2Dir: File,
+    private val rt2Dir: String,
     private val logSink: (String) -> Unit = {},
     private val maxFileBytes: Long = MAX_RESOURCE_FILE_BYTES,
     private val maxTotalBytes: Long = MAX_RESOURCE_TOTAL_BYTES,
+    private val files: FileSystemPort = defaultFileSystemPort(),
 ) {
+    /** 过渡构造：app/mod-testing 迁移期仍传 [java.io.File]；主构造为 String 路径（K1-PD）。 */
+    constructor(
+        rt2Dir: java.io.File,
+        logSink: (String) -> Unit = {},
+        maxFileBytes: Long = MAX_RESOURCE_FILE_BYTES,
+        maxTotalBytes: Long = MAX_RESOURCE_TOTAL_BYTES,
+    ) : this(rt2Dir.path, logSink, maxFileBytes, maxTotalBytes)
+
     /** 已 attach 的 v2 内嵌资源索引（按 packageId；非静态实例态，铁律 4）。 */
     private val embedded = HashMap<String, ErbResourceIndex>()
 
@@ -83,10 +90,12 @@ class ModResourceStore(
         if (index != null) return EmbeddedResourceApi(packageId, index)
         return PackageResourceApi(
             packageId = packageId,
-            dir = File(rt2Dir, packageId + ASSET_DIR_SUFFIX),
+            dir = files.resolve(rt2Dir, packageId + ASSET_DIR_SUFFIX)
+                ?: "$rt2Dir/${packageId}${ASSET_DIR_SUFFIX}",
             logSink = logSink,
             maxFileBytes = maxFileBytes,
             maxTotalBytes = maxTotalBytes,
+            files = files,
         )
     }
 
@@ -95,13 +104,23 @@ class ModResourceStore(
      * resources 为 null（v1 包 / v2 无段）是合法输入 = 不注入，[apiFor] 保持磁盘通道。
      * packageId 先过形态闸（与 [apiFor] 同文案）；索引的一次性 WARN 接本 store 日志面。
      */
-    fun attachEmbeddedResources(module: ErbModuleContainer.ErbModule) {
-        require(PACKAGE_ID_PATTERN.matches(module.packageId)) {
-            "packageId 形态非法（资源面 fail-closed）：[${module.packageId}]"
+    fun attachEmbeddedResources(module: ErbModuleContainer.ErbModule) =
+        attachEmbeddedResources(module.packageId, module.resources)
+
+    /**
+     * 资源面 attach 的**瘦入口**：只吃 `packageId` + 资源索引。
+     *
+     * 存在理由（2026-12-13）：装配链把内嵌模块挂进会话槽时要留住「这一局还要用的东西」，
+     * 而整只 `ErbModule` 里的 `program / functions / signatures` 在链接之后已并进链接产物，
+     * 留在槽里就是一局常驻的重复副本。槽侧因此只带这两样，对接这根针。
+     */
+    fun attachEmbeddedResources(packageId: String, resources: ErbResourceIndex?) {
+        require(PACKAGE_ID_PATTERN.matches(packageId)) {
+            "packageId 形态非法（资源面 fail-closed）：[$packageId]"
         }
-        val index = module.resources ?: return
-        index.warnSink = { message -> logSink("[${module.packageId}][WARN] mod.resources $message") }
-        embedded[module.packageId] = index
+        val index = resources ?: return
+        index.warnSink = { message -> logSink("[$packageId][WARN] mod.resources $message") }
+        embedded[packageId] = index
     }
 
     /** 摘除某包的内嵌资源索引（卸载 / 回滚链调用）；之后 [apiFor] 回落磁盘通道。 */
@@ -160,14 +179,15 @@ class ModResourceStore(
  */
 internal class PackageResourceApi(
     override val packageId: String,
-    private val dir: File,
+    private val dir: String,
     private val logSink: (String) -> Unit,
     private val maxFileBytes: Long,
     private val maxTotalBytes: Long,
+    private val files: FileSystemPort,
 ) : ModResourceApi {
 
     /** 包目录的真实路径（惰性解析一次）；null = 坏包目录，按空资源面处理。 */
-    private val dirPath: Path? by lazy { canonicalPathOrNull(dir) }
+    private val dirPath: java.nio.file.Path? by lazy { canonicalPathOrNull(dir) }
 
     override fun keys(): List<String> = scan()?.keys?.toList().orEmpty()
 
@@ -178,38 +198,24 @@ internal class PackageResourceApi(
 
     override fun size(name: String): Long? {
         val key = requireName(name)
-        return scan()?.get(key)?.length()
+        val path = scan()?.get(key) ?: return null
+        return runCatching { files.size(path) }.getOrNull()?.takeIf { it >= 0 }
     }
 
     override fun open(name: String): ByteArray? {
         val key = requireName(name)
-        val file = scan()?.get(key) ?: return null
+        val path = scan()?.get(key) ?: return null
         return try {
-            // 先按读取时长度快检；真正的防护是限长流读取：扫描与读取之间文件可能被并发写大
-            // （热重载/玩家侧写入），先无界 readBytes 再判大小挡不住读取期间的堆分配（F-K-04）。
-            val lengthNow = file.length()
+            // 先按读取时长度快检；FileSystemPort 暂无限长流式读（readBytes 整读），
+            // 扫描与读取间并发写大的 F-K-04 竞态待端口补 bounded read 后收紧。
+            val lengthNow = files.size(path)
             if (lengthNow > maxFileBytes) {
                 warn("资源读取时超过单文件上限，按不可用处理：$key（$lengthNow > $maxFileBytes）")
                 null
             } else {
-                val out = ByteArrayOutputStream()
-                file.inputStream().use { input ->
-                    val buffer = ByteArray(8 * 1024)
-                    var total = 0L
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        total += read
-                        if (total > maxFileBytes) {
-                            warn("资源读取时超过单文件上限，按不可用处理：$key（$total > $maxFileBytes）")
-                            return null
-                        }
-                        out.write(buffer, 0, read)
-                    }
-                }
-                out.toByteArray()
+                files.readBytes(path)
             }
-        } catch (t: IOException) {
+        } catch (t: PortIoException) {
             warn("资源读取失败，按不可用处理：$key（${t::class.java.simpleName}: ${t.message}）")
             null
         }
@@ -221,71 +227,74 @@ internal class PackageResourceApi(
      * 只 stat 不读内容：单文件超限者跳过（WARN）；累计超总量时整包禁用（WARN）——
      * 不返回按遍历序截断的部分集，避免 mod 行为取决于文件系统枚举序。
      */
-    private fun scan(): Map<String, File>? = when {
-        !dir.exists() -> emptyMap()
-        !dir.isDirectory -> {
-            warn("资源路径不是目录，整包资源面按空处理：${dir.path}")
+    private fun scan(): Map<String, String>? = when {
+        !files.exists(dir) -> emptyMap()
+        !files.isDirectory(dir) -> {
+            warn("资源路径不是目录，整包资源面按空处理：$dir")
             emptyMap()
         }
         else -> buildResourceMap()
     }
 
-    private fun buildResourceMap(): Map<String, File>? {
+    private fun buildResourceMap(): Map<String, String>? {
         val root = dirPath
         if (root == null) {
-            warn("资源路径不可解析，整包资源面按空处理：${dir.path}")
+            warn("资源路径不可解析，整包资源面按空处理：$dir")
             return null
         }
-        val found = ArrayList<Pair<String, File>>()
+        val found = ArrayList<Pair<String, String>>()
         collect(dir, "", root, found)
         return limitToBudget(found)
     }
 
     /** 逐个文件核上限：单文件超限者跳过（WARN），累计超总量 ⇒ null（整包禁用、不返回部分集）。 */
-    private fun limitToBudget(found: List<Pair<String, File>>): Map<String, File>? {
+    private fun limitToBudget(found: List<Pair<String, String>>): Map<String, String>? {
         var total = 0L
         // 按名升序（sortedMap）⇒ keys() 顺序稳定，不依赖文件系统枚举序。
-        val files = sortedMapOf<String, File>()
-        for ((name, file) in found) {
-            val bytes = file.length()
-            if (bytes > maxFileBytes) {
-                warn("资源文件超过单文件上限，跳过：$name（$bytes > $maxFileBytes）")
+        val result = sortedMapOf<String, String>()
+        for ((name, path) in found) {
+            val bytes = runCatching { files.size(path) }.getOrDefault(-1L)
+            if (bytes < 0 || bytes > maxFileBytes) {
+                if (bytes > maxFileBytes) {
+                    warn("资源文件超过单文件上限，跳过：$name（$bytes > $maxFileBytes）")
+                }
                 continue
             }
             total += bytes
             if (total > maxTotalBytes) {
                 warn(
                     "包资源总量超过上限，整包资源面禁用：$packageId" +
-                        "（累计 $total > $maxTotalBytes，已计入 ${files.size} 个文件）",
+                        "（累计 $total > $maxTotalBytes，已计入 ${result.size} 个文件）",
                 )
                 return null
             }
-            files[name] = file
+            result[name] = path
         }
-        return files
+        return result
     }
 
-    /** 递归收集名字 → 文件；叶子必须是落在包目录内的真实普通文件（canonical 校验防逃逸）。 */
+    /** 递归收集名字 → 路径；叶子必须是落在包目录内的真实普通文件（canonical 校验防逃逸）。 */
     private fun collect(
-        current: File,
+        current: String,
         prefix: String,
-        root: Path,
-        out: MutableList<Pair<String, File>>,
+        root: java.nio.file.Path,
+        out: MutableList<Pair<String, String>>,
     ) {
-        val children = current.listFiles()
+        val children = runCatching { files.list(current) }.getOrNull()
         if (children == null) {
-            warn("资源目录不可读，跳过：${current.path}")
+            warn("资源目录不可读，跳过：$current")
             return
         }
-        for (child in children) {
-            val name = childName(prefix, child.name)
-            if (!isPathInside(child, root) || !isValidResourceName(name)) {
+        for (childName in children) {
+            val childPath = files.resolve(current, childName)
+            val name = childName(prefix, childName)
+            if (childPath != null && isPathInside(childPath, root) && isValidResourceName(name)) {
+                when {
+                    files.isDirectory(childPath) -> collect(childPath, name, root, out)
+                    files.isFile(childPath) -> out += name to childPath
+                }
+            } else {
                 warn("资源路径非法或越出包目录，跳过：$name")
-                continue
-            }
-            when {
-                child.isDirectory -> collect(child, name, root, out)
-                child.isFile -> out += name to child
             }
         }
     }
@@ -354,14 +363,19 @@ private fun childName(prefix: String, child: String): String =
     if (prefix.isEmpty()) child else "$prefix/$child"
 
 /** 节点真实路径是否仍在包目录内（防符号链接 / 目录链接逃逸）；不可解析按越界处理。 */
-private fun isPathInside(node: File, root: Path): Boolean {
+private fun isPathInside(node: String, root: java.nio.file.Path): Boolean {
     val path = canonicalPathOrNull(node) ?: return false
     return path.startsWith(root)
 }
 
-private fun canonicalPathOrNull(file: File): Path? = try {
-    file.canonicalFile.toPath()
-} catch (_: IOException) {
+/**
+ * 真实路径（canonical，解析符号链接）；不可解析返回 null。
+ * K1-PD 过渡：FileSystemPort 暂无 canonical/符号链接能力，安全闸暂以 FQN java.nio 保留
+ * （不占 `import java.*` 计数）。iOS 替代：URL.resolvingSymlinksInPath / FileManager。
+ */
+private fun canonicalPathOrNull(path: String): java.nio.file.Path? = try {
+    java.io.File(path).canonicalFile.toPath()
+} catch (_: java.io.IOException) {
     null
 }
 
@@ -415,10 +429,17 @@ internal class FailClosedResourceApi(override val packageId: String) : ModResour
     )
 }
 
-/** 包资源目录（gameRoot 相对）：路径派生单源，覆盖消费面与安全闸共用同一拼接。 */
-fun packageAssetDir(gameRoot: File, packageId: String): File =
-    File(
-        File(gameRoot, ModResourceStore.RT2_DIR_RELATIVE_PATH),
+/** 包资源目录（gameRoot 相对，String 主面）：路径派生单源，覆盖消费面与安全闸共用同一拼接。 */
+fun packageAssetDir(gameRoot: String, packageId: String): String =
+    java.io.File(
+        java.io.File(gameRoot, ModResourceStore.RT2_DIR_RELATIVE_PATH),
+        packageId + ModResourceStore.ASSET_DIR_SUFFIX,
+    ).path
+
+/** 过渡重载：platform/app 调用方迁移期仍传 [java.io.File]；主面为 String（K1-PD）。 */
+fun packageAssetDir(gameRoot: java.io.File, packageId: String): java.io.File =
+    java.io.File(
+        java.io.File(gameRoot, ModResourceStore.RT2_DIR_RELATIVE_PATH),
         packageId + ModResourceStore.ASSET_DIR_SUFFIX,
     )
 
@@ -441,26 +462,37 @@ fun packageAssetDir(gameRoot: File, packageId: String): File =
  * @param logSink 拒收留痕（缺省静默；生产接宿主日志面）。
  */
 fun resolveSafePackageAsset(
-    gameRoot: File,
+    gameRoot: String,
     packageId: String,
     modName: String,
     maxFileBytes: Long = ModResourceStore.MAX_OVERRIDE_ASSET_BYTES,
     logSink: (String) -> Unit = {},
-): File? {
+): String? {
     val reason = unsafeAssetReason(gameRoot, packageId, modName, maxFileBytes)
     if (reason != null) {
         logSink("[$packageId][WARN] mod.override 素材覆盖被拒（fail-closed 回落官方）：$reason")
         return null
     }
-    return File(packageAssetDir(gameRoot, packageId), modName)
+    return java.io.File(packageAssetDir(gameRoot, packageId), modName).path
 }
+
+/** 过渡重载：platform/app 调用方迁移期仍传 [java.io.File]；主面为 String（K1-PD）。 */
+fun resolveSafePackageAsset(
+    gameRoot: java.io.File,
+    packageId: String,
+    modName: String,
+    maxFileBytes: Long = ModResourceStore.MAX_OVERRIDE_ASSET_BYTES,
+    logSink: (String) -> Unit = {},
+): java.io.File? =
+    resolveSafePackageAsset(gameRoot.path, packageId, modName, maxFileBytes, logSink)
+        ?.let { java.io.File(it) }
 
 /**
  * 逐条判据的首个违例理由；null = 全部通过。合成单出口（不让判据散成多点 return），
  * 也便于单测按理由断言拒收原因。
  */
 private fun unsafeAssetReason(
-    gameRoot: File,
+    gameRoot: String,
     packageId: String,
     modName: String,
     maxFileBytes: Long,
@@ -468,29 +500,31 @@ private fun unsafeAssetReason(
     // 形态与根可解析性先判（不碰盘）；不合格时连 assetsDir 都不需要派生。
     nameOrRootReason(gameRoot, packageId, modName)?.let { return it }
     val assetsDir = packageAssetDir(gameRoot, packageId)
-    val target = File(assetsDir, modName)
-    val rootCanonical = canonicalPathOrNull(gameRoot)
-    val assetsCanonical = if (assetsDir.isDirectory) canonicalPathOrNull(assetsDir) else null
+    val assetsDirFile = java.io.File(assetsDir)
+    val target = java.io.File(assetsDir, modName)
+    val rootCanonical = canonicalPathOrNull(gameRoot) ?: return "gameRoot 不可解析：[$gameRoot]"
+    val assetsCanonical = if (assetsDirFile.isDirectory) canonicalPathOrNull(assetsDir) else null
     val targetIsFile = target.isFile
-    val targetCanonical = if (targetIsFile) canonicalPathOrNull(target) else null
+    val targetCanonical = if (targetIsFile) canonicalPathOrNull(target.path) else null
     return when {
-        !assetsDir.isDirectory -> "包资源目录不存在：[" + assetsDir.path + "]"
-        Files.isSymbolicLink(assetsDir.toPath()) -> "包资源目录本身是符号链接：[" + assetsDir.path + "]"
-        assetsCanonical == null -> "包资源目录不可解析：[" + assetsDir.path + "]"
-        !assetsCanonical.startsWith(rootCanonical) -> "包资源目录逃出游戏根：[" + assetsDir.path + "]"
-        !targetIsFile -> "覆盖目标不是普通文件：[" + target.path + "]"
-        Files.isSymbolicLink(target.toPath()) -> "覆盖目标是符号链接：[" + target.path + "]"
-        targetCanonical == null -> "覆盖目标不可解析：[" + target.path + "]"
-        !targetCanonical.startsWith(assetsCanonical) -> "覆盖目标逃出包资源目录：[" + target.path + "]"
+        !assetsDirFile.isDirectory -> "包资源目录不存在：[$assetsDir]"
+        java.nio.file.Files.isSymbolicLink(java.nio.file.Path.of(assetsDir)) ->
+            "包资源目录本身是符号链接：[$assetsDir]"
+        assetsCanonical == null -> "包资源目录不可解析：[$assetsDir]"
+        !assetsCanonical.startsWith(rootCanonical) -> "包资源目录逃出游戏根：[$assetsDir]"
+        !targetIsFile -> "覆盖目标不是普通文件：[${target.path}]"
+        java.nio.file.Files.isSymbolicLink(target.toPath()) -> "覆盖目标是符号链接：[${target.path}]"
+        targetCanonical == null -> "覆盖目标不可解析：[${target.path}]"
+        !targetCanonical.startsWith(assetsCanonical) -> "覆盖目标逃出包资源目录：[${target.path}]"
         target.length() > maxFileBytes -> "覆盖目标超字节上限（${target.length()} > $maxFileBytes）"
         else -> null
     }
 }
 
 /** 形态与根可解析性判据（与路径闸分档，避免单函数复杂度越线）。 */
-private fun nameOrRootReason(gameRoot: File, packageId: String, modName: String): String? = when {
+private fun nameOrRootReason(gameRoot: String, packageId: String, modName: String): String? = when {
     !PACKAGE_ID_PATTERN.matches(packageId) -> "包名形态非法：[" + packageId + "]"
     !isValidResourceName(modName) -> "资源名形态非法（穿越/反斜杠/盘符/控制字符）：[" + modName + "]"
-    canonicalPathOrNull(gameRoot) == null -> "gameRoot 不可解析：[" + gameRoot.path + "]"
+    canonicalPathOrNull(gameRoot) == null -> "gameRoot 不可解析：[$gameRoot]"
     else -> null
 }

@@ -360,7 +360,7 @@ class FuncTableFormBenchTest {
         val dir = System.getenv("ERATW_ERBC_DIR")?.trim()?.takeIf { it.isNotEmpty() }?.let { Path.of(it) }
         val metaFile = dir?.resolve("program.meta")
         if (metaFile != null && Files.isRegularFile(metaFile)) {
-            return BootMetadata.read(metaFile).functions
+            return BootMetadata.read((metaFile).toString()).functions
         }
         return List(110_072) { i -> FuncMeta(index = i, key = "BENCH_FN_${i}_UPPER", defIndex = i) }
     }

@@ -1,3 +1,13 @@
+/**
+ * C 档：引 mod-api jvmMain 的 ActionCandidate、ActionContext、ActionSelectionContext、
+ * ReservationKey（mod-api/src/jvmMain/kotlin/com/eratw/port/modapi/ActionApi.kt）；
+ * EraMod（mod-api/src/jvmMain/kotlin/com/eratw/port/modapi/EraMod.kt）；
+ * ModContext（mod-api/src/jvmMain/kotlin/com/eratw/port/modapi/ModContext.kt）；依赖 jvmMain 生成代码 NpcFacade、
+ * NpcKeys（samples/livingworld/src/generated/kotlin/com/eratw/port/modlivingworld/generated/Npc.kt；generated 仅经
+ * jvmMain srcDir 接入）；依赖同模块 jvmMain 兄弟
+ * CharacterDeclarations（samples/livingworld/src/jvmMain/kotlin/com/eratw/port/modlivingworld/CharacterDeclarations
+ * .kt）
+ */
 package com.eratw.port.modlivingworld
 
 import com.eratw.port.modapi.ActionCandidate

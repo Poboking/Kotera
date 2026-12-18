@@ -264,7 +264,7 @@ private fun readMetadata(erbc: Path): BootMetadata? {
         return null
     }
     return try {
-        BootMetadata.read(meta).also {
+        BootMetadata.read((meta).toString()).also {
             println(
                 "[dual-audit] meta: globalDims=${it.globalDims.size} " +
                     "privateDims=${it.privateDims.size} functions=${it.functions.size}",

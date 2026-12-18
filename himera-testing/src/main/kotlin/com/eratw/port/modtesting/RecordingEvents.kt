@@ -1,3 +1,4 @@
+/** C 档：L223 用 t::class.java.simpleName（::class.java，JVM-only），commonMain 禁止。 */
 package com.eratw.port.modtesting
 
 import com.eratw.port.modapi.EventApi

@@ -1,8 +1,9 @@
 package com.eratw.port.core.patch
 
-import java.security.MessageDigest
-import java.util.Base64
-import java.util.Locale
+import com.eratw.port.core.proc.defaultHashingPort
+import com.eratw.port.spi.HashingPort
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 
 /**
  * base 侧完整签名指纹目录（RT2 M2-5 读侧；era-arch-v61u.md §16.1 / §10 / §12.1）。
@@ -36,9 +37,11 @@ import java.util.Locale
  * （LogicalLineParser.cs:151-192、FunctionLabelLine.cs:45）。
  * 序列化形态是 RT2 自研（TODO(verify)：原版无 Mod 覆盖可比，权威 = 蓝图 §16.1 + §10）。
  *
- * core 层纯 JVM：仅用 JDK 的 MessageDigest / Base64 / Locale，禁 Android API、
- * 禁 kotlin.random、禁静态可变全局（本对象无可变状态）。
+ * 哈希经 [com.eratw.port.spi.HashingPort]（默认工厂）；Base64 走 `kotlin.io.encoding`
+ * （URL-safe，common 可用），大写归一用 Kotlin 无参 `uppercase()`（ROOT 语义）；
+ * 禁 Android API、禁 kotlin.random、禁静态可变全局（本对象无可变状态）。
  */
+@OptIn(ExperimentalEncodingApi::class)
 object BaseSignatureCatalog {
 
     private const val VERSION = "SIG1"
@@ -55,7 +58,7 @@ object BaseSignatureCatalog {
 
     /** 段记录行关键字（`signature <KEY> <canonical>`；写侧 = erbcc `SignatureExport.RECORD` 同源）。 */
     const val RECORD = "signature"
-    private val B64_DEC = Base64.getUrlDecoder()
+    private val B64_DEC = Base64.UrlSafe
 
     /** 一位形参的默认值：kind 为 '-'（无）/ 'L'（字面量）/ 'N'（非字面量原文）。 */
     data class SigDefault(val kind: Char, val text: String)
@@ -95,7 +98,7 @@ object BaseSignatureCatalog {
                 val key = body.substring(0, sp)
                 val canonical = body.substring(sp + 1)
                 if (key.isNotEmpty() && canonical.isNotEmpty() && decode(canonical) != null) {
-                    val norm = key.uppercase(Locale.ROOT)
+                    val norm = key.uppercase()
                     if (out.put(norm, canonical) != null) return emptyMap()
                 }
             }
@@ -152,10 +155,8 @@ object BaseSignatureCatalog {
      * 签名指纹 = 规范串的 SHA-256 十六进制小写（同 LinkFingerprint.kt:55-97 口径）。
      * 两侧对同一规范串必得同一指纹；任一要素不等 ⇒ 规范串不等 ⇒ 指纹不等。
      */
-    fun fingerprint(canonical: String): String {
-        val d = MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray(Charsets.UTF_8))
-        return d.joinToString("") { "%02x".format(it.toInt() and 0xff) }
-    }
+    fun fingerprint(canonical: String, hashing: HashingPort = defaultHashingPort()): String =
+        hashing.sha256Hex(canonical.encodeToByteArray())
 
     /**
      * 生产查询函数：暴露 `(String) -> String`，可直接喂给
@@ -167,9 +168,12 @@ object BaseSignatureCatalog {
      * - 未知键 / 空表 / 缺段 / 坏档 / 签名不完整 ⇒ **空串**（fail-closed，
      *   MODERN 下显式覆盖被核心既有签名闸拒绝，不重造闸、不加白名单、不拿 arity 猜）。
      */
-    fun signatureHashOf(table: Map<String, String>): (String) -> String = { key ->
-        val canonical = table[key.uppercase(Locale.ROOT)]
-        if (canonical.isNullOrEmpty() || decode(canonical) == null) "" else fingerprint(canonical)
+    fun signatureHashOf(
+        table: Map<String, String>,
+        hashing: HashingPort = defaultHashingPort(),
+    ): (String) -> String = { key ->
+        val canonical = table[key.uppercase()]
+        if (canonical.isNullOrEmpty() || decode(canonical) == null) "" else fingerprint(canonical, hashing)
     }
 
     /**

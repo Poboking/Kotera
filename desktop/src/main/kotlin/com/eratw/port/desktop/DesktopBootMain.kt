@@ -10,7 +10,11 @@ import com.eratw.port.core.loader.ProgramLoader
 import com.eratw.port.core.fn.BuiltinHost
 import com.eratw.port.core.proc.GameSession
 import com.eratw.port.core.proc.NoSaveSystemOps
+import com.eratw.port.core.proc.SessionIdentity
+import com.eratw.port.core.proc.SessionRuntime
+import com.eratw.port.core.proc.SessionUi
 import com.eratw.port.core.proc.VmIntrospection
+import com.eratw.port.render.ir.FrameIrDirtyConfig
 import com.eratw.port.render.jvm.ScreenAssembly
 import com.eratw.port.render.view.ScreenLayout
 import com.eratw.port.sqlite.AndroidXSqliteDriver
@@ -48,7 +52,10 @@ fun main(args: Array<String>) {
     exitProcess(code)
 }
 
-private data class CliArgs(
+/** FrameIR v5 脏矩形生产开关的环境变量名（`ERATW_FRAMEIR_V5=1`；与 `--frameir-v5` 取或）。 */
+internal const val FRAMEIR_V5_ENV = "ERATW_FRAMEIR_V5"
+
+internal data class CliArgs(
     val erbcDir: String? = null,
     val gameDir: String? = null,
     val workDir: String? = null,
@@ -71,8 +78,33 @@ private data class CliArgs(
     val bench: Int = 0,
     /** >0 = 帧泵最多跑 N 毫秒自动收摊（防脚本挂死）。 */
     val pumpMs: Long = 0,
+    /** 阶段 3：建 Win32 窗口，帧经进程内 C ABI 到 Rust wgpu（不再走 InkPainter 落屏）。 */
+    val wgpu: Boolean = false,
+    /** 非 null = 把窗口档**首帧 FrameIR 字节**落盘（真游戏现场的离线复算入口）。 */
+    val firDump: String? = null,
+    /** 非 null = 存读档 E2E 调试入口：`save` 构造状态并存盘，`load` 新会话读档并比对。 */
+    val saveE2e: String? = null,
+    val saveSlot: Int = 1,
+    val saveNote: String = "DSE2E",
+    /**
+     * FrameIR v5（脏矩形）开关：`--frameir-v5` 或 `ERATW_FRAMEIR_V5=1`（两者取或）。
+     * 只在帧泵路径（`--pump` / `--wgpu`）生效；缺省 false = v4 字节路径逐字节不变。
+     */
+    val frameIrV5: Boolean = false,
     val help: Boolean = false,
 )
+
+/** 开关判据：显式参数 `--frameir-v5` 或环境变量 `ERATW_FRAMEIR_V5=1`（两者取或）。 */
+internal fun frameIrV5Requested(cliFlag: Boolean, envValue: String?): Boolean =
+    cliFlag || envValue?.trim() == "1"
+
+/** 由 CLI 开关与环境变量得到装配口用的 [FrameIrDirtyConfig]（关闭 = 原样 v4）。 */
+internal fun frameIrDirtyConfig(cliFlag: Boolean, envValue: String?): FrameIrDirtyConfig =
+    if (frameIrV5Requested(cliFlag, envValue)) {
+        FrameIrDirtyConfig(enabled = true)
+    } else {
+        FrameIrDirtyConfig.DISABLED
+    }
 
 private data class ManifestArtifact(val rel: String, val bytes: Long, val sha256: String)
 
@@ -111,7 +143,7 @@ private fun runDesktop(args: Array<String>): Int {
         propKey = "eratw.erbcDir",
         candidates = listOfNotNull(
             projectRoot?.resolve("tools/erbcc/build/erbc-out/erbc.v1")?.normalize(),
-            projectRoot?.resolve("../../tools/erbcc/build/erbc-out/erbc.v1")?.normalize(),
+            projectRoot?.resolve("../../eratw-安卓移植计划/eratw-android/tools/erbcc/build/erbc-out/erbc.v1")?.normalize(),
             cwd.resolve("tools/erbcc/build/erbc-out/erbc.v1").normalize(),
         ),
     )
@@ -120,7 +152,7 @@ private fun runDesktop(args: Array<String>): Int {
         envKey = "ERATW_GAMEDIR",
         propKey = "eratw.gameDir",
         candidates = listOfNotNull(
-            projectRoot?.resolve("../eraTW4.981-261116-EAGLOV3")?.normalize(),
+            projectRoot?.resolve("../../eratw-安卓移植计划/eraTW4.981-261116-EAGLOV3")?.normalize(),
             projectRoot?.resolve("../eraTW4.981-261116-EAGLOV3")?.normalize(),
             cwd.resolve("eraTW4.981-261116-EAGLOV3").normalize(),
         ),
@@ -237,7 +269,7 @@ private fun runDesktop(args: Array<String>): Int {
         "manifest.instructions=${manifest.programInstructions} match=$instrMatch")
 
     // ---- 6) BootMetadata 侧车 ----
-    val (metadata, metaMs) = measureMs { BootMetadata.read(metaPath) }
+    val (metadata, metaMs) = measureMs { BootMetadata.read(metaPath.toString()) }
     println("[desktop] BootMetadata.read ms=$metaMs functions=${metadata.functions.size} " +
         "labels=${metadata.labels.size} engineTag=${metadata.engineTag} " +
         "programSha256=${metadata.programSha256?.take(16) ?: "null"}")
@@ -256,7 +288,11 @@ private fun runDesktop(args: Array<String>): Int {
 
     // ---- 8) 装配 GameSession（纯 JVM 宿主；systemOps 用 core-vm 自带 NoSaveSystemOps）----
     // 帧泵模式要「一屏一帧」（泵线程是帧读者，与 app 生产装配同口径）；headless 闭环保持原值。
-    val frameGate = cli.pump
+    // 存读档 E2E（`--save-e2e=`）例外：systemOps 传 null → GameSession 走生产默认接线
+    // （FileSystemOps(store, RootedSaveFileIo(gameRoot, rooted.fileOps), saveConfig)），存档落在
+    // `--game-dir` 指定的隔离游戏根内，不进真实语料根。
+    val saveE2eMode = cli.saveE2e
+    val frameGate = cli.pump || saveE2eMode != null
     // 版面反推必须在会话装配**之前**：`CLIENTWIDTH()` / `CLIENTHEIGHT()` 的注入端是
     // GameSession 的 clientWidthPx / clientHeightPx，读数是装配期定下的（LIVE-REFLOW 之后
     // 由 resizeConsole 跟随，但桌面画布恒定不转屏）。不喂这两条，脚本读到出厂 760×461
@@ -265,31 +301,38 @@ private fun runDesktop(args: Array<String>): Int {
     //
     // ScreenLayout.fixedColumns 是 (宽, 密度, 列数) 的**纯函数**，而 runPumpMode 里
     // ScreenAssembly 用同一组入参再算一次 —— 两处必然同值，故此处不传实例、只借用读数。
-    val layout = if (cli.pump) {
+    val layout = if (cli.pump || saveE2eMode != null) {
         ScreenLayout.fixedColumns(cli.screenW, cli.densityDpi, CONSOLE_COLUMNS)
     } else {
         null
     }
     val (session, sessionMs) = measureMs {
         GameSession(
-            gameRoot = gameDir,
-            program = program,
-            metadata = metadata,
-            consoleWidth = CONSOLE_COLUMNS,
-            randSeed = 20260226L,
-            systemOps = NoSaveSystemOps,
-            frameGateEnabled = frameGate,
-            sqlDriver = sqlDriver,
-            // 设备像素两条 + 设备字号（折算比例的另一半）。缺省值 = 原版出厂窗口，
-            // headless 路径逐字不变（layout == null 时原样吃缺省）。
-            clientWidthPx = layout?.canvasWidthPx?.toLong() ?: BuiltinHost.DEFAULT_CLIENT_WIDTH,
-            clientHeightPx = layout?.let { cli.screenH.toLong() } ?: BuiltinHost.DEFAULT_CLIENT_HEIGHT,
-            deviceFontPixelSize = layout?.fontPixelSize ?: 0,
+            sessionIdentity = SessionIdentity(
+                gameRoot = gameDir,
+                program = program,
+                metadata = metadata,
+            ),
+            sessionRuntime = SessionRuntime(
+                randSeed = 20260226L,
+                systemOps = if (saveE2eMode != null) null else NoSaveSystemOps,
+                sqlDriver = sqlDriver,
+            ),
+            sessionUi = SessionUi(
+                consoleWidth = CONSOLE_COLUMNS,
+                frameGateEnabled = frameGate,
+                // 设备像素两条 + 设备字号（折算比例的另一半）。缺省值 = 原版出厂窗口，
+                // headless 路径逐字不变（layout == null 时原样吃缺省）。
+                clientWidthPx = layout?.canvasWidthPx?.toLong() ?: BuiltinHost.DEFAULT_CLIENT_WIDTH,
+                clientHeightPx = layout?.let { cli.screenH.toLong() } ?: BuiltinHost.DEFAULT_CLIENT_HEIGHT,
+                deviceFontPixelSize = layout?.fontPixelSize ?: 0,
+            ),
         )
     }
     println(
         "[desktop] GameSession assemble ms=$sessionMs " +
-            "(systemOps=NoSaveSystemOps, frameGateEnabled=$frameGate, sqlDriver=bundled-jvm)",
+            "(systemOps=${if (saveE2eMode != null) "default(FileSystemOps)" else "NoSaveSystemOps"}, " +
+            "frameGateEnabled=$frameGate, sqlDriver=bundled-jvm)",
     )
     layout?.let {
         val scriptFont = session.scriptFontPixelSize
@@ -299,6 +342,23 @@ private fun runDesktop(args: Array<String>): Int {
                 "scriptFontPx=$scriptFont " +
                 "⇒ CLIENTWIDTH()=${session.screenState.scriptWidthPx(scriptFont)} " +
                 "CLIENTHEIGHT()=${session.screenState.scriptHeightPx(scriptFont)} (script px)",
+        )
+    }
+
+    // ---- 8.0) 存读档 E2E 调试入口（save / load 两个独立进程）----
+    if (saveE2eMode != null) {
+        return runSaveE2E(
+            session = session,
+            mode = saveE2eMode,
+            slot = cli.saveSlot,
+            note = cli.saveNote,
+            columns = CONSOLE_COLUMNS,
+            screenW = cli.screenW,
+            screenH = cli.screenH,
+            densityDpi = cli.densityDpi,
+            wgpu = cli.wgpu,
+            workDir = workDir,
+            gameRoot = gameDir,
         )
     }
 
@@ -431,43 +491,116 @@ private const val PUMP_TIMEOUT_MS = 86_400_000L
  * 装配 [ScreenAssembly]（会话 → 一帧 Raster 的全链路，与 `:tools:uipreview` 共用同一份），
  * 交给 [DesktopHost]：VM 线程跑会话循环，泵线程按 16 ms 节拍取帧。
  *
- * **不建窗口** —— 窗口与呈现归 `eratw-render` crate（`CONTRACT-RENDER-WGPU-1` §6，R5a 落地）。
- * 本模式只给人位值守核对：`--screenshot=` 落 PNG，`--bench=` 出 p95。
+ * 三种档：`--wgpu`（无 `--screenshot`）= 交互游玩窗口，窗口存活期间一直泵到关窗/终局/宽限；
+ * `--wgpu --screenshot=` = 无人值守截图（就位后读回 PNG 即收）；无窗 `--screenshot=`/`--bench=`
+ * 走参考 Raster 验收面。
  */
 private fun runPumpMode(session: com.eratw.port.core.proc.GameSession, cli: CliArgs, workDir: Path): Int {
-    println("[desktop] ===== PUMP MODE (no window) =====")
+    println("[desktop] ===== ${if (cli.wgpu) "WGPU WINDOW" else "PUMP"} MODE =====")
     println(
         "[desktop] canvas=${cli.screenW}x${cli.screenH} columns=$CONSOLE_COLUMNS dpi=${cli.densityDpi} " +
-            "screenshot=${cli.screenshot ?: "null"} pumpMs=${cli.pumpMs}",
+            "screenshot=${cli.screenshot ?: "null"} pumpMs=${cli.pumpMs} interactive=${cli.wgpu && cli.screenshot == null}",
     )
+    var wgpuHost: DesktopWgpuHost? = null
+    val frameIrDirty = frameIrDirtyConfig(cli.frameIrV5, System.getenv(FRAMEIR_V5_ENV))
+    println("[desktop] frameIr=${if (frameIrDirty.enabled) "v5(dirty)" else "v4"} (--frameir-v5=${cli.frameIrV5} $FRAMEIR_V5_ENV=${System.getenv(FRAMEIR_V5_ENV) ?: "null"})")
     val assembly = ScreenAssembly(
         session = session,
         columns = CONSOLE_COLUMNS,
         screenW = cli.screenW,
         screenH = cli.screenH,
         densityDpi = cli.densityDpi,
+        // 产品路径（wgpu 窗口）不跑参考光栅：像素只由 Rust 核心产出。非 wgpu 的
+        // `--screenshot` 仍是参考 Raster 的验收/预览面，必须保留 InkPainter/AwtGlyphRaster，
+        // 否则 1×1 哨兵会落成假截图。
+        referenceRender = !cli.wgpu,
+        ktx2Uploader = { handle, generation, bytes ->
+            wgpuHost?.uploadKtx2(handle, generation, bytes) ?: false
+        },
+        frameIrDirty = frameIrDirty,
     )
+    println("[desktop] resourcesRoot=${assembly.resourcesRoot}")
     val shotPath = cli.screenshot?.let { raw ->
         val p = Paths.get(raw)
         if (p.isAbsolute) p else workDir.resolve(raw)
     }
+    // 阶段 3：窗口档只建 Surface；帧由 ScreenAssembly → FrameIR v4 → C ABI → Rust wgpu。
+    // 窗口/表面取**画布像素宽**（`ScreenLayout` 的列数反推结果），不是 `--screen` 的逻辑宽：
+    // 桌面泵的 Raster 也是同一尺寸，两者不一致会让 FrameIR 的 x 坐标被 surface 裁掉。
+    val wgpuW = assembly.layout.canvasWidthPx
+    val wgpuH = cli.screenH
+    val window = if (cli.wgpu) DesktopWgpuWindow(
+        width = wgpuW,
+        height = wgpuH,
+        title = "eratw",
+        callbacks = DesktopInputCallbacks(
+            onTap = { x, y, button -> assembly.requestTap(x, y, button) },
+            onPointer = { x, y -> assembly.requestPointer(x, y) },
+            onText = { text -> assembly.requestText(text) },
+            onSkip = { text -> assembly.requestText(text, mesSkip = true) },
+            onScroll = { rows -> assembly.requestScroll(rows) },
+        ),
+        firDump = cli.firDump?.let { raw ->
+            val p = Paths.get(raw)
+            if (p.isAbsolute) p else workDir.resolve(raw)
+        },
+    ) else null
+    wgpuHost = window?.backend
     val host = DesktopHost(
         session = session,
         assembly = assembly,
-        screenshot = shotPath,
+        screenshot = if (window == null) shotPath else null,
         shotFrames = SHOT_FRAMES,
-        timeoutMs = if (shotPath != null) SHOT_TIMEOUT_MS else PUMP_TIMEOUT_MS,
+        timeoutMs = when {
+            shotPath != null -> SHOT_TIMEOUT_MS
+            // 交互游玩档：主机不设时限——窗口活多久由玩家（关窗）决定；防挂死用 --pump-ms 宽限。
+            window != null -> 0L
+            else -> PUMP_TIMEOUT_MS
+        },
         autoAdvance = cli.advance,
         benchFrames = cli.bench,
         pumpMs = cli.pumpMs,
+        presentFrame = window?.let { win ->
+            { bytes ->
+                if (shotPath != null) {
+                    check(win.requestCapture()) { "请求抓帧失败: ${win.lastError}" }
+                }
+                check(win.present(bytes)) { "C ABI 呈现失败: ${win.lastError}" }
+                // 淘汰回执：上一帧 touch 失败的独立纹理，清编码侧 sent/gidSent，下一帧整幅重传。
+                win.lastStats()?.let { st ->
+                    val n = st.missingTextureCount
+                        .coerceIn(0L, ERATW_MISSING_TEXTURE_IDS_CAP.toLong()).toInt()
+                    assembly.onWgpuUploadReceipt(
+                        st.missingTextureIds.copyOf(n),
+                        st.missingTextureIdsTruncated != 0L,
+                    )
+                }
+                if (DesktopPerfProbe.ENABLED) win.backend.lastProbe() else null
+            }
+        },
+        interactive = window != null && shotPath == null,
+        windowClosed = window?.let { win -> { win.isClosed } },
     )
-    val code = host.run()
+    val code = try {
+        host.run()
+    } finally {
+        window?.let { win ->
+            if (shotPath != null) {
+                val rgba = win.readRgba()
+                if (rgba.isNotEmpty()) writePng(shotPath, rgba, win.surfaceWidth, win.surfaceHeight)
+            }
+            win.close()
+        }
+    }
     val mode = if (shotPath != null) "screenshot" else "pump"
     println("[desktop] RESULT=${if (code == 0) "OK" else "FAIL"} mode=$mode")
     return code
 }
 
-private fun parseArgs(args: Array<String>): CliArgs {
+private fun parseArgs(args: Array<String>): CliArgs = parseDesktopArgs(args)
+
+/** [parseArgs] 的 internal 别名：桌面单测核 CLI 开关解析用（生产路径仍只经 [runDesktop] 调）。 */
+internal fun parseDesktopArgs(args: Array<String>): CliArgs {
     var erbc: String? = null
     var game: String? = null
     var work: String? = null
@@ -482,13 +615,23 @@ private fun parseArgs(args: Array<String>): CliArgs {
     var advance = 0
     var bench = 0
     var pumpMs = 0L
+    var wgpu = false
+    var firDump: String? = null
+    var saveE2e: String? = null
+    var saveSlot = 1
+    var saveNote = "DSE2E"
+    var frameIrV5 = false
     var help = false
     var i = 0
     while (i < args.size) {
         val a = args[i]
         when {
             a == "--help" || a == "-h" -> help = true
+            a == "--wgpu" -> { wgpu = true; pump = true }
+            a == "--frameir-v5" -> frameIrV5 = true
             a == "--pump" -> pump = true
+            a.startsWith("--fir-dump=") -> firDump = a.substringAfter('=')
+            a == "--fir-dump" -> { i++; firDump = args.getOrNull(i) }
             a.startsWith("--screenshot=") -> { screenshot = a.substringAfter('='); pump = true }
             a == "--screenshot" -> { i++; screenshot = args.getOrNull(i); pump = true }
             a.startsWith("--screen=") -> {
@@ -524,6 +667,12 @@ private fun parseArgs(args: Array<String>): CliArgs {
             a == "--input" -> { i++; input = args.getOrNull(i) }
             a.startsWith("--render-events=") -> renderEvents = a.substringAfter('=')
             a == "--render-events" -> { i++; renderEvents = args.getOrNull(i) }
+            a.startsWith("--save-e2e=") -> saveE2e = a.substringAfter('=')
+            a == "--save-e2e" -> { i++; saveE2e = args.getOrNull(i) }
+            a.startsWith("--save-slot=") -> saveSlot = a.substringAfter('=').toIntOrNull() ?: 1
+            a == "--save-slot" -> { i++; saveSlot = args.getOrNull(i)?.toIntOrNull() ?: 1 }
+            a.startsWith("--save-note=") -> saveNote = a.substringAfter('=')
+            a == "--save-note" -> { i++; saveNote = args.getOrNull(i) ?: "DSE2E" }
             else -> println("[desktop][WARN] 未知参数忽略：$a")
         }
         i++
@@ -532,7 +681,9 @@ private fun parseArgs(args: Array<String>): CliArgs {
         erbcDir = erbc, gameDir = game, workDir = work, turns = turns, input = input,
         renderEvents = renderEvents, pump = pump, screenshot = screenshot,
         screenW = screenW, screenH = screenH, densityDpi = densityDpi,
-        advance = advance, bench = bench, pumpMs = pumpMs, help = help,
+        advance = advance, bench = bench, pumpMs = pumpMs, wgpu = wgpu,
+        firDump = firDump, saveE2e = saveE2e, saveSlot = saveSlot, saveNote = saveNote,
+        frameIrV5 = frameIrV5, help = help,
     )
 }
 
@@ -668,10 +819,13 @@ private fun printUsage() {
     println(
         """
         Usage: gradlew :desktop:run [--args="--erbc-dir=<dir> --game-dir=<dir> --work=<dir> --turns=1 --input=<text> --render-events=<path>"]
-        帧泵模式（D-2 剩余物，不建窗口）：--pump [--pump-ms=15000]
+        帧泵模式：--pump [--pump-ms=15000]
+        wgpu 窗口档（阶段 3）：--wgpu（同 --pump，帧经进程内 C ABI 到 Rust 核心，无 stdin 管道）
         截图模式（无人值守）：--screenshot=shot.png [--screen=2400x1350] [--dpi=160]
                             [--advance=3]（开局自动按回车次数） [--bench=200]（整屏重绘压测）
-        窗口与呈现归 eratw-render crate（CONTRACT-RENDER-WGPU-1 §6，R5a 落地）；本 CLI 不出窗口。
+        P4-3 取证：--wgpu --screenshot=shot.png --fir-dump=frame.fir
+                  （窗口档首帧 FrameIR 落盘，可用 `eratw-desktop --fir frame.fir --offscreen --shot x.png` 离线复算）
+        FrameIR v5 脏帧（默认关，仍产 v4）：--frameir-v5 或环境变量 ERATW_FRAMEIR_V5=1（两者取或）
         或 -Pdesktop.erbcDir=... -Pdesktop.gameDir=... -Pdesktop.xmx=3g
         环境变量：ERATW_ERBC_DIR / ERATW_GAMEDIR
         缺省候选路径相对 eratw.projectRoot（eratw-android/）解析；SQLite 写盘进临时 work/sql；

@@ -58,7 +58,7 @@ class DataAudit2Test {
                     "CSTR,4294967297,回绕成1\n",    // (int)2^32+1 = 1
             )
             val warnings = ArrayList<String>()
-            val t = CharaCsvLoader.load(dir, VariableRegistry(), warnings).single()
+            val t = CharaCsvLoader.load((dir).toString(), VariableRegistry(), warnings).single()
             assertEquals("零号", t.cstr[0], "2^32 不得覆盖 CSTR[0]（原版 OoRArray 跳过）")
             assertNull(t.cstr[1], "2^32+1 不得写进 CSTR[1]")
             assertEquals(
@@ -89,7 +89,7 @@ class DataAudit2Test {
                     "フラグ,10,9\n",
             )
             val warnings = ArrayList<String>()
-            val t = CharaCsvLoader.load(dir, VariableRegistry(), warnings).single()
+            val t = CharaCsvLoader.load((dir).toString(), VariableRegistry(), warnings).single()
             assertNull(t.cflag[1], "溢出键不得回绕成 1（ConstantData.cs:1558-1565 溢出即 false）")
             assertEquals(9L, t.cflag[10], "同文件后续合法行照常落地")
             assertTrue(
@@ -117,7 +117,7 @@ class DataAudit2Test {
                     "能力,1e1,0b11\n",       // 键 10、值 3
             )
             val warnings = ArrayList<String>()
-            val t = CharaCsvLoader.load(dir, VariableRegistry(), warnings).single()
+            val t = CharaCsvLoader.load((dir).toString(), VariableRegistry(), warnings).single()
             assertEquals(32L, t.cflag[16], "0x10 应为 16（不是 0）且值 0x20 = 32")
             assertNull(t.cflag[0], "0x10 不得落到 0 号")
             assertEquals(100L, t.talent[5], "0b101 = 5，值 1e2 = 100")
@@ -153,7 +153,7 @@ class DataAudit2Test {
                     "CSTR,攻撃力 ,9\n",    // CSTR 同口径（槽 17）
             )
             val warnings = ArrayList<String>()
-            val t = CharaCsvLoader.load(dir, registry, warnings).single()
+            val t = CharaCsvLoader.load((dir).toString(), registry, warnings).single()
             assertNull(t.abl[1], "带尾随空格的键不得命中名表（ConstantData.cs:1695 用未 trim 原串）")
             assertTrue(warnings.any { it.contains("能力") && it.contains("键未定义") }, warnings.toString())
         } finally {
@@ -174,7 +174,7 @@ class DataAudit2Test {
                     "能力,攻撃力,5\n",
             )
             val warnings = ArrayList<String>()
-            val t = CharaCsvLoader.load(dir, registry, warnings).single()
+            val t = CharaCsvLoader.load((dir).toString(), registry, warnings).single()
             assertEquals(5L, t.abl[1], warnings.toString())
         } finally {
             dir.toFile().deleteRecursively()
@@ -199,7 +199,7 @@ class DataAudit2Test {
         try {
             val p = dir.resolve("Ws.csv")
             p.writeText("　名前,保留\n" + ";真注释\n" + "　\n" + "能力,体力,1\n")
-            val lines = CsvLoader.readEnabledLines(p)
+            val lines = CsvLoader.readEnabledLines((p).toString())
             assertEquals(3, lines.size, "全角空格行与「全角空格+;」行原版都不跳（原版命中 0 条 ⇒ 仅口径钉死）")
             assertEquals("　名前,保留", lines[0])
             assertEquals("　", lines[1])

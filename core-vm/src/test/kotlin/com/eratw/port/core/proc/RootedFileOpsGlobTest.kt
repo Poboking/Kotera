@@ -31,7 +31,7 @@ class RootedFileOpsGlobTest {
             for (n in listOf("a1.xml", "a2.xml", "a12.xml", "a.xml")) {
                 Files.writeString(root.resolve("res/$n"), "<x/>")
             }
-            val ops = RootedFileOps(root)
+            val ops = RootedFileOps((root).toString())
             assertEquals(
                 listOf("res/a1.xml", "res/a2.xml"),
                 ops.list("res", "a?.xml", recursive = false),
@@ -50,7 +50,7 @@ class RootedFileOpsGlobTest {
             for (n in listOf("img01.png", "img02.png", "img0.png", "img012.png")) {
                 Files.writeString(root.resolve("res/$n"), "x")
             }
-            val ops = RootedFileOps(root)
+            val ops = RootedFileOps((root).toString())
             assertEquals(
                 listOf("res/img01.png", "res/img02.png"),
                 ops.list("res", "img??.png", recursive = false),

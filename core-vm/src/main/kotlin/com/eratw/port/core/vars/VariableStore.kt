@@ -1,6 +1,8 @@
 package com.eratw.port.core.vars
 
 import com.eratw.port.core.compat.RelationMasternamePolicy
+import com.eratw.port.core.host.IdentityKeyMap
+import com.eratw.port.spi.HostEnvPort
 import com.eratw.port.core.debug.DebugErrorCode
 import com.eratw.port.core.debug.LocalElemPage
 import com.eratw.port.core.debug.LocalKind
@@ -17,6 +19,7 @@ import com.eratw.port.core.expr.VarInfo
 import com.eratw.port.core.expr.VariableHandles
 import com.eratw.port.core.expr.VariableReader
 import com.eratw.port.core.expr.VariableWriter
+import kotlin.concurrent.Volatile
 
 /**
  * 下标暂存池的嵌套深度上限（`VariableStore.borrowIndices` 的分槽基数）。
@@ -141,6 +144,8 @@ class VariableStore(
      */
     @Volatile
     var charaSlotProjector: ICharaSlotProjector? = null,
+    /** 宿主属性面（`eratw.perf.*` 同窗口 A/B 开关）；未注入 = [HostEnvPort.Noop]（开关缺省开）。 */
+    private val env: HostEnvPort = HostEnvPort.Noop,
 ) : VariableReader, VariableWriter, VariableHandles {
 
     private val sizes = registry.sizes
@@ -706,7 +711,7 @@ class VariableStore(
      * T2-62 回执第 4 条：单轮内 7 个稳态样本自身跨 17%），而「改代码 → 重编 → 再测」
      * 天然是跨窗口。构造期读一次 ⇒ 热路径零成本。
      */
-    private val useLocalSlots: Boolean = !java.lang.Boolean.getBoolean("eratw.perf.noLocalSlots")
+    private val useLocalSlots: Boolean = !env.flag(PROP_NO_LOCAL_SLOTS)
 
     /** [VarDef.localSlot] 的单调分配游标（只增；语料里只有 LOCAL/LOCALS/ARG/ARGS 四个）。 */
     private var localSlotCount = 0
@@ -2948,7 +2953,7 @@ class VariableStore(
     private var lastUpperOut: String = ""
 
     /** [upperOf] 单槽备忘的开关（缺省开）；`-Deratw.perf.noUpperMemo=true` 关掉，只为同窗口 A/B。 */
-    private val useUpperMemo: Boolean = !java.lang.Boolean.getBoolean("eratw.perf.noUpperMemo")
+    private val useUpperMemo: Boolean = !env.flag(PROP_NO_UPPER_MEMO)
 
     private fun upperOf(name: String): String {
         if (useUpperMemo && name === lastUpperIn) return lastUpperOut
@@ -4595,11 +4600,12 @@ class VariableStore(
      */
     private fun strIdCarriers(): ArrayList<StrIdRange> {
         val out = ArrayList<StrIdRange>()
-        val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<IntArray, Boolean>())
+        val seen = IdentityKeyMap<IntArray, Boolean>()
 
         fun add(ids: IntArray, from: Int, until: Int) {
             if (until <= from) return
-            if (!seen.add(ids)) return
+            if (seen.containsKey(ids)) return
+            seen.put(ids, true)
             out.add(StrIdRange(ids, from, until))
         }
 
@@ -4876,3 +4882,9 @@ interface VarWriteProbe {
      */
     fun onWriteFloat(name: String, indices: LongArray, value: Double) {}
 }
+
+/** 局部变量直取开关（`-D` 前缀由宿主端口剥离，见 [VariableStore.useLocalSlots]）。 */
+internal const val PROP_NO_LOCAL_SLOTS: String = "eratw.perf.noLocalSlots"
+
+/** `upperOf` 单槽备忘开关。 */
+internal const val PROP_NO_UPPER_MEMO: String = "eratw.perf.noUpperMemo"

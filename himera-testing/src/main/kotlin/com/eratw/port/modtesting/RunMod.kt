@@ -1,3 +1,4 @@
+/** C 档：引 mod-api jvmMain 的 EraMod（EraMod.kt）与 ModCarrierDeclaration（ModCarrier.kt），均不在 commonMain。 */
 package com.eratw.port.modtesting
 
 import com.eratw.port.modapi.EraMod
@@ -63,7 +64,7 @@ class TestModSession(val mod: EraMod, val context: TestContext) {
 /**
  * 装配一个 mod：`onLoad(context)` → `onEnable()`，返回 [TestModSession]。
  *
- * 这是作者单测的入口：不启引擎。除资源面外只要 `:himera-testing` + `:himera-api`；资源面直接复用
+ * 这是作者单测的入口：不启引擎。除资源面外只要 `:mod-testing` + `:mod-api`；资源面直接复用
  * `:core-vm` 的 `ModResourceStore` 真实现（唯一依赖例外，见 `mod-testing/build.gradle.kts`）。
  *
  * [faces] 是三个 fail-closed 桩面（roster / actions / functions）的可选注入口（ModDX4-B6，

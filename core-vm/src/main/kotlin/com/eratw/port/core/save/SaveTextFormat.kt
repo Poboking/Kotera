@@ -5,16 +5,15 @@ import com.eratw.port.core.data.save.SaveEntry
 import com.eratw.port.core.data.save.SaveFormatException
 import com.eratw.port.core.data.text.DetectedTextDecoder
 import com.eratw.port.core.fn.SaveFileKind
+import com.eratw.port.core.host.NumberCulture
+import com.eratw.port.core.proc.defaultTextCodecPort
 import com.eratw.port.core.vars.Storage
 import com.eratw.port.core.vars.VarDef
 import com.eratw.port.core.vars.VarType
 import com.eratw.port.core.vars.VariableCode
 import com.eratw.port.core.vars.VariableRegistry
-import java.io.ByteArrayOutputStream
-import java.math.BigDecimal
-import java.nio.charset.Charset
-import java.text.DecimalFormatSymbols
-import java.util.Locale
+import com.eratw.port.spi.TextCharset
+import com.eratw.port.spi.TextCodecPort
 
 /**
  * 文本格式存档编解码（`EraDataWriter` / `EraDataReader` 的 Kotlin 复刻）。
@@ -150,7 +149,7 @@ import java.util.Locale
  * `VariableData.SaveToStreamExtended`，:3556-3626），无法直接确认 1700/1708 实际写了几段。
  * 本层按 reader 的消费口径落地（只消费该档存在的段，写了但不该读的尾段不消费也不报错），
  * 与「原版会怎么读」逐行一致；若旧 writer 真写满 8 段，尾部多出的分隔符只是不被读，
- * 不构成错误。卡点：语料 `sav/` 与 `docs/agent/sample-backup/` 全是 1808 二进制档，无旧文本档实测。
+ * 不构成错误。卡点：语料 `sav/` 与 `docs/sample-backup/` 全是 1808 二进制档，无旧文本档实测。
  * 同一组门槛也落在**用户扩展段**上：`LoadGlobalFromStream1808`（`VariableData.cs:3850-3855`）
  * 用的就是这批共用 reader，而全局档只要 `SeekEmuStart` 命中任意标记就会调它
  * （`VariableEvaluator.cs:2563-2566`，**不看档位**）⇒ 1700 / 1708 档的全局文本档里
@@ -379,12 +378,14 @@ object SaveTextFormat {
         data: SaveData,
         registry: VariableRegistry,
         newline: String = "\n",
-        charset: Charset = Charsets.UTF_8,
+        charset: TextCharset = TextCharset.UTF8,
         writeBom: Boolean = true,
-        /** 浮点尾段的「当前文化」（`double.ToString("G")` 不带 InvariantCulture，EraDataStream.cs:686-690）。 */
-        locale: Locale = Locale.getDefault(),
+        /** 浮点尾段的文化符号（`double.ToString("G")` 不带 InvariantCulture，EraDataStream.cs:686-690）。 */
+        locale: NumberCulture = NumberCulture.ROOT,
         /** 扩展区段集；默认 [TextExtensionSegments.CLASSIC_6] ⇒ 既有产物字节逐位不变。 */
         segments: TextExtensionSegments = TextExtensionSegments.CLASSIC_6,
+        /** 文本编码端口；默认过渡工厂，既有位置调用点靠默认值兼容。 */
+        textCodec: TextCodecPort = defaultTextCodecPort(),
     ): ByteArray {
         if (data.fileType != SaveFileKind.NORMAL && data.fileType != SaveFileKind.GLOBAL) {
             throw SaveFormatException("文本格式只支持 Normal / Global（实际 ${data.fileType}）")
@@ -429,12 +430,9 @@ object SaveTextFormat {
             }
         }
 
-        val body = w.text.toString().toByteArray(charset)
-        if (!writeBom || charset != Charsets.UTF_8) return body
-        val out = ByteArrayOutputStream(body.size + 3)
-        out.write(0xEF); out.write(0xBB); out.write(0xBF)
-        out.write(body)
-        return out.toByteArray()
+        val body = textCodec.encode(w.text.toString(), charset)
+        if (!writeBom || charset != TextCharset.UTF8) return body
+        return byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + body
     }
 
     /**
@@ -626,8 +624,8 @@ object SaveTextFormat {
         bytes: ByteArray,
         registry: VariableRegistry,
         kind: SaveFileKind,
-        /** 浮点行的「当前文化」解析口径（`double.TryParse` 不带 InvariantCulture，EraDataStream.cs:74-83）。 */
-        locale: Locale = Locale.getDefault(),
+        /** 浮点行的文化解析口径（`double.TryParse` 不带 InvariantCulture，EraDataStream.cs:74-83）。 */
+        locale: NumberCulture = NumberCulture.ROOT,
         /** 扩展区段集；读 PC 的 4.981 文本档要传 [TextExtensionSegments.FLOAT_9]（理由见其 KDoc）。 */
         segments: TextExtensionSegments = TextExtensionSegments.CLASSIC_6,
     ): SaveData {
@@ -1595,18 +1593,48 @@ object SaveTextFormat {
 
     private fun toNullableArray(src: List<String>): Array<String?> =
         Array(src.size) { src[it] }
+
+    /** JVM 过渡重载：旧调用面按 `Locale` 指定浮点文化符号。 */
+    fun write(
+        data: SaveData,
+        registry: VariableRegistry,
+        newline: String = "\n",
+        charset: TextCharset = TextCharset.UTF8,
+        writeBom: Boolean = true,
+        locale: java.util.Locale,
+        segments: TextExtensionSegments = TextExtensionSegments.CLASSIC_6,
+        textCodec: TextCodecPort = defaultTextCodecPort(),
+    ): ByteArray = write(data, registry, newline, charset, writeBom, localeCulture(locale), segments, textCodec)
+
+    /** JVM 过渡重载：旧调用面按 `Locale` 指定浮点文化符号。 */
+    fun read(
+        bytes: ByteArray,
+        registry: VariableRegistry,
+        kind: SaveFileKind,
+        locale: java.util.Locale,
+        segments: TextExtensionSegments = TextExtensionSegments.CLASSIC_6,
+    ): SaveData = read(bytes, registry, kind, localeCulture(locale), segments)
+
+    private fun localeCulture(locale: java.util.Locale): NumberCulture {
+        val sym = java.text.DecimalFormatSymbols.getInstance(locale)
+        return NumberCulture(
+            decimalSeparator = sym.decimalSeparator,
+            groupingSeparator = sym.groupingSeparator,
+            minusSign = sym.minusSign,
+            nanSymbol = sym.getNaN(),
+            infinitySymbol = sym.getInfinity(),
+        )
+    }
 }
 
 /** 存档里的浮点行写法（见 [SaveTextFormat] 内部 `Cursor.parseDoubleOrNull`）。 */
 private val DOUBLE_PATTERN = Regex("[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?")
 
-/** 当前文化的小数点字符（`double.TryParse` / `ToString("G")` 都不带 InvariantCulture）。 */
-private fun decimalSeparatorOf(locale: Locale): Char =
-    DecimalFormatSymbols.getInstance(locale).decimalSeparator
+/** 文化的小数点字符（`double.TryParse` / `ToString("G")` 都不带 InvariantCulture）。 */
+private fun decimalSeparatorOf(culture: NumberCulture): Char = culture.decimalSeparator
 
-/** 当前文化的分组符；原版 `NumberStyles.Float` 默认带 AllowThousands，解析时忽略它。 */
-private fun groupingSeparatorOf(locale: Locale): Char =
-    DecimalFormatSymbols.getInstance(locale).groupingSeparator
+/** 文化的分组符；原版 `NumberStyles.Float` 默认带 AllowThousands，解析时忽略它。 */
+private fun groupingSeparatorOf(culture: NumberCulture): Char = culture.groupingSeparator
 
 /**
  * .NET 8 `double.ToString("G")` 的复刻（写侧证据：`EraDataStream.cs:686-690` 逐字取
@@ -1638,12 +1666,34 @@ internal fun formatDoubleG(v: Double, decimalSeparator: Char): String {
     }
     if (special != null) return special
     val negative = v < 0
-    val bd = BigDecimal.valueOf(if (negative) -v else v).stripTrailingZeros()
-    val digits = bd.unscaledValue().abs().toString()
-    val exp = bd.precision() - bd.scale() - 1
+    // 复刻 BigDecimal.valueOf(abs(v)).stripTrailingZeros() 的有效数字串与十进制指数：
+    // BigDecimal.valueOf 内部即 new BigDecimal(Double.toString(v))，这里直接解析同一规范串。
+    val (digits, exp) = doubleCanonicalDigitsAndExp(if (negative) -v else v)
     val body = if (exp in -4..16) fixedPoint(digits, exp) else scientific(digits, exp)
     val localized = if (decimalSeparator == '.') body else body.replace('.', decimalSeparator)
     return if (negative) "-$localized" else localized
+}
+
+/**
+ * 解析非负有限 double 的规范串（[Double.toString]，与 `BigDecimal.valueOf` 同源），
+ * 返回 `(stripTrailingZeros 后的有效数字串, exp)`；exp 对应 `bd.precision() - bd.scale() - 1`，
+ * 剥尾零不改变该差值。仅服务 [formatDoubleG]，不做通用十进制库。
+ */
+private fun doubleCanonicalDigitsAndExp(value: Double): Pair<String, Int> {
+    val s = value.toString()
+    val eIdx = s.indexOfAny(charArrayOf('e', 'E'))
+    var mantissa = if (eIdx >= 0) s.substring(0, eIdx) else s
+    val exponent = if (eIdx >= 0) s.substring(eIdx + 1).toInt() else 0
+    if (mantissa.startsWith('+')) mantissa = mantissa.substring(1)
+    val dot = mantissa.indexOf('.')
+    val intPart = if (dot >= 0) mantissa.substring(0, dot) else mantissa
+    val fracPart = if (dot >= 0) mantissa.substring(dot + 1) else ""
+    val rawDigits = (intPart + fracPart).trimStart('0').ifEmpty { "0" }
+    // BigDecimal(String) 的 scale = 小数位数 - 指数；precision 为去前导零后的数字位数。
+    val scale = fracPart.length - exponent
+    val exp = rawDigits.length - scale - 1
+    val stripped = rawDigits.trimEnd('0').ifEmpty { "0" }
+    return stripped to exp
 }
 
 /** `-4 <= exp <= 16` 的定点写法（`digits` 是去掉尾零的有效数字串）。 */

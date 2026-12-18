@@ -83,7 +83,7 @@ class ModDx4WriteGate private constructor(
     }
 
     /** 键的大写归一（与变量层寻址同口径：IGNORE CASE）。 */
-    private fun canonicalKey(name: String): String = name.trim().uppercase(java.util.Locale.ROOT)
+    private fun canonicalKey(name: String): String = name.trim().uppercase()
 
     companion object {
 
@@ -112,7 +112,7 @@ class ModDx4WriteGate private constructor(
                     // global-dims 域不含角色变量，2 维以上不可寻址。
                     addressable = declared.spec.dims.size <= 1,
                 )
-                val key = declared.spec.name.trim().uppercase(java.util.Locale.ROOT)
+                val key = declared.spec.name.trim().uppercase()
                 ownDims[declared.packageId] =
                     (ownDims[declared.packageId] ?: emptyMap()) + (key to entry)
             }
@@ -290,7 +290,7 @@ internal fun ModContextImpl.adoptGameStateWrite(write: ModDx4GameStateWrite) {
 /**
  * onLoad 之前的逐 context 供给就位（install 内的提取段，ModDX4-B1 顺带把受控写面收进同一缝）：
  * 随机派生种子（§21.6）→ 耗时账本（§18.5）→ 单次耗时预算（§18.5）→ 设置快照（RT2 per-mod）
- * → 受控写面（ModDX4-B1）→ 无前缀变量段声明（MOD-OWN-1 B，[adoptErbGlobalDims]）。
+ * → 受控写面（ModDX4-B1）→ 无前缀变量段声明（MOD-OWN-1 B，[applyErbGlobalDims]）。
  * 全部都是「作者在 onLoad/onEnable 里就可能消费」的面，任何一项缺席都会漏记或拒接；
  * 段内顺序无关，共同约束只有一条：先于 onLoad。
  *
@@ -317,7 +317,7 @@ internal fun adoptPreLoadFaces(
     // 无前缀变量段（MOD-OWN-1 B）：manifest 的 globalDims 必须在这里落地 —— 本函数是 install
     // 内唯一的 onLoad 之前注入缝，声明晚于求值会让 VarRef 站点的 nameScoped 缓存读错作用域
     // （VariableStore.kt:2698-2705 的执行期冻结不变式）。未接线 / 无声明时提前返回。
-    adoptErbGlobalDims(host, packageId)
+    applyErbGlobalDims(host, packageId)
 }
 
 /**
@@ -332,6 +332,6 @@ internal fun adoptGameStateWriteIfBound(host: ModRuntimeHost, context: ModContex
     host.gameStateWriteApplier?.let { applier ->
         context.adoptGameStateWrite(applier.writeFor(packageId, context.runtime))
         // 作用域写（v35）：同一个 onLoad 前注入缝，同一次扇出 —— 作者可能在 onLoad 里就投影关系图。
-        applier.scoped?.adopt(context, packageId)
+        applier.scoped?.claim(context, packageId)
     }
 }

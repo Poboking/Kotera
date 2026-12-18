@@ -33,6 +33,7 @@ import com.eratw.port.core.fn.nativeMethods
 import com.eratw.port.core.fn.skipStateSlot
 import com.eratw.port.core.host.FontDisplayWidth
 import com.eratw.port.core.host.GlyphMaskHost
+import com.eratw.port.core.host.IdentityKeyMap
 import com.eratw.port.core.host.InputSink
 import com.eratw.port.core.host.LineBufferConsoleSink
 import com.eratw.port.core.host.NoopSoundSink
@@ -65,8 +66,8 @@ import com.eratw.port.core.vars.VarConfig
 import com.eratw.port.core.vars.VariableRegistry
 import com.eratw.port.core.vars.VariableStore
 import com.eratw.port.core.vars.withPureStaticDimFolders
-import java.nio.file.Path
-import java.util.IdentityHashMap
+import com.eratw.port.core.host.typeSimpleName
+import com.eratw.port.spi.HostEnvPort
 
 /**
  * 生产启动器：`Program` + 侧车元数据 + 游戏根 → 可立即 `begin(TITLE)` 的运行期。
@@ -173,389 +174,61 @@ import java.util.IdentityHashMap
  *   本类自建链。显式传入时**不**做 `WindowX` 回填（既有语义）；快照 store 由宿主回填过一次，
  *   本类也不重复回填。
  */
-@Suppress("LongParameterList")
 class GameSession(
-    val gameRoot: Path,
-    val program: Program,
-    metadata: BootMetadata,
-    consoleWidth: Int = DEFAULT_CONSOLE_WIDTH,
-    printCWidth: Int = 0,
-    maxLines: Int = DEFAULT_MAX_LINES,
-    maxStepsPerRun: Long = DEFAULT_MAX_STEPS_PER_RUN,
-    /**
-     * 单段落墙钟上限（毫秒）；0（缺省）= 不限。语义与取值依据见
-     * [com.eratw.port.core.code.VmConfig.maxRunMillis]。
-     *
-     * **缺省 0 是刻意的**：装置（sweep / play / E2E）要的是「确定性复现」，墙钟在 CI 上
-     * 不稳定；生产由 [GameHost] 显式传 [PRODUCTION_MAX_RUN_MILLIS]（同样 = 0，即不启用）。
-     * ENGFIX-3 起死循环判据归 [com.eratw.port.core.code.VmConfig.infiniteLoopAlertTimeMs]
-     * + [com.eratw.port.core.code.VmHost.askInfiniteLoop]（官方「弹框问玩家，不自动中止」
-     * 语义）；ENGFIX-4 起生产侧由 app 的 [infiniteLoopPrompt] 接 AlertDialog，
-     * 阈值取会话生效配置的 `InfiniteLoopAlertTime`（注册缺省 5000ms，置 0 关）。
-     */
-    maxRunMillis: Long = 0L,
-    /**
-     * **单调时钟注入位**（透传给 [com.eratw.port.core.code.VmConfig.monotonicMs]）。
-     *
-     * null（缺省）= 内置 `System.nanoTime()` 口径 ⇒ 装置 / golden / 纯测试逐条不变。
-     * 生产由 [com.eratw.port.android.GameHost] 注入一把「已扣掉后台累计」的尺，使
-     * [com.eratw.port.core.code.VmConfig.infiniteLoopAlertTimeMs] 与
-     * [com.eratw.port.core.code.VmConfig.maxRunMillis] 两条闸都只量「VM 真在跑」的时间
-     * （口径见 [com.eratw.port.core.code.VmConfig.monotonicMs]）。
-     *
-     * 为什么建在这里而不是 `ProcessRuntime` 上：`VmConfig` 是本类构造 `ProcessRuntime` 时
-     * 现拼的（见装配第 8 步），时钟与**阈值**必须来自同一处，否则又是一把尺在外、一把在内。
-     */
-    wallClockMs: (() -> Long)? = null,
-    /**
-     * 「累计后台毫秒」读数源（透传给 [com.eratw.port.core.code.VmHost.loopGuardBackgroundMs]）。
-     *
-     * 与 [wallClockMs] **必须同源**（生产都取自 `GameHost` 的那一份后台记账）：一个是扣掉
-     * 它的时钟、一个是它的原值；两边各算一份就会出现「告警说没后台、时钟却扣了后台」这种
-     * 事后对不上的现场。null（缺省）= 不记账，读数恒 0。
-     */
-    backgroundMs: (() -> Long)? = null,
-    randSeed: Long? = null,
-    soundSink: SoundSink = NoopSoundSink,
-    systemOps: SystemOps? = null,
-    semConfig: SemConfig? = null,
-    configStore: ConfigStore? = null,
-    /**
-     * 平台出厂缺省覆盖（CONFIG-OVERLAY）：三层配置链 + `_Replace.csv` **之后**逐项 assign，
-     * 于是 [com.eratw.port.core.code.VmConfig] 这类「装配期读一次」的字段吃到的是平台标定值。
-     *
-     * **机制在 core、策略在壳层**：本参数只是「把这张表写进去」，不判断哪个键该被覆盖；
-     * 谁传谁负责举证，并负责「玩家有没有显式写过这个键」的判定
-     * （口径与理由见 [com.eratw.port.core.config.ConfigOverlay] 的类注释）。
-     *
-     * 缺省空表 ⇒ headless / golden / 装置逐字节零行为变化。
-     */
-    configOverlay: Map<ConfigKey, ConfigValue> = emptyMap(),
-    /** 「一屏一帧」开关：false = 关掉帧冻结，控制台变更立即发布（见 `LineBufferConsoleSink`）。 */
-    frameGateEnabled: Boolean = true,
-    /**
-     * 键盘/指针后端（GETKEY / GETKEYTRIGGERED / ISACTIVE 的数据源）。缺省
-     * [IdleInputState] = headless「窗口未激活」，全部读数按 0（原版口径
-     * `FunctionMethodCreator.cs:7816-7819`）；真机由应用层注入按键事件源，否则剧本里
-     * `GETKEYTRIGGERED(...)` 形态的跳出条件恒假（红 E：标题演示不可跳）。
-     */
-    inputState: InputState = IdleInputState,
-    /**
-     * 装置/调试器专用注入（CONTRACT-DBG1 收口接线）：非 null 时**脚本侧**语句输入全部走它
-     * （立即应答面），[inputSink] 投递队列只留给 [ConsoleBeginHost] 的 BEGIN 面
-     * （sweep/call 不驱动 BEGIN，二者互不影响）。null（缺省）= 生产装配原样吃
-     * [inputSink]（QueueInputSink），行为零变化。
-     *
-     * 为什么必须在构造期给：[ProcessRuntime] 的 `ExecContext.input` 是构造期单例注入点
-     * （`ProcessRuntime.kt` 的 `inputSink` 参数 KDoc），会话建成后换 sink 要重跑整个
-     * execContext 装配，做不到事后换。sweep 的「立即应答 sink」规格此前因此落不进会话——
-     * 真语料函数一撞 TINPUT 就永久 park 在 QueueInputSink 上（2026-10-25 全量 sweep 首跑实测）。
-     */
-    val inputSinkOverride: InputSink? = null,
-    /**
-     * 可写注入口（HOST-05，契约「二选一」的**选定生产装配面**）。null（缺省）=
-     * [ConsoleBuiltinHost] 维持拒写口径（写请求计数、SAVETEXT 返回 0、OUTPUTLOG
-     * 不落盘），golden/E2E 零差；非 null = SAVETEXT / OUTPUTLOG 真写到该目录
-     * （spec: FunctionMethodCreator.cs:8010 `File.WriteAllText`、EmueraConsole.cs:3449
-     * 同款），写路径限 [writeRoot] 根内（边界与读路径同源：normalize 后必须仍在根内，
-     * 出根一律拒写返回 false）。读路径不受影响，恒以 [gameRoot] 为根。
-     */
-    writeRoot: Path? = null,
-    /**
-     * MOUSESKIP 弃用警告的投递面（SAVE-15b）。null（缺省）= 逐条收进 [mouseWarnings]；
-     * 非 null = 逐条转发给宿主（真机 UI 要即时上屏时用），此时 [mouseWarnings] 恒空。
-     *
-     * 语义出处：MOUSESKIP 的弃用警告是 level 1、非错误、非向后兼容的**解析期**警告
-     * （`MesSkipMethod.CheckArgumentType` → ParserMediator.Warn，FunctionMethodCreator.cs:3635-3638；
-     * 收录条件 ParserMediator.cs:132，出厂阈值 ConfigData.cs:76 = 1、语料 `emuera.config:32`
-     * 为 0 ⇒ 默认配置下可显示）。移植侧解析/装载通道面归邻路（save15a）所有，投递点
-     * 仍在**求值期**（MouseMethods.kt 的 MOUSESKIP 注册体）——频率口径因此与原版不同：
-     * 原版按**出现次数**（装载时逐处一次、与是否执行无关），这里按**执行次数**，
-     * 差异登记见 MouseMethods.kt 的 TODO(verify)。
-     */
-    mouseWarnSink: ((String) -> Unit)? = null,
-    /**
-     * 字形掩码宿主透传（M11-E 遗留项②；接口签名由 CONTRACT-M11-E §4 钉死，定义在
-     * `core/host/GlyphMaskHost.kt`）。null（缺省）= 未接线，GDRAWTEXT 维持 M11-D 的
-     * 「推进盒」形态（消费点 `(c.host as? GlyphMaskHostProvider)?.glyphMaskHost` 判 null）；
-     * 非 null = 装进第 2 步的 [RootedBuiltinHost]，经 [ConsoleBuiltinHost] 的
-     * `GlyphMaskHostProvider by delegate` 转发后透出给函数层，**全程同一实例**
-     * （本类不复制、不改写；判据④，用例 `GlyphHostWireTest`）。真栅格化实现是
-     * platform 路的设备侧宿主（`AndroidGlyphMaskHost`），由应用层在构造会话时喂进来。
-     */
-    glyphMaskHost: GlyphMaskHost? = null,
-    /**
-     * 装配期分段读数回调（性能诊断用；null = 不采样，既有调用点零改动）。
-     *
-     * 回调只在**段结束后**调用一次，段名以 `session.` 开头。调用方（`GameHost`）接到
-     * `LoadTrace.mark`：它按「距上一段的耗时」记账，所以这里不能改打在段开始前。
-     * 回调在本构造线程同步执行；实现方不要在里面做 GC / 大分配。
-     */
-    private val stageMark: ((String) -> Unit)? = null,
-    /**
-     * 屏幕**设备像素**两条（`CLIENTWIDTH` / `CLIENTHEIGHT` 的注入端，消费点
-     * ConsoleQueryMethods.kt:131/136）。缺省 = 原版出厂窗口值
-     * （WindowX 760 / WindowY-LineHeight 461，spec: ConfigData.cs:56,57,67），
-     * headless 与 PC 基准零行为差；真机由 GameHost 按控制台实测值注入
-     * （缺省 760 会把状态页/体型图的像素换算缩到 1/3）。
-     *
-     * 这两条是**设备像素**，但交给脚本的读数不是：语料把 `CLIENTWIDTH()` 当脚本 px 用
-     * （拿它开 CG 画布），渲染层再按 `设备字号 / 配置字号` 折设备像素，所以会话把这两条
-     * 经 [ScriptPixels] 折回脚本坐标系后才给函数层（口径见 [ScriptScreenState] 的类文档）。
-     * 折算比例的另一半来自 [deviceFontPixelSize]。
-     *
-     * **字号不在这份注入里**（2026-10-29 修正）：`builtinHost.fontSize` 一律取会话自己算出的
-     * 生效配置字号（[scriptFontPixelSize]），宿主喂不进来。为什么非不可喂，写在
-     * [scriptFontPixelSize] 的 KDoc（一句话：语料的按钮网格用 `GETCONFIG("フォントサイズ")`
-     * 当尺，量宽若换尺，一格就同时对不齐一次，攒到一行十几个就整排错位）。
-     * [deviceFontPixelSize] 是另一回事：它是**渲染层解算出的设备字号**（像素），只当折算比例
-     * 用，从不进 `GETCONFIG("フォントサイズ")` / `builtinHost.fontSize` 的读数。
-     *
-     * **只作为初值**（LIVE-REFLOW）：两条像素装进 [screenState] 交给 [builtinHost]，
-     * 之后窗口尺寸变化由 [resizeConsole] 就地更新，注入参数不再参与读数。
-     */
-    clientWidthPx: Long = BuiltinHost.DEFAULT_CLIENT_WIDTH,
-    clientHeightPx: Long = BuiltinHost.DEFAULT_CLIENT_HEIGHT,
-    /**
-     * 渲染层解算出的**设备像素字号**（`ScreenLayout.resolve` 的 `fontPixelSize`）：
-     * 把 [clientWidthPx] / [clientHeightPx] 折回脚本 px 的比例分母，见 [ScriptPixels]。
-     *
-     * 0（缺省）= 未知 —— 折算恒等，headless / PC 基准 / 既有装置读数逐字不变。真机由
-     * GameHost 在会话装配前按 `view.cellMetrics().fontPixelSize` 取走；视口尺寸变化时由
-     * [resizeConsole] 跟随新版面更新（转屏会换字号档）。
-     *
-     * **不是** [scriptFontPixelSize]：后者是脚本坐标系的基准（生效 `Config.FontSize`），
-     * 两者只在 1:1 版面上同值。混用会把 2026-10-29 的指令按钮错位病灶重新引回来。
-     */
-    deviceFontPixelSize: Int = 0,
-    /**
-     * 带样式的分段量宽（FN-04 core）：`(请求) -> 像素宽`，生产由应用层把
-     * `AndroidTextMeasure.measurePixels` 包一层传进来（字体族 / styleMask / charSpace）。
-     * null = 未接线 → `HTML_STRINGLEN` 家族回落旧纯文本回调 → 等宽近似，
-     * headless 与既有基准读数零变化。
-     */
-    textMeasureRun: ((TextMeasureRequest) -> Long?)? = null,
-    /**
-     * 绘制帧可用查询（**宿主供给**，MODERN-R12-WIRE）：`(资源名) -> 帧此刻是否可绘制`，
-     * 原样转发给 [LineBufferConsoleSink.frameAvailableOf] —— HTML 图形段的**缺帧面**判据
-     * （尺寸表命中而绘制时帧拿不到 ⇒ 宽度按 AltText 文本量，与画侧 R9-B 回落同尺；
-     * 判据唯一名下 = `CellWidth.imgWidthPxOrNull` 的文档表）。生产由 `GameHost` 把
-     * `SpriteBitmapSource`（同时是尺寸源与帧源）包成 lambda 现读传入：lambda 在**打印期**
-     * 才求值，而 `installGraphics` 晚于本构造（GameHost 装配序）——未挂档答 true =
-     * 未接线旧读数，首次打印时必已挂。null（缺省）= 不接线：headless / 纯 JVM 装置判不了
-     * 缺帧面，读数与接线前逐位一致。
-     */
-    frameAvailableOf: ((String) -> Boolean)? = null,
-    /**
-     * **字体感知排版尺**（AA 画/老虎机字符画错位修复，2026-11）：控制台折行与按钮列位的
-     * 半角格宽度来源。`SETFONT` 在原版是「换字形**并**换尺」（每段宽度 =
-     * `StringMeasure.GetDisplayLength(Text, Font)` 的 GDI+ 实测，
-     * spec: `StringMeasure.cs:42-72` + `ConsoleStyledString.cs:25,82`）；移植版此前
-     * 折行恒走静态 CP932 表，块元素 `▂`/`▉` 被算成 2 格、比例字体的微调空格被放大，
-     * 红魔馆老虎机与觉的 AA 画因此在屏上错位/误折行。
-     *
-     * 真机由 `GameHost` 把 `CanvasConsoleView.fontDisplayWidth`（assets sidecar 的真实
-     * advance 尺）递进来 —— 它与绘制侧推进是同一只实例；缺省
-     * [StaticFontDisplayWidth] = 接线前的静态表，headless 与既有装置读数**逐值不变**。
-     * 契约与退化纪律见 [FontDisplayWidth]。
-     */
-    fontWidth: FontDisplayWidth = StaticFontDisplayWidth,
-    /**
-     * 存档目录迁移询问通道（M11-A-WIRE-2）。`USE SAV FOLDER` 由 NO→YES 且根目录还有旧档时，
-     * [FileSystemOps] 会选「要不要搬」；null（缺省）= [SaveFolderMigration.AUTO_ACCEPT]，
-     * 与旧版**逐字同解**（静默搬）。真机由应用层接一个阻塞式弹框（答 No 时文件原地不动，
-     * 且原版因目录已先建好而永久不再问，spec: `Config.cs:482-485` + `:564-567`）。
-     *
-     * 时机：本值在会话构造期（[FileSystemOps.init]）同步调用一次，调用线程 = 装配线程
-     * （真机是 VM 线程）。实现方可阻塞到用户作答，但不得在 UI 线程上调用。
-     */
-    saveMigrationPrompt: ((title: String, message: String) -> Boolean)? = null,
-    /**
-     * 死循环告警的宿主通道（ENGFIX-4），契约见 [com.eratw.port.core.code.VmHost.askInfiniteLoop]。
-     *
-     * null（缺省）= [InfiniteLoopAnswer.NoUi]：headless / 装置与改造前逐条一致。
-     * 真机由 `GameHost` 接一个 AlertDialog + `CountDownLatch` 的阻塞式实现：
-     * 本回调只在 **VM 线程**、两条语句之间同步调用，实现方必须阻塞到玩家作答为止，
-     * **不得在 UI 线程上调用本会话**；不得抛出（抛异常会被收口成脚本终局，
-     * [ProcessRuntime] 另有 runCatching 兜底）。
-     */
-    infiniteLoopPrompt: ((InfiniteLoopAlert) -> InfiniteLoopAnswer)? = null,
-    /**
-     * **引擎级函数屏蔽表**（[EngineFunctionPolicy]）：命中名单的函数按「空体 `RETURN 0`」
-     * 处理，与调用形态无关（静态 `CALL` / 动态 `CALLFORM` / `CALLF` / 尾跳 / 根级 API）。
-     *
-     * 缺省 [EngineFunctionPolicy.DEFAULT_DISABLED]（含 `BADAPPLE`）= 出厂口径：任何人的语料
-     * 都不必再手工注释 `CALL BADAPPLE`（语料不进仓，上游那份那一行可能是活的）。
-     * 设置页把「标题彩蛋」开关关掉时宿主传 `emptySet()`。
-     *
-     * 命中结果见 [stubbedFunctions]（宿主用来上屏/记日志，屏蔽本身是静默的）。
-     */
-    disabledFunctions: Set<String> = EngineFunctionPolicy.DEFAULT_DISABLED,
-    /**
-     * mods 补丁目录（R7-C4）。null（缺省）= 不装载补丁，装配行为与今天逐位一致（I1）；
-     * 非 null = 构造期走 [ModPatchLoader.load]（I5 全或无：任一补丁失败整体回退到无补丁
-     * 模式，结果见 [patchRolledBack] / [patchLoadFailures]），overlay 后的 Program 替换
-     * [program] 进运行期，补丁函数尾段拼进 FunctionTable、标签/数据节拼进 SidecarTables。
-     * 目录不存在或无补丁候选 = 行为与今天逐位一致。
-     */
-    val modsDirectory: Path? = null,
-    /**
-     * base `program.erbc` 的 SHA-256（64 位小写十六进制），补丁身份校验（I3）的比对对象。
-     * [modsDirectory] 非 null 时**必须**显式传入：Program 本身不记哈希（见
-     * `patchBaseIdentity` 的 KDoc），宿主装载 .erbc 时手里有字节，由它算出传入。
-     * null 且 [modsDirectory] 为 null = 与今天一致（该参数无消费点）。
-     */
-    val baseProgramSha256: String? = null,
-    /**
-     * LIVE-REFLOW 开关：false（缺省）= 现有「会话期宽度冻结」语义逐字不变，
-     * 横屏/竖屏的既有画面路径都走原分支；true = [LineBufferConsoleSink] 保留 journal，
-     * 允许 [resizeConsole] 在窗口尺寸变化时重排历史并更新脚本可见读数。
-     */
-    val reflowConsole: Boolean = false,
-    /**
-     * 键入回显（ECHO-INPUT）的引擎档位，正式定义见 [EchoInputMode]。
-     *
-     * - [EchoInputMode.REPLICA]（**core 层缺省**）= 原版 `EmueraConsole.cs:1280-1282`
-     *   那行回显照打且上屏；桌面装置、E2E golden 与全部既有定向用例都走这一档，逐字不变。
-     * - [EchoInputMode.SUPPRESSED] = **玩家侧缺省**：引擎在输入交付点就不产生那行显示行，
-     *   只由控制台行账本记一笔、并折算随后的 `deleteLine`。屏上没有数字，也没有帧差。
-     *
-     * 档位在会话装配期定死：输入 sink 按档位决定回显回调收到文本还是 null，控制台按同一
-     * 档位决定打印还是记账。壳层设置页改完重开一局生效（与 `reflowConsole` 同款口径）。
-     */
-    val echoInputMode: EchoInputMode = EchoInputMode.REPLICA,
-    /**
-     * 指令链收尾的按键等待总闸（`Process.cs:2413-2422` 置位、`:2449-2455` 消费）：
-     * 缺省 true = 原版口径，每条返回非 0 的指令回菜单前等一次回车；false = 不等待。
-     *
-     * 玩家侧缺省开着（设置页「指令后等一次按键」），会话装配期定死，改完重开一局生效
-     * （与 [echoInputMode] / [reflowConsole] 同款口径）。桌面装置与全部既有定向用例
-     * 走缺省值，逐字不变。
-     */
-    val waitAfterCommand: Boolean = true,
-    /**
-     * RT2 G 车 / P1-5：Mod 链接产物的 dispatch 表（`LinkedProgram.catalog.dispatch`，
-     * `SymbolCatalog.build` 内建分派幂等自检）。缺省 null = 无 Mod 链产物 ⇒
-     * [ProcessRuntime.functionDispatch] 缺省 null ⇒ `VirtualMachine.resolveDispatch`
-     * 静态 CALL 走物理下标直调，与不带 Mod 的既有装配**逐位一致**；非 null 时按
-     * `specs/erbc-format.md` §5.6a 查表分派（DIRECT 位绕表）。表长由 VM 构造期
-     * require 自检等于最终函数表长度。erbcc 模块编译产物（G 车余量）落地前，
-     * 生产装配恒传 null —— 本参数只把 VM 侧缝接通，不引入任何运行期行为差。
-     */
-    functionDispatch: IntArray? = null,
-    /**
-     * 交给配置回填用的**脚本 px 版面宽**（R5.1；读数定义见 [BuiltinHost.windowWidthScriptPx]）。
-     *
-     * 0（缺省）= 未接线/未布局 ⇒ 回填层不写，`WindowX` 保持链读数（headless / 既有装置
-     * 逐值不变，R5.3）。
-     *
-     * 真机由 `GameHost` 喂 `CanvasConsoleView.windowWidthScriptPx()`：View 把**实际**排版用的
-     * 版面宽按 `CellMetrics.scriptPixels` 同一折算比反折成脚本 px，装配在三层链**之后**把它
-     * 回填成 `WindowX`（原版 MainWindow.cs:726 的「开窗后回填实际客户区宽」语义；链前播种
-     * 会被文件值/裸缺省 760 盖住，0.2.43 的「同源」就断在这一步）。核心
-     * `drawableWidth = WindowX - max(2, FontSize/6)` 折算到设备像素后与屏上可绘制宽同源
-     * （差不到一格；判据见计划 C-WINDOW-SEED 的同源验收算式）。
-     */
-    windowWidthScriptPx: Long = 0L,
-    /**
-     * 会话兼容档案（ENGC-2）：目标引擎家族 + 方言 + 既有六个 facet 的**一份**声明（共十个字段）。
-     *
-     * 来源是构建期印章（`assets/engine-profile.json` → [EngineStamp] → [EngineProfiles]），
-     * 由 [com.eratw.port.android.GameHost] 装配时传入；无印章 = [LEGACY_ERATW_4981]，
-     * 与接线前逐字段相等。函数面门控走独立参数 [engineSurface]（无印章必须为 null，
-     * 见其 KDoc）；方言消费在 ENGC-5，本类里没有任何 `if (compatProfile...)` 分支。
-     */
-    val compatProfile: RuntimeCompatibilityProfile = RuntimeCompatibilityProfile.LEGACY_ERATW_4981,
-    /**
-     * 函数面门控（ENGC-3）：显式目标档的函数可见性集合；null（缺省）= 不过滤。
-     *
-     * [compatProfile] 只声明「跑哪一档」，本参数才是**是否启用门控**的开关：
-     * eraTW 无印章时档案仍是 [LEGACY_ERATW_4981]，但绝不能按 snake 档过滤（I7 零干扰），
-     * 所以两者分开传入，由装配方（[com.eratw.port.android.GameHost]）决定。
-     */
-    private val engineSurface: EngineSurface? = null,
-    /**
-     * RT2 G2 波 / P1-5 余量一：Mod 链接产物的**运行期三视图**
-     * （[ModChainRuntimePlan]：`program` + `functionTable` + `functionDispatch` + `hasOverrides`）。
-     *
-     * 三视图由 `wave/f3` 落 main 的核心层（`ModChainRuntimePlan.fromLinked`）从 LSC
-     * 一次派生并构造期自检；本参数是**宿主侧原子替换接线**：非 null 时，会话装配在
-     * ① `effectiveProgram`（进 VM 的 Program）② `ProcessRuntime` 的 `FunctionTable`
-     * ③ `ProcessRuntime.functionDispatch` **三处只从它取值**，不允许出现「新 Program
-     * 配旧 Meta 表」的静默错位。`HAS_OVERRIDES` 也在这里消费：仅当
-     * [ModChainRuntimePlan.hasOverrides] 为真才把 dispatch 交给 VM，否则走物理下标
-     * 直调（该对象自身已按 v6.2-c 性能闸在无覆盖时把 `functionDispatch` 置 null）。
-     *
-     * 缺省 null = 完全旁路（今天的生产恒此态）⇒ 三处取值与 G 车第一批逐位一致：
-     * `effectiveProgram` 走补丁或 base、`FunctionTable` 走 `metadata.functions`、
-     * `functionDispatch` 走上面的独立参数。
-     *
-     * **互斥 fail-closed**：与显式 `functionDispatch`、以及真正装载了 R7 `mods/` 补丁
-     * 的会话不得共存（两套替换源会漂移）。两条都由本类构造期 `require` 整包拒绝。
-     */
-    modChain: ModChainRuntimePlan? = null,
-    /**
-     * 随包角色模板的**链接序 packageIds**（ERA-W1，A2 挂账收账）：宿主从 Mod 链接产物提取的
-     * 真链接序（生产源 = `ModChainRuntimePlan.catalog.candidates` 的 ownerPackageId 首现序，
-     * 候选列表序即链接序，见 SymbolCatalog 类 KDoc），喂给 [registerModCharacterTemplates]。
-     *
-     * 空表（缺省）= 无声明，`mods/rt2/` 下 `.chara` 目录维持既有**目录名序**，逐位不变
-     * （fail-closed：关态 modRuntime / 旁路装配 / 未接线宿主全走此形态）；
-     * 非空 = 声明序在前的包先注册（同 NO 先到先得的胜者随声明改变），声明外的目录排在
-     * 所有已声明目录之后、彼此按目录名序（与 LinkOrder「未显式指定的模块排在所有已指定
-     * 模块之后」的冻结语义同形）。声明含重复 ID 时判非法：整体降级目录名序并留 WARN，
-     * 不抛（见 [charaTemplateWarnings]）。
-     */
-    val modLinkOrderIds: List<String> = emptyList(),
-    /**
-     * M1-4 阶段二：装载相位产出的 Mod CSV 注入上下文（CONTRACT-RT2-M14B-IMPL §1 裁定 1/3/7）。
-     *
-     * 非 null 且计划非空 ⇒ 本会话**按计划重载一次**游戏数据（在 registry 定型前扩容 + 登记注入关键字），
-     * 建好 store 后把上下文挂进 `store.aux`（`ModCsvLoadContext`），供 `ModRuntimeAssembly.attach`
-     * 只读消费（三端口 + 侧车计划）。null（缺省）= 与今天逐字节一致（`modRuntime` 缺省关即此态）。
-     */
-    modCsvContext: ModCsvLoadContext? = null,
-    /**
-     * 装载期启动快照（`CONTRACT-RT2-CFG16` + `CONTRACT-RT2-CFG16B` / SPEC-RULING 序 16）。
-     *
-     * 非 null ⇒ [scriptFontPixelSize] 与 sink 的 `lineHeightPx` 取快照度量（与 View 排版共用
-     * 同一份）；若快照还带链后 [BootViewMetrics.configStore] 与 [BootViewMetrics.rawEntries]
-     * （生产 `GameHost` 恒带），会话的条目表、字体名、日志行数、`BUTTON WRAPPING` 与
-     * `effective` 也全部从快照派生，**不再读盘、不再自建配置链**，`WindowX` 也不重复回填。
-     * null（缺省 / headless / 装置）⇒ 原路读本会话 `EffectiveConfig` 并自建链，与改动前逐位一致。
-     * 只有度量两项、没有 store 的半快照（A/L7 既有形态）同样走缺省回落。
-     */
-    bootViewMetrics: BootViewMetrics? = null,
-    /**
-     * SQLite 驱动（`CONTRACT-SQLITE-MIGRATION` §1/§4）：会话把它**同一个实例**同时喂给
-     * [RootedBuiltinHost] 与 [ConsoleBuiltinHost]（后者显式覆写，压过 `BuiltinHost by
-     * delegate` 的转发；前者留作回落）。null（缺省）= 宿主未接线，`SQL_*` 按契约抛 CodeEE，
-     * 禁止静默建内存库；headless / 既有装置 / golden 逐字不变。
-     *
-     * 位次在构造参数末尾：既有调用点全部按位置或具名传前 3–5 个参数，追加在尾部不移动任何
-     * 既有槽位（`GameSession(root, program, meta, consoleWidth = …)` 一族原样可编译）。
-     */
-    sqlDriver: SqlDriver? = null,
-    /**
-     * CSV 总装的逐槽进度（0..1，两趟装载共用一条 0..1 的曲线；LOADPROGRESS 波 2026-12-09）。
-     *
-     * 只作**读数**用途：宿主把它折算进会话装配的进度条，让「基准 CSV 总装」这一大段在
-     * 慢机上几十秒的静默变成可读的推进。null（缺省，含全部既有装置 / golden / headless）
-     * ⇒ 不回调、不计步，装载结果与引入前逐位一致。
-     *
-     * 位次照 [sqlDriver] 的惯例追加在构造参数末尾，不移动任何既有槽位。
-     */
-    csvProgress: ((Float) -> Unit)? = null,
-    /**
-     * 路径级覆盖表（v2 `FILE` kind，ASSET-OWN-1 L2）：**同一个实例**交给本会话的
-     * [RootedBuiltinHost]（`readFileBytes`）与 app 壳的 `GameImageFiles`（`decodeFileByPath`）。
-     *
-     * null（缺省）= 未接线：VM 侧读字节与 [RootedBuiltinHost] 加入本参数前逐字节相同，
-     * headless / 装置 / golden 零变化。生产由 `GameHost.assetOverlayFor` 唯一装配点传入。
-     * 位次追加在末尾，不移动任何既有槽位。
-     */
-    val assetOverlay: com.eratw.port.core.mod.EraA3AssetOverlay.AssetMap? = null,
+    private val sessionIdentity: SessionIdentity,
+    private val sessionRuntime: SessionRuntime,
+    private val sessionUi: SessionUi,
 ) {
+    // ---- 会话标识 / Mod 补丁身份面（源自 [SessionIdentity]） ----
+    val gameRoot = sessionIdentity.gameRoot
+    val program = sessionIdentity.program
+    private val metadata = sessionIdentity.metadata
+    val modsDirectory = sessionIdentity.modsDirectory
+    val baseProgramSha256 = sessionIdentity.baseProgramSha256
+    private val functionDispatch = sessionIdentity.functionDispatch
+    val compatProfile = sessionIdentity.compatProfile
+    private val engineSurface = sessionIdentity.engineSurface
+    private val modChain = sessionIdentity.modChain
+    val modLinkOrderIds = sessionIdentity.modLinkOrderIds
+    private val modCsvContext = sessionIdentity.modCsvContext
+    private val bootViewMetrics = sessionIdentity.bootViewMetrics
+    val assetOverlay = sessionIdentity.assetOverlay
+    // ---- 运行时装配（源自 [SessionRuntime]） ----
+    private val maxStepsPerRun = sessionRuntime.maxStepsPerRun
+    private val maxRunMillis = sessionRuntime.maxRunMillis
+    private val wallClockMs = sessionRuntime.wallClockMs
+    private val backgroundMs = sessionRuntime.backgroundMs
+    private val randSeed = sessionRuntime.randSeed
+    private val soundSink = sessionRuntime.soundSink
+    private val systemOps = sessionRuntime.systemOps
+    private val semConfig = sessionRuntime.semConfig
+    private val configOverlay = sessionRuntime.configOverlay
+    private val disabledFunctions = sessionRuntime.disabledFunctions
+    private val sqlDriver = sessionRuntime.sqlDriver
+    // ---- UI 与外部依赖（源自 [SessionUi]） ----
+    private val consoleWidth = sessionUi.consoleWidth
+    private val printCWidth = sessionUi.printCWidth
+    private val maxLines = sessionUi.maxLines
+    private val frameGateEnabled = sessionUi.frameGateEnabled
+    private val inputState = sessionUi.inputState
+    val inputSinkOverride = sessionUi.inputSinkOverride
+    private val writeRoot = sessionUi.writeRoot
+    private val mouseWarnSink = sessionUi.mouseWarnSink
+    private val glyphMaskHost = sessionUi.glyphMaskHost
+    private val stageMark = sessionUi.stageMark
+    private val clientWidthPx = sessionUi.clientWidthPx
+    private val clientHeightPx = sessionUi.clientHeightPx
+    private val deviceFontPixelSize = sessionUi.deviceFontPixelSize
+    private val textMeasureRun = sessionUi.textMeasureRun
+    private val frameAvailableOf = sessionUi.frameAvailableOf
+    private val fontWidth = sessionUi.fontWidth
+    private val saveMigrationPrompt = sessionUi.saveMigrationPrompt
+    private val infiniteLoopPrompt = sessionUi.infiniteLoopPrompt
+    val reflowConsole = sessionUi.reflowConsole
+    val echoInputMode = sessionUi.echoInputMode
+    val waitAfterCommand = sessionUi.waitAfterCommand
+    private val windowWidthScriptPx = sessionUi.windowWidthScriptPx
+    private val csvProgress = sessionUi.csvProgress
 
     /**
      * 会话期控制台尺寸变更（LIVE-REFLOW）：窗口尺寸变化时由宿主（UI 线程）调用。
@@ -819,7 +492,7 @@ class GameSession(
                 result
             }.getOrElse { e ->
                 ModHotAppender.Result.Rejected(
-                    "热追加换视图失败：${e.message ?: e.javaClass.simpleName}",
+                    "热追加换视图失败：${e.message ?: e.typeSimpleName()}",
                 )
             }
         } else {
@@ -1109,6 +782,18 @@ class GameSession(
     val scriptFontPixelSize: Int
 
     /**
+     * 脚本行高（= 生效 `Config.LineHeight`，脚本 px）。
+     *
+     * 与 [scriptFontPixelSize] 是同一条取值链上的两把尺：本会话构造里 sink 的
+     * `lineHeightPx = bootViewMetrics?.lineHeight ?: effective.lineHeight` 就是它
+     * （sink 的逃逸判定已经吃这一份）。div 的**面板高**与**子行推进**在原版是
+     * 同一个脚本像素单位（`ConsoleDivPart.cs:178` 的 `Height`、`:202` 的
+     * `pointY += Config.LineHeight`），端口拆成横/竖两把尺后，消费侧（渲染层 div 规划器）
+     * 必须拿到「脚本行高」才能与字号同源折算，不许自己按版面行高猜。
+     */
+    val scriptLineHeightPx: Int
+
+    /**
      * 存档落盘策略（`SystemSaveInBinary` / `ZipSaveData` / `UseSaveFolder` 三项 + 文本格式口径）。
      * 见 [SaveConfig]；eratw 实机那三项与 [SaveConfig.ERATW] 同值（语料 `emuera.config:51/60/74`）。
      */
@@ -1178,7 +863,7 @@ class GameSession(
         //    必须**在建 registry 之前**并入容量与名字表（`CsvNameTable.capacity` 与
         //    `CharacterTable.blockSize` 都是构造期常量），故这里两趟：先 Base 口径取数据，
         //    有非空计划则按计划重载一次（扩容 + 关键字登记），否则逐字节走原路。
-        val csvDir = gameRoot.resolve(CSV_DIR_NAME)
+        val csvDir = java.nio.file.Path.of(gameRoot).resolve(CSV_DIR_NAME).toString()
         // 注入上下文只吃 modCsvContext（与装载无关），先算出来：它决定两趟装载的进度分界。
         val csvContext = modCsvContext?.takeIf { !it.plan.isEmpty }
         // 有非空计划时第一趟（Base 口径）占 0..SECOND_PASS_AT，第二趟占其余；否则一趟走满 0..1。
@@ -1215,7 +900,7 @@ class GameSession(
         // 显式 [configStore] 仍是最高优先：那是装配者自己管配置的既有语义（K-CONFIGWIRE），
         // 快照只服务「宿主没给 store」的缺省装配（真机生产即此态）。半快照（只有度量两项、
         // 没有 store）也走缺省回落，A/L7 既有用例逐位不变。
-        val bootConfig = bootViewMetrics?.takeIf { it.configStore != null && configStore == null }
+        val bootConfig = bootViewMetrics?.takeIf { it.configStore != null && sessionRuntime.configStore == null }
         // CONTRACT-RT2-CFG16C：把同一份快照也交给 rooted 宿主 —— 它的 `configOverrides` /
         // `moneyLabel` / `useSaveFolder` / `applyChainTo`（`ConfigMethods.storeFromHost`）
         // 与 `fileOps` 一族因此不再触发第三次读盘；无快照（含显式 configStore 分支）仍是
@@ -1237,7 +922,7 @@ class GameSession(
         // 落盘后由**下一次**会话构造吃到，见 SettingsActivity 的口径）。三条通道共用它：
         // 控制台（PRINTC 两项 / 字体 / 日志行数）、存档（SaveConfig / SAVENOS）、语句层。
         this.configStore =
-            configStore ?: bootConfig?.configStore ?: ConfigStore().also { rooted.applyChainTo(it) }
+            sessionRuntime.configStore ?: bootConfig?.configStore ?: ConfigStore().also { rooted.applyChainTo(it) }
         // R5.1 收口（0.2.43 同源补完）：`WindowX` 的**链后回填** —— 原版按配置开窗后把
         // **实际**客户区宽回填 `Config.WindowX`（MainWindow.cs:726），移植侧的对应读数是
         // [windowWidthScriptPx]（View 实际版面宽的同尺逆折算）。它必须落在三层链之后：
@@ -1258,7 +943,7 @@ class GameSession(
         // CONTRACT-RT2-CFG16B：装载期快照的 store 已由 `GameHost` 在会话构造前回填过一次
         // （单点，见 `GameHost.start()`）；这里**不得**二次回填 —— 快照 store 的 WindowX
         // 就是 View 版面宽的同源读数，会话再写一遍只会破坏「回填单点」判据。
-        if (configStore == null && bootConfig == null) {
+        if (sessionRuntime.configStore == null && bootConfig == null) {
             ConfigMethods.backfillWindowWidth(this.configStore, windowWidthScriptPx)
         }
         // CONTRACT-RT2-CFG16B：快照在位时 `this.configStore` 就是快照里的**同一份** store，
@@ -1269,6 +954,10 @@ class GameSession(
         // 原版忽略的数，喂给尺子就会把图形整体缩到 1/3 以下。
         // CONTRACT-RT2-CFG16：装载期快照在位时取它（与 View 排版同一份），否则按本会话生效值。
         this.scriptFontPixelSize = bootViewMetrics?.fontSize ?: effective.fontSize
+        // 同一条取值链的竖向尺（div 面板高 / 子行推进）：与下面 sink 的 `lineHeightPx`
+        // 同一个表达式、同一个 `effective`，两处不许各自读一份（否则逃逸判定与 div
+        // 几何会分叉成两把竖尺）。
+        this.scriptLineHeightPx = bootViewMetrics?.lineHeight ?: effective.lineHeight
         val fontName = config[CONFIG_FONT_NAME]?.trim()?.takeIf { it.isNotEmpty() }
             ?: LineBufferConsoleSink.DEFAULT_FONT_NAME
         val logLines = config[CONFIG_MAX_LOG]?.trim()?.toIntOrNull()?.takeIf { it > 0 } ?: maxLines
@@ -1328,6 +1017,11 @@ class GameSession(
                 store.aux.peek<com.eratw.port.core.host.SpritePool>(com.eratw.port.core.host.SPRITE_SLOT)
                     ?.find(name)
                     ?.let { com.eratw.port.core.host.ImageSizePx(it.width, it.height) }
+                    // 文件图来源（原版 `<img src>` 走 GameImageFiles，不是 SpritePool）：渲染装配把
+                    // JvmImageFrames 的查询登记在 aux，这里现读；缺接线时逐字回落到旧读数。
+                    ?: store.aux
+                        .peek<com.eratw.port.core.host.ImageSizeQuery>(com.eratw.port.core.host.IMAGE_SIZE_QUERY_SLOT)
+                        ?.sizeOf(name)
             },
             // 绘制帧可用查询（MODERN-R12-WIRE）：与 imageSizeOf 同源（同一宿主帧源现读），
             // 缺帧面判据唯一名下见 CellWidth.imgWidthPxOrNull 的文档表；null（缺省）= 未接线，
@@ -1406,6 +1100,7 @@ class GameSession(
                 nicknameKeywords = compatProfile.nicknameKeywords,
                 relationMastername = compatProfile.relationMastername,
             ),
+            env = sessionRuntime.env,
         )
         // `MONEYLABEL` 伪变量（spec: `VariableData.cs:962-971` 的 MONEYLABEL_Token 读
         // `Config.MoneyLabel`）与 `MONEYSTR` 同源：宿主属性 [RootedBuiltinHost.moneyLabel]
@@ -1484,13 +1179,13 @@ class GameSession(
         // 改前两段各自 walk 一遍（桌面实测 2.1-2.5s/次，占 session.tables+session.keywords
         // 4.34s 的绝大部分）。这里在 4) 之前算一次，5b) 复用；UseERD 关闭时两处都不扫，
         // 与改前一致（原版关掉 UseERD 连表文件都不列，ErhLoader.cs:269-272）。
-        val erdDiscovered: Map<String, List<Path>>? =
-            if (effective.bool(ConfigKey.UseERD)) UserKeywordTables.discover(gameRoot) else null
+        val erdDiscovered: Map<String, List<String>>? =
+            if (effective.bool(ConfigKey.UseERD)) UserKeywordTables.discover(gameRoot.toString()) else null
         val erdFoldTables: Map<String, Map<String, Int>> =
             if (effective.bool(ConfigKey.UseERD)) {
                 val systemNames = gameData?.registry?.all()
                     ?.mapTo(HashSet()) { it.name.uppercase() } ?: emptySet()
-                UserKeywordTables.foldSnapshot(gameRoot, systemNames, erdDiscovered)
+                UserKeywordTables.foldSnapshot(gameRoot.toString(), systemNames, erdDiscovered)
             } else {
                 emptyMap()
             }
@@ -1514,7 +1209,7 @@ class GameSession(
         val foldLangCodepage = langCodepageOf(config)
         val foldVarSizes = SystemVariableBootstrap.mergedVarSizes(
             base = gameData?.let { DimVarSizes.ofRegistry(it.registry) }
-                ?: DimVarSizes.systemSnapshot(null),
+                ?: DimVarSizes.systemSnapshot(null as String?),
             declarations = metadata.globalDims.map { SystemVariableBootstrap.RawDeclaration(it.raw, it.file, it.line) },
             config = metadata.dimParseConfig.copy(systemSaveInBinary = saveInBinary),
             keywordTables = foldKeywordTables,
@@ -1619,7 +1314,7 @@ class GameSession(
         val erdWarn = ArrayList<String>()
         if (effective.bool(ConfigKey.UseERD)) {
             UserKeywordTables.install(
-                store, gameRoot, erdWarn,
+                store, gameRoot.toString(), erdWarn,
                 checkDuplicateIdentifier = effective.bool(ConfigKey.CheckDuplicateIdentifier),
                 discovered = erdDiscovered,
             )
@@ -1648,7 +1343,7 @@ class GameSession(
             saveConfig,
             effective.saveDataNos,
             // Map/Xml/DT 扩展段名字表：`<gameRoot>/CSV/VarExt*.csv`（ConstantData.cs:1317）
-            EmSaveSets.parse(gameRoot.resolve(CSV_DIR_NAME)),
+            EmSaveSets.parse(java.nio.file.Path.of(gameRoot).resolve(CSV_DIR_NAME)),
         )
         // 读档交接槽先装出来（`LOADDATA` → `SYSTEM_LOADEND`→`EVENTLOAD` 链的会话级状态）：
         // 写端在 FileSystemOps.loadData（Process.cs:1860-1861），读端在 ProcessRuntime。
@@ -1797,6 +1492,7 @@ class GameSession(
         val scopedVar = ScopedVariableSwitch.resolve(jsonSetting, scopedVarUsage)
         scopedVarSource = scopedVar.source
         scopedVar.notice?.let { scopedVarNoticeBuffer.add(it) }
+        stageMark?.invoke("session.scopedVar")
 
         // 8) 运行期。存档/系统语句宿主缺省 = 真存档层：落盘走 `<gameRoot>`（原版 Program.ExeDir，
         //    Program.cs:207 的同一根），路径由 SaveConfig 产出（Config.cs:467-481）。
@@ -2148,6 +1844,8 @@ class GameSession(
      * TODO(verify)：真机 `/proc/<pid>/fd` 的计数在 recreate 前后是否回落（本机无装置，
      * 只能由 JVM 单测证明 `FileChannel` 的关闭动作发生）。
      */
+    // 收窄不等义：此处兜底 SQL/资源释放路径上的 Throwable（含未被 RuntimeException 包装的 Error），
+    // 若收窄为 Exception 会漏掉 Error；且失败须原样上抛并挂到主异常的 suppressed，收窄会改变上抛类型，故保留宽 catch 与本 suppress。
     @Suppress("TooGenericExceptionCaught")
     fun close(): Boolean {
         // 暂停中的 VM 线程必须先放行：awaitResume 的循环条件是暂停位，不清位就只能靠
@@ -2303,6 +2001,105 @@ class GameSession(
 }
 
 /**
+ * 会话标识与 Mod/补丁身份面。
+ *
+ * 纯数据袋（data class）：不做跨字段校验——跨字段 `require` 的顺序、首个失败点与异常类型
+ * 仍由 [GameSession] 构造体逐字保持；本类只承载装配输入。
+ */
+data class SessionIdentity(
+    val gameRoot: String,
+    val program: Program,
+    val metadata: BootMetadata,
+    val modsDirectory: String? = null,
+    val baseProgramSha256: String? = null,
+    val functionDispatch: IntArray? = null,
+    val compatProfile: RuntimeCompatibilityProfile = RuntimeCompatibilityProfile.LEGACY_ERATW_4981,
+    val engineSurface: EngineSurface? = null,
+    val modChain: ModChainRuntimePlan? = null,
+    val modLinkOrderIds: List<String> = emptyList(),
+    val modCsvContext: ModCsvLoadContext? = null,
+    val bootViewMetrics: BootViewMetrics? = null,
+    val assetOverlay: com.eratw.port.core.mod.EraA3AssetOverlay.AssetMap? = null
+) {
+    /**
+     * 过渡重载：desktop / tools / app 测试 / androidTest 等跨模块调用方仍传 `java.nio.file.Path`；
+     * 主签名 [gameRoot] / [modsDirectory] 已是 String，调用点迁 String 后删除本构造。
+     */
+    constructor(
+        gameRoot: java.nio.file.Path,
+        program: Program,
+        metadata: BootMetadata,
+        modsDirectory: java.nio.file.Path? = null,
+    ) : this(
+        gameRoot = gameRoot.toString(),
+        program = program,
+        metadata = metadata,
+        modsDirectory = modsDirectory?.toString(),
+    )
+}
+
+/**
+ * 运行时装配：引擎调度 / 装载 / 宿主依赖。
+ *
+ * 纯数据袋（data class）：不做跨字段校验——跨字段 `require` 的顺序、首个失败点与异常类型
+ * 仍由 [GameSession] 构造体逐字保持；本类只承载装配输入。
+ */
+data class SessionRuntime(
+    val maxStepsPerRun: Long = GameSession.DEFAULT_MAX_STEPS_PER_RUN,
+    val maxRunMillis: Long = 0L,
+    val wallClockMs: (() -> Long)? = null,
+    val backgroundMs: (() -> Long)? = null,
+    val randSeed: Long? = null,
+    val soundSink: SoundSink = NoopSoundSink,
+    val systemOps: SystemOps? = null,
+    val semConfig: SemConfig? = null,
+    val configStore: ConfigStore? = null,
+    val configOverlay: Map<ConfigKey, ConfigValue> = emptyMap(),
+    val disabledFunctions: Set<String> = EngineFunctionPolicy.DEFAULT_DISABLED,
+    val sqlDriver: SqlDriver? = null,
+    /**
+     * 宿主属性面（`eratw.perf.*` 同窗口 A/B 开关的取值口）。
+     *
+     * 缺省 [HostEnvPort.Noop] = 「宿主没设过任何 -D」，与原 `Boolean.getBoolean` 缺键同义；
+     * **生产装配（:app 的 GameHost / DbgAssembly）应显式传 `JvmHostEnvPort()`**，否则 -D 开关不生效
+     * （见 CONTRACT-K1-P6 §5 的待接项）。
+     */
+    val env: HostEnvPort = HostEnvPort.Noop,
+)
+
+/**
+ * UI 与外部依赖：控制台 / 输入 / 回调 / 通知 / 进度。
+ *
+ * 纯数据袋（data class）：不做跨字段校验——跨字段 `require` 的顺序、首个失败点与异常类型
+ * 仍由 [GameSession] 构造体逐字保持；本类只承载装配输入。
+ */
+data class SessionUi(
+    val consoleWidth: Int = GameSession.DEFAULT_CONSOLE_WIDTH,
+    val printCWidth: Int = 0,
+    val maxLines: Int = GameSession.DEFAULT_MAX_LINES,
+    val frameGateEnabled: Boolean = true,
+    val inputState: InputState = IdleInputState,
+    val inputSinkOverride: InputSink? = null,
+    val writeRoot: String? = null,
+    val mouseWarnSink: ((String) -> Unit)? = null,
+    val glyphMaskHost: GlyphMaskHost? = null,
+    val stageMark: ((String) -> Unit)? = null,
+    val clientWidthPx: Long = BuiltinHost.DEFAULT_CLIENT_WIDTH,
+    val clientHeightPx: Long = BuiltinHost.DEFAULT_CLIENT_HEIGHT,
+    val deviceFontPixelSize: Int = 0,
+    val textMeasureRun: ((TextMeasureRequest) -> Long?)? = null,
+    val frameAvailableOf: ((String) -> Boolean)? = null,
+    val fontWidth: FontDisplayWidth = StaticFontDisplayWidth,
+    val saveMigrationPrompt: ((title: String, message: String) -> Boolean)? = null,
+    val infiniteLoopPrompt: ((InfiniteLoopAlert) -> InfiniteLoopAnswer)? = null,
+    val reflowConsole: Boolean = false,
+    val echoInputMode: EchoInputMode = EchoInputMode.REPLICA,
+    val waitAfterCommand: Boolean = true,
+    val windowWidthScriptPx: Long = 0L,
+    val csvProgress: ((Float) -> Unit)? = null
+)
+
+/**
  * 侧车在运行期的**投影**：只留 [GameSession] 真正还会读的两张表，其余段在装配完成后随
  * [BootMetadata] 一起可回收（逐段判据见 [GameSession] 类 KDoc 的「侧车生命周期」）。
  *
@@ -2374,13 +2171,13 @@ internal class SidecarTables(
      * `ProcessRuntime.installDataSectionStatementIndex` 的 KDoc。
      *
      * 建表之前先把这批下标**钉住**（`Program.pinStatementIdentities`，2026-11-17）：本表以
-     * 语句实例做 IdentityHashMap 键，而惰性池的运行期条目缓存已上界化 ⇒ 不钉住的话，一次
+     * 语句实例做 IdentityKeyMap 键（按引用相等），而惰性池的运行期条目缓存已上界化 ⇒ 不钉住的话，一次
      * 块级逐出就会让同一下标解出第二个实例，查表静默 miss（数据节退化成 no-op 分支）。
      */
-    fun dataSectionStatementIndex(program: Program): IdentityHashMap<Statement, Int> {
+    fun dataSectionStatementIndex(program: Program): IdentityKeyMap<Statement, Int> {
         val inRange = sections.keys.filter { it >= 0 && it < program.statementCount }.toIntArray()
         program.pinStatementIdentities(inRange)
-        val out = IdentityHashMap<Statement, Int>(sections.size * 2)
+        val out = IdentityKeyMap<Statement, Int>(sections.size * 2)
         for (idx in inRange) {
             out[program.statement(idx)] = idx
         }
@@ -2490,13 +2287,13 @@ internal fun relationFoldTables(
  * 测试 `EraA2*` / `EraW1*` 钉一致性。
  */
 private fun registerModCharacterTemplates(
-    gameRoot: Path,
+    gameRoot: String,
     store: VariableStore,
     registry: VariableRegistry?,
     linkOrderIds: List<String>,
     warnings: MutableList<String>,
 ) {
-    val rt2 = gameRoot.resolve(MOD_DIR_NAME).resolve(RT2_DIR_NAME).toFile()
+    val rt2 = java.io.File(gameRoot).resolve(MOD_DIR_NAME).resolve(RT2_DIR_NAME)
     val dirs = rt2
         .listFiles { f -> f.isDirectory && f.name.endsWith(MOD_TEMPLATE_SUFFIX, ignoreCase = true) }
         ?: return
@@ -2521,7 +2318,7 @@ private fun registerModCharacterTemplates(
     val activeRegistry = registry ?: VariableRegistry()
     val ignoredWarnings = ArrayList<String>()
     for (dir in ordered) {
-        for (template in CharaCsvLoader.load(dir.toPath(), activeRegistry, ignoredWarnings)) {
+        for (template in CharaCsvLoader.load(dir.toPath().toString(), activeRegistry, ignoredWarnings)) {
             store.registerTemplate(template)
         }
     }
@@ -2530,3 +2327,117 @@ private fun registerModCharacterTemplates(
 private const val MOD_DIR_NAME = "mods"
 private const val RT2_DIR_NAME = "rt2"
 private const val MOD_TEMPLATE_SUFFIX = ".chara"
+
+/**
+ * 兼容工厂：旧式 `GameSession(Path, Program, BootMetadata, …)` 构造调用面。
+ *
+ * 新主构造已按职责拆成 [SessionIdentity] / [SessionRuntime] / [SessionUi] 三只数据袋；
+ * 公开测试与外部装置仍大量使用扁平具名参数，这里保留一层转发，调用逐步迁移后删除。
+ */
+@Deprecated("改用 GameSession(SessionIdentity, SessionRuntime, SessionUi)")
+@Suppress("LongParameterList", "DEPRECATION")
+fun GameSession(
+    gameRoot: java.nio.file.Path,
+    program: Program,
+    metadata: BootMetadata,
+    consoleWidth: Int = GameSession.DEFAULT_CONSOLE_WIDTH,
+    printCWidth: Int = 0,
+    maxLines: Int = GameSession.DEFAULT_MAX_LINES,
+    maxStepsPerRun: Long = GameSession.DEFAULT_MAX_STEPS_PER_RUN,
+    maxRunMillis: Long = 0L,
+    wallClockMs: (() -> Long)? = null,
+    backgroundMs: (() -> Long)? = null,
+    randSeed: Long? = null,
+    soundSink: SoundSink = NoopSoundSink,
+    systemOps: SystemOps? = null,
+    semConfig: SemConfig? = null,
+    configStore: ConfigStore? = null,
+    configOverlay: Map<ConfigKey, ConfigValue> = emptyMap(),
+    frameGateEnabled: Boolean = true,
+    inputState: InputState = IdleInputState,
+    inputSinkOverride: InputSink? = null,
+    writeRoot: java.nio.file.Path? = null,
+    mouseWarnSink: ((String) -> Unit)? = null,
+    glyphMaskHost: GlyphMaskHost? = null,
+    stageMark: ((String) -> Unit)? = null,
+    clientWidthPx: Long = BuiltinHost.DEFAULT_CLIENT_WIDTH,
+    clientHeightPx: Long = BuiltinHost.DEFAULT_CLIENT_HEIGHT,
+    deviceFontPixelSize: Int = 0,
+    textMeasureRun: ((TextMeasureRequest) -> Long?)? = null,
+    frameAvailableOf: ((String) -> Boolean)? = null,
+    fontWidth: FontDisplayWidth = StaticFontDisplayWidth,
+    saveMigrationPrompt: ((title: String, message: String) -> Boolean)? = null,
+    infiniteLoopPrompt: ((InfiniteLoopAlert) -> InfiniteLoopAnswer)? = null,
+    disabledFunctions: Set<String> = EngineFunctionPolicy.DEFAULT_DISABLED,
+    modsDirectory: java.nio.file.Path? = null,
+    baseProgramSha256: String? = null,
+    reflowConsole: Boolean = false,
+    echoInputMode: EchoInputMode = EchoInputMode.REPLICA,
+    waitAfterCommand: Boolean = true,
+    functionDispatch: IntArray? = null,
+    windowWidthScriptPx: Long = 0L,
+    compatProfile: RuntimeCompatibilityProfile = RuntimeCompatibilityProfile.LEGACY_ERATW_4981,
+    engineSurface: EngineSurface? = null,
+    modChain: ModChainRuntimePlan? = null,
+    modLinkOrderIds: List<String> = emptyList(),
+    modCsvContext: ModCsvLoadContext? = null,
+    bootViewMetrics: BootViewMetrics? = null,
+    sqlDriver: SqlDriver? = null,
+    csvProgress: ((Float) -> Unit)? = null,
+    assetOverlay: com.eratw.port.core.mod.EraA3AssetOverlay.AssetMap? = null,
+): GameSession = GameSession(
+    SessionIdentity(
+        gameRoot = gameRoot.toString(),
+        program = program,
+        metadata = metadata,
+        modsDirectory = modsDirectory?.toString(),
+        baseProgramSha256 = baseProgramSha256,
+        functionDispatch = functionDispatch,
+        compatProfile = compatProfile,
+        engineSurface = engineSurface,
+        modChain = modChain,
+        modLinkOrderIds = modLinkOrderIds,
+        modCsvContext = modCsvContext,
+        bootViewMetrics = bootViewMetrics,
+        assetOverlay = assetOverlay,
+    ),
+    SessionRuntime(
+        maxStepsPerRun = maxStepsPerRun,
+        maxRunMillis = maxRunMillis,
+        wallClockMs = wallClockMs,
+        backgroundMs = backgroundMs,
+        randSeed = randSeed,
+        soundSink = soundSink,
+        systemOps = systemOps,
+        semConfig = semConfig,
+        configStore = configStore,
+        configOverlay = configOverlay,
+        disabledFunctions = disabledFunctions,
+        sqlDriver = sqlDriver,
+    ),
+    SessionUi(
+        consoleWidth = consoleWidth,
+        printCWidth = printCWidth,
+        maxLines = maxLines,
+        frameGateEnabled = frameGateEnabled,
+        inputState = inputState,
+        inputSinkOverride = inputSinkOverride,
+        writeRoot = writeRoot?.toString(),
+        mouseWarnSink = mouseWarnSink,
+        glyphMaskHost = glyphMaskHost,
+        stageMark = stageMark,
+        clientWidthPx = clientWidthPx,
+        clientHeightPx = clientHeightPx,
+        deviceFontPixelSize = deviceFontPixelSize,
+        textMeasureRun = textMeasureRun,
+        frameAvailableOf = frameAvailableOf,
+        fontWidth = fontWidth,
+        saveMigrationPrompt = saveMigrationPrompt,
+        infiniteLoopPrompt = infiniteLoopPrompt,
+        reflowConsole = reflowConsole,
+        echoInputMode = echoInputMode,
+        waitAfterCommand = waitAfterCommand,
+        windowWidthScriptPx = windowWidthScriptPx,
+        csvProgress = csvProgress,
+    ),
+)

@@ -73,8 +73,15 @@ static SYMBOLS: OnceLock<FormSymbols> = OnceLock::new();
 ///
 /// 为什么不在这里懒加载：本模块只在 `args::form_str` 里被调，那里拿不到语料根；
 /// 由收集入口显式注入是唯一的单点接线（一行调用），也避免表单解析路径各自读盘。
-pub fn init(root: &Path) {
-    let _ = SYMBOLS.set(scan(root));
+pub fn init(root: &Path) -> Result<(), String> {
+    let symbols = scan(root).map_err(|errs| {
+        errs.iter()
+            .map(|(p, e)| format!("读 {} 失败: {e}", p.display()))
+            .collect::<Vec<_>>()
+            .join("; ")
+    })?;
+    let _ = SYMBOLS.set(symbols);
+    Ok(())
 }
 
 /// 已注册的符号表（未注册 `init` 时为 `None`，调用方保持原行为）。
@@ -134,7 +141,7 @@ fn flush_ident(cur: &mut String, out: &mut std::collections::HashSet<String>) {
     if !cur.is_empty() {
         let first = cur.chars().next().unwrap();
         if !first.is_ascii_digit() {
-            out.insert(cur.to_uppercase());
+            out.insert(crate::java_unicode_upper::uppercase_str(cur));
         }
         cur.clear();
     }
@@ -153,7 +160,7 @@ fn flush_ident(cur: &mut String, out: &mut std::collections::HashSet<String>) {
 /// 顺序安全性：`funcs` 是「先到者胜」（`contains_key` 才插）、`vars` 是 `or_insert`
 /// 先到者胜，两处都只依赖**装载序**，故「每文件独立扫 + 按序首胜合并」与串行逐字等价。
 /// 单文件内部的 `declared` 去重语义不变。
-pub fn scan(root: &Path) -> FormSymbols {
+pub fn scan(root: &Path) -> Result<FormSymbols, Vec<(PathBuf, String)>> {
     let mut files: Vec<PathBuf> = Vec::new();
     // PERF-13 第三轮（2026-12-08）：目录遍历也免掉。语料缓存建表时已经走过整棵树，
     // 条目序 = 绝对路径码元序；本函数随后还要 `files.sort()`，故复用条目与自带 walk
@@ -165,13 +172,26 @@ pub fn scan(root: &Path) -> FormSymbols {
         walk(root, &mut files);
     }
     files.sort();
+    let errs = std::sync::Mutex::new(Vec::<(PathBuf, String)>::new());
     let per_file = crate::pipeline::map_preserving_order(
         &files,
         crate::pipeline::default_jobs(),
         |_| (),
-        |_i, f| Ok(scan_one_file(f)),
-    )
-    .unwrap_or_else(|_| Vec::new());
+        |_i, f| match scan_one_file(f) {
+            Ok(part) => Ok(part),
+            Err(e) => {
+                errs.lock().unwrap().push((f.clone(), e));
+                Err("扫描语料文件失败".to_string())
+            }
+        },
+    );
+    let per_file = match per_file {
+        Ok(v) => v,
+        Err(_) => return Err(errs.lock().unwrap().clone()),
+    };
+    if !errs.lock().unwrap().is_empty() {
+        return Err(errs.lock().unwrap().clone());
+    }
     let mut out = FormSymbols::default();
     for part in per_file.into_iter().flatten() {
         // 首胜合并：与前缀文件已登记的名字冲突时保留前缀（= 串行的 `contains_key`/`or_insert`）。
@@ -182,18 +202,21 @@ pub fn scan(root: &Path) -> FormSymbols {
             out.vars.entry(k).or_insert(v);
         }
     }
-    out
+    Ok(out)
 }
 
 /// 单文件扫描：纯函数，只依赖本文件字节（可在线程池里任意并行）。
-fn scan_one_file(f: &Path) -> Option<FormSymbols> {
+///
+/// 读失败上抛（不再静默返 `None` 跳过），由 [`scan`] 聚合点名。
+fn scan_one_file(f: &Path) -> Result<Option<FormSymbols>, String> {
     let is_erh = f
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.eq_ignore_ascii_case("erh"))
         .unwrap_or(false);
     // 命中语料缓存则零拷贝借用；未命中（缓存关闭/键不匹配）自动回退读盘。
-    let bytes = crate::corpus_cache::read_cow(f).ok()?;
+    let bytes = crate::corpus_cache::read_cow(f)
+        .map_err(|e| format!("读 {} 失败: {e}", f.display()))?;
     let mut out = FormSymbols::default();
     // `@标签` 块内 `#FUNCTION` 声明的作用对象：紧跟标签行之后（与 family 预扫同口径）。
     let mut cur_label: Option<String> = None;
@@ -208,7 +231,7 @@ fn scan_one_file(f: &Path) -> Option<FormSymbols> {
                     .take_while(|c| c.is_alphanumeric() || *c == '_')
                     .collect();
                 cur_label = if name.len() >= 2 && !name.starts_with(|c: char| c.is_ascii_digit()) {
-                    Some(name.to_uppercase())
+                    Some(crate::java_unicode_upper::uppercase_str(&name))
                 } else {
                     None
                 };
@@ -217,11 +240,12 @@ fn scan_one_file(f: &Path) -> Option<FormSymbols> {
             continue;
         }
         let Some(rest) = t.strip_prefix('#') else { continue };
-        let kw: String = rest
-            .chars()
-            .take_while(|c| !c.is_whitespace())
-            .collect::<String>()
-            .to_uppercase();
+        let kw = crate::java_unicode_upper::uppercase_str(
+            &rest
+                .chars()
+                .take_while(|c| !c.is_whitespace())
+                .collect::<String>(),
+        );
         match kw.as_str() {
             "FUNCTION" | "FUNCTIONS" | "FUNCTIONF" => {
                 if declared {
@@ -250,7 +274,7 @@ fn scan_one_file(f: &Path) -> Option<FormSymbols> {
             _ => {}
         }
     }
-    Some(out)
+    Ok(Some(out))
 }
 
 /// 递归收集 `.erb` / `.erh` 普通文件（扩展名大小写不敏感）。
@@ -338,7 +362,7 @@ fn parse_dim_line(line: &str) -> Option<VarSym> {
         // 浮点声明掉进整数分支 —— 口径同 `CorpusScan.kt:243-252`
         // （`kw == "DIMF" && !isChara -> FLOAT else INT`）与 `VariableData.cs:410-429`。
         let ty = if ty == OperandType::Float && chara { OperandType::Int } else { ty };
-        return Some((name.to_uppercase(), ty, dim, chara, konst));
+        return Some((crate::java_unicode_upper::uppercase_str(&name), ty, dim, chara, konst));
     }
     None
 }
@@ -436,7 +460,7 @@ mod tests {
     #[test]
     fn scan_collects_erh_globals_and_erb_function_types() {
         let dir = sample_root("scan");
-        let s = scan(&dir);
+        let s = scan(&dir).expect("语料扫描应成功");
         assert_eq!(s.vars.get("INT_VAR"), Some(&(OperandType::Int, 1, false, false)));
         assert_eq!(s.vars.get("STR_VAR"), Some(&(OperandType::Str, 1, false, false)));
         assert_eq!(s.vars.get("FLOAT_VAR"), Some(&(OperandType::Float, 1, false, false)));
@@ -519,7 +543,7 @@ mod tests {
     #[test]
     fn percent_subword_with_erh_global_turns_ok() {
         let dir = sample_root("percent");
-        let s = scan(&dir);
+        let s = scan(&dir).expect("语料扫描应成功");
         let loose = base_tables();
         let text = "对%ENEMY_NAME%造成了{DAMAGE / 5}的伤害！";
         assert!(matches!(build(&loose, "PRINTFORMW", text), SBuild::Fail));
@@ -561,7 +585,7 @@ mod tests {
     #[test]
     fn chara_data_dimension_allows_extra_subscript() {
         let dir = sample_root("chara");
-        let s = scan(&dir);
+        let s = scan(&dir).expect("语料扫描应成功");
         let loose = base_tables();
         let text = "%CHILDNAME:ARG:LOCAL%";
         assert!(matches!(build(&loose, "PRINTFORMW", text), SBuild::Fail));
@@ -579,7 +603,7 @@ mod tests {
         let s = FormSymbols::default();
         assert!(augment_with(&s, &loose, "{1 + 2, 8}").is_none());
         let dir = sample_root("none");
-        let s2 = scan(&dir);
+        let s2 = scan(&dir).expect("语料扫描应成功");
         assert!(augment_with(&s2, &loose, "纯文本，没有 { 表达式 }").is_none());
         let _ = fs::remove_dir_all(&dir);
     }

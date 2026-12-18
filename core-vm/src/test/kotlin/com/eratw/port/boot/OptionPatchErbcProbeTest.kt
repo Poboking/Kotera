@@ -65,9 +65,9 @@ class OptionPatchErbcProbeTest {
         val gameRoot = corpus.root.parent ?: corpus.root
 
         val program = ProgramLoader.loadMapped(erbcFile)
-        val metadata = BootMetadata.read(metaFile)
+        val metadata = BootMetadata.read((metaFile).toString())
 
-        val bootOverrides = loadConfigOverrides(gameRoot)
+        val bootOverrides = loadConfigOverrides((gameRoot).toString())
         val saveInBinary = SystemVariableBootstrap.systemSaveInBinaryFrom(bootOverrides)
         val bootParserConfig = RealCorpusCompile.parserConfigFromOverrides(bootOverrides)
 
@@ -79,8 +79,8 @@ class OptionPatchErbcProbeTest {
         )
         val inputSink = QueueInputSink()
         val beginHost = ConsoleBeginHost(inputSink, console)
-        val host = ConsoleBuiltinHost(gameRoot, console)
-        val configStore = EmueraConfigParser.loadChainFromDisk(gameRoot).store
+        val host = ConsoleBuiltinHost((gameRoot).toString(), console)
+        val configStore = EmueraConfigParser.loadChainFromDisk((gameRoot).toString()).store
         val effective = EffectiveConfig.of(configStore)
         val gameData = GameDataLoader.load(gameRoot.resolve("CSV"))
         val store = VariableStore(
@@ -107,7 +107,7 @@ class OptionPatchErbcProbeTest {
             }) + (gameData?.registry?.systemKeywordTables() ?: emptyMap())
         val foldVarSizes = SystemVariableBootstrap.mergedVarSizes(
             base = gameData?.let { com.eratw.port.core.vars.DimVarSizes.ofRegistry(it.registry) }
-                ?: com.eratw.port.core.vars.DimVarSizes.systemSnapshot(null),
+                ?: com.eratw.port.core.vars.DimVarSizes.systemSnapshot(null as String?),
             declarations = metadata.globalDims.map { SystemVariableBootstrap.RawDeclaration(it.raw, it.file, it.line) },
             config = metadata.dimParseConfig.copy(systemSaveInBinary = saveInBinary),
             keywordTables = foldKeywordTables,
@@ -131,7 +131,7 @@ class OptionPatchErbcProbeTest {
         val saveRoot = Path.of("build", "option-patch-erbc-save").toAbsolutePath().normalize()
         runCatching { saveRoot.toFile().deleteRecursively() }
         Files.createDirectories(saveRoot)
-        val saveRooted = RootedBuiltinHost(saveRoot)
+        val saveRooted = RootedBuiltinHost((saveRoot).toString())
         val saveConfig = SaveConfig(
             systemSaveInBinary = effective.bool(ConfigKey.SystemSaveInBinary),
             zipSaveData = effective.bool(ConfigKey.ZipSaveData),

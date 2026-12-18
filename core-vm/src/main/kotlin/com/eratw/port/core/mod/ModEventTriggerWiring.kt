@@ -212,7 +212,7 @@ internal object ModEventTriggerWiring {
                 runCatching { target.triggerEvent(key) }.onFailure { t ->
                     logSink?.invoke(
                         "[WARN] events.trigger 延迟派发异常已隔离 key=$key " +
-                            "cause=${t::class.java.simpleName}: ${t.message}",
+                            "cause=${t::class.simpleName}: ${t.message}",
                     )
                 }
             }

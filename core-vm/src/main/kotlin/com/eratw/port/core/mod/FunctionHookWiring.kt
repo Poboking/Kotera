@@ -7,7 +7,8 @@ import com.eratw.port.core.vars.VariableStore
 import com.eratw.port.modapi.KojoRouteDecision
 import com.eratw.port.modapi.ModCallArg
 import com.eratw.port.modapi.ModValue
-import java.util.Locale
+import com.eratw.port.core.host.TextCase
+import kotlin.concurrent.Volatile
 
 /**
  * 函数 / 事件 Hook 的**生产接线**（§20.1 的执行侧）。
@@ -96,7 +97,7 @@ object FunctionHookWiring {
                     outcome = outcome,
                     ret = ret,
                     charaNo = runCatching {
-                        KojoRouteRegistry.charaNoOf(key.uppercase(Locale.ROOT))
+                        KojoRouteRegistry.charaNoOf(TextCase.upper(key))
                     }.getOrNull(),
                 ),
             )
@@ -232,7 +233,7 @@ object FunctionHookWiring {
             runCatching { trigger.onComDispatch(key) }.onFailure { t ->
                 handle.logSink(
                     "[com-trigger][WARN] COM 派发触发器异常已隔离 key=$key " +
-                        "cause=${t.javaClass.simpleName}: ${t.message}",
+                        "cause=${t::class.simpleName}: ${t.message}",
                 )
             }
         }
@@ -349,7 +350,7 @@ object FunctionHookWiring {
             val cause = failure.cause
             handle.logSink(
                 "[${failure.packageId}][WARN] hook 处理器异常已隔离 key=${failure.targetKey} " +
-                    "phase=${failure.phase.name} cause=${cause.javaClass.simpleName}: ${cause.message}",
+                    "phase=${failure.phase.name} cause=${cause::class.simpleName}: ${cause.message}",
             )
         }
     }

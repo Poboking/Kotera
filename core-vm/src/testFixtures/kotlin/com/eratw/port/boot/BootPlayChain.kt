@@ -355,7 +355,7 @@ private fun loadModel(): PlayLoaded {
         ?: return PlayLoaded("(未找到语料)", null, null, false)
     val gameRoot = corpus.root.parent ?: corpus.root
     val limit = System.getenv("ERATW_BOOT_LIMIT")?.toIntOrNull()
-    val overrides = loadConfigOverrides(gameRoot)
+    val overrides = loadConfigOverrides(gameRoot.toString())
     val saveInBinary = SystemVariableBootstrap.systemSaveInBinaryFrom(overrides)
     val parserConfig = RealCorpusCompile.parserConfigFromOverrides(overrides)
     return try {
@@ -439,7 +439,7 @@ private fun installSave(store: VariableStore, effective: EffectiveConfig, gameRo
     val saveRoot = playSaveRoot()
     runCatching { saveRoot.toFile().deleteRecursively() }
     Files.createDirectories(saveRoot)
-    val rooted = RootedBuiltinHost(saveRoot)
+    val rooted = RootedBuiltinHost(saveRoot.toString())
     val config = SaveConfig(
         systemSaveInBinary = effective.bool(ConfigKey.SystemSaveInBinary),
         zipSaveData = effective.bool(ConfigKey.ZipSaveData),
@@ -463,15 +463,15 @@ private fun buildRig(loaded: PlayLoaded, sqlDriver: SqlDriver?): PlayRig {
     val model = requireNotNull(loaded.model)
     val program = requireNotNull(model.program)
     val gameRoot = requireNotNull(loaded.gameRoot)
-    val saveInBinary = SystemVariableBootstrap.systemSaveInBinaryFrom(loadConfigOverrides(gameRoot))
+    val saveInBinary = SystemVariableBootstrap.systemSaveInBinaryFrom(loadConfigOverrides(gameRoot.toString()))
     val console = LineBufferConsoleSink(
         clientWidth = consoleWidth(),
         printCWidth = PlayLimits.PRINT_C_WIDTH,
         maxLines = PlayLimits.HISTORY_LINES,
     )
     val inputSink = QueueInputSink()
-    val host = ConsoleBuiltinHost(gameRoot, console, sqlDriver = sqlDriver)
-    val effective = EffectiveConfig.of(EmueraConfigParser.loadChainFromDisk(gameRoot).store)
+    val host = ConsoleBuiltinHost(gameRoot.toString(), console, sqlDriver = sqlDriver)
+    val effective = EffectiveConfig.of(EmueraConfigParser.loadChainFromDisk(gameRoot.toString()).store)
     val store = buildStore(gameRoot, model, saveInBinary, effective)
     // 生产接线（GameSession.kt:1187 / :1458-1466）两条里只接了第 ② 条：
     // ① DRAWLINESTR 伪变量读 console.stBar（store.drawLineStr = console.stBar），这里**刻意不接**。

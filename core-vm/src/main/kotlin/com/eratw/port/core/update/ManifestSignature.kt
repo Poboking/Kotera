@@ -8,6 +8,12 @@ import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
 /**
+ * C 档：平台密码学。
+ * 为什么不能走端口：本文件依赖 `java.security.Signature` / `KeyFactory` / `X509EncodedKeySpec`
+ * 做 RSA-2048 + SHA256withRSA 验签，属平台密码学提供者能力；通用哈希 / 压缩端口不含密钥导入与签名原语。
+ * iOS 侧替代 API：`Security.framework` 的 `SecKeyVerifySignature` 验签（公钥经 `SecKeyCreateWithData`
+ * 导入，算法对齐 RSA-PKCS1-v1.5 + SHA256）。
+ *
  * 更新清单**本体签名**的验签层（契约 CONTRACT-UPD1-3LANE §2 U1 病①）。
  *
  * ## 为什么清单要自己带签名

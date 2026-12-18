@@ -41,7 +41,7 @@ class ChkDataIoErrorTest {
 
     /** fileOps 接 `RootedFileOps`、`readFileBytes` 走接口缺省（null = 读不出字节）的宿主桩。 */
     private class IoProbeHost(dir: Path) : BuiltinHost {
-        override val fileOps: FileOps = RootedFileOps(dir)
+        override val fileOps: FileOps = RootedFileOps((dir).toString())
     }
 
     // ------------------------------------------------------------------
@@ -70,7 +70,7 @@ class ChkDataIoErrorTest {
         Files.createDirectories(dir.resolve("sav"))
         Files.write(dir.resolve("sav").resolve("save03.sav"), ByteArray(0))
         val host = object : BuiltinHost {
-            override val fileOps: FileOps = RootedFileOps(dir)
+            override val fileOps: FileOps = RootedFileOps((dir).toString())
             override fun readFileBytes(path: String): ByteArray? = null
         }
         val r = assertNotNull(

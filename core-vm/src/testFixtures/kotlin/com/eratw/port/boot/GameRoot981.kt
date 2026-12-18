@@ -1,6 +1,6 @@
 package com.eratw.port.boot
 
-import com.eratw.port.core.compat.EngineProfileData
+import com.eratw.port.core.compat.EngineProfileCorpora
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
@@ -29,9 +29,9 @@ object GameRoot981 {
     /** 本装置锁定的语料版本 id（生成物 `CORPORA` 的键）。 */
     private const val CORPUS_ID = "V4_981"
 
-    private val corpus = EngineProfileData.CORPORA[CORPUS_ID]
+    private val corpus = EngineProfileCorpora.corpus(CORPUS_ID)
         ?: error(
-            "生成物 EngineProfileData.CORPORA 没有 '$CORPUS_ID'（已有 ${EngineProfileData.CORPORA.keys}）：" +
+            "生成物 EngineProfileData.CORPORA 没有 '$CORPUS_ID'（已有 ${EngineProfileCorpora.corpusKeys()}）：" +
                 "4.981 语料门失去身份来源，先重生成 specs/engine-profiles.input.yaml 的 corpora 段",
         )
 
@@ -61,8 +61,8 @@ object GameRoot981 {
         val cwd = Paths.get("").toAbsolutePath().normalize()
         val repoRoot = cwd.parent?.parent ?: cwd
         repoRoot.parent?.let { up -> candidates.add(up.resolve(DIR)) }
-        candidates.add(Paths.get("/nonexistent/work-root", DIR))
-        candidates.add(Paths.get("/nonexistent/work-root", DIR))
+        candidates.add(Paths.get("..", DIR))
+        candidates.add(Paths.get("..", DIR))
         return candidates.firstOrNull { hasMarker(it) }
     }
 

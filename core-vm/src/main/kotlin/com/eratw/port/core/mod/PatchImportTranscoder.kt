@@ -18,7 +18,7 @@ import com.eratw.port.core.frontend.Symbols
 import com.eratw.port.core.patch.CallSentinels
 import com.eratw.port.core.patch.ModuleDescriptor
 import com.eratw.port.core.proc.FuncMeta
-import java.util.Locale
+import com.eratw.port.core.host.TextCase
 
 /**
  * legacy 窗口补丁 → 零基线 RT2 Module 转码器（M2-4，era-arch-v61u.md:75）。
@@ -549,10 +549,10 @@ private fun declareOverrides(
     patchSignatures: Map<String, String>,
     allowList: Collection<String>?,
 ): OverrideDeclaration {
-    val baseKeySet = baseFunctionNameByIndex.values.mapTo(HashSet()) { it.uppercase(Locale.ROOT) }
+    val baseKeySet = baseFunctionNameByIndex.values.mapTo(HashSet()) { TextCase.upper(it) }
     val keys = LinkedHashSet<String>()
     for (meta in metas) {
-        val key = meta.key.uppercase(Locale.ROOT)
+        val key = TextCase.upper(meta.key)
         if (key in baseKeySet && !Symbols.isEventLabelName(key)) keys += key
     }
     allowList?.let { checkDeclaredOverrides(it, keys) }
@@ -584,7 +584,7 @@ private fun declareOverrides(
  * 的目标；漏列 = 补丁带着没声明的同名函数进来，作者以为已收窄。键按大写归一对齐模块侧口径。
  */
 private fun checkDeclaredOverrides(allowList: Collection<String>, derived: Set<String>) {
-    val declared = allowList.mapTo(LinkedHashSet()) { it.uppercase(Locale.ROOT) }
+    val declared = allowList.mapTo(LinkedHashSet()) { TextCase.upper(it) }
     val phantom = declared - derived
     require(phantom.isEmpty()) {
         "包声明了不可覆盖的目标：${phantom.joinToString("、")} —— 本补丁实际可覆盖集 = " +

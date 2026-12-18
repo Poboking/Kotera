@@ -1,10 +1,22 @@
+/**
+ * 存档字节 ↔ [SaveData] 的分派（二进制容器 vs 文本格式）。
+ *
+ * K1 余量收口：[write] 的内存累积与 [writeTo] 的流式形参均走 common [ByteSink] /
+ * [com.eratw.port.core.data.save.ByteArraySink]，本文件不再出现 `java.io` 类型；
+ * locale 面已由 P4 收口为 [NumberCulture]（见 [localeOf]）。
+ *
+ * 本文件仍在 jvmMain：依赖 SaveData / SaveFormat / SaveFileKind / VariableRegistry 等
+ * jvmMain 符号，搬迁 commonMain 的闭包未净，按 K1 口径后续重评。
+ */
 package com.eratw.port.core.save
 
+import com.eratw.port.core.data.save.ByteArraySink
 import com.eratw.port.core.data.save.SaveData
 import com.eratw.port.core.data.save.SaveFormat
 import com.eratw.port.core.fn.SaveFileKind
+import com.eratw.port.core.host.NumberCulture
 import com.eratw.port.core.vars.VariableRegistry
-import java.util.Locale
+import com.eratw.port.spi.ByteSink
 
 /**
  * 存档字节 ↔ [SaveData] 的分派（二进制容器 vs 文本格式）。
@@ -43,8 +55,7 @@ object SaveCodec {
      * @param filters 二进制的键筛选口径（[SaveReadFilters]）：变量谓词 + EM 段谓词。
      *   文本格式逐行解析、不存在按声明尺寸分配的问题，忽略本参数。
      * @param config 只取文本分支的两项：[SaveConfig.textExtensionSegments]（扩展区段集，
-     *   二进制容器自带版本头，不受它影响）与 [SaveConfig.locale]（`null` = 现取
-     *   `Locale.getDefault()`，与旧行为一致）。
+     *   二进制容器自带版本头，不受它影响）与 [SaveConfig.locale]（`null` = [NumberCulture.ROOT]）。
      */
     fun read(
         bytes: ByteArray,
@@ -64,7 +75,7 @@ object SaveCodec {
 
     /** 写：按 [SaveConfig.systemSaveInBinary] 分流；压缩标志已经烘进 [SaveData.compressed]。 */
     fun write(data: SaveData, registry: VariableRegistry, config: SaveConfig): ByteArray {
-        val out = java.io.ByteArrayOutputStream()
+        val out = ByteArraySink()
         writeTo(data, registry, config, out)
         return out.toByteArray()
     }
@@ -77,22 +88,31 @@ object SaveCodec {
         data: SaveData,
         registry: VariableRegistry,
         config: SaveConfig,
-        out: java.io.OutputStream,
+        out: ByteSink,
     ) {
         if (config.systemSaveInBinary) {
             SaveFormat.writeTo(data, out)
         } else {
-            out.write(
-                SaveTextFormat.write(
-                    data, registry, config.newline, config.charset, config.writeBom,
-                    localeOf(config), config.textExtensionSegments,
-                ),
+            val bytes = SaveTextFormat.write(
+                data, registry, config.newline, config.charset, config.writeBom,
+                localeOf(config), config.textExtensionSegments,
             )
+            out.write(bytes, 0, bytes.size)
         }
     }
 
-    /** 「文化没配 ⇒ 每次调用现取 `Locale.getDefault()`」的落点，理由见 [SaveConfig.locale]。 */
-    private fun localeOf(config: SaveConfig): Locale = config.locale ?: Locale.getDefault()
+
+    /** JVM 过渡重载：旧装置以 `OutputStream` 作流式写口。 */
+    fun writeTo(
+        data: SaveData,
+        registry: VariableRegistry,
+        config: SaveConfig,
+        out: java.io.OutputStream,
+    ) {
+        writeTo(data, registry, config, ByteSink { b, o, l -> out.write(b, o, l) })
+    }
+    /** 「文化没配 ⇒ ROOT 不变文化」的落点；commonMain 目前仅支持 ROOT，理由见 [SaveConfig.locale]。 */
+    private fun localeOf(config: SaveConfig): NumberCulture = config.locale ?: NumberCulture.ROOT
 }
 
 /**

@@ -1,5 +1,7 @@
 package com.eratw.port.core.host
 
+import kotlin.concurrent.Volatile
+
 /**
  * 进程级「单代常驻 daemon 线程」槽（CMP-17 的接缝，纯 JVM、无 Android 依赖）。
  *
@@ -127,7 +129,9 @@ class SingleDaemonSlot<T : Any>(private val threadName: String) {
             val row = DaemonFailure(
                 threadName = threadName,
                 generation = gen,
-                errorClass = runCatching { error.javaClass.name }.getOrDefault("类名不可读"),
+                errorClass = runCatching {
+                    error::class.qualifiedName ?: error::class.simpleName.orEmpty()
+                }.getOrDefault("类名不可读"),
                 message = clip(
                     runCatching { error.message }.getOrNull(),
                     MESSAGE_MAX_CHARS,

@@ -12,8 +12,8 @@ import com.eratw.port.core.code.Program
  * 只认 `VARI` / `VARS` 两条**指令**：`#DIMS VARS` 这类预处理行在产物里是
  * `__NULL__`（`Statement.kt` 的 SharpStmt），不会命中 —— 这条区分是必需的，
  * eraSQC / eraAkumaMaid 的 `VARS = CFLAG` 一族虽与内建命令同名，但整切片已在编译期
- * 按 `parse-allowlist.tsv` 降级成 THROW 桩（见 `ports/erasqc/NOTES.md` §3），
- * 产物里根本没有这两条指令 ⇒ 探测恒空，本开关不因它们翻面。
+ * 按 `parse-allowlist.tsv` 降级成 THROW 桩，产物里根本没有这两条指令 ⇒ 探测恒空，
+ * 本开关不因它们翻面。
  */
 internal object ScopedVariableCorpusProbe {
 
@@ -29,7 +29,7 @@ internal object ScopedVariableCorpusProbe {
      * @param firstName 首条命中的指令名（大小写按产物原样）
      */
     data class Usage(val count: Int, val firstLine: Int, val firstName: String) {
-        /** 留痕文案用的短描述：`VARI/VARS 共 N 处，首见第 42 行`。 */
+        /** 留痕文案用的短描述：`VARI/VARI-VARS 共 42 处，首见第 42 行`。 */
         val summary: String get() = "$firstName/VARI-VARS 共 $count 处，首见第 $firstLine 行"
     }
 
@@ -67,9 +67,9 @@ internal object ScopedVariableCorpusProbe {
  * 原版把「没写」与「写了 false」当同一件事（C# `bool` 缺省即 false，
  * `JSONConfigData.cs:13` 无初值）。移植侧的差别在于**证据来源**：PC 上 `setting.json`
  * 是语料自带文件，eraFL 发行包明确写着 `"UseScopedVariableInstruction":true`；
- * 而 Android 出包链当前**不随包**该文件（`buildSrc/.../BundledAssets.kt` 的
- * `stagedConfigFiles` 只列 emuera.config/default.config/fixed.config），
- * 于是「语料作者表态开」在包里退化成「语料作者没表态」。
+ * 而 Android 出包链当前**不随包**该文件（`buildSrc` 的 `BundledAssets.stagedConfigFiles` 只列
+ * emuera.config/default.config/fixed.config），于是「语料作者表态开」在包里退化成
+ * 「语料作者没表态」。
  *
  * 两条纪律：
  *
@@ -77,13 +77,12 @@ internal object ScopedVariableCorpusProbe {
  *    这保证 eraTW 4.980（自带 `false`、语料零 VARI/VARS）与 eraFL（自带 `true`）
  *    在 PC / 设备两侧同解。
  * 2. **零语料面翻面** —— 判据是**产物里的指令表**，不是语料源码文本：降级切片
- *    （eraSQC / eraAkumaMaid 的 `@DEBUG_FLAG`）编不进产物，就不会触发代填，
- *    既有的「保留名冲突 → parse-allowlist」结局原样保留，一行不动。
+ *    编不进产物，就不会触发代填，既有的「保留名冲突 → parse-allowlist」结局原样保留。
  *
  * ## 留痕
  *
  * 触发时返回一条 [Resolution.notice]，由 `proc/GameSession` 收进会话读数面
- * （`scopedVariableNotices`，形状同 `erdWarnings`/`mouseWarnings`）。
+ * （[com.eratw.port.core.proc.GameSession.scopedVariableNotices]，形状同 `erdWarnings`）。
  * **不是静默改语义**：取值来源（文件 / 语料代填 / 缺省）对外可读。
  */
 internal object ScopedVariableSwitch {

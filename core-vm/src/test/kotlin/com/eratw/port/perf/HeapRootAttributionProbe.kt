@@ -118,7 +118,7 @@ internal class HeapRootAttributionProbe {
     private fun field(target: Any?, name: String): Any? {
         if (target == null) return null
         var c: Class<*>? = target.javaClass
-        while (c != null && c != Any::class.java) {
+        while (c != null && c != Any::class) {
             val f = runCatching { c.getDeclaredField(name) }.getOrNull()
             if (f != null) {
                 return runCatching { f.isAccessible = true; f.get(target) }.getOrNull()
@@ -131,7 +131,7 @@ internal class HeapRootAttributionProbe {
     private fun fieldByType(target: Any?, type: Class<*>): Any? {
         if (target == null) return null
         var c: Class<*>? = target.javaClass
-        while (c != null && c != Any::class.java) {
+        while (c != null && c != Any::class) {
             for (f in c.declaredFields) {
                 if (f.type == type) {
                     return runCatching { f.isAccessible = true; f.get(target) }.getOrNull()
@@ -146,7 +146,7 @@ internal class HeapRootAttributionProbe {
     private fun refFieldValues(o: Any): List<Any?> {
         val vals = ArrayList<Any?>()
         var c: Class<*>? = o.javaClass
-        while (c != null && c != Any::class.java) {
+        while (c != null && c != Any::class) {
             for (f in c.declaredFields) {
                 if (Modifier.isStatic(f.modifiers) || f.type.isPrimitive) continue
                 val v = runCatching { f.isAccessible = true; f.get(o) }.getOrNull()
@@ -289,7 +289,7 @@ internal class HeapRootAttributionProbe {
         val program = ProgramLoader.loadMapped(programFile, compat = false, flatStatements = flatOn)
         println("[heaproot] program 装载 ${(System.nanoTime() - tLoad) / 1_000_000} ms（惰性池=${program.holdsLazyAnyPool}）")
         val tMeta = System.nanoTime()
-        var metadata: BootMetadata? = BootMetadata.read(metaFile)
+        var metadata: BootMetadata? = BootMetadata.read((metaFile).toString())
         println("[heaproot] meta 解析 ${(System.nanoTime() - tMeta) / 1_000_000} ms")
         seamGc("meta→session")
 

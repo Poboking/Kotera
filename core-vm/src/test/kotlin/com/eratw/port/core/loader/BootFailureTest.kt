@@ -77,7 +77,7 @@ class BootFailureTest {
     @Test
     fun `侧车在检查后消失仍分类为 MISSING_ARTIFACT`(@TempDir dir: Path) {
         // BootMetadata.read 必须保留 IOException 的 cause，否则这里会被误判成段损坏。
-        val e = assertFailsWith<BootMetaFormatException> { BootMetadata.read(dir.resolve("program.meta")) }
+        val e = assertFailsWith<BootMetaFormatException> { BootMetadata.read((dir.resolve("program.meta")).toString()) }
         assertTrue(e.cause is NoSuchFileException, "读取失败必须保留 cause：${e.cause}")
         assertEquals(BootFailureKind.MISSING_ARTIFACT, BootFailures.classify(e).kind)
     }

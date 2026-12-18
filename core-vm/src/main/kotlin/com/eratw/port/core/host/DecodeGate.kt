@@ -64,6 +64,7 @@ object DecodeGate {
      * @param ledger 账本，与归还/转交共用同一实例
      * @param shed 逐出回调：入参是本轮想要的字节数，返回**实际释放**字节数；
      *   宿主在此内用 [SpriteEvictScratch] 护单表跳过在屏资源。返回 `<= 0` 表示逐不出更多。
+     *   返回的正字节会经 [MemoryBudget.Ledger.creditShed] 回写账本，重申请才按新余量放行。
      */
     fun acquire(
         ledger: MemoryBudget.Ledger,
@@ -83,6 +84,9 @@ object DecodeGate {
             val freed = shed(peak - released)
             if (freed <= 0L) break
             released += freed
+            // 逐出实际释放的正字节回写账本（先抵扣 inFlight、余量抬升有效 cap）：
+            // 不回写的话重申请还拿旧 inFlight/cap 判，逐完照拒 = 保守误拒（MEMBUDGET W5 接线点）。
+            ledger.creditShed(freed)
             val retry = ledger.request(peak, cap)
             if (retry != null) return retry
             rounds++

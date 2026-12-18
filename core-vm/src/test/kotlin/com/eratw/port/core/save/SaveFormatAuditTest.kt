@@ -919,7 +919,7 @@ class SaveFormatAuditTest {
     @Test
     fun `CHKDATA 六条分支与命中优先级`(@TempDir root: Path) {
         // 分支 1：文件不存在（唯二的磁盘分支之一，VariableEvaluator.cs:2162-2166）
-        val host = RootedBuiltinHost(root)
+        val host = RootedBuiltinHost((root).toString())
         val miss = SaveDataProbe.check(host, SaveFileKind.NORMAL, 5L, GameBaseData(), false)
         assertNotNull(miss)
         assertEquals(EraDataState.FILENOTFOUND, miss.state)
@@ -1428,7 +1428,7 @@ class SaveFormatAuditTest {
         assertEquals(10L, store.readInt("ITEM", longArrayOf(81L)), "ITEM[81] 写进了池子")
     }
 
-    /** 语料 `sav/` 优先，回落仓内只读样本目录（`docs/agent/sample-backup/sav-20261018-110513`）。 */
+    /** 语料 `sav/` 优先，回落仓内只读样本目录（`docs/sample-backup/sav-20261018-110513`）。 */
     private fun saveBytes(name: String): ByteArray? {
         gameDir()?.resolve("sav")?.resolve(name)?.let { if (Files.isRegularFile(it)) return Files.readAllBytes(it) }
         for (dir in SAMPLE_DIRS) {
@@ -1459,9 +1459,9 @@ class SaveFormatAuditTest {
     private companion object {
         /** 与 [SaveRoundTripTest] 同一批样本（md5 与语料根 `sav/` 逐字节相同）。 */
         val SAMPLE_DIRS = listOf(
-            "../../docs/agent/sample-backup/sav-20261018-110513",
-            "../docs/agent/sample-backup/sav-20261018-110513",
-            "docs/agent/sample-backup/sav-20261018-110513",
+            "../../docs/sample-backup/sav-20261018-110513",
+            "../docs/sample-backup/sav-20261018-110513",
+            "docs/sample-backup/sav-20261018-110513",
         )
     }
 }

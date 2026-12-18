@@ -71,7 +71,7 @@ object MiniTitle {
      */
     fun assemble(built: Built, columns: Int): GameSession {
         val program = ProgramLoader.loadMapped(built.erbcDir.resolve("program.erbc"))
-        val metadata = BootMetadata.read(built.erbcDir.resolve("program.meta"))
+        val metadata = BootMetadata.read((built.erbcDir.resolve("program.meta")).toString())
         return GameSession(
             gameRoot = built.gameRoot,
             program = program,

@@ -62,7 +62,7 @@ class FuncTableLayoutProbeTest {
         println("[mem5] 真产物屏蔽命中：${stub.names}")
 
         // ---- 刀 2 拆解：与改造前同一套分项 ----
-        val metadata = BootMetadata.read(metaFile)
+        val metadata = BootMetadata.read((metaFile).toString())
         val metas: List<FuncMeta> = metadata.functions
         // 压实前抓 position 原文快照（逐条 String，本装置内临时持有）。
         val rawPositions = metas.map { it.position }

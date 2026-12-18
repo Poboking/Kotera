@@ -1,8 +1,8 @@
 package com.eratw.port.core.debug
 
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
-import java.util.concurrent.locks.ReentrantLock
+import com.eratw.port.spi.LockInterruptedException
+import com.eratw.port.spi.LockPort
+import com.eratw.port.spi.jvm.JvmLockPort
 
 /**
  * 暂停状态机（DEBUG-API v1 第 2 项的落地件）：**只做一件事** —— 把「VM 真的停在语句
@@ -39,15 +39,16 @@ import java.util.concurrent.locks.ReentrantLock
  * `awaitPaused` 等的是**条件变量**（`Condition.awaitNanos`），park 的那一刻 `signalAll`
  * 立即唤醒；没有轮询、没有固定的最坏延迟。超时返回 null（调用方自己决定重试）。
  */
-internal class DebugPauseController {
+internal class DebugPauseController(
+    /** 暂停状态机锁端口（KMP-IOS-3 §7.1）；默认 JVM 实现，生产装配由 ProcessRuntime 注入。 */
+    private val lock: LockPort = JvmLockPort(),
+) {
 
     /**
      * 一次「下个语句边界停住」的待办请求（不可变）：[reason] 是停住原因，[epoch] 是登记
      * 那一刻的 [resumeEpoch] —— 到 [park] 时若代数已前进，说明宿主已恢复，请求作废。
      */
     internal class PendingPause(val reason: PauseReason, val epoch: Long)
-
-    private val lock = ReentrantLock()
 
     /** 状态变化（park / resume）的广播条件：`awaitPaused` 等它，`park` 也等它。 */
     private val changed = lock.newCondition()
@@ -72,8 +73,14 @@ internal class DebugPauseController {
     @Volatile
     private var snapshot: PauseState = PauseState.IDLE
 
-    /** 宿主请求的「下一个语句边界停住」原因；null = 没有待办请求。 */
-    private val pending = AtomicReference<PendingPause?>(null)
+    /**
+     * 宿主请求的「下一个语句边界停住」原因；null = 没有待办请求。
+     *
+     * 与状态机其余字段同由 [lock] 保护（KMP-IOS-3 §7.1）：调试请求是低频槽，[park] 在条件
+     * 等待期间会释放锁，宿主 [request] 不会被阻塞；底层 ReentrantLock 可重入，即使持锁的
+     * [stillWanted] 回调重入 [request] / [takePending] 也不会自死。
+     */
+    private var pending: PendingPause? = null
 
     fun pauseState(): PauseState = snapshot
 
@@ -89,13 +96,17 @@ internal class DebugPauseController {
      * 本条是**一次性**的停住请求（调试器暂停键 / 单步），被 park 消费一次即失效。
      */
     fun request(reason: PauseReason?) {
-        pending.set(reason?.let { PendingPause(it, resumeEpoch) })
+        lock.withLock { pending = reason?.let { PendingPause(it, resumeEpoch) } }
     }
 
-    fun hasPending(): Boolean = pending.get() != null
+    fun hasPending(): Boolean = lock.withLock { pending != null }
 
     /** VM 线程消费一次待办请求（取走即清）；返回值带登记时的恢复代数。 */
-    fun takePending(): PendingPause? = pending.getAndSet(null)
+    fun takePending(): PendingPause? = lock.withLock {
+        val current = pending
+        pending = null
+        current
+    }
 
     /**
      * VM 线程：在语句边界停住，直到 [resume]（或中断）。
@@ -129,7 +140,7 @@ internal class DebugPauseController {
             if (stillWanted == null || stillWanted()) {
                 val parkEpoch = resumeEpoch
                 val parkRelease = releaseEpoch
-                markPaused(reason, pc, site)
+                publishSnapshot(paused = true, reason = reason, pc = pc, site = site)
                 published = true
                 while (resumeEpoch == parkEpoch && releaseEpoch == parkRelease &&
                     !Thread.currentThread().isInterrupted
@@ -138,27 +149,24 @@ internal class DebugPauseController {
                 }
                 resumed = !Thread.currentThread().isInterrupted
             }
-        } catch (_: InterruptedException) {
+        } catch (_: LockInterruptedException) {
             // 恢复中断位再返回：VM 侧看到它就走「宿主正在关闭」那条出口。
             Thread.currentThread().interrupt()
             resumed = false
         } finally {
-            if (published) markResumed(pc, site)
+            if (published) publishSnapshot(paused = false, reason = null, pc = pc, site = site)
             lock.unlock()
         }
         return resumed
     }
 
-    /** 发布「已停住」并推进一代（调用方持有 [lock]）。 */
-    private fun markPaused(reason: PauseReason, pc: Int, site: SourceSite?) {
-        generation += 1
-        snapshot = PauseState(paused = true, reason = reason, pc = pc, site = site, generation = generation)
-        changed.signalAll()
-    }
-
-    /** 发布「没停」的收尾快照：pc/site 留着当现场线索，reason 清空（调用方持有 [lock]）。 */
-    private fun markResumed(pc: Int, site: SourceSite?) {
-        snapshot = PauseState(paused = false, reason = null, pc = pc, site = site, generation = generation)
+    /**
+     * 发布暂停态快照并广播（调用方持有 [lock]）。[paused] = true 时推进一代（落停）；
+     * false 是收尾快照：pc/site 留作现场线索、reason 清空，代数不变。
+     */
+    private fun publishSnapshot(paused: Boolean, reason: PauseReason?, pc: Int, site: SourceSite?) {
+        if (paused) generation += 1
+        snapshot = PauseState(paused = paused, reason = reason, pc = pc, site = site, generation = generation)
         changed.signalAll()
     }
 
@@ -189,7 +197,7 @@ internal class DebugPauseController {
         lock.lock()
         try {
             resumeEpoch += 1
-            pending.set(null)
+            pending = null
             changed.signalAll()
         } finally {
             lock.unlock()
@@ -206,8 +214,15 @@ internal class DebugPauseController {
         lock.lock()
         var result: PauseState? = null
         try {
-            result = awaitPausedLocked(TimeUnit.MILLISECONDS.toNanos(timeoutMs))
-        } catch (_: InterruptedException) {
+            // 限时等待：循环条件同时兜住「超时剩余 ≤ 0」与「已停住」，退出后按快照取值。
+            var remaining = timeoutMs * NANOS_PER_MILLIS
+            var current = snapshot
+            while (!current.paused && remaining > 0L) {
+                remaining = changed.awaitNanos(remaining)
+                current = snapshot
+            }
+            result = current.takeIf { it.paused }
+        } catch (_: LockInterruptedException) {
             Thread.currentThread().interrupt()
             result = snapshot.takeIf { it.paused }
         } finally {
@@ -216,16 +231,9 @@ internal class DebugPauseController {
         return result
     }
 
-    /** [awaitPaused] 的真等待（调用方持有 [lock]；超时返回 null）。 */
-    private fun awaitPausedLocked(nanos: Long): PauseState? {
-        var remaining = nanos
-        var current = snapshot
-        while (!current.paused) {
-            if (remaining <= 0L) return null
-            remaining = changed.awaitNanos(remaining)
-            current = snapshot
-        }
-        return current
+    private companion object {
+        /** 毫秒到纳秒的换算常量（common 无 TimeUnit，提为命名常量避免魔法数）。 */
+        const val NANOS_PER_MILLIS = 1_000_000L
     }
 
 }

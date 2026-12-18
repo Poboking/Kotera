@@ -1,5 +1,7 @@
 package com.eratw.port.core.host.async
 
+import kotlin.concurrent.Volatile
+
 /**
  * 取消令牌：引擎内部**唯一**的取消面。
  *

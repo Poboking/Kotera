@@ -112,7 +112,7 @@ class BootMetaRoundTripTest {
         val metaPath = assertNotNull(report.metaPath, "落盘必须同时写侧车")
         assertEquals(BootMetaWriter.FILE_NAME, metaPath.fileName.toString())
         val loadedProgram = ProgramLoader.loadFile(report.artifactPath)
-        val loadedMeta = BootMetadata.read(metaPath)
+        val loadedMeta = BootMetadata.read((metaPath).toString())
         val linesB = titleLines(session(dir, loadedProgram, loadedMeta))
 
         assertEquals(linesA, linesB, "两条路的控制台行必须逐行相同（A=$linesA / B=$linesB）")
@@ -202,7 +202,7 @@ class BootMetaRoundTripTest {
         val report = ErbcArtifacts.write(
             dir.resolve("out"), result.program!!, corpus, result.sourceFiles, result.stats, result.bootMetadata,
         )
-        val read = BootMetadata.read(report.metaPath!!)
+        val read = BootMetadata.read((report.metaPath!!).toString())
         val model = result.bootMetadata
         assertEquals(model.labels, read.labels, "标签表往返")
         assertEquals(model.dataSections, read.dataSections, "数据节往返（Expr 结构相等）")

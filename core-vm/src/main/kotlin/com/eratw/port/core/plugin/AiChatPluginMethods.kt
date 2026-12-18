@@ -5,6 +5,8 @@ import com.eratw.port.core.fn.NativeParam
 import com.eratw.port.core.host.async.AsyncCallContext
 import com.eratw.port.core.host.async.AsyncNativeMethod
 import com.eratw.port.core.host.async.StreamSink
+import kotlin.concurrent.Volatile
+import com.eratw.port.core.host.PortChars
 
 /**
  * AI 对话插件的 `ModelSet` / `Chat` 两个 `CALLSHARP` 本机方法的工厂（core 侧纯逻辑，可单测）。
@@ -237,7 +239,7 @@ class AiChatPluginMethods(
         if (reply.length <= MAX_REPLY_CHARS) return reply
         var end = MAX_REPLY_CHARS
         // 截在代理对中间会留下孤立 surrogate，写回引擎后显示成「?」——退一格保证成对。
-        if (Character.isHighSurrogate(reply[end - 1])) end -= 1
+        if (reply[end - 1].isHighSurrogate()) end -= 1
         return reply.substring(0, end)
     }
 

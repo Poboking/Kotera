@@ -180,7 +180,7 @@ class LoadTextValidExtensionTest {
                 "; 注释行\n"
             Files.write(root.resolve("emuera.config"), cfg.toByteArray(Charsets.UTF_8))
             Files.writeString(root.resolve("data.xml"), "<sprites/>")
-            val host = RootedBuiltinHost(root)
+            val host = RootedBuiltinHost((root).toString())
             // BOM 首行照样命中（stripBom 只在第 0 行生效，EmueraConfigParser.kt:131；
             // 语料同形带 BOM，EmueraConfigGoldenTest:62-64 有外部读数）
             assertEquals("YES", host.configOverrides["USE SAV FOLDER"])
@@ -208,7 +208,7 @@ class LoadTextValidExtensionTest {
         val none = Files.createTempDirectory("eratw-configwire-none")
         val bad = Files.createTempDirectory("eratw-configwire-bad")
         try {
-            assertTrue(RootedBuiltinHost(none).configOverrides.isEmpty()) // 文件不存在 → emptyMap
+            assertTrue(RootedBuiltinHost((none).toString()).configOverrides.isEmpty()) // 文件不存在 → emptyMap
             // 行级解析中止（MAX HISTORY LOG LINES:abc 走 int.TryParse 失败抛 CodeEE，
             // ConfigData.cs:579-586）：本波合同口径整表空（原版是保留已解析前缀，
             // 见 BootHosts.loadConfigOverrides 的 TODO(verify)）
@@ -216,7 +216,7 @@ class LoadTextValidExtensionTest {
                 bad.resolve("emuera.config"),
                 "USE SAV FOLDER:YES\nMAX HISTORY LOG LINES:abc\nDEFAULT ANSI ENCODING:CHINESE_HANS\n",
             )
-            assertTrue(RootedBuiltinHost(bad).configOverrides.isEmpty())
+            assertTrue(RootedBuiltinHost((bad).toString()).configOverrides.isEmpty())
         } finally {
             lxDeleteTree(none)
             lxDeleteTree(bad)

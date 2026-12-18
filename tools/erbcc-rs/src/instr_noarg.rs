@@ -116,7 +116,7 @@ pub const EXPR_ARRAY_CODES: &[&str] = &["ADDCHARA", "ADDCOPYCHARA", "DELCHARA", 
 /// `SpInputsArgument(def, mouse, canSkip)`；`SP_TINPUT`（`TINPUT` / `TINPUTNF`）与
 /// `SP_TINPUTS`（`TINPUTS` / `TINPUTSNF` / `TONEINPUTS`）落
 /// `SpTInputsArgument(time, def, disp, timeout, mouse, canSkip)`
-/// （`core-vm/src/main/kotlin/com/eratw/port/core/stmt/Argument.kt:303` / `:394-402`）。
+/// （`core-vm/src/jvmMain/kotlin/com/eratw/port/core/stmt/Argument.kt:303` / `:394-402`）。
 /// 两族的参数类在 `lowerArgument` 里**都有降级臂**，故 `family` 的 Plain 发射臂会
 /// 递归降级槽位里的用户方法调用。
 pub const INPUT_CODES: &[&str] = &[
@@ -141,7 +141,7 @@ pub const INPUT_CODES: &[&str] = &[
 ];
 
 /// `SP_SWAP` 指令码：`SpSwapCharaArgument(x, y)` 两槽位
-/// （`core-vm/src/main/kotlin/com/eratw/port/core/stmt/Argument.kt:383-386`；写侧
+/// （`core-vm/src/jvmMain/kotlin/com/eratw/port/core/stmt/Argument.kt:383-386`；写侧
 /// `ErbcWriter.kt:1100-1103` 两个 `internOpt`）。`COPYCHARA` 是唯一 nullable 的码
 /// （`ArgBuilders.kt:73`），单参补 `null`。
 pub const SWAP_CODES: &[&str] =

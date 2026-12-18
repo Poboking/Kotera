@@ -32,17 +32,18 @@ import java.security.MessageDigest
  *   清单行序、bootMetadata、build-mode 档位、补丁应用都出自它，改驱动不改 core-vm 同样
  *   改变落盘产物与清单的生成方式。
  *
- * 所以本对象取**两棵整树**：`core-vm/src/main/kotlin`（编译器与装载器的单模块）+ 
- * `tools/erbcc/src/main/kotlin`（erbcc CLI 与驱动）。任何一处改动都可能进入产物字节或
- * 落盘方式；整树哈希的代价只有一次 mb 级读盘 + SHA-256（实测几十毫秒），远比「漏一个包
- * ⇒ 判据静默失效」便宜。**宁可多不可漏**。（2026-11-09 前集合只有 core-vm 单根，
- * `CorpusCompile`/`CorpusScan` 不在内 ⇒ 改驱动不重编、旧 `.erbc` 照放行 —— 本波收口。）
+ * 所以本对象取**三棵整树**：`core-vm/src/commonMain/kotlin` + `core-vm/src/jvmMain/kotlin`
+ * （编译器与装载器的 KMP 双源集）+ `tools/erbcc/src/main/kotlin`（erbcc CLI 与驱动）。
+ * 任何一处改动都可能进入产物字节或落盘方式；整树哈希的代价只有一次 mb 级读盘 + SHA-256
+ * （实测几十毫秒），远比「漏一个包 ⇒ 判据静默失效」便宜。**宁可多不可漏**。（2026-11-09 前
+ * 集合只有 core-vm 单根，`CorpusCompile`/`CorpusScan` 不在内 ⇒ 改驱动不重编、旧 `.erbc`
+ * 照放行 —— 本波收口。）
  *
  * ## digest 口径（确定性）
  *
- * 1. 文件集：[SOURCE_ROOTS_REL] 两棵树各自**递归**的全部 `.kt` 普通文件（不含测试源集）；
+ * 1. 文件集：[SOURCE_ROOTS_REL] 三棵树各自**递归**的全部 `.kt` 普通文件（不含测试源集）；
  * 2. 相对路径 = 相对**仓库根**的路径，`\` 统一成 `/`（清单里的路径口径同 `artifact` 行）；
- * 3. 按相对路径做字典序排序（`String` 自然序，与平台无关）—— 两根合流后**全局**排序，
+ * 3. 按相对路径做字典序排序（`String` 自然序，与平台无关）—— 三棵合流后**全局**排序，
  *    不是根内排序后按根拼接；
  * 4. 逐文件喂 `SHA-256`：`u32be(路径字节数) ‖ 路径 UTF-8 ‖ u32be(文件字节数) ‖ 文件字节`。
  *    长度前缀让「路径/内容任意拼接」不产生歧义；
@@ -56,23 +57,34 @@ import java.security.MessageDigest
 object ErbcCompilerDigest {
 
     /**
-     * 编译器源码根集合（相对仓库根）：core-vm 主源集 + erbcc 驱动两棵整树。
+     * 编译器源码根集合（相对仓库根）：core-vm KMP commonMain + jvmMain 两棵整树 +
+     * erbcc 驱动整树。
      *
      * 集合里的每根都必须存在（缺一根 = 判据缺一角，[compute] 直接报错，不许静默降级成
-     * 单根继续算）；两根的相对前缀天然互不为前缀，合流后按 [compute] 的口径 3 全局排序。
+     * 单根继续算）；三根的相对前缀天然互不为前缀，合流后按 [compute] 的口径 3 全局排序。
      */
     val SOURCE_ROOTS_REL: List<String> = listOf(
-        "core-vm/src/main/kotlin",
+        "core-vm/src/commonMain/kotlin",
+        "core-vm/src/jvmMain/kotlin",
         "tools/erbcc/src/main/kotlin",
     )
 
     /**
-     * 定位仓库根的标记文件（相对仓库根）。
+     * 定位仓库根的标记文件首选候选（相对仓库根；完整候选链见 [MARKER_RELS]）。
      *
-     * 选它是因为「路径 + 类名」同时钉死了模块与包：只认 `core-vm/src/main/kotlin` 这个目录名
-     * 的话，任意上级目录碰巧同名就会误判。
+     * 选它是因为「路径 + 类名」同时钉死了模块与包：只认 `core-vm/src/jvmMain/kotlin`
+     * 这个目录名的话，任意上级目录碰巧同名就会误判。
      */
-    const val MARKER_REL: String = "core-vm/src/main/kotlin/com/eratw/port/core/compile/ErbProgramCompiler.kt"
+    const val MARKER_REL: String = "core-vm/src/jvmMain/kotlin/com/eratw/port/core/compile/ErbProgramCompiler.kt"
+
+    /**
+     * 仓库根定位标记候选链（顺序即优先级）：KMP jvmMain 布局首选，旧 `main` 布局回落。
+     * [locateRepoRoot] 命中任一即认根。
+     */
+    val MARKER_RELS: List<String> = listOf(
+        MARKER_REL,
+        "core-vm/src/main/kotlin/com/eratw/port/core/compile/ErbProgramCompiler.kt",
+    )
 
     /** 一次指纹计算的结果。 */
     data class Result(
@@ -85,7 +97,7 @@ object ErbcCompilerDigest {
     /**
      * 计算 [repoRoot] 对应的编译器指纹。
      *
-     * @throws IllegalStateException [SOURCE_ROOTS_REL] 里任一根源码树不存在、或两根合流后
+     * @throws IllegalStateException [SOURCE_ROOTS_REL] 里任一根源码树不存在、或三棵合流后
      *   一个 `.kt` 都没有（不能返回空哈希冒充「一致」—— 那等于把判据关掉）
      */
     fun compute(repoRoot: Path): Result {
@@ -119,7 +131,7 @@ object ErbcCompilerDigest {
     }
 
     /**
-     * 从调用上下文往上找仓库根（含 [MARKER_REL] 的那个目录）；找不到返回 null。
+     * 从调用上下文往上找仓库根（含 [MARKER_RELS] 任一标记的那个目录）；找不到返回 null。
      *
      * 为什么要「往上找」而不是新增一个入参：`ArtifactFreshness.check` 的既有签名只有
      * `outDir` + `corpusRoot`（`ArtifactFreshness.kt:151`），而编译器源码在**仓库内**、
@@ -142,7 +154,7 @@ object ErbcCompilerDigest {
         for (start in starts) {
             var dir: Path? = if (Files.isDirectory(start)) start else start.parent
             while (dir != null) {
-                if (Files.isRegularFile(dir.resolve(MARKER_REL))) return dir
+                if (MARKER_RELS.any { Files.isRegularFile(dir.resolve(it)) }) return dir
                 dir = dir.parent
             }
         }

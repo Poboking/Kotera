@@ -5,6 +5,7 @@ import com.eratw.port.core.host.ConsoleSink
 import com.eratw.port.core.host.InputRequest
 import com.eratw.port.core.host.InputSink
 import com.eratw.port.core.host.InputOutcome
+import com.eratw.port.core.proc.defaultCompressionPort
 import com.eratw.port.modapi.DurableStory
 import com.eratw.port.modapi.DurableStoryNode
 import com.eratw.port.modapi.EntityId
@@ -13,18 +14,41 @@ import com.eratw.port.modapi.InteractionRunResult
 import com.eratw.port.modapi.ModValue
 import com.eratw.port.modapi.StringsApi
 import com.eratw.port.modapi.StringsSpec
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
-import java.io.IOException
-import java.util.Locale
-import java.util.zip.CRC32
+import com.eratw.port.spi.ByteReader
+import com.eratw.port.spi.ByteWriter
+import com.eratw.port.spi.CompressionPort
 
 internal const val DURABLE_STORY_STORAGE_KEY: String = "__eratw.durable-story.v1"
 
 /** 单字节掩码（checkpoint 的十六进制编码用）。 */
 private const val BYTE_MASK: Int = 0xFF
+
+private val HEX_DIGITS = "0123456789abcdef".toCharArray()
+
+/** 十六进制半字节移位位数。 */
+private const val HEX_NIBBLE_SHIFT = 4
+
+/** 字母十六进制数位相对 'a'/'A' 的偏移。 */
+private const val HEX_DIGIT_ALPHA_OFFSET = 10
+
+/** 手写小写十六进制（等价 `%02x` + Locale.ROOT，commonMain 可用）。 */
+private fun hexEncode(bytes: ByteArray): String {
+    val sb = StringBuilder(bytes.size * 2)
+    for (b in bytes) {
+        val value = b.toInt() and BYTE_MASK
+        sb.append(HEX_DIGITS[value ushr HEX_NIBBLE_SHIFT])
+        sb.append(HEX_DIGITS[value and 0x0F])
+    }
+    return sb.toString()
+}
+
+/** 单字符十六进制值；非法字符返回 -1（等价 Character.digit(c, 16)）。 */
+private fun hexDigit(c: Char): Int = when (c) {
+    in '0'..'9' -> c - '0'
+    in 'a'..'f' -> c - 'a' + HEX_DIGIT_ALPHA_OFFSET
+    in 'A'..'F' -> c - 'A' + HEX_DIGIT_ALPHA_OFFSET
+    else -> -1
+}
 
 interface DurableInteractionHost {
     val console: ConsoleSink
@@ -176,60 +200,68 @@ internal fun remapDurableCheckpoint(encoded: String, remapTable: EntityIdRemapTa
     )
 }
 
-private fun encodeCheckpoint(checkpoint: Checkpoint): String {
-    val bytes = ByteArrayOutputStream()
-    DataOutputStream(bytes).use { out ->
-        out.write(MAGIC)
-        out.writeInt(FORMAT_VERSION)
-        out.writeInt(checkpoint.dataVersion)
-        writeContext(out, checkpoint.context)
-        writeStorySequence(out, checkpoint.story.nodes)
-        out.writeInt(checkpoint.frames.size)
-        checkpoint.frames.forEach {
-            out.writeInt(it.parentChoiceId)
-            out.writeInt(it.branchIndex)
-            out.writeInt(it.nextIndex)
-        }
-        out.writeInt(checkpoint.selections.size)
-        checkpoint.selections.toSortedMap().forEach { (node, choice) ->
-            out.writeInt(node)
-            out.writeInt(choice)
-        }
+private fun encodeCheckpoint(
+    checkpoint: Checkpoint,
+    compression: CompressionPort = defaultCompressionPort(),
+): String {
+    val out = ByteWriter()
+    out.writeBytes(MAGIC)
+    out.writeInt(FORMAT_VERSION)
+    out.writeInt(checkpoint.dataVersion)
+    writeContext(out, checkpoint.context)
+    writeStorySequence(out, checkpoint.story.nodes)
+    out.writeInt(checkpoint.frames.size)
+    checkpoint.frames.forEach {
+        out.writeInt(it.parentChoiceId)
+        out.writeInt(it.branchIndex)
+        out.writeInt(it.nextIndex)
     }
-    val payload = bytes.toByteArray()
-    val checksum = CRC32().apply { update(payload) }.value.toInt()
-    DataOutputStream(bytes).use { it.writeInt(checksum) }
-    // 显式 Locale.ROOT：`%02x` 在 ar/hi 等零位非 ASCII 的区域会产出本地化数字
-    // （`PrintCharaData.kt` / `SaveTransactionIo.sha256Hex` 已是同一纪律；审查 F2）。
-    return bytes.toByteArray().joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and BYTE_MASK) }
+    out.writeInt(checkpoint.selections.size)
+    checkpoint.selections.toSortedMap().forEach { (node, choice) ->
+        out.writeInt(node)
+        out.writeInt(choice)
+    }
+    val payload = out.toByteArray()
+    val checksum = compression.crc32(payload, 0, payload.size).toInt()
+    out.writeInt(checksum)
+    // 手写小写十六进制（等价 `%02x` + Locale.ROOT），避免 commonMain 不可用的 String.format/Locale。
+    return hexEncode(out.toByteArray())
 }
 
 private fun decodeCheckpoint(encoded: String): Checkpoint {
     require(encoded.length <= MAX_ENCODED_CHARS && encoded.length % 2 == 0) { "剧情续体长度非法" }
     val bytes = ByteArray(encoded.length / 2)
     for (index in bytes.indices) {
-        val high = Character.digit(encoded[index * 2], 16)
-        val low = Character.digit(encoded[index * 2 + 1], 16)
+        val high = hexDigit(encoded[index * 2])
+        val low = hexDigit(encoded[index * 2 + 1])
         require(high >= 0 && low >= 0) { "剧情续体不是合法十六进制" }
         bytes[index] = ((high shl 4) or low).toByte()
     }
     return try {
         decodeBytes(bytes)
-    } catch (e: IOException) {
-        throw IllegalArgumentException("剧情续体损坏或截断", e)
+    } catch (e: IllegalArgumentException) {
+        // ByteReader 越界 = 流截断（等价旧 DataInputStream 的 EOF/IO 异常）；
+        // 其余 require 校验（魔数/版本/结构）原样上抛，保留各自诊断文案。
+        if (e.message?.startsWith("ByteReader 越界") == true) {
+            throw IllegalArgumentException("剧情续体损坏或截断", e)
+        }
+        throw e
     }
 }
 
-private fun decodeBytes(bytes: ByteArray): Checkpoint {
+private fun decodeBytes(
+    bytes: ByteArray,
+    compression: CompressionPort = defaultCompressionPort(),
+): Checkpoint {
     require(bytes.size >= MAGIC.size + Int.SIZE_BYTES * 2) { "剧情续体长度非法" }
     val payloadEnd = bytes.size - Int.SIZE_BYTES
     val payload = bytes.copyOf(payloadEnd)
-    val checksumInput = DataInputStream(ByteArrayInputStream(bytes, payloadEnd, Int.SIZE_BYTES))
-    val checksum = CRC32().apply { update(payload) }.value.toInt()
-    require(checksumInput.readInt() == checksum) { "剧情续体校验和不匹配" }
-    val input = DataInputStream(ByteArrayInputStream(payload))
+    val checksum = compression.crc32(payload, 0, payload.size).toInt()
+    require(ByteReader(bytes, payloadEnd).readInt() == checksum) { "剧情续体校验和不匹配" }
+    val input = ByteReader(payload)
     val magic = ByteArray(MAGIC.size)
-    require(input.read(magic) == MAGIC.size && magic.contentEquals(MAGIC)) { "剧情续体魔数不匹配" }
+    input.readFully(magic)
+    require(magic.contentEquals(MAGIC)) { "剧情续体魔数不匹配" }
     require(input.readInt() == FORMAT_VERSION) { "剧情续体格式版本不受支持" }
     val dataVersion = input.readInt().also { require(it >= 0) { "剧情数据版本非法" } }
     val context = readContext(input)
@@ -270,18 +302,18 @@ private fun decodeBytes(bytes: ByteArray): Checkpoint {
     }
     require(selections.map { it.first }.distinct().size == selections.size) { "剧情选择日志节点重复" }
     val selectionMap = selections.toMap()
-    require(input.read() == -1) { "剧情续体存在多余字节" }
+    require(input.remaining == 0) { "剧情续体存在多余字节" }
     validateStory(story)
     validateCursor(story, frames, selectionMap)
     return Checkpoint(context, dataVersion, story, frames, selectionMap)
 }
 
-private fun writeContext(out: DataOutputStream, context: InteractionContext) {
+private fun writeContext(out: ByteWriter, context: InteractionContext) {
     out.writeUTF(context.interactionId)
     out.writeLong(context.actor.raw)
     out.writeInt(context.targets.size)
     context.targets.forEach { out.writeLong(it.raw) }
-    out.writeBoolean(context.primaryTarget != null)
+    out.writeByte(if (context.primaryTarget != null) 1 else 0)
     context.primaryTarget?.let { out.writeLong(it.raw) }
     out.writeInt(context.metadata.size)
     context.metadata.toSortedMap().forEach { (key, value) ->
@@ -290,13 +322,13 @@ private fun writeContext(out: DataOutputStream, context: InteractionContext) {
     }
 }
 
-private fun readContext(input: DataInputStream): InteractionContext {
+private fun readContext(input: ByteReader): InteractionContext {
     val interactionId = input.readUTF()
     val actor = EntityId(input.readLong())
     val targets = List(input.readInt().also { require(it in 0..MAX_TARGETS) { "剧情参与者数量非法" } }) {
         EntityId(input.readLong())
     }
-    val primary = if (input.readBoolean()) EntityId(input.readLong()) else null
+    val primary = if (input.readUnsignedByte() != 0) EntityId(input.readLong()) else null
     val metadata = List(input.readInt().also { require(it in 0..MAX_TARGETS) { "剧情元数据数量非法" } }) {
         input.readUTF() to input.readUTF()
     }
@@ -304,7 +336,7 @@ private fun readContext(input: DataInputStream): InteractionContext {
     return InteractionContext(interactionId, actor, targets, primary, metadata.toMap())
 }
 
-private fun writeStorySequence(out: DataOutputStream, nodes: List<DurableStoryNode>) {
+private fun writeStorySequence(out: ByteWriter, nodes: List<DurableStoryNode>) {
     out.writeInt(nodes.size)
     nodes.forEach { node ->
         when (node) {

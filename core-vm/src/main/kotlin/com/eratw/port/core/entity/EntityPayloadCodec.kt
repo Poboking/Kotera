@@ -1,8 +1,7 @@
 package com.eratw.port.core.entity
 
-import java.nio.BufferUnderflowException
-import java.nio.ByteBuffer
-import java.nio.charset.StandardCharsets
+import com.eratw.port.spi.ByteReader
+import com.eratw.port.spi.ByteWriter
 
 /**
  * [EntitySnapshot] ↔ 二进制的纯函数编解码（M4-1；.rt2 容器的**实体段**载荷，
@@ -28,6 +27,10 @@ import java.nio.charset.StandardCharsets
  * fail-closed（解码期逐项判界，损坏 = 拒载而不是带病恢复）：
  * 尾部截断 / 名长越 u16 域实读越界 / archetypeIdx、kindIdx 越各自名表 / state 非法 /
  * entityRef 字段出现非良构 EntityId —— 任一命中抛 [IllegalArgumentException]。
+ *
+ * K1 迁移：字节原语走 common 的 [ByteWriter]/[ByteReader]（固定大端，与旧
+ * `DataOutputStream`/`ByteBuffer` 逐字节同构），UTF-8 走 stdlib `encodeToByteArray`/
+ * `decodeToString`；本文件依赖 jvmMain 的 [EntitySnapshot]/[EntityIdCodec]，故仍留 jvmMain。
  */
 object EntityPayloadCodec {
 
@@ -36,11 +39,8 @@ object EntityPayloadCodec {
     private const val TYPE_INT: Byte = 0
     private const val TYPE_STR: Byte = 1
 
-    /** [encode] 的初始缓冲下限；估算只当提示，超出就靠写口自己扩。 */
-    private const val MIN_CAPACITY: Int = 256
-
-    /** 每个字段除名字外的定宽开销：u16 名字长度前缀 2 + 类型 1 + entityRef 1 + 计数 4。 */
-    private const val FIELD_FIXED_BYTES: Int = 8
+    /** ByteReader 越界异常消息前缀（core-platform 固定文案）；用于把定长字段截断包成存档口径。 */
+    private const val BOUNDS_MARKER = "ByteReader 越界"
 
     /**
      * 编码（[snapshot] → 大端字节）。
@@ -52,12 +52,10 @@ object EntityPayloadCodec {
      * 莫名其妙的「存档失败原因: stage=capture+encode BufferOverflowException:null」）。
      * 只在两三个字段的小内核上测不出：64 字节余量把这段欠账盖住了。
      *
-     * 正确形态是**可增长写口**：容量估算只当初始提示，正确性不依赖它。
+     * 正确形态是**可增长写口**：[ByteWriter] 内部倍增扩容，正确性不依赖初始容量。
      */
     fun encode(snapshot: EntitySnapshot): ByteArray {
-        val out = java.io.ByteArrayOutputStream(estimateSize(snapshot).coerceAtLeast(MIN_CAPACITY))
-        // DataOutputStream 与大端 ByteBuffer 逐字节同构（writeShort/Int/Long 都是大端）。
-        val buf = java.io.DataOutputStream(out)
+        val buf = ByteWriter()
         buf.writeInt(VERSION)
         buf.writeInt(snapshot.slots.size)
         for (s in snapshot.slots) {
@@ -92,73 +90,76 @@ object EntityPayloadCodec {
             buf.writeLong(e.to)
             buf.writeLong(e.value)
         }
-        buf.flush()
-        return out.toByteArray()
+        return buf.toByteArray()
     }
 
     /** 解码（字节 → [snapshot]）；判据见类 KDoc。截断统一包成 [IllegalArgumentException]。 */
     fun decode(bytes: ByteArray): EntitySnapshot {
         val snapshot = try {
             readSnapshot(bytes)
-        } catch (e: BufferUnderflowException) {
-            throw IllegalArgumentException("实体段截断：剩余字节不足（共 ${bytes.size} 字节）", e)
+        } catch (e: IllegalArgumentException) {
+            // ByteReader 定长字段越界 = 实体段截断；语义校验（版本/计数非法等）原样上抛。
+            if (e.message?.startsWith(BOUNDS_MARKER) == true) {
+                throw IllegalArgumentException("实体段截断：剩余字节不足（共 ${bytes.size} 字节）", e)
+            }
+            throw e
         }
         validate(snapshot)
         return snapshot
     }
 
     private fun readSnapshot(bytes: ByteArray): EntitySnapshot {
-        val buf = ByteBuffer.wrap(bytes)
-        val version = buf.int
+        val buf = ByteReader(bytes)
+        val version = buf.readInt()
         require(version == VERSION) { "实体段版本不支持: $version（本读取面只认 $VERSION）" }
-        val slotCount = buf.int
+        val slotCount = buf.readInt()
         val slots = ArrayList<EntitySnapshot.SlotSnapshot>(slotCount)
-        for (i in 0 until slotCount) {
-            val slot = buf.int
-            val gen = buf.short.toInt() and 0xFFFF
-            val pkg = buf.short.toInt() and 0xFFFF
-            val state = buf.get().toInt()
-            val archIdx = buf.short.toInt() and 0xFFFF
+        repeat(slotCount) {
+            val slot = buf.readInt()
+            val gen = buf.readUnsignedShort()
+            val pkg = buf.readUnsignedShort()
+            val state = buf.readUnsignedByte()
+            val archIdx = buf.readUnsignedShort()
             slots += EntitySnapshot.SlotSnapshot(slot, gen, pkg, state, archIdx)
         }
         val archetypes = readNameTable(buf, "原型")
-        val fieldCount = buf.short.toInt() and 0xFFFF
+        val fieldCount = buf.readUnsignedShort()
         val fields = ArrayList<EntitySnapshot.FieldSnapshot>(fieldCount)
         repeat(fieldCount) {
             val name = readName(buf, "字段")
-            val type = when (buf.get()) {
-                TYPE_INT -> ComponentFieldType.INT
-                TYPE_STR -> ComponentFieldType.STR
+            val type = when (buf.readUnsignedByte()) {
+                TYPE_INT.toInt() -> ComponentFieldType.INT
+                TYPE_STR.toInt() -> ComponentFieldType.STR
                 else -> throw IllegalArgumentException("实体段字段 $name 的类型字节非法")
             }
-            val isRef = when (buf.get().toInt()) {
+            val isRef = when (buf.readUnsignedByte()) {
                 0 -> false
                 1 -> true
                 else -> throw IllegalArgumentException("实体段字段 $name 的 entityRef 字节非法")
             }
-            val intCount = buf.int
+            val intCount = buf.readInt()
             require(intCount >= 0) { "实体段字段 $name 的 int 值数为负" }
             val ints = ArrayList<EntitySnapshot.IntLongPair>(intCount)
-            repeat(intCount) { ints += EntitySnapshot.IntLongPair(buf.int, buf.long) }
-            val strCount = buf.int
+            repeat(intCount) { ints += EntitySnapshot.IntLongPair(buf.readInt(), buf.readLong()) }
+            val strCount = buf.readInt()
             require(strCount >= 0) { "实体段字段 $name 的 str 值数为负" }
             val strs = ArrayList<EntitySnapshot.IntStringPair>(strCount)
-            repeat(strCount) { strs += EntitySnapshot.IntStringPair(buf.int, readName(buf, "字段 $name 的值")) }
+            repeat(strCount) { strs += EntitySnapshot.IntStringPair(buf.readInt(), readName(buf, "字段 $name 的值")) }
             fields += EntitySnapshot.FieldSnapshot(name, type, isRef, ints, strs)
         }
         val kinds = readNameTable(buf, "关系类型")
-        val edgeCount = buf.int
+        val edgeCount = buf.readInt()
         require(edgeCount >= 0) { "实体段边数为负" }
         val edges = ArrayList<EntitySnapshot.EdgeSnapshot>(edgeCount)
         repeat(edgeCount) {
-            val from = buf.long
-            val kindIdx = buf.short.toInt() and 0xFFFF
-            val to = buf.long
-            val value = buf.long
+            val from = buf.readLong()
+            val kindIdx = buf.readUnsignedShort()
+            val to = buf.readLong()
+            val value = buf.readLong()
             edges += EntitySnapshot.EdgeSnapshot(from, kindIdx, to, value)
         }
-        if (buf.hasRemaining()) {
-            throw IllegalArgumentException("实体段尾部有 ${buf.remaining()} 字节残留（格式不符）")
+        require(buf.remaining == 0) {
+            "实体段尾部有 ${buf.remaining} 字节残留（格式不符）"
         }
         return EntitySnapshot(slots, archetypes, fields, kinds, edges)
     }
@@ -202,56 +203,36 @@ object EntityPayloadCodec {
     }
 
     // ------------------------------------------------------------------
-    // 名表与容量估算
+    // 名表
     // ------------------------------------------------------------------
 
-    private fun writeNameTable(buf: java.io.DataOutputStream, names: List<String>) {
+    private fun writeNameTable(buf: ByteWriter, names: List<String>) {
         require(names.size <= 0xFFFF) { "名表超 u16 容量: ${names.size}" }
         buf.writeShort(names.size)
         for (n in names) writeName(buf, n)
     }
 
-    private fun writeName(buf: java.io.DataOutputStream, name: String) {
-        val bytes = name.toByteArray(StandardCharsets.UTF_8)
+    private fun writeName(buf: ByteWriter, name: String) {
+        val bytes = name.encodeToByteArray()
         require(bytes.size <= 0xFFFF) { "名字超 u16 容量（${bytes.size} 字节）: $name" }
         buf.writeShort(bytes.size)
-        buf.write(bytes)
+        buf.writeBytes(bytes)
     }
 
-    private fun readNameTable(buf: ByteBuffer, what: String): List<String> {
-        val count = buf.short.toInt() and 0xFFFF
+    private fun readNameTable(buf: ByteReader, what: String): List<String> {
+        val count = buf.readUnsignedShort()
         val out = ArrayList<String>(count)
         repeat(count) { out += readName(buf, what) }
         return out
     }
 
-    private fun readName(buf: ByteBuffer, what: String): String {
-        val len = buf.short.toInt() and 0xFFFF
-        require(buf.remaining() >= len) {
-            "$what 名长 $len 越出剩余字节（${buf.remaining()}）——实体段截断"
+    private fun readName(buf: ByteReader, what: String): String {
+        val len = buf.readUnsignedShort()
+        require(buf.remaining >= len) {
+            "$what 名长 $len 越出剩余字节（${buf.remaining}）——实体段截断"
         }
         val bytes = ByteArray(len)
-        buf.get(bytes)
-        return String(bytes, StandardCharsets.UTF_8)
-    }
-
-    /**
-     * 初始容量提示（**不是**字节数上界，正确性不依赖它）。
-     *
-     * 早期版本把它当定长缓冲用，字段多时越界；现在只喂 [encode] 的初始容量。
-     * 字段那段按实测宽度给（名字 u16 前缀 2 + 类型 1 + entityRef 1 + 计数 4 = 8 字节开销），
-     * 免得一上手就扩容。
-     */
-    private fun estimateSize(s: EntitySnapshot): Int {
-        var n = 16
-        n += s.slots.size * 13
-        n += 2 + s.archetypes.sumOf { 2 + it.toByteArray(StandardCharsets.UTF_8).size }
-        for (f in s.fields) {
-            n += FIELD_FIXED_BYTES + f.name.toByteArray(StandardCharsets.UTF_8).size
-            n += f.intValues.size * 12 + f.strValues.sumOf { 6 + it.value.toByteArray(StandardCharsets.UTF_8).size }
-        }
-        n += 2 + s.relationKinds.sumOf { 2 + it.toByteArray(StandardCharsets.UTF_8).size }
-        n += 4 + s.edges.size * 28
-        return n + 64
+        buf.readFully(bytes)
+        return bytes.decodeToString()
     }
 }

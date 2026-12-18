@@ -17,6 +17,11 @@ kotlin {
 
 dependencies {
     implementation(project(":core-vm"))
+    // WAVE-18 kernel-oracle 接线：M0 golden 捕获实现来自 :core-vm 的 testFixtures 源集（原 :core-vm-testkit）。
+    implementation(testFixtures(project(":core-vm")))
+    // SCREENSHOT-SWEEP：call --shot 用与 :desktop / :tools:uipreview 同一份渲染装配出图。
+    implementation(project(":render"))
+    implementation(project(":render-jvm"))
     // SQLite 迁移（CONTRACT-SQLITE-MIGRATION W2）：vmdbg 桌面宿主换真实 SQLite。
     // :sqlite-adapter 是 core SqlDriver ↔ AndroidX 的转换层（含 seed/write 路径与沙箱）；
     // sqlite-bundled-jvm 与 Android 侧 sqlite-bundled 同版本（2.5.2 / SQLite 3.46.0），
@@ -58,4 +63,24 @@ tasks.register<JavaExec>("bootChainProfile") {
     classpath(sourceSets["test"].runtimeClasspath)
     maxHeapSize = "6g"
     System.getenv().filterKeys { it.startsWith("ERATW_") }.forEach { (k, v) -> environment(k, v) }
+}
+
+distributions {
+    main {
+        contents {
+            duplicatesStrategy = org.gradle.api.file.DuplicatesStrategy.EXCLUDE
+        }
+    }
+}
+
+tasks.register<JavaExec>("qolSeedDb") {
+    group = "verification"
+    description = "生成预置 qol_data.db 种子库"
+    mainClass.set("com.eratw.port.vmdbg.QolSeedDbBuilderKt")
+    classpath(sourceSets["main"].runtimeClasspath)
+    maxHeapSize = "6g"
+    System.getenv().filterKeys { it.startsWith("ERATW_") }.forEach { (k, v) -> environment(k, v) }
+    val seedDbOut = providers.gradleProperty("eratwSeedDbOut").orNull
+        ?: rootProject.layout.buildDirectory.file("qol-seed/qol_data.db").get().asFile.absolutePath
+    environment("ERATW_SEED_DB_OUT", seedDbOut)
 }

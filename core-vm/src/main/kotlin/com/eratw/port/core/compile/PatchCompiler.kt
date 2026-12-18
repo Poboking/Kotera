@@ -197,7 +197,7 @@ class PatchCompiler(
     // 261111 实测「拿不到非空指纹」的 base 标签全集 = 36 个（labelset 118,195 − signatures
     // 118,159）：7 个合成事件入口 + 1 个禁载事件成员 + 28 个非事件函数（全部位于禁载目录
     // DLC/AI对话补丁，base 侧编译成空体保留标签名）——改判后这 28 个键从「撞名硬拒」
-    // 变为「降级覆盖装载 + ABI 未校验告警」。判据取证与附表见 docs/agent/RECON-R7-NOFINGERPRINT.md。
+    // 变为「降级覆盖装载 + ABI 未校验告警」。判据取证与附表见 docs/RECON-R7-NOFINGERPRINT.md。
 ) {
 
     /** 补丁源文件（相对路径用于报错定位与 `position` 字段；文本按 UTF-8 解码后的形态）。 */

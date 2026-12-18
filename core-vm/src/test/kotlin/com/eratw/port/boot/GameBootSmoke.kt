@@ -312,7 +312,7 @@ object GameBootSmoke {
         // spec: ConfigData.cs:107 出厂 false、判定 UserDefinedVariableData.cs:465-475）在**编译之前**取一次值，
         // 使「装置预解析」与「运行期注册」两栏读数同源（旧口径里 RealCorpusCompile 的 dimCfg 没吃到开关，
         // 报告第 26 行长期停在 7130/71，与运行期 7196/5 对不上）。取值函数仍是唯一入口 systemSaveInBinaryFrom。
-        val bootOverrides = loadConfigOverrides(gameRoot)
+        val bootOverrides = loadConfigOverrides((gameRoot).toString())
         val saveInBinary =
             SystemVariableBootstrap.systemSaveInBinaryFrom(bootOverrides)
         // M11-E bootcfg（遗留项④）：解析期三键 `CompatiRAND` / `SystemNoTarget` /
@@ -375,7 +375,7 @@ object GameBootSmoke {
             // `LOADTEXT`（:50）、`GCREATEFROMFILE RM_TITLE, "title.webp"`（:7）。
             // 未接 fileOps 时 GCREATEFROMFILE 直接 CodeEE（GraphicsMethods.kt:90）。
             // 写请求在本装置一律拒绝（见 ConsoleBuiltinHost KDoc 的语料只读铁律）。
-            val host = ConsoleBuiltinHost(gameRoot, console)
+            val host = ConsoleBuiltinHost((gameRoot).toString(), console)
             bootHost = host
             val gameData = GameDataLoader.load(corpus.root.parent?.resolve("CSV") ?: corpus.root)
             val st = VariableStore(
@@ -463,7 +463,7 @@ object GameBootSmoke {
             // 单条坏表降级成告警、不炸装载（ErhLoader.cs:328-332），清单并进 runtimeNotes 上报。
             run {
                 val erdWarn = ArrayList<String>()
-                if (useErd) UserKeywordTables.install(st, gameRoot, erdWarn)
+                if (useErd) UserKeywordTables.install(st, (gameRoot).toString(), erdWarn)
                 if (erdWarn.isNotEmpty()) {
                     runtimeNotes.add("ERD 挂载告警 ${erdWarn.size} 条：" + erdWarn.take(3).joinToString(" | "))
                 }

@@ -114,7 +114,7 @@ class DlcPagingReproTest {
         )
 
         val program = ProgramLoader.loadMapped(erbcDir.resolve("program.erbc"))
-        val metadata = BootMetadata.read(erbcDir.resolve("program.meta"))
+        val metadata = BootMetadata.read((erbcDir.resolve("program.meta")).toString())
         return GameSession(
             gameRoot = gameRoot,
             program = program,

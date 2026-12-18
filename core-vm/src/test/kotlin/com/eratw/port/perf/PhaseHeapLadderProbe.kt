@@ -260,7 +260,7 @@ internal class PhaseHeapLadderProbe {
         val tLoad = System.nanoTime()
         val program = ProgramLoader.loadMapped(programFile, compat = false, flatStatements = flatOn)
         println("[ladder] program 装载 ${(System.nanoTime() - tLoad) / 1_000_000} ms")
-        var metadata: BootMetadata? = BootMetadata.read(metaFile)
+        var metadata: BootMetadata? = BootMetadata.read((metaFile).toString())
         seamGc("meta→session")
         val tSess = System.nanoTime()
         val session = GameSession(

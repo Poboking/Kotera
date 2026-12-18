@@ -11,8 +11,8 @@
 //! DT_COLUMN_OPTIONS）已按 `ArgBuilders.kt` 与 `ErbcWriter.kt` 的 `ArgTag` 表逐字段接入本表。
 //!
 //! 语义权威：
-//! - Kotlin core-vm/src/main/kotlin/com/eratw/port/core/stmt/ArgBuilders.kt（构造判据）与
-//!   core-vm/src/main/kotlin/com/eratw/port/core/code/ErbcWriter.kt:889-1142（参数记录字段序）；
+//! - Kotlin core-vm/src/jvmMain/kotlin/com/eratw/port/core/stmt/ArgBuilders.kt（构造判据）与
+//!   core-vm/src/jvmMain/kotlin/com/eratw/port/core/code/ErbcWriter.kt:889-1142（参数记录字段序）；
 //! - C# reference/emuera-cs/MinorShift.Emuera.GameProc.Function/ArgumentParser.cs 的
 //!   *_ArgumentBuilder（逐族锚见 args.rs 各 *_ast 的 KDoc）。
 
@@ -72,10 +72,6 @@ pub(crate) const PLAIN_INSTR_ARGS: &[(&str, &str)] = &[
     ("PRINT_EXP", "INT_EXPRESSION"),
     ("PRINT_MARK", "INT_EXPRESSION"),
     ("PRINT_PALAM", "INT_EXPRESSION"),
-    ("PRINT_IMG", "SP_PRINT_IMG"),
-    ("CALLTRAIN", "INT_EXPRESSION"),
-    ("ADDSPCHARA", "INT_ANY"),
-    ("INPUTMOUSEKEY", "EXPRESSIONS"),
     ("PRINT_TALENT", "INT_EXPRESSION"),
     ("PRINTCPERLINE", "SP_GETINT"),
     ("POWER", "SP_POWER"),
@@ -187,7 +183,7 @@ mod tests {
         assert!(!supported_code("INPUT"));
         // 计数随表扩张：72 是 SETBIT 一族的初值；l06 补入 SAVECHARA / SAVEDATA /
         // SETIMAGELAYERL / DT_COLUMN_OPTIONS 四码后为 76；wave/rustcover 再补 25 码后为 101。
-        assert_eq!(PLAIN_INSTR_ARGS.len(), 105);
+        assert_eq!(PLAIN_INSTR_ARGS.len(), 101);
     }
 
     /// SETBIT：双实参 → 目标 + 位号列（ArgTag.BIT=7，ErbcWriter.kt:899-902）。

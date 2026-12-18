@@ -4,6 +4,12 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
+ * C 档：mmap-堆外。
+ * 为什么不能走端口：本文件用 `ByteBuffer.allocateDirect` 堆外 direct buffer 驻留合成像素，
+ * 属 JVM 专有堆外内存能力；通用字节端口若落 Java 堆会改变 149 MiB 级像素驻留的内存形状，不能等价替换。
+ * iOS 侧替代 API：`NSMutableData` / `IOSurface` / `CVPixelBuffer` 托管像素，或
+ * `NSData(contentsOfFile:options:.mappedIfSafe)` 映射落盘载荷。
+ *
  * 合成图像素的**堆外住所**（direct buffer / native 字节）：把「画过的」像素整幅搬出 Java 堆，
  * 换成一个可直接拷回的句柄 —— 与「压成 PNG 留在堆里」是同一件事的两条实现，区别只在**代价形状**。
  *

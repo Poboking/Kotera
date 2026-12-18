@@ -143,7 +143,7 @@ class SidecarPairSaveTest {
         val port = FakePort(svc, { storage }, { }, { setOf("school.mod") })
         port.corruptCapture = corruptCapture
         port.shiftBinding = shiftBinding
-        SidecarSaveWiring.install(store, SidecarSaveWiring(port, temp))
+        SidecarSaveWiring.install(store, SidecarSaveWiring(port, (temp).toString()))
         val fs = FileSystemOps(
             store,
             RootedSaveFileIo(temp),
@@ -262,7 +262,7 @@ class SidecarPairSaveTest {
             PackageShortIdRegistry(),
         )
         val port = FakePort(svc, { storage }, { }, { setOf("school.mod") })
-        SidecarSaveWiring.install(store, SidecarSaveWiring(port, temp))
+        SidecarSaveWiring.install(store, SidecarSaveWiring(port, (temp).toString()))
         val fs = FileSystemOps(
             store,
             RootedSaveFileIo(temp),

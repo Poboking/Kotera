@@ -12,14 +12,14 @@
 //! - 收尾 `cb.build(entry)` → `Program::encode()` 落 `program.erbc`，
 //!   [`crate::sidecars::stmt_idx_from_program`] 落 `program.stmt.idx`。
 //!
-//! 已知未闭合面（逐字节收敛的后续棒，见 `docs/agent/TASKLIST-ENGINE-AUTONOMY.md`）：
+//! 已知未闭合面（逐字节收敛的后续棒，见 `docs/TASKLIST-ENGINE-AUTONOMY.md`）：
 //! 1. 语料里本就未定义的静态 `_CALL` 目标尚无 0 参空体桩重试（Kotlin `CorpusCompile.kt:1468-1480`）；
 //! 2. 表达式池根的 span 敏感 memo / Binary / FormString / 尾根逐站点回填仍在 family 侧；
 //! 3. `manifest` 的 compiler-digest / 语料路径锚点随构建环境变化。
 //!
 //! 本模块不读基线、不灌池、不做容差；所有值来自语料与随仓表。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -27,7 +27,7 @@ use crate::family::{self, Calls, Unit};
 use crate::ir::CodeBuilder;
 use crate::stmt::FunctionTables;
 use crate::tables::OpcodeTable;
-use crate::types::{ErbccError, Outcome, EXIT_OK};
+use crate::types::{ErbccError, Outcome, EXIT_FAIL, EXIT_OK};
 
 /// 无 java 编译入口（`erbcc compile --rust --corpus <dir> --out <dir> [--jobs N]`）。
 ///
@@ -44,18 +44,218 @@ fn cache_jobs_for(jobs: usize) -> usize {
     (jobs * 4).clamp(8, 32)
 }
 
+/// Kotlin `stubParams`（`CorpusCompile.kt:2327-2332`）：降级桩的形参名恒为 `ARG0..ARG{n-1}`。
+/// `arity` = 函数头声明的形参个数；n = if(arity > 0) arity else argInt+argStr（无参时为 0）。
+fn stub_param_names(arity: i32) -> Vec<String> {
+    (0..arity.max(0) as usize).map(|i| format!("ARG{i}")).collect()
+}
+
+/// 单个 unit 的一次发射产物（局部 pc；全局池在归并期按装载序提交）。
+struct UnitEmit {
+    code: Vec<crate::ir::Inst>,
+    lines: Vec<i32>,
+    /// `(本 unit 局部 pc, 目标函数名)`：归并期加 `entry` 后回填 `_CALL.a`。
+    call_targets: Vec<(u32, String)>,
+    labels: Vec<(String, i32)>,
+    next_temp: usize,
+    /// 静态调用点实参站点（`eval_pc` 是**局部** pc，发射时 `base_pc=0`）。
+    ref_sites: Vec<family::RefArgSite>,
+    /// 段 7 调用点（`pc` 是局部 pc）。
+    call_args: Vec<crate::ir::CallSite<'static>>,
+    pools: crate::shard_relocation::UnitPools,
+    /// 兼容档编译期降级：原发射错误（`None` = 正式体成功）。
+    degraded_reason: Option<String>,
+}
+
+/// 在私有 `CodeBuilder` 里发射一个 unit 并把 `Pred` 流压成 `Inst + line`。
+/// 失败留给调用方决定（严格档跳过 / 兼容档降级桩）。
+fn emit_unit_scratch(
+    u: &Unit,
+    temp_base: usize,
+    ops: &OpcodeTable,
+    calls: &Calls,
+    decls: &family::DeclTypes,
+) -> Result<UnitEmit, String> {
+    let mut scratch = CodeBuilder::new();
+    let (preds, labels, next_temp, ref_sites, pools) = family::emit_unit_at_with_temp_base(
+        u,
+        ops,
+        calls,
+        decls,
+        &mut scratch,
+        0, // 局部 pc：绝对 pc 在归并期统一 + entry
+        temp_base,
+    )?;
+    let mut code = Vec::with_capacity(preds.len());
+    let mut lines = Vec::with_capacity(preds.len());
+    let mut call_targets: Vec<(u32, String)> = Vec::new();
+    for (local_pc, p) in preds.iter().enumerate() {
+        code.push(p.inst);
+        lines.push(p.line);
+        if let Some(target) = &p.target {
+            call_targets.push((local_pc as u32, target.clone()));
+        }
+    }
+    Ok(UnitEmit {
+        code,
+        lines,
+        call_targets,
+        labels,
+        next_temp,
+        ref_sites,
+        call_args: scratch.into_call_args(),
+        pools,
+        degraded_reason: None,
+    })
+}
+
+/// WAVE-18 协议面选项（`erbcc compile --rust` 的 `--mode compat` / `--allow-parse-failures` /
+/// `--require-fold` / `--foreign-corpus` / `--erb-disable*` / `--native-plugins` 投影）。
+/// 语义以 Kotlin `Main.kt:cmdCompile` + `CorpusCompile.kt` 为唯一 oracle；缺省 = 严格档、
+/// 无禁载规则、账本默认启用集。
+#[derive(Debug, Clone, Default)]
+pub struct RustCompileOptions {
+    pub compat: bool,
+    pub allow_parse_failures: Option<PathBuf>,
+    pub require_fold: bool,
+    pub foreign_corpus: bool,
+    pub native_plugins: Option<String>,
+    pub erb_disable: Option<PathBuf>,
+    pub erb_disable_permanent: Option<PathBuf>,
+}
+
+/// Kotlin `Main.kt:801-806` 的清单来源存在性判据：`相对路径:行号` 的源文件不在语料根里 ⇒
+/// 是「口上包没复制进来 / 换了语料根 / 包已撤下」，不是行号漂移。
+fn listed_source_missing(corpus_root: &Path, entry: &str) -> bool {
+    let rel = match entry.rfind(':') {
+        Some(i) => &entry[..i],
+        None => return false,
+    };
+    if rel.is_empty() {
+        return false;
+    }
+    !corpus_root.join(rel).is_file()
+}
+
+/// Kotlin `Main.kt:683-760` 的 `--allow-parse-failures` 门：清单必须与本次实际失败集合
+/// （`file:line`，去重保序）逐项相等 —— 多一条 = 清单外的失败；少一条 = 清单过期或源文件
+/// 不在语料根。门不过返回 `Ok(Err(EXIT_FAIL))`，此时调用方在落盘前退出（产物一个字节不写）。
+fn allowlist_gate(
+    allow_list: &Path,
+    corpus_root: &Path,
+    failures: &[family::ParseFailure],
+) -> Outcome<Result<(), i32>> {
+    let raw = std::fs::read_to_string(allow_list)
+        .map_err(|e| ErbccError::Io(format!("读容错清单 {} 失败: {e}", allow_list.display())))?;
+    let mut expected: Vec<String> = Vec::new();
+    let mut expected_set: HashSet<String> = HashSet::new();
+    for line in raw.lines() {
+        let t = line.strip_prefix('\u{feff}').unwrap_or(line).trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        let norm = t.replace('\\', "/");
+        if expected_set.insert(norm.clone()) {
+            expected.push(norm);
+        }
+    }
+    let mut actual: Vec<String> = Vec::new();
+    let mut actual_set: HashSet<String> = HashSet::new();
+    for f in failures {
+        let k = format!("{}:{}", f.file, f.line);
+        if actual_set.insert(k.clone()) {
+            actual.push(k);
+        }
+    }
+    if expected.is_empty() && actual.is_empty() {
+        eprintln!(
+            "[erbcc] 兼容档：清单 0 条在册、本次编译 0 条失败 ⇒ 未降级任何切片，产物与严格档逐字节一致（degraded-slices 段不写）；出包请用 -PcompileMode=strict，只有语料里确有「不许改源」的失败时才往清单里登记"
+        );
+        return Ok(Ok(()));
+    }
+    let unexpected: Vec<&String> = actual
+        .iter()
+        .filter(|k| !expected_set.contains(k.as_str()))
+        .collect();
+    let stale: Vec<&String> = expected
+        .iter()
+        .filter(|k| !actual_set.contains(k.as_str()))
+        .collect();
+    let mut failed = false;
+    if !unexpected.is_empty() {
+        failed = true;
+        eprintln!("容错清单外的失败 {} 条（容错档不放行）:", unexpected.len());
+        for k in unexpected.iter().take(50) {
+            eprintln!("  {k}");
+        }
+    }
+    if !stale.is_empty() {
+        failed = true;
+        let absent: Vec<&String> = stale
+            .iter()
+            .copied()
+            .filter(|k| listed_source_missing(corpus_root, k))
+            .collect();
+        let drifted: Vec<&String> = stale
+            .iter()
+            .copied()
+            .filter(|k| !listed_source_missing(corpus_root, k))
+            .collect();
+        if !absent.is_empty() {
+            eprintln!(
+                "容错清单的源文件不在语料根（{}）里：{} 项 —— 口上包没复制进来 / 换了语料根 / 包已撤下（不是行号漂移，别去对行号）——先确认包在不在根里，再决定重登清单还是回严格档:",
+                corpus_root.display(),
+                absent.len()
+            );
+            for k in absent.iter().take(50) {
+                eprintln!("  {k}");
+            }
+        }
+        if !drifted.is_empty() {
+            eprintln!(
+                "容错清单已过期：{} 项在本次编译中未命中（源已修好或行号漂移）——请删掉这些清单项并回到严格档:",
+                drifted.len()
+            );
+            for k in drifted.iter().take(50) {
+                eprintln!("  {k}");
+            }
+        }
+    }
+    if failed {
+        return Ok(Err(EXIT_FAIL));
+    }
+    eprintln!(
+        "[erbcc] 兼容档：{} 条预期内失败，切片降级为入口 THROW 桩随包（调用时立刻抛原版 CalledFailedFunc 文案，等价原版「该函数不可用」）；清单 {}",
+        actual.len(),
+        allow_list.display()
+    );
+    Ok(Ok(()))
+}
+
 pub fn run_rust_only(
     repo_root: &Path,
     corpus_root: &str,
     out_dir: &Path,
     jobs: usize,
-    // 上游 PERF 波：CLI 档成功时 `process::exit(0)` 省析构；进程内档（集成测试）走正常返回。
     exit_on_success: bool,
-    // `--engine-profile` 三档门控（见 `engine_profile` 模块 KDoc）。
-    profile: Option<&'static crate::engine_profile::Profile>,
-    // `--engine-report <json 路径>`：目标档缺口报告（见 `engine_report` 模块 KDoc）。
-    // `None` = 不写报告，收集层不开（零开销、产物与行为逐字节不变）。
-    report_path: Option<&Path>,
+) -> Outcome<i32> {
+    run_rust_only_with_options(
+        repo_root,
+        corpus_root,
+        out_dir,
+        jobs,
+        exit_on_success,
+        &RustCompileOptions::default(),
+    )
+}
+
+pub fn run_rust_only_with_options(
+    repo_root: &Path,
+    corpus_root: &str,
+    out_dir: &Path,
+    jobs: usize,
+    exit_on_success: bool,
+    opts: &RustCompileOptions,
 ) -> Outcome<i32> {
     let corpus = PathBuf::from(corpus_root);
     if !corpus.is_dir() {
@@ -78,6 +278,64 @@ pub fn run_rust_only(
     } else {
         corpus.clone()
     };
+
+    // ---- WAVE-18：NativePlugin 装配 + ERB 禁载计划（Kotlin `Main.kt:577-606`）----
+    //
+    // 顺序与 oracle 一致：装配解析（未知 id → Usage/exit 2，必须挡在落盘之前）→ 打启用行 →
+    // 解析 `--erb-disable`/`--erb-disable-permanent` 清单（各自校验 + 与启用插件前缀冲突）→
+    // 合并计划并打规则数行。派生规则 = 账本里**禁用**插件声明的 ERB 前缀（随启用集切换）。
+    let ledger = crate::native_plugins::load(repo_root)?;
+    let selected = crate::native_plugins::select(&ledger, opts.native_plugins.as_deref())
+        .map_err(ErbccError::Usage)?;
+    let active_label = if selected.active_ids.is_empty() {
+        "(无)".to_string()
+    } else {
+        selected.active_ids.join("、")
+    };
+    eprintln!(
+        "[native-plugins] 启用 {active_label}  常量覆盖 {} 项",
+        selected.const_overrides.len()
+    );
+    let pending = match &opts.erb_disable {
+        Some(p) => {
+            let rules = crate::erb_policy::parse_disable_rules(p, "--erb-disable")?;
+            crate::erb_policy::reject_enabled_plugin_conflicts(
+                &rules,
+                &selected.enabled_prefixes,
+                p,
+                "--erb-disable",
+            )?;
+            rules
+        }
+        None => Vec::new(),
+    };
+    let permanent = match &opts.erb_disable_permanent {
+        Some(p) => {
+            let rules = crate::erb_policy::parse_disable_rules(p, "--erb-disable-permanent")?;
+            crate::erb_policy::reject_enabled_plugin_conflicts(
+                &rules,
+                &selected.enabled_prefixes,
+                p,
+                "--erb-disable-permanent",
+            )?;
+            rules
+        }
+        None => Vec::new(),
+    };
+    let disabled_rules = crate::erb_policy::merge_rules(
+        &selected.derived_disable_rules,
+        &pending,
+        &permanent,
+    );
+    if !disabled_rules.is_empty() {
+        eprintln!(
+            "[erb-disable] 规则 {} 条（待适配：派生 {} + 追加 {}；永久 {}）",
+            disabled_rules.len(),
+            selected.derived_disable_rules.len(),
+            pending.len(),
+            permanent.len()
+        );
+    }
 
     // PERF-12/13 极端优化（2026-12-07，第 2 轮）：计时器**上移到进程入口**。
     //
@@ -120,70 +378,23 @@ pub fn run_rust_only(
         |e| ErbccError::Io(format!("读 funcodes.tsv 失败: {e}")),
     )?)
     .map_err(|e| ErbccError::Io(format!("funcodes.tsv 解析失败: {e}")))?;
-    // `--engine-profile`：装上本轮档位（进程级只读配置，见 `engine_profile::active` 的 KDoc）。
-    // 生效点在**下游两处**，不在这里改表：
-    // - 语句层行首分派（`StmtParser::parse_code_line`：命令/方法腿按档位放行）；
-    // - 表达式层函数面（`LooseTables::profile_blocked`：只进报告，不改类型判定）。
-    // 这样全量表始终在手上，被裁名才认得出「本来是内建、只是本档没有」，不会静默退化成变量。
-    if let Some(p) = profile {
-        crate::engine_profile::install(Some(p))
-            .map_err(|e| ErbccError::Io(format!("档位装载失败: {e}")))?;
-        eprintln!(
-            "engine-profile: {}（engine={} version={} family={}）；函数面 {} 个 / 行首合法 {} 个",
-            p.target.profile_id,
-            p.target.engine,
-            p.target.version,
-            p.target.family,
-            p.functions.len(),
-            p.commands.len()
-        );
-    }
-    // `--engine-report`：开启缺口收集（只在本轮真要写报告时开；关闭态热路径只读一次原子量）。
-    // 语料文件表同时提前算出来 —— 报告的 `files` 与「按装载序排行」都要它，而清单相位
-    // 本来也要同一份（最后那段 `source_entries` 直接复用，不重复走树）。
-    let mut report_sources: Option<Vec<crate::types::HashEntry>> = None;
-    if report_path.is_some() {
-        if profile.is_none() {
-            // 参数面已经挡过（Kotlin `engineReportArgError` 同判决），这里只是防御性兜底。
-            return Err(ErbccError::Usage(
-                "--engine-report 需要配合 --engine-profile 使用".into(),
-            ));
-        }
-        crate::engine_report::arm();
-        report_sources = Some(crate::manifest::source_entries(&erb_root)?);
-    }
     let ops = OpcodeTable::from_tsv(&std::fs::read_to_string(data.join("opcodes.tsv")).map_err(
         |e| ErbccError::Io(format!("读 opcodes.tsv 失败: {e}")),
     )?)
     .map_err(|e| ErbccError::Io(format!("opcodes.tsv 解析失败: {e}")))?;
     tm.lap("boot-tables");
 
-    // ---- 词法器配置（三层配置链，对齐 Kotlin `CorpusCompile.kt:624-626`）+ ERH 宏表 ----
-    // 口径 = `EmueraConfigParser.loadChainFromDisk`（spec: `ConfigData.cs:479-510`）：
-    // `CSV/_default.config`（缺则 `default.config`）→ `emuera.config` → `CSV/_fixed.config`
-    // （缺则 `fixed.config`），后层覆盖前层、缺层静默跳过。此前只读 `<game-root>/emuera.config`
-    // 一层 ⇒ 第三方语料把 `SystemIgnoreTripleSymbol` 写在 CSV 里时全部漏读（eraMaouEx 判例：
-    // `CSV/_fixed.config` 的 `FORM中の三連記号を展開しない:YES` 读不到，FORM 串的 `===`/`***`
-    // 被当三连记号展开点，段 3 差 124 B、meta 差 8 B）。
-    //
-    // 已无 `--emuera-config` 单文件通道：单文件是三层链的真子集，链才是权威口径。
-    let (flags, lex_warnings) = crate::config::SystemLexerFlags::from_game_root(&game_root);
-    for w in &lex_warnings {
-        eprintln!("警告: {w}");
+    // ---- 词法器配置（加载 game-root/emuera.config，对齐基线 allow_full_space=false）+ ERH 宏表 ----
+    let mut lex_args: Vec<String> = Vec::new();
+    let emu_config = game_root.join("emuera.config");
+    if emu_config.is_file() {
+        lex_args.push("--emuera-config".to_string());
+        lex_args.push(emu_config.to_string_lossy().into_owned());
     }
-    let chain = crate::config::chain_files(&game_root);
-    let mut cfg = crate::lexer::LexerConfig::from_system(flags);
-    eprintln!(
-        "lexer-config: {}（配置链命中 {} 层：{}）",
-        crate::config::describe_flags(flags, "三层链 CSV/_default → emuera → CSV/_fixed"),
-        chain.len(),
-        chain
-            .iter()
-            .map(|(_, p)| p.display().to_string())
-            .collect::<Vec<_>>()
-            .join(" → ")
-    );
-    let macros = crate::config::attach_erh_macros(&mut cfg, &erb_root);
+    let (mut cfg, note) = crate::config::lexer_config_from_cli(&lex_args);
+    eprintln!("lexer-config: {note}");
+    let macros = crate::config::attach_erh_macros(&mut cfg, &erb_root)
+        .map_err(|e| ErbccError::Io(format!("ERH 宏表装载失败: {e}")))?;
     eprintln!(
         "erh-macros: {} 个 / ERH {} 份 / 留痕 {} 条",
         macros.macros.len(),
@@ -203,18 +414,43 @@ pub fn run_rust_only(
     } else {
         None
     };
+    // ---- WAVE-18：`--require-fold` 常量折叠数据面闸（Kotlin `CorpusCompile.kt:687-710`）----
+    //
+    // 判据三件（按 oracle 顺序）：CSV 目录装载失败 / 内置关键字名表为空 / ERD 关键字表为空
+    // （ERD 空只在 UseERD 开启且**非** `--foreign-corpus` 时算缺失 —— 第三方游戏可以没有
+    // 用户 ERD 表）。任一缺失 ⇒ `编译中止：…` 落 stderr、exit 1，不落任何产物。
+    let mut fold_missing: Vec<String> = Vec::new();
+    let erd_enabled = crate::config::use_erd_enabled(&game_root);
     if let Some(csv) = &csv_dir {
         let mut kt = crate::keywords::KeywordTables::load(csv);
         tm.lap("kw-csv");
         kt.load_erd(&[erb_root.clone()], &[csv.clone()]);
         tm.lap("kw-erd");
+        if kt.is_empty() {
+            fold_missing.push("内置关键字名表为空".to_string());
+        }
+        if erd_enabled && kt.erd_len() == 0 && !opts.foreign_corpus {
+            fold_missing.push(format!("ERD 关键字表为空：{}", game_root.display()));
+        }
         crate::expr::set_keyword_tables(kt);
         tm.lap("kw-install");
         eprintln!("keyword-tables: 已装载（{}）", csv.display());
     } else {
         eprintln!("keyword-tables: 空（未找到 CSV/ 目录）");
+        fold_missing.push(format!(
+            "CSV 目录装载失败：{}",
+            game_root.join("CSV").display()
+        ));
     }
     tm.lap("boot-keywords");
+    if opts.require_fold && !fold_missing.is_empty() {
+        let msg = format!(
+            "常量关键字解析期折叠的数据面缺失（{}）：折叠为 0 会让产物退回运行期按名查表（真机即「…csv 中未定义关键字」）",
+            fold_missing.join("；")
+        );
+        eprintln!("编译中止：{msg}");
+        return Ok(EXIT_FAIL);
+    }
 
     // 语料缓存已在入口同步装载（见上）；这里只把读数打出来。
     let (_, cached_bytes) = crate::corpus_cache::stats();
@@ -224,8 +460,27 @@ pub fn run_rust_only(
     );
 
     // ---- 语料前端（R9-A 装载序 = defIndex 序）----
-    let units = family::collect_jobs(&erb_root, &funcs, &ops, &cfg, jobs)
-        .map_err(|e| ErbccError::Io(format!("语料前端失败: {e}")))?;
+    // WAVE-18：带协议面选项的语料前端（禁载规则整文件空体桩 / 兼容档解析失败切片 THROW 桩 +
+    // 失败清单）。缺省选项（`run_rust_only` 旧入口）⇒ 规则空、compat=false，与旧行为一致。
+    let collect_opts = family::CollectOptions {
+        disable_rules: disabled_rules.clone(),
+        compat: opts.compat,
+    };
+    let outcome = family::collect_jobs_with_options(
+        &erb_root,
+        &funcs,
+        &ops,
+        &cfg,
+        jobs,
+        &collect_opts,
+    )
+    .map_err(|e| ErbccError::Io(format!("语料前端失败: {e}")))?;
+    let units = outcome.units;
+    let mut failures: Vec<family::ParseFailure> = outcome.failures;
+    let disabled_files: Vec<String> = outcome.disabled_files;
+    let stub_set: std::collections::HashSet<(String, i32)> =
+        outcome.stub_units.iter().cloned().collect();
+    let parse_failures_count = failures.len();
     eprintln!("source-units: {}", units.len());
     // ---- 未支持 / 未测量语句 fail-closed（GOTOFORM-FAMILY-1 收口面）----
     //
@@ -236,46 +491,7 @@ pub fn run_rust_only(
     //
     // 判据只认**将要发射的 unit**（`units` 已是装载序、已排除禁载文件），不存在
     // "被禁载文件里的未支持语句也拦人"的误红。
-    //
-    // 报告上下文（`--engine-report`）：文件数/装载序都取自上面提前算好的语料文件表。
-    let report_ctx = match (&report_path, profile, &report_sources) {
-        (Some(p), Some(prof), Some(sources)) => {
-            let mut file_rank = std::collections::HashMap::with_capacity(sources.len());
-            for (i, e) in sources.iter().enumerate() {
-                file_rank.insert(e.rel_path.clone(), i);
-                file_rank.insert(e.rel_path.replace('/', "\\"), i);
-            }
-            Some(ReportCtx {
-                path: p.to_path_buf(),
-                corpus_root: corpus_root.to_string(),
-                profile: prof,
-                files: sources.len(),
-                file_rank,
-            })
-        }
-        _ => None,
-    };
-    // 顺序（归并裁决）：解析失败的 strict 判决先于覆盖率闸 —— 两类都拦（都 exit 1、都不落产物），
-    // 但先报的那一面必须是 `文件:行号` 的精确面。
-    //
-    // **只在显式给 `--engine-profile` 时生效**（硬约束 I7）：缺省档不做这道判决，覆盖率闸
-    // 照旧是唯一闸门，退出码与产物与接线前逐字节一致 —— 上游缺省档对「有切片解析失败」的
-    // 语料仍是「跳过该切片 + 覆盖率闸兜底」，本路不改变它。
-    if profile.is_some() {
-        if let Err(e) = strict_parse_fail_precheck(&units) {
-            // Kotlin `Main.kt:644-688`：先写报告、后取退出码（strict 拒落盘也要完整落盘命中）。
-            if let Some(ctx) = &report_ctx {
-                write_engine_report(ctx, &units, 0)?;
-            }
-            return Err(e);
-        }
-    }
-    if let Err(e) = fail_closed_on_uncovered(&units) {
-        if let Some(ctx) = &report_ctx {
-            write_engine_report(ctx, &units, 0)?;
-        }
-        return Err(e);
-    }
+    fail_closed_on_uncovered(&units)?;
     // 本 lap 含 `form_brace::init`（在 `collect_jobs` 内部、其自带计时之前）—— 这就是
     // 旧版打点表里那 30 s 黑箱的落点。
     tm.lap("collect-total");
@@ -287,12 +503,32 @@ pub fn run_rust_only(
     // 502 s 到落盘才开始）。这里按 `u.file` 分组：每文件只读一次、只切一次行，
     // 再按 `u.line` 取标签行。解析口径与旧实现逐字相同（同一 `find_label_line_in` +
     // `parse_label_param_names`，含 BOM 剥离与 10 行窗口回退）。
-    let all_param_names = precompute_param_names(&erb_root, &units);
+    let mut all_param_names = precompute_param_names(&erb_root, &units)
+        .map_err(|e| ErbccError::Io(format!("参数名预计算失败: {e}")))?;
+    // WAVE-18：桩化 unit 的形参名走 Kotlin `stubParams` 口径（ARG0..ARG{n-1}），不再回源标签行
+    // 解析 —— 与 oracle 的「降级体 + stubParams(def)」一致。
+    for (i, u) in units.iter().enumerate() {
+        if stub_set.contains(&(u.file.clone(), u.line)) {
+            all_param_names[i] = stub_param_names(u.arity);
+        }
+    }
     tm.lap("param-names");
     let calls = Calls::from_units(&units);
     tm.lap("calls");
     // 记忆版：`collect_impl` 已扫过同一根，这里直接拿 `Arc`（省一次 1.0–1.6 s 的 ERH 全扫）。
-    let decls = family::scan_decl_types_cached(&erb_root);
+    // 读失败 fail-closed：沿 `Err` 上抛并点名文件，不当空内容。
+    let decls = family::scan_decl_types_cached(&erb_root)
+        .map_err(|fs| {
+            let shown: Vec<String> = fs
+                .iter()
+                .map(|(p, e)| format!("{}: {e}", p.display()))
+                .collect();
+            ErbccError::Io(format!(
+                "ERH 全局 #DIM 扫描读失败 {} 个文件：{}",
+                fs.len(),
+                shown.join("; ")
+            ))
+        })?;
     tm.lap("decl-scan");
 
     // ---- 共享 builder：按 collect/defIndex 序逐 unit 发射 ----
@@ -303,8 +539,6 @@ pub fn run_rust_only(
     let mut ref_sites: Vec<family::RefArgSite> = Vec::new();
     let mut emitted = 0usize;
     let mut skipped = 0usize;
-    // 被跳过的切片逐条留痕（严格档拒落盘时要原样上屏，见收尾处的 strict 判决）。
-    let mut skip_notes: Vec<String> = Vec::new();
     let mut with_params = 0usize;
 
     // 每个名字在 units 里的**最后出现下标**：非事件重名组只有它持裸名，其余持 `name#defIndex`
@@ -443,92 +677,47 @@ pub fn run_rust_only(
     // 并行产物刻意**不带 `Pred`**：`Pred` 只在发射器内部有用（`target` 回填 `_CALL`、
     // `hint` 供探查器），归并只需要 `Inst` + 行号。在 worker 里就地压成 16 B 的 `Inst`，
     // 122,289 × `Vec<Pred>` 同时驻留的峰值内存随之砍掉三分之二。
-    struct UnitEmit {
-        code: Vec<crate::ir::Inst>,
-        lines: Vec<i32>,
-        /// `(本 unit 局部 pc, 目标函数名)`：归并期加 `entry` 后回填 `_CALL.a`。
-        call_targets: Vec<(u32, String)>,
-        labels: Vec<(String, i32)>,
-        next_temp: usize,
-        /// 静态调用点实参站点（`eval_pc` 是**局部** pc，发射时 `base_pc=0`）。
-        ref_sites: Vec<family::RefArgSite>,
-        /// 段 7 调用点（`pc` 是局部 pc）。
-        call_args: Vec<crate::ir::CallSite<'static>>,
-        pools: crate::shard_relocation::UnitPools,
-    }
-
     // 待发射清单：probe 失败的 unit 在旧实现里连正式遍都不进（「probe 先失败」口径），
     // 这里在调度前就滤掉，归并期保持 uidx 升序（= ADR-006 装载序）。
+    // WAVE-18：兼容档不滤除 —— 进正式遍（temp_base 取 0），发射失败后由 worker 降级成
+    // 入口 THROW 桩（等价 Kotlin `compileOne` 的 catch 回退）；严格档保持旧口径（跳过）。
     let mut todo: Vec<(usize, &Unit, usize)> = Vec::with_capacity(units.len());
     for (uidx, u) in units.iter().enumerate() {
-        // 先看**解析失败**：这一类不是「本版没实现」，而是「这行根本解析不了」——Kotlin
-        // `--mode strict` 下整包拒落盘。原来它被 `note_unsupported` 静默吞掉，于是
-        // `--engine-profile` 挡下的行既不报错也不影响退出码，产物却少了几条语句（实测
-        // eratohoymaem v24 档下 6 处 TRYCALLFORMF/UPDATECHECK/EXISTFUNCTION 就是这样消失的）。
-        if let Some((line_no, msg)) = u.parse_fails.first() {
-            report_skip(
-                &mut skip_notes,
-                &mut skipped,
-                &u.name,
-                &u.file,
-                &format!(
-                    "解析失败 {} 条，首条 {}:{}: {msg}",
-                    u.parse_fails.len(),
-                    u.file,
-                    line_no + 1
-                ),
-            );
-            continue;
-        }
         match &probes[uidx] {
             Ok(t) => todo.push((uidx, u, *t)),
+            Err(_) if opts.compat => todo.push((uidx, u, 0)),
             Err(e) => {
-                report_skip(&mut skip_notes, &mut skipped, &u.name, &u.file, &e);
+                eprintln!("skip unit {} ({}): {e}", u.name, u.file);
+                skipped += 1;
             }
         }
     }
+    let compat = opts.compat;
     let mut emitted_all: Vec<Result<UnitEmit, String>> = crate::pipeline::map_preserving_order(
         &todo,
         jobs,
         |_| (),
         |_i, (_uidx, u, temp_base)| {
-            let mut scratch = CodeBuilder::new();
-            let out = family::emit_unit_at_with_temp_base(
-                u,
-                &ops,
-                &calls,
-                &decls,
-                &mut scratch,
-                0, // 局部 pc：绝对 pc 在归并期统一 + entry
-                *temp_base,
-            );
-            let (preds, labels, next_temp, ref_sites, pools) = match out {
-                Ok(v) => v,
-                // 对齐 Kotlin 单函数编译期异常 → 降级空体（CorpusCompile.kt:564-574）：
-                // run_unit 出错时 allocate_unit_pools 尚未执行，且本 unit 用的是**私有**
-                // builder，全局池零半写 ⇒ 丢弃整份 scratch 即可。
-                Err(e) => return Ok(Err(e)),
-            };
-            let mut code = Vec::with_capacity(preds.len());
-            let mut lines = Vec::with_capacity(preds.len());
-            let mut call_targets: Vec<(u32, String)> = Vec::new();
-            for (local_pc, p) in preds.iter().enumerate() {
-                code.push(p.inst);
-                lines.push(p.line);
-                if let Some(target) = &p.target {
-                    call_targets.push((local_pc as u32, target.clone()));
+            match emit_unit_scratch(u, *temp_base, &ops, &calls, &decls) {
+                Ok(w) => Ok(Ok(w)),
+                Err(e) => {
+                    if !compat {
+                        // 严格档：对齐旧口径，编译失败的 unit 跳过（调用方 unresolved）。
+                        return Ok(Err(e));
+                    }
+                    // 兼容档：清体降级为入口 THROW 桩重发（Kotlin `compileOne` catch →
+                    // `degradedBody(compat)` + `stubParams`）；桩也失败才真跳过。
+                    let mut stub: Unit = (*u).clone();
+                    family::degrade_unit_stub(&mut stub, true);
+                    match emit_unit_scratch(&stub, 0, &ops, &calls, &decls) {
+                        Ok(mut w) => {
+                            w.degraded_reason = Some(e);
+                            Ok(Ok(w))
+                        }
+                        Err(e2) => Ok(Err(format!("空体桩也失败: {e2}（原错误: {e}）"))),
+                    }
                 }
             }
-            Ok(Ok(UnitEmit {
-                code,
-                lines,
-                call_targets,
-                labels,
-                next_temp,
-                ref_sites,
-                call_args: scratch.into_call_args(),
-                pools,
-            }))
         },
     )
     .map_err(ErbccError::Io)?;
@@ -618,6 +807,7 @@ pub fn run_rust_only(
         let mut t_relink = Duration::ZERO;
         let mut t_join = Duration::ZERO;
         let mut t_loop = Duration::ZERO;
+        let mut compile_failures_count = 0usize;
 
         let loop_t = if merge_timing { Some(Instant::now()) } else { None };
         for (slot_idx, ((uidx, u, _temp_base), slot)) in
@@ -627,7 +817,24 @@ pub fn run_rust_only(
         let work = match slot {
             Ok(w) => w,
             Err(e) => {
-                report_skip(&mut skip_notes, &mut skipped, &u.name, &u.file, &e);
+                if compat {
+                    // 兼容档桩也发不出来：记一条编译失败（Kotlin `compileOne` 空体桩失败文案）。
+                    let is_event = crate::symbols_native::is_event_label_name(&u.name);
+                    let is_last = last_seen.get(u.name.as_str()) == Some(&uidx);
+                    let key = if is_event || !is_last {
+                        format!("{}#{}", u.name, uidx as i32 + 1)
+                    } else {
+                        u.name.clone()
+                    };
+                    failures.push(family::ParseFailure {
+                        file: u.file.clone(),
+                        line: u.line,
+                        message: format!("[{key}] {e}"),
+                    });
+                    compile_failures_count += 1;
+                }
+                eprintln!("skip unit {} ({}): {e}", u.name, u.file);
+                skipped += 1;
                 continue;
             }
         };
@@ -640,6 +847,7 @@ pub fn run_rust_only(
             ref_sites: unit_ref_sites,
             call_args: unit_call_args,
             pools,
+            degraded_reason,
         } = work;
         let entry = cb.here();
 
@@ -725,7 +933,17 @@ pub fn run_rust_only(
         sig_keys[uidx] = Some(sig_key.clone());
 
         // 形参名：驱动侧按 u.file/u.line 回源标签行解析（方案①，纯增量；不改动 familycmp）。
-        let param_names = all_param_names[uidx].clone();
+        let mut param_names = all_param_names[uidx].clone();
+        if let Some(reason) = degraded_reason {
+            // 兼容档编译期降级：失败按 Kotlin `compileOne` 记 `[sigKey] 原因`，形参名换 stubParams。
+            failures.push(family::ParseFailure {
+                file: u.file.clone(),
+                line: u.line,
+                message: format!("[{sig_key}] {reason}"),
+            });
+            compile_failures_count += 1;
+            param_names = stub_param_names(u.arity);
+        }
         if !param_names.is_empty() {
             with_params += 1;
         }
@@ -788,6 +1006,29 @@ pub fn run_rust_only(
                 t_join.as_millis(),
                 t_relink.as_millis()
             );
+        }
+        // WAVE-18：失败清单与兼容档读数（Kotlin `Main.kt:665-680` 摘要口径）。
+        if compat || !failures.is_empty() {
+            eprintln!("编译档：{}", if compat { "compat" } else { "strict" });
+            if !failures.is_empty() {
+                eprintln!(
+                    "编译失败 {} 条（至多列 50 条，格式 文件:行号）:",
+                    failures.len()
+                );
+                for f in failures.iter().take(50) {
+                    eprintln!("  {}:{} {}", f.file, f.line, f.message);
+                }
+            }
+            if compat {
+                eprintln!(
+                    "[erbcc] 编译：unit {}  成功 {}  失败（编译期降级）{}  解析失败 {}  跳过 {}",
+                    units.len(),
+                    emitted,
+                    compile_failures_count,
+                    parse_failures_count,
+                    skipped
+                );
+            }
         }
     }
     tm.lap("units-emit");
@@ -904,32 +1145,26 @@ pub fn run_rust_only(
 
     let entry_function = family::default_entry_function(&units).unwrap_or(0);
     tm.lap("call-fixup");
-    // ---- 严格档判决（Kotlin `--mode strict` 的等价物）----
-    //
-    // Kotlin 的 strict 档：任何切片解析失败都**拒落盘**（`Main.kt` 的 `--mode` 说明：
-    // 「防编译器回归被吞」）。2026-12-09 实测：`--engine-profile v24_1824` 下 eratohoymaem
-    // 有 6 个切片被门控挡下，旧行为仍 exit 0 并落了一份少 6 个函数的产物；Kotlin 同语料
-    // 同档位是**拒落盘**。
-    //
-    // **只在显式给 `--engine-profile` 时生效**（硬约束 I7）：缺省档保持上游「跳过 + 覆盖率闸」
-    // 的既有行为，退出码与产物与接线前逐字节一致。
-    //
-    // 诊断口子：`ERBCC_RS_ALLOW_SKIP=1` 临时放行（只为对拍/探针，不进产线）。
-    if profile.is_some() && skipped > 0 {
-        let allow = std::env::var("ERBCC_RS_ALLOW_SKIP").map(|v| v == "1").unwrap_or(false);
-        if !allow {
-            // 同上：发射期才暴露的跳过也先把报告落盘，再取退出码。
-            if let Some(ctx) = &report_ctx {
-                write_engine_report(ctx, &units, emitted)?;
+    let program = match cb.build(entry_function) {
+        Ok(p) => p,
+        Err(e) => {
+            if opts.allow_parse_failures.is_some() {
+                eprintln!("容错档不放行结构级失败：Program 未能构建，拒绝落盘");
+                return Ok(EXIT_FAIL);
             }
-            return Err(strict_refusal(skipped, &skip_notes));
+            return Err(ErbccError::Io(format!("CodeBuilder.build: {e}")));
         }
-        eprintln!("警告：ERBCC_RS_ALLOW_SKIP=1，{skipped} 个失败切片按跳过处理（产物不完整，勿用作出包）");
-    }
-    let program = cb
-        .build(entry_function)
-        .map_err(|e| ErbccError::Io(format!("CodeBuilder.build: {e}")))?;
+    };
     tm.lap("build");
+    // WAVE-18：`--allow-parse-failures` 门（Kotlin `Main.kt:683-760`）在落盘前把关；
+    // 严格档（无清单）见失败即拒，不留半成品。
+    if let Some(allow_list) = &opts.allow_parse_failures {
+        if allowlist_gate(allow_list, &erb_root, &failures)?.is_err() {
+            return Ok(EXIT_FAIL);
+        }
+    } else if !failures.is_empty() {
+        return Ok(EXIT_FAIL);
+    }
     let erbc = std::sync::Arc::new(
         program
             .encode()
@@ -983,6 +1218,8 @@ pub fn run_rust_only(
                 game_root: &game_root,
                 repo_root,
                 program_sha256: SHA_PLACEHOLDER,
+                const_overrides: Some(&selected.const_overrides),
+                stub_units: &stub_set,
             })
         });
         let idx_h = s.spawn(|| {
@@ -1069,10 +1306,7 @@ pub fn run_rust_only(
     // （erbc → meta → stmt.idx 固定序；meta 由元数据棒写出，缺席时如实不登记）。
     // 清单**最后**落：它是「这一版产物齐了」的提交记录。
     // 源清单先算：它只读语料树（~1.3 s），正好与写盘线程（403 MB）重叠。
-    let sources = match report_sources.take() {
-        Some(s) => s, // `--engine-report` 档：本段与报告共用同一份语料文件表（不重复走树）。
-        None => crate::manifest::source_entries(&erb_root)?,
-    };
+    let sources = crate::manifest::source_entries(&erb_root)?;
     tm.lap("manifest-src");
     // 写盘线程收工（`container_version_of` 要回读落盘的容器头，故必须在此 join）。
     write_handle
@@ -1086,7 +1320,6 @@ pub fn run_rust_only(
         .join()
         .map_err(|_| ErbccError::Io("compiler-digest 线程异常退出（panic）".to_string()))??;
     tm.lap("manifest-digest");
-    let ledger = crate::native_plugins::load(repo_root)?;
     let mut artifacts = vec![crate::types::HashEntry {
         rel_path: format!("{}/program.erbc", crate::types::ERBC_DIR_NAME),
         bytes: erbc_bytes as u64,
@@ -1118,10 +1351,18 @@ pub fn run_rust_only(
         file_limit: None,
     };
     let extras = crate::manifest::ManifestExtras {
-        degraded: Vec::new(),
-        disabled_erb: Vec::new(),
-        native_plugins: ledger.enabled_ids.clone(),
-        const_overrides: ledger.const_overrides.clone(),
+        degraded: failures
+            .iter()
+            .map(|f| crate::manifest::DegradedSlice {
+                file: f.file.clone(),
+                line: f.line as i64,
+                message: f.message.clone(),
+            })
+            .collect(),
+        disabled_erb: disabled_files.clone(),
+        native_plugins: selected.active_ids.clone(),
+        const_overrides: selected.const_overrides.clone(),
+        ..Default::default()
     };
     let build_mode = crate::manifest::ProgramStats::build_mode_of(Some(&stats), None);
     let manifest = crate::manifest::manifest_text(
@@ -1140,16 +1381,21 @@ pub fn run_rust_only(
     tm.lap("manifest-build");
     let manifest_path = art_dir.join("manifest.txt");
     crate::manifest::atomic_write(&manifest_path, manifest.as_bytes())?;
+    if !disabled_files.is_empty() {
+        let mut sorted = disabled_files.clone();
+        sorted.sort();
+        eprintln!(
+            "[patch-policy] ERB 补丁整体禁载 {} 个脚本（清单已留 disabled-erb 段）：{}",
+            sorted.len(),
+            sorted.join("、")
+        );
+    }
     println!(
         "manifest.txt: {} 字节 sha256 {}",
         manifest.len(),
         crate::types::sha256_hex(manifest.as_bytes())
     );
     tm.lap("manifest");
-    // 收尾（成功路径）：报告最后落 —— 此时 `emitted` 与语料文件表都已是终值。
-    if let Some(ctx) = &report_ctx {
-        write_engine_report(ctx, &units, emitted)?;
-    }
     tm.report();
 
     // PERF-12/13 极端优化（2026-12-07）：**跳过 9 GB 中间结构的析构**。
@@ -1177,140 +1423,6 @@ pub fn run_rust_only(
 /// 整文件切行；122,289 unit / 4,300 文件 ⇒ 同一文件被读切约 28 次。口径不变：仍走
 /// 「按逻辑行号取行（含 BOM 剥离）→ ±10 行窗口回退 → `parse_label_param_names`」，
 /// 只把「读盘 + 切行」从 per-unit 降到 per-file。
-/// 记一条「切片被跳过」：上屏 + 收进严格档的失败清单。
-///
-/// 单独成函数是为了让两个跳过点（probe 失败 / 正式发射失败）用同一份留痕形状 ——
-/// 严格档收尾时要把它们原样逐条打出来给用户看，两处文案分叉就等于有两套失败口径。
-fn report_skip(notes: &mut Vec<String>, skipped: &mut usize, name: &str, file: &str, err: &str) {
-    eprintln!("skip unit {name} ({file}): {err}");
-    notes.push(format!("{file} · {name}: {err}"));
-    *skipped += 1;
-}
-
-/// 严格档拒落盘的**唯一文案**（前置判决与收尾判决共用，避免两套失败口径）。
-///
-/// 锚：Kotlin `--mode strict` 的同判决是「有切片解析不了 ⇒ 整包拒落盘」，
-/// `ERBCC_RS_ALLOW_SKIP=1` 只为对拍/探针放行。
-fn strict_refusal(failed: usize, notes: &[String]) -> ErbccError {
-    ErbccError::Io(format!(
-        "严格档拒落盘：{failed} 个切片解析失败（Kotlin strict 同判决，不落任何产物）。逐条 ↓\n{}\n\
-         （仅为对拍/探针可设 ERBCC_RS_ALLOW_SKIP=1 临时放行）",
-        notes.join("\n")
-    ))
-}
-
-/// 解析失败的 strict 前置判决（**先于**上游的 [`fail_closed_on_uncovered`]）。
-///
-/// 归并冲突面（上游 × 本仓）：
-///
-/// - 上游 PERF 波在 `collect_jobs` 之后立刻拦「未接族语句」（`u.unsupported > 0`）；
-/// - `family::note_parse_failure` 为了让覆盖率读数口径不变，**也**把解析失败
-///   计进 `u.unsupported`（`classes` 里记 `解析失败/-`）。
-///
-/// 两条叠起来的效果：`--engine-profile` 挡下的行被上游那道闸报成「覆盖率缺口分布」，
-/// 用户拿到的是聚合条数，看不到真正要修的那几行（eratohoymaem v24 档实测：应报 3 行
-/// `IMAGE.ERB:262/287`、`TITLE.ERB:185`，实际被吞进 29 条的分布里）。
-///
-/// 裁决：解析失败更硬（Kotlin strict 的判据就是它），失败面必须精确到 `文件:行号`，
-/// 故提前到覆盖率闸之前；退出码与「不落产物」不变，覆盖率闸仍是第二道。收尾处
-/// `skipped > 0` 的判决保留，负责 emit 期才暴露的跳过（probe / 正式发射失败）。
-fn strict_parse_fail_precheck(units: &[family::Unit]) -> Result<(), ErbccError> {
-    let mut notes: Vec<String> = Vec::new();
-    let mut failed = 0usize;
-    for u in units {
-        if let Some((line_no, msg)) = u.parse_fails.first() {
-            report_skip(
-                &mut notes,
-                &mut failed,
-                &u.name,
-                &u.file,
-                &format!(
-                    "解析失败 {} 条，首条 {}:{}: {msg}",
-                    u.parse_fails.len(),
-                    u.file,
-                    line_no + 1
-                ),
-            );
-        }
-    }
-    if failed == 0 {
-        return Ok(());
-    }
-    if std::env::var("ERBCC_RS_ALLOW_SKIP").map(|v| v == "1").unwrap_or(false) {
-        eprintln!("警告：ERBCC_RS_ALLOW_SKIP=1，{failed} 个解析失败切片按跳过处理（产物不完整，勿用作出包）");
-        return Ok(());
-    }
-    Err(strict_refusal(failed, &notes))
-}
-
-/// `--engine-report` 的落盘上下文（一次编译只建一份；数据面见 [`crate::engine_report`]）。
-struct ReportCtx {
-    path: PathBuf,
-    /// Kotlin `root` 的口径（绝对化 + 归一的语料路径原文，报告 `corpus` 字段）。
-    corpus_root: String,
-    profile: &'static crate::engine_profile::Profile,
-    /// 语料文件数（= Kotlin `listCorpusFiles` 口径；与清单 `source-files` 同一份）。
-    files: usize,
-    /// 相对路径 → 装载序下标（命令缺口行按它排序，复刻 Kotlin 的「文件序 × 行号」）。
-    file_rank: std::collections::HashMap<String, usize>,
-}
-
-/// 装配并落盘 `--engine-report`，然后打一行 Kotlin 同形的回执。
-///
-/// 调用点只能有一次（收集层是 `take` 语义，drain 之后第二次就空了）：收尾的成功路径与
-/// 三个失败早退点各自互斥。顺序照 `Main.kt:644-688`：**先写报告、后取退出码**
-/// （strict 拒落盘时报告也要完整落盘已收集的命中）。
-fn write_engine_report(ctx: &ReportCtx, units: &[family::Unit], compiled: usize) -> Result<(), ErbccError> {
-    let mut failures: Vec<crate::engine_report::FailureRow> = Vec::new();
-    let mut parse_failures = 0usize;
-    for u in units {
-        for (line0, msg) in &u.parse_fails {
-            parse_failures += 1;
-            failures.push(crate::engine_report::FailureRow {
-                message: msg.clone(),
-                file: u.file.clone(),
-                line: *line0 as i64 + 1,
-                // Kotlin `FailLineSource.PARSE_EXCEPTION` 的正文（本腿的失败都源自语句/表达式
-                // 解析抛错，同一个标注）。
-                line_source: "解析异常.line(0基)",
-            });
-        }
-    }
-    let unknown_commands = crate::engine_report::take_commands(&ctx.file_rank);
-    // Kotlin `CorpusCompile.kt:1268-1270`：函数面缺口先按「语料自己定义过的名字」过滤，
-    // 否则 `@ROUND(...)` 一类用户函数会被当成被裁内建误报（假缺口）。定义面取本次编译的
-    // unit 名（每个 unit = 一个 `@标签` 定义），大写归一后与 `note_gated_function` 的键同口径。
-    let user_defs: std::collections::BTreeSet<String> = units
-        .iter()
-        .map(|u| crate::java_unicode_upper::uppercase_str(&u.name))
-        .collect();
-    let unknown_functions =
-        crate::engine_report::drop_user_defined(crate::engine_report::take_functions(), &user_defs);
-    let report = crate::engine_report::build(crate::engine_report::Inputs {
-        profile_id: &ctx.profile.target.profile_id,
-        engine: &ctx.profile.target.engine,
-        version: &ctx.profile.target.version,
-        corpus_root: &ctx.corpus_root,
-        files: ctx.files,
-        compiled,
-        parse_failures,
-        unknown_commands,
-        unknown_functions,
-        failures,
-    })
-    .map_err(ErbccError::Io)?;
-    report.write_json(&ctx.path).map_err(ErbccError::Io)?;
-    eprintln!(
-        "[engine-profile] 报告已写出: {}（unknownCommands {} 条 / unknownFunctions {} 条 / unsupported {} 条 / nativeFunctions {} 条）",
-        crate::types::kotlin_path_string(&crate::types::absolutize(&ctx.path)),
-        report.unknown_commands.len(),
-        report.unknown_functions.len(),
-        report.unsupported.len(),
-        report.native_functions.len(),
-    );
-    Ok(())
-}
-
 fn fail_closed_on_uncovered(units: &[family::Unit]) -> Result<(), ErbccError> {
     // 开发/对拍逃生门：`compile_parity` 的 13 份金标语料**故意**含本版尚未纳族的语句
     // （FUNC…ENDFUNC 块、RETURNFORM 等），它们正是闸要比对的对象。正式链（gradle / 出包）
@@ -1359,7 +1471,7 @@ fn fail_closed_on_uncovered(units: &[family::Unit]) -> Result<(), ErbccError> {
 }
 
 fn precompute_param_names(
-    erb_root: &Path, units: &[Unit]) -> Vec<Vec<String>> {
+    erb_root: &Path, units: &[Unit]) -> Result<Vec<Vec<String>>, String> {
     let mut by_file: HashMap<&str, Vec<usize>> = HashMap::new();
     for (i, u) in units.iter().enumerate() {
         by_file.entry(u.file.as_str()).or_default().push(i);
@@ -1373,9 +1485,8 @@ fn precompute_param_names(
         |_i, (file, idxs)| -> Result<Vec<(usize, Vec<String>)>, String> {
             let mut local: Vec<(usize, Vec<String>)> = Vec::with_capacity(idxs.len());
             let path = erb_root.join(*file);
-            let Ok(bytes) = crate::corpus_cache::read_cow(&path) else {
-                return Ok(local);
-            };
+            let bytes = crate::corpus_cache::read_cow(&path)
+                .map_err(|e| format!("读 {} 失败: {e}", file))?;
             let text = if let Ok(s) = std::str::from_utf8(&bytes) {
                 s.to_string()
             } else if let Some(s) = crate::ms932::decode(&bytes) {
@@ -1416,15 +1527,14 @@ fn precompute_param_names(
             }
             Ok(local)
         },
-    )
-    .unwrap_or_default();
+    )?;
     let mut out: Vec<Vec<String>> = vec![Vec::new(); units.len()];
     for part in per_file {
         for (i, names) in part {
             out[i] = names;
         }
     }
-    out
+    Ok(out)
 }
 
 /// 逻辑行的字节区间表（零拷贝版 `logical::split_lines`）。
@@ -1597,66 +1707,98 @@ fn split_top_level_commas(body: &str) -> Vec<String> {
     out
 }
 
-/// 形参下标折成**规范十进制**（Kotlin `constSubscripts` 口径：`0x10` → `16`、`(1)`/`+1` → `1`）。
-///
-/// 只认「装载期能定值」的形态；折不出的（`C_INDEX` 一类 `#DIM CONST` 名、任意表达式）返回
-/// `None`，由调用方按原文保留 —— 不发明值（Kotlin 侧对非字面量是 `ArgSubscriptOnlyConst`，
-/// 语料 0 例，见 `LineParserParamSubscriptTest.kt` 的拒绝用例）。
-fn fold_subscript(raw: &str) -> Option<i64> {
-    let t = raw.trim();
-    // `(1)` / `+1` / `-1`：括号与一元符号在装载期都能折（`constSubscripts` 折一元 `-`/`+`）。
-    let t = t.trim_start_matches('(').trim_end_matches(')').trim();
-    let t = t.strip_prefix('+').unwrap_or(t);
-    if let Some(rest) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
-        return i64::from_str_radix(rest, 16).ok();
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::family::ParseFailure;
+
+    fn tmp(tag: &str) -> PathBuf {
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "eratw_rs_w18_gate_{tag}_{}_{seq}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
     }
-    t.parse::<i64>().ok()
-}
-/// 反复剥掉「完整包住本段」的外层成对括号（Kotlin `LineParser.outerParenWrapped` 的循环口径）。
-///
-/// 判据 = Kotlin `LineParser.extractLabelParamRefs`（`LineParser.kt:895-903`）：参考树把形参项
-/// **整体当表达式**归约后再 `Restructure` 判定 `is VariableTerm`（em `ErbLoader.cs:591-618`；
-/// 同形 v24 `:533-560` / snake `:664-691` / cs `:714-726`），而表达式层的括号**不产生节点**
-/// ⇒ `@F, (ARG:0)` 与 `@F(ARG:0)` 等价、`@F, ((OUT:1))` 也与 `@F(OUT:1)` 等价（Kotlin 侧
-/// `LineParserParamSubscriptTest.kt:181` 钉住 `@F, ((OUT:1))` → `paramRefs = [OUT:1]`）。
-///
-/// 只剥「首 `(` 的配对右括号正好是本段末尾」的形态（不是单一项就原样交回，fail-closed）。
-fn strip_outer_parens(mut s: &str) -> &str {
-    loop {
-        let t = s.trim();
-        if !t.starts_with('(') {
-            return t;
-        }
-        let mut depth = 0i32;
-        let mut quote: Option<char> = None;
-        let mut prev = '\0';
-        let mut close_at: Option<usize> = None;
-        for (i, c) in t.char_indices() {
-            if let Some(q) = quote {
-                if c == q && prev != '\\' {
-                    quote = None;
-                }
-                prev = c;
-                continue;
-            }
-            match c {
-                '"' | '\'' => quote = Some(c),
-                '(' => depth += 1,
-                ')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        close_at = Some(i);
-                        break;
-                    }
-                }
-                _ => {}
-            }
-            prev = c;
-        }
-        match close_at {
-            Some(i) if t[i + 1..].trim().is_empty() => s = &t[1..i],
-            _ => return t,
-        }
+
+    fn pf(file: &str, line: i32, message: &str) -> ParseFailure {
+        ParseFailure { file: file.to_string(), line, message: message.to_string() }
+    }
+
+    #[test]
+    fn stub_param_names_follow_kotlin_stub_params() {
+        assert!(stub_param_names(0).is_empty());
+        assert!(stub_param_names(-1).is_empty());
+        assert_eq!(stub_param_names(3), vec!["ARG0".to_string(), "ARG1".to_string(), "ARG2".to_string()]);
+    }
+
+    #[test]
+    fn listed_source_missing_distinguishes_absent_from_drifted() {
+        let dir = tmp("missing");
+        std::fs::write(dir.join("a.ERB"), "@A\nRETURN 0\n").unwrap();
+        assert!(!listed_source_missing(&dir, "a.ERB:12"), "源文件存在 ⇒ 行号漂移（非缺失）");
+        assert!(listed_source_missing(&dir, "nope.ERB:12"), "源文件不在语料根 ⇒ 缺失");
+        assert!(!listed_source_missing(&dir, "no-colon-entry"));
+        assert!(!listed_source_missing(&dir, ":12"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn allowlist_gate_accepts_matching_list_with_bom_comments_and_backslash() {
+        let dir = tmp("pass");
+        let corpus = dir.join("ERB");
+        std::fs::create_dir_all(corpus.join("sub")).unwrap();
+        std::fs::write(corpus.join("sub/x.ERB"), "@X\nRETURN 0\n").unwrap();
+        let list = dir.join("allow.txt");
+        std::fs::write(&list, "\u{feff}# 注释\n\nsub\\x.ERB:12\nsub/x.ERB:12\n").unwrap();
+        let failures = vec![pf("sub/x.ERB", 12, "解析失败")];
+        let r = allowlist_gate(&list, &corpus, &failures).unwrap();
+        assert!(r.is_ok(), "清单项与失败项归一后逐项相等 ⇒ 放行");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn allowlist_gate_rejects_unexpected_failure() {
+        let dir = tmp("unexp");
+        let corpus = dir.join("ERB");
+        std::fs::create_dir_all(&corpus).unwrap();
+        std::fs::write(corpus.join("x.ERB"), "@X\n").unwrap();
+        let list = dir.join("allow.txt");
+        std::fs::write(&list, "x.ERB:1\n").unwrap();
+        let failures = vec![pf("x.ERB", 1, "a"), pf("x.ERB", 2, "b")];
+        let r = allowlist_gate(&list, &corpus, &failures).unwrap();
+        assert_eq!(r, Err(EXIT_FAIL), "清单外失败 ⇒ exit 1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn allowlist_gate_rejects_stale_entry() {
+        // 清单项指向存在文件但本次没失败 ⇒ 过期（行号漂移或源已修好）。
+        let dir = tmp("stale");
+        let corpus = dir.join("ERB");
+        std::fs::create_dir_all(&corpus).unwrap();
+        std::fs::write(corpus.join("x.ERB"), "@X\n").unwrap();
+        let list = dir.join("allow.txt");
+        std::fs::write(&list, "x.ERB:9\n").unwrap();
+        let r = allowlist_gate(&list, &corpus, &[]).unwrap();
+        assert_eq!(r, Err(EXIT_FAIL), "陈旧清单项 ⇒ exit 1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn allowlist_gate_requires_empty_list_for_zero_failures() {
+        let dir = tmp("empty");
+        let corpus = dir.join("ERB");
+        std::fs::create_dir_all(&corpus).unwrap();
+        let list = dir.join("allow.txt");
+        std::fs::write(&list, "# 只有注释\n\n").unwrap();
+        let ok = allowlist_gate(&list, &corpus, &[]).unwrap();
+        assert!(ok.is_ok(), "清单 0 条 + 0 失败 ⇒ 放行（不写 degraded-slices）");
+        let r = allowlist_gate(&list, &corpus, &[pf("x.ERB", 1, "a")]).unwrap();
+        assert_eq!(r, Err(EXIT_FAIL), "清单 0 条 + 有失败 ⇒ exit 1");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -1664,15 +1806,6 @@ fn strip_outer_parens(mut s: &str) -> &str {
 /// 规范十进制（Kotlin `LineParser.extractLabelParamRefs` → `FuncLabelStmt.paramRefs`
 /// → `FuncSig.paramNames`，段 8 落盘的就是它；`LineParser:793` 的 `paramNames` 才剥下标）。
 fn param_name_token(seg: &str) -> String {
-    // 逗号式标签里的 **REF 形参**写作 `@F, (ARG:0)`：括号是 REF 标记，名字仍是 `ARG:0`
-    // （Kotlin `extractLabelParamRefs` 取 identifier token + `:n` 下标；括号由 `isRef` 位表达）。
-    // 判例 eraMaouEx `侵略/GROUP_BATTLE.ERB:4` 的 `@GROUP_BATTLE, (ARG:0)`：此前 `(` 是词法
-    // 终止符 ⇒ 名字整段为空 ⇒ 段 8 漏一位形参、`function` 行的 argInt/argStr 也少一。
-    let seg = strip_outer_parens(seg);
-    // `;` 起行内注释：形参名/下标不可能含它（Kotlin 在词法层就此截断整行）。
-    // 判例（eratohoymaem staging 2 个函数）：`@X,ARG,ARG:1;注释` 本侧曾把注释文本并进下标
-    // 解析成 `ARG:1;エピソード表示`，Kotlin 是 `ARG:1`（段 8 PARAM_NAMES −31 B）。
-    let seg = seg.split_once(';').map(|(a, _)| a).unwrap_or(seg);
     let before_eq = seg.split_once('=').map(|(n, _)| n).unwrap_or(seg);
     let t = before_eq.trim();
     // 形参名 token = 词法器**同一张终止符表**（见 `lexer.rs` 的 `is_identifier_terminator`）。
@@ -1695,64 +1828,13 @@ fn param_name_token(seg: &str) -> String {
     let mut out = String::from(name);
     for part in subs.split(':') {
         let p = part.trim();
-        match fold_subscript(p) {
-            Some(v) => out.push_str(&format!(":{v}")),
-            None => {
+        match p.parse::<i64>() {
+            Ok(v) => out.push_str(&format!(":{v}")),
+            Err(_) => {
                 out.push(':');
                 out.push_str(p);
             }
         }
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::parse_label_param_names;
-
-    /// 逗号式 **REF 括号形参**：@F, (ARG:0) 与 @F(ARG:0) 同解 —— 段 8 收的是剥掉外层括号后的
-    /// 变量项原文（含 :n 下标），**不带括号**。
-    ///
-    /// 判据链：Kotlin LineParser.extractLabelParamRefs（LineParser.kt:895-903，形参项整体
-    /// 当表达式归约后 Restructure 判 is VariableTerm，表达式层括号不产生节点）→
-    /// FuncLabelStmt.paramRefs → CorpusCompile.compileOne(…, s.paramRefs) →
-    /// FuncSig(paramNames = paramRefs) → ErbcWriter 段 8（ErbcWriter.kt:551-556）。
-    /// 参考树 em ErbLoader.cs:591-618 / v24 :533-560 / snake :664-691 / cs :714-726。
-    ///
-    /// 判例 eraMaouEx 侵略/GROUP_BATTLE.ERB:4：漏掉这一段会同时打成三处（function 行
-    /// 0 0 vs 0 1、signature SIG1|ret:U vs SIG1|I,-,R,1|ret:U、ref 位丢失）。
-    #[test]
-    fn label_param_names_comma_ref_paren_is_unwrapped() {
-        assert_eq!(parse_label_param_names("@GROUP_BATTLE, (ARG:0)"), vec!["ARG:0"]);
-        assert_eq!(parse_label_param_names("@GROUP_BATTLE, (ARG:0)"), parse_label_param_names("@GROUP_BATTLE(ARG:0)"));
-    }
-
-    /// 外层括号**可重复剥**（Kotlin outerParenWrapped 的 while 循环，
-    /// LineParserParamSubscriptTest.kt:181 钉住 @F, ((OUT:1)) → [OUT:1]）。
-    #[test]
-    fn label_param_names_strips_repeated_outer_parens() {
-        assert_eq!(parse_label_param_names("@F, ((OUT:1))"), vec!["OUT:1"]);
-        assert_eq!(parse_label_param_names("@F(((OUT:1)))"), vec!["OUT:1"]);
-        // 不是「整段被一对括号包住」就不剥；`(A)+1` 不是单一变量项 ⇒ 本侧**静默丢位**
-        // （Kotlin `extractLabelParamRefs` 会在 `head.firstOrNull() as? Token.Identifier`
-        // 处抛 `ArgCanOnlyAssignableVar`，整条 @行 判解析失败）。
-        // TODO(verify)：语料 0 例；要收口得先定「丢位 vs 判死」哪一侧迁就，属 fail-closed 面，
-        // 不在本轮（2026-12-10）的字节对拍范围内。
-        assert!(parse_label_param_names("@F, (A)+1").is_empty());
-    }
-
-    /// 括号形参常规形态 + 缺省值截断 + 下标折十进制（0x10 → 16）。
-    ///
-    /// `B$` 的 `$` **不在**名字里：两侧词法器的标识符终止集都含 `$`
-    /// （Rust `lexer::is_identifier_terminator` / Kotlin `IDENT_TERMINATORS`，
-    /// `LexicalAnalyzer.kt:39-40`、spec `LexicalAnalyzer.cs:28`）⇒ 名字就是 `B`。
-    /// Kotlin 测试里出现的 `ARGS$` 是**手搓 `FuncSig`**（`ErbModuleCompilerTest.kt:59`）
-    /// 而不是解析产物，不能拿来当段 8 的口径证据。语料四款 0 例 `$` 形参。
-    #[test]
-    fn label_param_names_classic_forms() {
-        assert_eq!(parse_label_param_names("@F(A, B$)"), vec!["A", "B"]);
-        assert_eq!(parse_label_param_names("@F(OUT:0x10)"), vec!["OUT:16"]);
-        assert_eq!(parse_label_param_names("@PRINTLINE, ARGS, ARGS:1 = '-'"), vec!["ARGS", "ARGS:1"]);
-        assert!(parse_label_param_names("@NOARGS").is_empty());
-    }
 }

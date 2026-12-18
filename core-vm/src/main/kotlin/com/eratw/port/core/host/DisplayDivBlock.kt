@@ -60,13 +60,15 @@ package com.eratw.port.core.host
  *   （HM :698、:702-704 → `ConsoleDisplayLine.SetAlignment` 的 `customWidth`，ConsoleDisplayLine.cs:80-83）。
  * @property depth 层序（CDP :132）。覆盖绘制按 depth **降序**：越大越先画（越在文字底下），
  *   depth 0 槽画正文行，负 depth 画在正文之后（EmueraConsole.cs:1829-1857 的排序与合并序）。
- * @property backgroundColor `color >= 0` 时的 `0xRRGGBB`（CDP :70 的 `| 0xFF000000`）；
- *   null = Transparent（CDP :70 的 else 支），不画底。
+ * @property backgroundColor `color` 属性的**完整 ARGB**（CDP :19 `Color.FromArgb(color)` 保留 alpha，
+ *   **没有** `| 0xFF000000`）；null = 属性没写（CDP :19 的 `int.MinValue` 支）。
+ *   `0`（`#00000000`）与 null 不同：前者是"写了但全透明"，绘制侧同样不显示，
+ *   序列化侧也按 `Utils.AddColorParam:178` 的 `color != Color.Transparent` 整条不写。
  * @property margin/padding/border/radius 四值表（CSS 序 top/right/bottom/left，
  *   `Utils.ParseParam4MixedNum` 的展开序 Utils.cs:247-281），已折成脚本像素
  *   （`MixedNum4ToInt4`，Utils.cs:490-500）；**空表 = 属性没写**（CDP 的 null 支）。
- * @property borderColors 四边框色 `0xRRGGBB`（CDP :90-98 的 `| 0xFF000000`）；
- *   空表 = `bcolor` 没写（此时边框取 `Config.ForeColor`，CDP :94 经 DrawBorder :94/:111）。
+ * @property borderColors 四边框色的**完整 ARGB**（CDP :44 `Color.FromArgb(box.color[i])`，保留 alpha）；
+ *   空表 = `bcolor` 没写（此时边框取 `Config.ForeColor`，CDP :47-53 与 DrawBorder :94/:111）。
  * @property isRelative `display` 属性（HM :1341-1353）：缺省 true；`absolute` 时矩形锚定
  *   **画布底部**（CDP :178 的 `MainPicBox.Height - PointY - Height`）且 X 只用 [xOffsetPx]
  *   （不加锚列）、`CalcPointX` 也不推进流程游标（ConsoleButtonString.cs:294-298）。
@@ -80,6 +82,19 @@ package com.eratw.port.core.host
  *   半开区间；见类文档「与行文本的关系」。`isEmpty` = 不可考（不参与重建/剔除）。
  * @property sourceSegment 区间所属的锚行段下标（[LineBufferConsoleSink.DisplayLine.segments]）。
  */
+
+/** RGB 三通道掩码（`0xRRGGBB`），剥掉 alpha 通道。 */
+private const val RGB_CHANNEL_MASK = 0xFFFFFF
+
+/** 十六进制字符串进制。 */
+private const val HEX_RADIX = 16
+
+/** .NET `Color.Transparent` 的 ARGB 值：`Color.FromArgb(0)` 即它（`Utils.AddColorParam:178` 的判据）。 */
+private const val TRANSPARENT_ARGB: Int = 0
+
+/** 四边框的边数（CSS 序 top/right/bottom/left，`Utils.AddColorParam4` 的折叠对象）。 */
+private const val COLOR_EDGE_COUNT: Int = 4
+
 data class DisplayDivBlock(
     val altHeadTag: String,
     val anchorCol: Int,
@@ -158,7 +173,7 @@ data class DivSpec(
     val width: DivMixedNum?,
     val height: DivMixedNum?,
     val depth: Int,
-    /** `color` 属性的 `0xRRGGBB`；null = 没写 / Transparent（CDP :70 的 else 支）。 */
+    /** `color` 属性的完整 ARGB（CDP :19 保留 alpha）；null = 没写（Transparent）。 */
     val color: Int?,
     val box: DivBoxSpec?,
     val isRelative: Boolean,
@@ -174,7 +189,8 @@ data class DivSpec(
      * 2. `AddTagMixedNumArg(xpos/ypos/width/height)`（Utils.cs:364-371）：**null 或 num==0
      *    整条不写**（黄金锚里 ypos='-937px' 在场、xpos='0' 会缺席）；width/height 先取
      *    **绝对值**（CDP :72-73 的 `Math.Abs` 发生在重建**之前**）；
-     * 3. `AddColorParam(color)`（Utils.cs:412-420）：Transparent（没写）不写；值格式
+     * 3. `AddColorParam(color)`（Utils.cs:176-182）：判据是 `color != Color.Transparent`，
+     *    即「属性没写」与「写成 `#00000000`（argb 0）」**都不写**；值格式
      *    `GetColorToString`（HM :856-862）：`#` + 六位**大写**十六进制；
      * 4. 盒模型 `AddTagMixedParam(margin/padding/border/radius)`（Utils.cs:373-410）：
      *    按 [DivBoxSpec] 各属性的源段数折叠；
@@ -211,9 +227,18 @@ data class DivSpec(
         sb.append(' ').append(name).append("='").append(num.builderString(fontSize)).append('\'')
     }
 
-    /** `Utils.AddColorParam`（Utils.cs:412-420）：没写（Transparent）整条不写。 */
+    /**
+     * `Utils.AddColorParam`（Utils.cs:176-182）：判据是 `color != Color.Transparent`。
+     *
+     * .NET 的 `Color.Transparent` 就是 ARGB `0x00000000`，所以**两种输入都不写**：
+     * - 属性没写 → [DivSpec.color] 为 null；
+     * - 显式写成 `#00000000` → 解析出 `0`。
+     *
+     * 只判 null 会让后者退化成写 `color='#000000'`，与原版序列化字节不符
+     * （`Color.FromArgb(0) == Color.Transparent` 是结构相等，不是"有没有值"）。
+     */
     private fun addColorParam(sb: StringBuilder, name: String, rgb: Int?) {
-        if (rgb == null) return
+        if (rgb == null || rgb == TRANSPARENT_ARGB) return
         sb.append(' ').append(name).append("='").append(colorString(rgb)).append('\'')
     }
 
@@ -247,6 +272,17 @@ data class DivSpec(
      */
     private fun addColorParam4(sb: StringBuilder, name: String, colors: List<Int>) {
         sb.append(' ').append(name).append("='")
+        // 防御：构造点（LineBufferConsoleSink.parseBcolor）会把 1/2/3/4 值一律展开成恰好 4 个、
+        // 解析失败则整条为 null，所以这里的下标记取本不会越界。但手工构造的 DivBoxSpec 不受
+        // 该不变量约束，故长度不足时按原表逐值写出（不按下标取），避免越界崩。
+        if (colors.size < COLOR_EDGE_COUNT) {
+            colors.forEachIndexed { i, c ->
+                if (i > 0) sb.append(',')
+                sb.append(colorString(c))
+            }
+            sb.append('\'')
+            return
+        }
         when {
             colors[0] == colors[1] && colors[0] == colors[2] && colors[0] == colors[3] ->
                 sb.append(colorString(colors[0]))
@@ -265,7 +301,7 @@ data class DivSpec(
 
     /** `HtmlManager.GetColorToString`（HM :856-862）：`#` + 六位大写十六进制。 */
     private fun colorString(rgb: Int): String {
-        val hex = (rgb and 0xFFFFFF).toString(16).uppercase(java.util.Locale.ROOT)
+        val hex = (rgb and RGB_CHANNEL_MASK).toString(HEX_RADIX).uppercase()
         return "#" + "0".repeat(6 - hex.length) + hex
     }
 

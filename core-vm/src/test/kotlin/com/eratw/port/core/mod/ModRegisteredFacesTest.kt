@@ -126,7 +126,7 @@ class ModRegisteredFacesTest {
                         InteractionResult.CONTINUE
                     }
                     context.services.publish(
-                        ProbeService::class.java,
+                        ProbeService::class,
                         object : ProbeService {},
                         context.packageId,
                     )
@@ -210,7 +210,7 @@ class ModRegisteredFacesTest {
                         InteractionResult.CONTINUE
                     }
                     context.services.publish(
-                        ProbeService::class.java,
+                        ProbeService::class,
                         object : ProbeService {},
                         context.packageId,
                     )

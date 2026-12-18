@@ -753,7 +753,7 @@ pub fn roundtrip_via_jvm(
 // 上面收口的 compile / audit / roundtrip 三腿与 run_plan 一个字节没动。
 //
 // 为什么要有这条腿：`program.meta` 的判据只有一处权威 —— core-vm 的
-// `BootMetadata.read`（`core-vm/src/main/kotlin/com/eratw/port/core/loader/BootMetadata.kt:414-426`，
+// `BootMetadata.read`（`core-vm/src/jvmMain/kotlin/com/eratw/port/core/loader/BootMetadata.kt:414-426`，
 // 全文两趟状态机 `:1382-1818`）。Kotlin 的 `erbcc check` 在
 // `tools/erbcc/src/main/kotlin/com/eratw/port/erbcc/compile/ArtifactFreshness.kt:337`
 // 调它，读不过就折成 `META_UNREADABLE`（`:344-349`）、读过了才比 `program-sha256`

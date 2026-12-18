@@ -1,3 +1,10 @@
+/**
+ * C 档：引 mod-api jvmMain 的 EraMod（mod-api/src/jvmMain/kotlin/com/eratw/port/modapi/EraMod.kt）；ModCarrier、
+ * ModCarrierDeclaration（mod-api/src/jvmMain/kotlin/com/eratw/port/modapi/ModCarrier.kt）；依赖 jvmMain 生成代码
+ * FamilyKeys（samples/family/src/generated/kotlin/com/eratw/port/modfamily/generated/Family.kt；generated 仅经
+ * jvmMain srcDir 接入）；依赖同模块 jvmMain 兄弟
+ * FamilyMod（samples/family/src/jvmMain/kotlin/com/eratw/port/modfamily/FamilyMod.kt）
+ */
 package com.eratw.port.modfamily
 
 import com.eratw.port.modapi.CharaVar

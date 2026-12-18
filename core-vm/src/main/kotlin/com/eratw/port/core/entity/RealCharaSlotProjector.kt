@@ -2,8 +2,7 @@ package com.eratw.port.core.entity
 
 import com.eratw.port.core.vars.VariableCode
 import com.eratw.port.core.vars.VariableStore
-import java.util.Locale
-
+import kotlin.concurrent.Volatile
 /**
  * 一条注水/脱水域声明：把角色行上的一个格子映射到 `__native_chara__` 组件字段。
  *
@@ -362,7 +361,7 @@ class RealCharaSlotProjector(
             val ok = if (f.isStr) kernel.setStr(entityId, f.field, store.readStr(f.variable, indices))
             else kernel.setInt(entityId, f.field, store.readInt(f.variable, indices))
             require(ok) {
-                "脱水失败：组件字段 ${f.field.uppercase(Locale.ROOT)} 未注册或类型不符" +
+                "脱水失败：组件字段 ${f.field.uppercase()} 未注册或类型不符" +
                     "（EntityId=${entityId.toString(16)}，域 ${f.variable}${f.indices.toList()}）——" +
                     "声明事务缺字段，拒收而非静默丢"
             }

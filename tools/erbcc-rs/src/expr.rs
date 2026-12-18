@@ -73,13 +73,6 @@ pub struct VarInfo {
 pub trait Resolver {
     fn resolve_variable(&self, name: &str, sub_key: Option<&str>) -> Option<VarInfo>;
     fn resolve_function(&self, name: &str) -> Option<OperandType>;
-    /// 该名字是否**真的**登记过（区别于 [`Self::resolve_function`] 的「未知名折 INT」兜底）。
-    ///
-    /// 唯一消费点：`% %` 子词的返回型判定（`brace_or_percent`）—— 未登记名字按 STR 兜底，
-    /// 见那里的注释。默认实现退回 `resolve_function` 的 Some 判定（手搭 resolver 的兼容路径）。
-    fn is_known_function(&self, name: &str) -> bool {
-        self.resolve_function(name).is_some()
-    }
     fn can_return_float(&self, _name: &str) -> bool {
         false
     }
@@ -106,13 +99,6 @@ pub trait Resolver {
     /// ConstantData.isDefined 那一跳。默认 true = 不做回落（严格档语义）。
     fn is_declared_var(&self, _name: &str) -> bool {
         true
-    }
-    /// 这个名字**本来是内建**、但目标档的函数面不声明它（`--engine-profile` 门控命中）。
-    ///
-    /// 唯一消费点 = `--engine-report` 的 `unknownFunctions` 收点（Kotlin 侧同一判据在
-    /// `ArgSignatureCheck.checkBuiltinCalls` 的 `builtinUnknownSink`）。默认 false = 不做门控。
-    fn profile_blocked(&self, _name: &str) -> bool {
-        false
     }
     /// 下标位常量名的折叠（ConstantKeywordResolver.resolve：系统 CSV 表 / ERD 表）。
     ///
@@ -734,34 +720,6 @@ impl LooseTables {
         }
     }
 
-    /// 这个名字**本来是内建**（内建函数表或语句位方法表里有），但目标档没声明它。
-    ///
-    /// ## 为什么目前**不**在表达式层硬拒（2026-12-09 实测结论）
-    ///
-    /// Kotlin 侧的档位函数面（`EngineSurface`）把被裁名从内建表里摘掉，随后落到「未定义的
-    /// 函数」——但那条路**不是硬失败**：`CorpusCompile.kt:1468-1480` 会给静态 `_CALL`
-    /// 目标补 0 参空体桩、带实参的未知调用也照旧发射。实测证据（eratohoymaem，v24 档）：
-    /// 语料里有 3 处 `EXISTFUNCTION(...)`（v24 不声明该内建），Kotlin **没有**在它们身上失败，
-    /// 只在 `TRYCALLFORMF` / `UPDATECHECK` 三处**行首命令**上报解析失败。
-    ///
-    /// 所以 Rust 腿若在 `resolve_function` 里对被裁名返 `None`，就会比 Kotlin 多挡掉切片
-    /// （实测 6 个 unit vs Kotlin 的 3 行），失败集合对不上。目前的做法：
-    /// **行首命令面硬门控**（[`crate::stmt::StmtParser::parse_code_line`]），
-    /// **函数面先不硬拒**（保持宽松档既有兜底，等 0 参空体桩那条腿补齐后再按档位收口）。
-    /// 判据自 2026-12-10 起有两个消费点：桩腿接线（仍未做）与 `--engine-report` 的
-    /// `unknownFunctions` 收点（`Resolver::profile_blocked` → `engine_report::note_gated_function`）。
-    #[inline]
-    fn blocked_by_profile(&self, name: &str) -> bool {
-        let Some(profile) = crate::engine_profile::active() else {
-            return false;
-        };
-        if profile.function_visible(name) {
-            return false;
-        }
-        // 只挡「全量表认得出」的名字：真·未知名走既有兜底/报错路径，不在这里替它背锅。
-        Self::map_get(&self.funcs, name).is_some() || Self::set_contains(&self.methods, name)
-    }
-
     /// 追加**函数私有** `#DIM` / `#DIMS` / `#DIMF` 声明（宽松档原本只有内建变量表）。
     ///
     /// 只在语句层用：`#DIMS L_CALL` 这类私有串变量若不进表，`L_CALL '= "…"` 会被判
@@ -920,7 +878,12 @@ impl LooseTables {
     }
 
     /// 内建变量名 → 元信息（`BuiltinSymbols.variable` 的等价：按大写键查）。
-    fn builtin_var(&self, name: &str) -> Option<VarInfo> {
+    ///
+    /// **公开面**：函数头形参校验（`family::validate_label_params`）要的是**严格**查表 ——
+    /// 命中才算「可赋值变量」，未命中即原版的「未定义标识符」。宽松档的
+    /// [`Resolver::resolve_variable`] 会把未知名字兜底成 1 维 INT（那是语句解析要的容错），
+    /// 形参校验用它就永远查不出新名字形参（判例：`IDX` 被放行，Rust 前端比 C#/JVM 松）。
+    pub fn builtin_var(&self, name: &str) -> Option<VarInfo> {
         // VarInfo 的 name 是 &'static str，宽松档只需要「元信息」，名字由调用方保留原文；
         // 这里返回 dimension/type 等，name 用泄露字符串缓存（表是进程级只读，量级 ~1000）。
         // 查表序：函数私有覆盖层 → 内建基表（私有声明覆盖同名内建，与原版作用域一致）。
@@ -1118,14 +1081,6 @@ impl Resolver for LooseTables {
         })
     }
 
-    fn is_known_function(&self, name: &str) -> bool {
-        Self::map_get(&self.user_funcs, name).is_some() || self.builtin_func(name).is_some()
-    }
-
-    fn profile_blocked(&self, name: &str) -> bool {
-        self.blocked_by_profile(name)
-    }
-
     fn resolve_function(&self, name: &str) -> Option<OperandType> {
         // 用户 `#FUNCTION[S|F]` 声明的返回型优先于「未知 → INT」兜底（Kotlin `CorpusScan.kt:445`：
         // `scan.funcTypes[name] ?: scan.global.resolveFunction(name)`，顺序正好相反 —— 内建符号表
@@ -1201,7 +1156,10 @@ enum Item {
     Op(OperatorCode),
 }
 
-struct TermStack {
+struct TermStack<'a> {
+    /// 惰性位缺省实参补位要用（[pad_runtime_calls]）：三目分支 / 短路右位在**归约时**
+    /// 才知道自己是惰性位，而补位表挂解析器的 [Resolver] 上。
+    resolver: &'a dyn Resolver,
     /// 最近一次 `add_*` / `reduce_all` 调用时的游标位置（Kotlin `parseErr(cur.line, cur.col)`）。
     pos: (i32, i32),
     state: u8,
@@ -1211,11 +1169,10 @@ struct TermStack {
     stack: Vec<Item>,
 }
 
-impl TermStack {
-    /// 归约器**不持有** `Resolver`：惰性位的缺省实参补位已按基线移到降级相位
-    /// （`family::fold_lazy`，对应 `padRuntimeCalls`），解析期只建原样解析 AST。
-    fn new() -> Self {
+impl<'a> TermStack<'a> {
+    fn new(resolver: &'a dyn Resolver) -> Self {
         TermStack {
+            resolver,
             pos: (-1, -1),
             state: 0,
             has_before: false,
@@ -1279,15 +1236,19 @@ impl TermStack {
             }
             self.stack.pop(); // 丢弃 '#'
             let cond = self.pop_term()?;
-            // 两分支是短路位：**解析期一律不补位**（`padRuntimeCalls` 是降级相位的
-            // 纯 AST 改写，`ErbProgramCompiler.kt:2227-2228`）。语句池写的是语句自己的
-            // `args` 字段，基线那一份是未补位的原样解析 AST（`lowerStatementForPool`
-            // 只换 `values`），补位落在 `family::fold_lazy`（emit 相位）。
+            // 两分支是短路位：不降级，但缺省实参补位要落到节点上（`padRuntimeCalls`，
+            // `ErbProgramCompiler.kt:2227-2228`）。
+            let left = pad_runtime_calls(&left, self.resolver);
+            let right = pad_runtime_calls(&right, self.resolver);
             let e = reduce_ternary_term(cond, left, right)?;
             self.stack.push(Item::Term(e));
         } else {
-            // `&&`/`||`/`!&`/`!|` 右侧同样是短路位（`:2264`）：解析期同样不补位，
-            // 补位在 `family::fold_lazy`（与 `lowerBinary` 的 `padRuntimeCalls(e.right)` 同相位）。
+            // `&&`/`||`/`!&`/`!|` 右侧同样是短路位（`:2264`）。
+            let right = if is_short_circuit(op) {
+                pad_runtime_calls(&right, self.resolver)
+            } else {
+                right
+            };
             let e = reduce_binary_term(op, left, right)?;
             self.stack.push(Item::Term(e));
         }
@@ -1638,7 +1599,8 @@ impl<'a> ExprParser<'a> {
         index_owner: Option<&VarInfo>,
     ) -> Result<Option<Expr>, ExprError> {
         let _ = index_owner;
-        let mut stack = TermStack::new();
+        let resolver = self.resolver;
+        let mut stack = TermStack::new(resolver);
         let mut num = 0i32;
         let mut last_op = OperatorCode::Null;
         loop {
@@ -1850,10 +1812,6 @@ impl<'a> ExprParser<'a> {
             }
             // 裸名调用 = 0 实参调用，**不在这里补位**：Kotlin 的补位是位置敏感的
             // （只在惰性求值位做，见 [pad_runtime_calls]），普通实参位一律保持源码形态。
-            // 零参裸引用同样是 FuncCall ⇒ 与 [Self::function_call] 同一报告收点。
-            if self.resolver.profile_blocked(id_str) {
-                crate::engine_report::note_gated_function(id_str, ident.0);
-            }
             return Ok(Expr::FuncCall { name: id_str.to_string(), args: Vec::new(), ty, line: ident.0, col: ident.1 });
         }
         Err(self.err(format!("未定义的标识符 '{id_str}'")))
@@ -1879,11 +1837,6 @@ impl<'a> ExprParser<'a> {
                 return Err(ExprError::parse(line, col, format!("未定义的标识符 '{name}'")));
             }
         };
-        // `--engine-report` 的 unknownFunctions 收点：目标档裁掉的内建名（纯副作用，
-        // 不改类型判定、不新增文案；关闭态零开销）。
-        if self.resolver.profile_blocked(name) {
-            crate::engine_report::note_gated_function(name, line);
-        }
         let ty = if ty == OperandType::Int
             && self.resolver.can_return_float(name)
             && args.iter().any(|a| a.as_ref().map(|e| e.operand_type()) == Some(OperandType::Float))
@@ -2426,13 +2379,11 @@ fn form_sub_word(
             // spec `StrForm.cs:241-254`：条件是整数表达式、消费到行尾。
             let cond = reduce_integer_term(cond_tokens, resolver, TERM_EOL)?;
             // spec `:255-256`：左右分支是嵌套 StrFormTerm；缺 `#` 分支时为 `""`。
-            // 两分支是条件位（不降级）⇒ 解析期**不补位**：基线把这一遍放在降级相位的
-            // `lowerFormString` 的 YenAt 分支（`ErbProgramCompiler.kt:2441-2442` →
-            // `padRuntimeCalls`），落点是 `family::fold_lazy`（emit 相位）。语句池里的
-            // FORM 串因此保持原样解析 AST，与基线池内字节一致。
-            let if_true = form_string_term(left, resolver, line, col)?;
+            // 两分支是条件位（不降级），但缺省实参补位要落到节点上
+            // （`lowerFormString` 的 YenAt 分支，`ErbProgramCompiler.kt:2441-2442`）。
+            let if_true = pad_runtime_calls(&form_string_term(left, resolver, line, col)?, resolver);
             let if_false = match right {
-                Some(r) => form_string_term(r, resolver, line, col)?,
+                Some(r) => pad_runtime_calls(&form_string_term(r, resolver, line, col)?, resolver),
                 None => Expr::StrLiteral(String::new(), -1, -1),
             };
             Ok(FormPart::Embedded {
@@ -2501,13 +2452,6 @@ fn brace_or_percent(
             conv: FormConv::Curly { width, align_left },
         })
     } else {
-        // `% %` 要求 STR（`FormStringTerm.kt:239-244`，spec `StrForm.cs:330-335`）。
-        //
-        // **未收口（v6 侦察结论，见 `args::tests::form_percent_unknown_func_is_typed_int_gap`）**：
-        // 语料判例 `%TR_NAME(ABL,"奉仕精神")%` 在本位到达类型判据时**不是** `Expr::FuncCall`
-        // （手工放行 `FuncCall + !is_known_function ⇒ STR` 的改写对本例不生效，测试实证仍判 Err），
-        // 说明 `reduce_term(TERM_COMMA)` 在该位产出的是别的节点形态 —— 下一轮先用 `expr-dump`
-        // 打节点形状再改判据，避免按猜测放宽（会静默改变已对齐语料的字节）。
         if main.operand_type() != OperandType::Str {
             return Err(ExprError::parse(line, col, "% % 内的表达式不是字符串型"));
         }

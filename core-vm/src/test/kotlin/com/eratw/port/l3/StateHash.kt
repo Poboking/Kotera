@@ -813,7 +813,7 @@ object StateHash {
         if (target == null) return null
         var c: Class<*>? = target.javaClass
         while (c != null) {
-            if (c == Any::class.java) break
+            if (c == Any::class) break
             for (f in c.declaredFields) {
                 if (f.name == name) {
                     f.isAccessible = true
@@ -829,7 +829,7 @@ object StateHash {
         val out = ArrayList<Field>()
         var c: Class<*>? = cls
         while (c != null) {
-            if (c == Any::class.java) break
+            if (c == Any::class) break
             if (!isHashableClass(c.name)) break
             for (f in c.declaredFields) {
                 if (Modifier.isStatic(f.modifiers)) continue

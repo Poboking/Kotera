@@ -6,6 +6,7 @@ import com.eratw.port.core.err.CodeEE
 import com.eratw.port.core.expr.OperandType
 import com.eratw.port.core.expr.Value
 import com.eratw.port.core.host.CellWidth
+import com.eratw.port.core.host.PortChars
 
 /**
  * 调试 / 文本框 / 日志 / 线宽（[registerDebugMiscMethods]）。
@@ -396,9 +397,9 @@ internal fun approxDisplayWidth(s: String, fontSize: Int): Long {
     var width = 0L
     var i = 0
     while (i < s.length) {
-        val cp = s.codePointAt(i)
+        val cp = PortChars.codePointAt(s, i)
         width += if (CellWidth.isFullWidth(cp)) fontSize.toLong() else (fontSize / 2).toLong()
-        i += Character.charCount(cp)
+        i += PortChars.charCount(cp)
     }
     return width
 }

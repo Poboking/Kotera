@@ -1,13 +1,12 @@
 package com.eratw.port.core.mod
 
+import com.eratw.port.core.proc.defaultTextCodecPort
 import com.eratw.port.modapi.ModValue
-import java.io.ByteArrayOutputStream
-import java.io.DataOutputStream
-import java.nio.ByteBuffer
-import java.nio.CharBuffer
-import java.nio.charset.CharacterCodingException
-import java.nio.charset.CodingErrorAction
-import java.util.Collections
+import com.eratw.port.spi.ByteReader
+import com.eratw.port.spi.ByteWriter
+import com.eratw.port.spi.PortIoException
+import com.eratw.port.spi.TextCharset
+import com.eratw.port.spi.TextCodecPort
 
 /**
  * Existing key mapped to null is an ABSENT tombstone, not a missing key.
@@ -25,7 +24,7 @@ class ModStorageSection(
         require(dataVersion >= 0) { "dataVersion 不能为负：$dataVersion" }
     }
 
-    val entries: Map<String, ModValue?> = Collections.unmodifiableMap(LinkedHashMap(entries))
+    val entries: Map<String, ModValue?> = LinkedHashMap(entries).toMap()
 
     fun isTombstone(key: String): Boolean = entries.containsKey(key) && entries[key] == null
 
@@ -41,7 +40,8 @@ class ModStorageFormatException(
     val reason: Reason,
     val offset: Int,
     detail: String,
-) : IllegalArgumentException("$reason at offset $offset: $detail") {
+    cause: Throwable? = null,
+) : IllegalArgumentException("$reason at offset $offset: $detail", cause) {
     enum class Reason {
         BAD_MAGIC, UNSUPPORTED_VERSION, TRUNCATED, INVALID_UTF8, INVALID_COUNT,
         UNKNOWN_VALUE_TYPE, NON_CANONICAL_ORDER, DUPLICATE_PACKAGE, DUPLICATE_KEY, TRAILING_DATA,
@@ -70,49 +70,77 @@ object ModStorageSectionCodec {
     /** 仍在读的旧版本：v1 段不含 dataVersion 字段，解码时补 0。 */
     private const val LEGACY_VERSION = 1
 
-    fun encode(sections: Collection<ModStorageSection>): ByteArray {
-        val ordered = sections.map { utf8(it.packageId, "packageId") to it }
+    /** u16 长度前缀上限：UTF-8 字节数超过 0xFFFF 无法写入段格式。 */
+    private const val MAX_U16_UTF8_BYTES = 0xFFFF
+
+    fun encode(
+        sections: Collection<ModStorageSection>,
+        textCodec: TextCodecPort = defaultTextCodecPort(),
+    ): ByteArray {
+        val ordered = sections.map { utf8(it.packageId, "packageId", textCodec) to it }
             .sortedWith { a, b -> compareBytes(a.first, b.first) }
-        val bytes = ByteArrayOutputStream()
-        DataOutputStream(bytes).use { output ->
-            output.writeInt(MAGIC)
-            output.writeShort(VERSION)
-            output.writeInt(ordered.size)
-            var previous: ByteArray? = null
-            for ((packageBytes, section) in ordered) {
-                require(previous == null || compareBytes(previous, packageBytes) != 0) { "Duplicate packageId: ${section.packageId}" }
-                previous = packageBytes
-                output.writeShort(packageBytes.size)
-                output.write(packageBytes)
-                output.writeInt(section.entries.size)
-                val entries = section.entries.map { utf8(it.key, "key") to it.value }
-                    .sortedWith { a, b -> compareBytes(a.first, b.first) }
-                for ((keyBytes, value) in entries) {
-                    output.writeShort(keyBytes.size)
-                    output.write(keyBytes)
-                    when (value) {
-                        null -> output.writeByte(0)
-                        is ModValue.IntValue -> {
-                            output.writeByte(1)
-                            output.writeLong(value.value)
-                        }
-                        is ModValue.StrValue -> {
-                            output.writeByte(2)
-                            val text = utf8(value.value, "string value")
-                            output.writeShort(text.size)
-                            output.write(text)
-                        }
-                    }
-                }
-                // v2：段尾记录本包数据版本（结构版本），读档迁移判断用；v1 段没有这 4 字节。
-                output.writeInt(section.dataVersion)
+        val output = ByteWriter()
+        output.writeInt(MAGIC)
+        output.writeShort(VERSION)
+        output.writeInt(ordered.size)
+        var previous: ByteArray? = null
+        for ((packageBytes, section) in ordered) {
+            require(previous == null || compareBytes(previous, packageBytes) != 0) {
+                "Duplicate packageId: ${section.packageId}"
             }
+            previous = packageBytes
+            writeSection(output, packageBytes, section, textCodec)
         }
-        return bytes.toByteArray()
+        return output.toByteArray()
     }
 
-    fun decode(bytes: ByteArray, knownPackages: Set<String>): List<ModStorageSection> {
-        val input = Reader(bytes)
+    private fun writeSection(
+        output: ByteWriter,
+        packageBytes: ByteArray,
+        section: ModStorageSection,
+        textCodec: TextCodecPort,
+    ) {
+        output.writeShort(packageBytes.size)
+        output.writeBytes(packageBytes)
+        output.writeInt(section.entries.size)
+        val entries = section.entries.map { utf8(it.key, "key", textCodec) to it.value }
+            .sortedWith { a, b -> compareBytes(a.first, b.first) }
+        for ((keyBytes, value) in entries) {
+            writeEntry(output, keyBytes, value, textCodec)
+        }
+        // v2：段尾记录本包数据版本（结构版本），读档迁移判断用；v1 段没有这 4 字节。
+        output.writeInt(section.dataVersion)
+    }
+
+    private fun writeEntry(
+        output: ByteWriter,
+        keyBytes: ByteArray,
+        value: ModValue?,
+        textCodec: TextCodecPort,
+    ) {
+        output.writeShort(keyBytes.size)
+        output.writeBytes(keyBytes)
+        when (value) {
+            null -> output.writeByte(0)
+            is ModValue.IntValue -> {
+                output.writeByte(1)
+                output.writeLong(value.value)
+            }
+            is ModValue.StrValue -> {
+                output.writeByte(2)
+                val text = utf8(value.value, "string value", textCodec)
+                output.writeShort(text.size)
+                output.writeBytes(text)
+            }
+        }
+    }
+
+    fun decode(
+        bytes: ByteArray,
+        knownPackages: Set<String>,
+        textCodec: TextCodecPort = defaultTextCodecPort(),
+    ): List<ModStorageSection> {
+        val input = Reader(bytes, textCodec)
         if (input.int32("magic") != MAGIC) fail(ModStorageFormatException.Reason.BAD_MAGIC, 0, "Expected MST1")
         val version = input.uint16("version")
         if (version != VERSION && version != LEGACY_VERSION) {
@@ -163,20 +191,17 @@ object ModStorageSectionCodec {
             sections += ModStorageSection(packageId, entries, packageId !in knownPackages, dataVersion)
         }
         if (input.remaining != 0) fail(ModStorageFormatException.Reason.TRAILING_DATA, input.offset, "Trailing ${input.remaining} bytes")
-        return Collections.unmodifiableList(sections)
+        return sections.toList()
     }
 
-    private fun utf8(text: String, label: String): ByteArray {
+    private fun utf8(text: String, label: String, textCodec: TextCodecPort): ByteArray {
         val encoded = try {
-            Charsets.UTF_8.newEncoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-                .encode(CharBuffer.wrap(text))
-        } catch (error: CharacterCodingException) {
+            textCodec.encodeOrThrow(text, TextCharset.UTF8)
+        } catch (error: PortIoException) {
             throw IllegalArgumentException("Invalid UTF-16 in $label", error)
         }
-        require(encoded.remaining() <= 0xFFFF) { "$label exceeds u16 UTF-8 length: ${encoded.remaining()}" }
-        return ByteArray(encoded.remaining()).also { encoded.get(it) }
+        require(encoded.size <= MAX_U16_UTF8_BYTES) { "$label exceeds u16 UTF-8 length: ${encoded.size}" }
+        return encoded
     }
 
     /**
@@ -194,9 +219,13 @@ object ModStorageSectionCodec {
      * 解码方向天然满足本闸（u16 前缀定界 + 严格 UTF-8 解码拒绝），无需复查；包装后仍带
      * [utf8] 的原始判据文本（超限字节数 / Invalid UTF-16），作者可据此定位。
      */
-    internal fun requireEncodableText(label: String, text: String) {
+    internal fun requireEncodableText(
+        label: String,
+        text: String,
+        textCodec: TextCodecPort = defaultTextCodecPort(),
+    ) {
         try {
-            utf8(text, label)
+            utf8(text, label, textCodec)
         } catch (error: IllegalArgumentException) {
             throw IllegalArgumentException(
                 "$label 无法编入 MST1 段格式（须为合法 UTF-16 且 UTF-8 编码后不超过 65535 字节）：${error.message}",
@@ -221,13 +250,21 @@ object ModStorageSectionCodec {
         if (comparison > 0) fail(ModStorageFormatException.Reason.NON_CANONICAL_ORDER, offset, "Expected ascending UTF-8 byte order")
     }
 
-    private fun fail(reason: ModStorageFormatException.Reason, offset: Int, detail: String): Nothing =
-        throw ModStorageFormatException(reason, offset, detail)
+    private fun fail(
+        reason: ModStorageFormatException.Reason,
+        offset: Int,
+        detail: String,
+        cause: Throwable? = null,
+    ): Nothing = throw ModStorageFormatException(reason, offset, detail, cause)
 
-    private class Reader(private val bytes: ByteArray) {
+    private class Reader(
+        private val bytes: ByteArray,
+        private val textCodec: TextCodecPort,
+    ) {
         var offset = 0
             private set
         val remaining: Int get() = bytes.size - offset
+        private val bigEndian = ByteReader(bytes)
 
         fun requireCount(count: Long, minimumSize: Int, label: String) {
             if (count > remaining.toLong() / minimumSize) {
@@ -251,14 +288,14 @@ object ModStorageSectionCodec {
 
         fun int32(label: String): Int {
             requireBytes(4, label)
-            val value = ByteBuffer.wrap(bytes, offset, 4).int
+            val value = bigEndian.readIntAt(offset)
             offset += 4
             return value
         }
 
         fun int64(label: String): Long {
             requireBytes(8, label)
-            val value = ByteBuffer.wrap(bytes, offset, 8).long
+            val value = bigEndian.readLongAt(offset)
             offset += 8
             return value
         }
@@ -267,14 +304,11 @@ object ModStorageSectionCodec {
             val size = uint16("$label length")
             requireBytes(size, label)
             val start = offset
-            val buffer = ByteBuffer.wrap(bytes, offset, size)
+            val slice = bytes.copyOfRange(start, start + size)
             val text = try {
-                Charsets.UTF_8.newDecoder()
-                    .onMalformedInput(CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .decode(buffer).toString()
-            } catch (error: CharacterCodingException) {
-                fail(ModStorageFormatException.Reason.INVALID_UTF8, buffer.position(), "Invalid UTF-8 in $label")
+                textCodec.decodeStrictOrThrow(slice, 0, size, TextCharset.UTF8)
+            } catch (error: PortIoException) {
+                fail(ModStorageFormatException.Reason.INVALID_UTF8, start, "Invalid UTF-8 in $label", error)
             }
             offset += size
             return text to bytes.copyOfRange(start, offset)

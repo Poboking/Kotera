@@ -1,3 +1,4 @@
+/** C 档：引 mod-api jvmMain 的 ActionApi（mod-api/src/jvmMain/kotlin/com/eratw/port/modapi/ActionApi.kt），commonMain 不可见。 */
 package com.eratw.port.modtesting
 
 import com.eratw.port.modapi.ActionApi

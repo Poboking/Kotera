@@ -1,7 +1,7 @@
 package com.eratw.port.core.frontend
 
-import java.nio.file.Files
-import java.nio.file.Path
+import com.eratw.port.core.proc.defaultFileSystemPort
+import com.eratw.port.spi.FileSystemPort
 
 /**
  * `[[替换名]]` 字典装载（`CSV/_Rename.csv`）。
@@ -39,12 +39,15 @@ object RenameDictionary {
      * （`-Dfile.encoding=GBK` 下亦同）。两实现的真实差异是上面的三档解码能力，不是字符集
      * 随平台变化；出厂两版 `_Rename.csv` 均为 UTF-8 BOM，同源化后解码结果逐字不变。
      */
-    fun load(csvDir: Path?): Map<String, String>? {
-        if (csvDir == null) return null
-        val candidate = csvDir.resolve(CSV_FILE_NAME)
-        if (!Files.isRegularFile(candidate)) return null
+    fun load(
+        csvDir: String?,
+        files: FileSystemPort = defaultFileSystemPort(),
+    ): Map<String, String>? {
+        val candidate = csvDir?.let { files.resolve(it, CSV_FILE_NAME) }
+        if (candidate == null || !files.isFile(candidate)) return null
         val map = HashMap<String, String>()
-        for (line in com.eratw.port.core.lexer.LogicalLineReader.readAllLines(Files.readAllBytes(candidate))) {
+        val bytes = files.readBytes(candidate)
+        for (line in com.eratw.port.core.lexer.LogicalLineReader.readAllLines(bytes)) {
             val t = line.trimStart('\uFEFF').trim()
             if (t.isEmpty() || t.startsWith(";")) continue
             val parts = t.split(',')
@@ -52,4 +55,7 @@ object RenameDictionary {
         }
         return map
     }
+
+    /** 过渡重载：app ModImportCompilePipeline 仍传 java.nio.file.Path?；迁 String 后删除。 */
+    fun load(csvDir: java.nio.file.Path?): Map<String, String>? = load(csvDir?.toString())
 }

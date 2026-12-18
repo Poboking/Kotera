@@ -1,6 +1,6 @@
 //! C3 软差异（FORM 子词多补尾部默认实参）定向判据。
 //!
-//! 靶子 = `docs/agent/SOFT-DIFF-CENSUS.md` 第 12-21 条（C 簇 10 条）。10 条全部落在**数据节**
+//! 靶子 = `docs/SOFT-DIFF-CENSUS.md` 第 12-21 条（C 簇 10 条）。10 条全部落在**数据节**
 //! （`DATAFORM`）的 `\@cond?A#B\@` 分支里：
 //!
 //! ```erb

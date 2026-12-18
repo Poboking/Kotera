@@ -1,3 +1,4 @@
+/** C 档：依赖 core.screen 尚未上移 commonMain */
 package com.eratw.port.render.frame
 
 import com.eratw.port.core.screen.RowShape

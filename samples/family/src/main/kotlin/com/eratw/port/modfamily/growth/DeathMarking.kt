@@ -1,3 +1,8 @@
+/**
+ * C 档：引 mod-api jvmMain 的 ModLogger（mod-api/src/jvmMain/kotlin/com/eratw/port/modapi/ModContext.kt）；依赖同模块 jvmMain
+ * 兄弟 FamilyMod（samples/family/src/jvmMain/kotlin/com/eratw/port/modfamily/FamilyMod.kt）；
+ * ChildRoster（samples/family/src/jvmMain/kotlin/com/eratw/port/modfamily/roster/ChildRoster.kt）
+ */
 package com.eratw.port.modfamily.growth
 
 import com.eratw.port.modapi.EntityApi

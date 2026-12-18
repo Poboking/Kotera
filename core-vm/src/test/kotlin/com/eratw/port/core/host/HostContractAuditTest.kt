@@ -71,7 +71,7 @@ class HostContractAuditTest {
             Files.createDirectories(root.resolve("resources"))
             Files.writeString(root.resolve("resources/a.xml"), "<a/>")
 
-            val ops = RootedFileOps(root.resolve(".")) // `.` 段由 normalize 吃掉
+            val ops = RootedFileOps((root.resolve(".")).toString()) // `.` 段由 normalize 吃掉
             assertTrue(ops.exists("resources/a.xml"))
             assertEquals("<a/>", ops.readText("resources\\a.xml"), "反斜杠与斜杠等价")
             assertEquals("<a/>", ops.readText("resources/a.xml"))
@@ -105,7 +105,7 @@ class HostContractAuditTest {
             Files.createDirectories(sibling)
             Files.writeString(sibling.resolve("x.txt"), "leak")
 
-            val ops = RootedFileOps(root)
+            val ops = RootedFileOps((root).toString())
             assertNull(ops.readText("../" + sibling.fileName.toString() + "/x.txt"))
             assertFalse(ops.exists(sibling.resolve("x.txt").toAbsolutePath().toString()))
             assertTrue(ops.list("../", "*").isEmpty())
@@ -136,7 +136,7 @@ class HostContractAuditTest {
             Files.writeString(root.resolve("a.txt"), "a")
             Files.createDirectories(root.resolve("empty"))
 
-            val ops = RootedFileOps(root)
+            val ops = RootedFileOps((root).toString())
             assertTrue(ops.exists("a.txt"), "File.Exists(file) = true（:1918）")
             assertFalse(ops.isDirectory("a.txt"), "Directory.Exists(file) = false（:355）")
             assertTrue(ops.exists("empty"), "File.Exists(dir) 在 .NET 上为 false，本层 exists 是「路径存在」")
@@ -176,7 +176,7 @@ class HostContractAuditTest {
             Files.writeString(root.resolve("sub/deep/d.xml"), "<d/>")
             Files.createDirectories(root.resolve("sub2")) // 目录本身不进结果
 
-            val ops = RootedFileOps(root)
+            val ops = RootedFileOps((root).toString())
             assertEquals(
                 listOf("a.xml", "b.txt", "noext"),
                 ops.list(".", "*", recursive = false),
@@ -222,7 +222,7 @@ class HostContractAuditTest {
             Files.writeString(root.resolve("abc.txt"), "2")
             Files.writeString(root.resolve("noext"), "3")
 
-            val ops = RootedFileOps(root)
+            val ops = RootedFileOps((root).toString())
             // `?` = 恰好一个字符 ⇒ 只有 "ab.txt" 命中（"abc.txt" 多一个字符）。
             assertEquals(
                 listOf("ab.txt"),
@@ -272,7 +272,7 @@ class HostContractAuditTest {
             Files.write(root.resolve("empty.txt"), ByteArray(0))
             Files.writeString(root.resolve("plain.txt"), "ok")
 
-            val ops = RootedFileOps(root)
+            val ops = RootedFileOps((root).toString())
             assertEquals("aあ", ops.readText("utf8bom.txt"), "UTF-8 BOM 被消费（:23-26）")
             assertEquals("ab", ops.readText("utf16le.txt"), "UTF-16LE BOM 嗅探（:27-32）")
             assertEquals("あ", ops.readText("cp932.txt"), "严格 UTF-8 失败后回落 CP932（:37-40）")
@@ -301,7 +301,7 @@ class HostContractAuditTest {
     fun `SAVETEXT 覆盖写 父目录自建 BOM 由调用方表达`() {
         val root = tempRoot()
         try {
-            val ops = RootedFileOps(root)
+            val ops = RootedFileOps((root).toString())
             assertTrue(ops.writeText("out/note.txt", "one", append = false), ":8008 建父目录后 :8010 写入")
             assertEquals("one", ops.readText("out/note.txt"))
             assertTrue(Files.isRegularFile(root.resolve("out/note.txt")))
@@ -345,12 +345,12 @@ class HostContractAuditTest {
         val root = tempRoot()
         try {
             var calls = 0
-            val pinned = RootedBuiltinHost(root, clock = { calls++; 555L })
+            val pinned = RootedBuiltinHost((root).toString(), clock = { calls++; 555L })
             assertEquals(555L, pinned.clockMillis())
             assertEquals(555L, pinned.clockMillis())
             assertEquals(2, calls, "每次读时钟都要真的走注入的 clock，不许缓存成第二真相")
 
-            val real = RootedBuiltinHost(root)
+            val real = RootedBuiltinHost((root).toString())
             val before = System.currentTimeMillis()
             val read = real.clockMillis()
             val after = System.currentTimeMillis()
@@ -440,7 +440,7 @@ class HostContractAuditTest {
             Files.writeString(root.resolve("emuera.config"), "FONT SIZE:19\nUSE SAV FOLDER:YES\n")
             Files.writeString(root.resolve("csv/_fixed.config"), "セーブデータをバイナリ形式で保存する:YES\n")
 
-            val host = RootedBuiltinHost(root)
+            val host = RootedBuiltinHost((root).toString())
             assertEquals("1000", host.configOverrides["WINDOW WIDTH"], "只在 default 层写过的键也要进表（:491）")
             assertEquals("19", host.configOverrides["FONT SIZE"], "emuera.config 覆盖 default（:492）")
             assertEquals(
@@ -456,7 +456,7 @@ class HostContractAuditTest {
                 ConfigLayerPresence.PRESENT,
                 host.configChain.layer(ConfigChainRole.FIXED).presence,
             )
-            assertEquals(root.resolve("csv"), host.configChain.csvDir, "CsvDir = ExeDir + \"csv\"（Program.cs:207）")
+            assertEquals(root.resolve("csv").toString(), host.configChain.csvDir, "CsvDir = ExeDir + \"csv\"（Program.cs:207）")
             assertTrue(host.useSaveFolder, "USE SAV FOLDER:YES ⇒ SavDir = ExeDir\\sav\\（Config.cs:471-477）")
         } finally {
             deleteTree(root)
@@ -481,7 +481,7 @@ class HostContractAuditTest {
             val cp932 = Charset.forName("windows-31J")
             Files.write(root.resolve("emuera.config"), "フォントサイズ:19\n".toByteArray(cp932))
 
-            val host = RootedBuiltinHost(root)
+            val host = RootedBuiltinHost((root).toString())
             assertEquals(
                 ConfigLayerPresence.PRESENT,
                 host.configChain.layer(ConfigChainRole.EMUERA).presence,

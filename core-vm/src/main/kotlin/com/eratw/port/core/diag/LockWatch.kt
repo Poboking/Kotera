@@ -1,5 +1,7 @@
 package com.eratw.port.core.diag
 
+import kotlin.concurrent.Volatile
+
 /**
  * 锁持有 / 等待时长采样器（CONTRACT-FEEL1-3LANE §2 L3 建、CONTRACT-OBS2-3LANE §2 L2 扩）：
  * 纯 JVM、**缺省关**，按「挂载点 + 线程名」聚合「最长一次持有、累计等待、样本数」。

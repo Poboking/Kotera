@@ -1,3 +1,4 @@
+/** C 档：引 core-vm jvmMain 未上移的 core.mod（ModSettingsSnapshot/apiFor）与 core.patch（SettingDeclaration）。 */
 package com.eratw.port.modtesting
 
 import com.eratw.port.core.mod.ModSettingsSnapshot

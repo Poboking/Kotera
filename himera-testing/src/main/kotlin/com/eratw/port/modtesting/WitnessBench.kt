@@ -1,3 +1,4 @@
+/** C 档：引 core-vm jvmMain 的 core.mod.WitnessFrame/WitnessLayout 等与 core.vars.VariableStore（core.mod/core.vars 未上移）。 */
 package com.eratw.port.modtesting
 
 import com.eratw.port.core.mod.WitnessFrame

@@ -51,7 +51,7 @@ class ReplaceWireTest {
                 "汚れの初期値, 0/0/2/1/8/0/1/8",
             ),
         )
-        val host = RootedBuiltinHost(root)
+        val host = RootedBuiltinHost((root).toString())
         val replace = assertNotNull(host.configReplace, "UseReplaceFile 默认 true（ConfigData.cs:47）且文件在位 ⇒ 必读这一层")
         assertEquals(ConfigLayerPresence.PRESENT, replace.presence)
         assertEquals(6, replace.appliedKeys.size, "6 条有效行都落到 REPLACE 组条目上")
@@ -94,7 +94,7 @@ class ReplaceWireTest {
             emuera = listOf("USE _REPLACE.CSV FILE:NO"),
             replace = listOf("お金の単位 , ￥"),
         )
-        val offHost = RootedBuiltinHost(off)
+        val offHost = RootedBuiltinHost((off).toString())
         assertNull(offHost.configReplace, "Config.UseReplaceFile = NO ⇒ 不读（Process.cs:240）")
         assertEquals("${'$'}", offHost.configChain.store.itemOf(ConfigKey.MoneyLabel).string(), "宿主快照保持注册默认（ConfigData.cs:159）")
         assertEquals("${'$'}", ConfigMethods.storeFromHost(offHost).itemOf(ConfigKey.MoneyLabel).string(), "函数层通道同样保持默认")
@@ -102,7 +102,7 @@ class ReplaceWireTest {
         assertNull(offHost.configOverrides["CURRENCY SYMBOL"], "未装载的层不进覆盖表")
 
         val analysis = newGameDir(replace = listOf("お金の単位 , ￥"))
-        val analysisHost = RootedBuiltinHost(analysis, analysisMode = true)
+        val analysisHost = RootedBuiltinHost((analysis).toString(), analysisMode = true)
         assertNull(analysisHost.configReplace, "-a 分析模式不读（Process.cs:240 的 !Program.AnalysisMode）")
         assertEquals("${'$'}", ConfigMethods.storeFromHost(analysisHost).itemOf(ConfigKey.MoneyLabel).string())
     }
@@ -112,7 +112,7 @@ class ReplaceWireTest {
         val root = newGameDir(
             replace = listOf("お金の単位 , ￥", "汚れの初期値, 0/0/2/1/8/0/1/8"),
         )
-        val host = RootedBuiltinHost(root)
+        val host = RootedBuiltinHost((root).toString())
         val store = ConfigStore()
         host.applyChainTo(store)
         host.applyChainTo(store) // 第二次重放同一批字节（模拟 reset 后复用同一张表）
@@ -124,7 +124,7 @@ class ReplaceWireTest {
     @Test
     fun `loadConfigOverrides 无宿主形态同样带 Replace`() {
         val root = newGameDir(replace = listOf("お金の単位 , ￥"), emuera = listOf("USE SAV FOLDER:YES"))
-        val overrides = loadConfigOverrides(root)
+        val overrides = loadConfigOverrides((root).toString())
         assertEquals("￥", overrides["CURRENCY SYMBOL"], "GameBootSmoke / BootPlayChain 用的那条通道也吃到 Replace")
         assertEquals("YES", overrides["USE SAV FOLDER"], "GAME 组读数不变")
     }
@@ -136,7 +136,7 @@ class ReplaceWireTest {
     @Test
     fun `语料 _Replace 的 4 条有效行经两条通道生效`() {
         val gameDir = corpusGameDir()
-        val host = RootedBuiltinHost(gameDir)
+        val host = RootedBuiltinHost((gameDir).toString())
         val replace = assertNotNull(host.configReplace, "语料 emuera.config:3 是 USE _REPLACE.CSV FILE:YES")
         assertEquals(ConfigLayerPresence.PRESENT, replace.presence)
 
@@ -210,7 +210,7 @@ class ReplaceWireTest {
         val env = System.getenv("ERATW_GAMEDIR")
         assumeTrue(env != null, "ERATW_GAMEDIR 未设置：跳过 _Replace.csv 语料判据")
         val dir = Paths.get(env!!)
-        val csv = EmueraConfigParser.resolveCsvDir(dir)
+        val csv = Paths.get(EmueraConfigParser.resolveCsvDir(dir.toString()))
         assumeTrue(Files.isRegularFile(dir.resolve(EMUERA_CONFIG_FILE_NAME)), "语料缺 emuera.config：跳过")
         assumeTrue(Files.isRegularFile(csv.resolve(REPLACE_FILE_NAME)), "语料缺 CSV/_Replace.csv：跳过")
         return dir

@@ -1,3 +1,13 @@
+/**
+ * 侧车 program.meta 的文本模型与流式解析（BootMetaCodec）。
+ *
+ * K1 装载/配置族（wave/k1-pb）：公开入口 [BootMetadata.read] 只吃 String 路径，两趟流式
+ * 严格 UTF-8 经 FileStreamPort 分块读字节、TextCodecPort 只解完整 UTF-8 前缀（尾部不完整
+ * 多字节序列留到下一块），不再 import java.io.Reader / java.nio.file.*；流式字符源是文件内
+ * 私有 [MetaCharStream]（[PortMetaCharStream] 为端口实现）。调用横跨 app（GameHost、
+ * ModBaseCompileContext、androidTest DbgAssembly）、desktop（DesktopBootMain）、
+ * tools（vmdbg / uipreview / erbcc）。
+ */
 package com.eratw.port.core.loader
 
 import com.eratw.port.core.Version
@@ -19,16 +29,18 @@ import com.eratw.port.core.expr.Ternary
 import com.eratw.port.core.expr.Unary
 import com.eratw.port.core.expr.UnaryAfter
 import com.eratw.port.core.expr.VarRef
+import com.eratw.port.core.host.defaultFileStreamPort
 import com.eratw.port.core.proc.FuncMeta
+import com.eratw.port.core.proc.defaultTextCodecPort
 import com.eratw.port.core.patch.BaseSignatureCatalog
 import com.eratw.port.core.vars.DimParseConfig
 import com.eratw.port.core.vars.DimSpec
-import java.io.InputStreamReader
-import java.io.Reader
-import java.nio.charset.CharacterCodingException
-import java.nio.charset.CodingErrorAction
-import java.nio.file.Files
-import java.nio.file.Path
+import com.eratw.port.spi.FileStreamPort
+import com.eratw.port.spi.PortIoException
+import com.eratw.port.spi.PortIoKind
+import com.eratw.port.spi.TextCodecPort
+import com.eratw.port.core.host.typeSimpleName
+import com.eratw.port.core.nativevm.NativeBootMetaBridge
 
 /**
  * 侧车格式错误（不是 `CodeEE`：与脚本语义无关，属产物/装载契约）。
@@ -197,7 +209,7 @@ class BootMetadata(
      * 消费点 ParserMediator.cs:148），且原版每次启动从源码重新装载、不存在「编译产物侧车」，
      * 因此没有任何持久化告警可对照。本段的三字段内容 = erbcc save-15a 的
      * `LoadWarning(file, line, message)`（1 基行号，口径同
-     * `docs/agent/golden-pc-loadwarnings.txt` 前两列），保序直存、不去重不排序。
+     * `docs/golden-pc-loadwarnings.txt` 前两列），保序直存、不去重不排序。
      *
      * **null 与空清单严格区分**（CMP-82/83/84 教训：严格往返、禁静默容错）：
      * - null = 写出方没有告警通道（旧调用点 / 手构元数据）⇒ 编码**省略整段**，
@@ -455,32 +467,27 @@ class BootMetadata(
          *
          * @throws BootMetaFormatException 文件不存在之外的任何格式问题（含非法 UTF-8）
          */
-        fun read(path: Path): BootMetadata = try {
-            val total = SignatureTailFilterReader(strictReader(path)).use { BootMetaCodec.countRecords(it) }
-            SignatureTailFilterReader(strictReader(path)).use { reader -> BootMetaCodec.parseReader(reader, total) }
-        } catch (e: CharacterCodingException) {
-            // 严格解码失败：MalformedInputException / UnmappableCharacterException
-            throw BootMetaFormatException(
-                "$path: 严格 UTF-8 解码失败（${e.javaClass.simpleName}: ${e.message}）",
-                e,
-            )
-        } catch (e: java.io.IOException) {
-            // 保留 cause：宿主按 cause 链区分「文件缺失 / 映射失败 / 格式坏」（BootFailures）。
-            throw BootMetaFormatException("$path: 读取失败（${e.javaClass.simpleName}: ${e.message}）", e)
-        }
-
-        /**
-         * 严格 UTF-8 的字符流（每次调用开一条新流，解码器各自一份）。
-         *
-         * 与 erbc 侧的 `StrictUtf8.kt:51-53` 同一口径：显式 `.onMalformedInput(REPORT)` +
-         * `.onUnmappableCharacter(REPORT)`，不依赖 `CharsetDecoder` 的默认动作，也绝不把坏
-         * 字节换成 U+FFFD 静默进模型。计数趟与解析趟各开一条流，两趟看到的是同一份字节。
-         */
-        private fun strictReader(path: Path): Reader {
-            val decoder = Charsets.UTF_8.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-            return InputStreamReader(Files.newInputStream(path), decoder)
+        fun read(
+            path: String,
+            streams: FileStreamPort = defaultFileStreamPort(),
+            text: TextCodecPort = defaultTextCodecPort(),
+        ): BootMetadata {
+            NativeBootMetaBridge.read(path, streams, text)?.let { return it }
+            return try {
+                val total = SignatureTailFilterReader(PortMetaCharStream(path, streams, text)).use {
+                    BootMetaCodec.countRecords(it)
+                }
+                SignatureTailFilterReader(PortMetaCharStream(path, streams, text)).use { reader ->
+                    BootMetaCodec.parseReader(reader, total)
+                }
+            } catch (e: PortIoException) {
+                if (e.kind == PortIoKind.INVALID_ENCODING) {
+                    // 严格解码失败：坏字节 / 不可映射序列（TextCodecPort 严格口径，对齐 erbc StrictUtf8）。
+                    throw BootMetaFormatException("$path: 严格 UTF-8 解码失败（${e.message}）", e)
+                }
+                // 保留 cause：宿主按 cause 链区分「文件缺失 / 映射失败 / 格式坏」（BootFailures）。
+                throw BootMetaFormatException("$path: 读取失败（${e.kind}: ${e.message}）", e)
+            }
         }
     }
 }
@@ -532,6 +539,12 @@ private const val MAX_FUNCTION_INDEX = 1 shl 20
  * 「事件 + 方法 + 返回字符串」。故读侧严卡 `0..127`，与表达式侧的 0/1 位口径对齐。
  */
 private const val FUNC_FLAGS_MASK = 0x7F
+
+/** 字面量表达式节点（int/float/str/null）的字段槽位：值 / line / col，含标签的总字段数。 */
+private const val LIT_VALUE_SLOT = 1
+private const val LIT_LINE_SLOT = 2
+private const val LIT_COL_SLOT = 3
+private const val LIT_FIELD_COUNT = 4
 
 /**
  * `OperatorCode` 名到枚举的一次性索引（P17）。
@@ -587,6 +600,7 @@ private val OPERATOR_BY_NAME: Map<String, OperatorCode> = OperatorCode.entries.a
  *
  * ```
  * (int <v> <line> <col>)
+ * (float <v> <line> <col>)
  * (str "<v>" <line> <col>)
  * (null <isInt> <line> <col>)
  * (var "<name>" "<subKey>"|- <type 0int|1str> <isNoArg> <isConst> <line> <col> (<idx>...))
@@ -620,7 +634,156 @@ private val OPERATOR_BY_NAME: Map<String, OperatorCode> = OperatorCode.entries.a
  * 定界只做判别，透传字符（含行内与行尾 CR）逐字节保真，不改任何字符。被吞行不转发
  * ⇒ 旁路块之后的行号相对原始文件前移，仅影响坏档诊断文案的行号（坏档本就被拒）。
  */
-private class SignatureTailFilterReader(private val src: Reader) : Reader() {
+/**
+ * 侧车流式字符源（[BootMetaCodec.countRecords] / [BootMetaCodec.parseReader] 两趟共用）。
+ *
+ * read 契约同 JDK Reader：返回实际填入字符数，EOF 返回 -1；[close] 幂等。文件内私有，
+ * 不把 java.io.Reader 带进 K1 装载族的 import 面。
+ */
+private interface MetaCharStream : AutoCloseable {
+    fun read(cbuf: CharArray, off: Int, len: Int): Int
+
+    /** 单块读（等价 JDK Reader.read(char[])）；默认委托三参版。 */
+    fun read(cbuf: CharArray): Int = read(cbuf, 0, cbuf.size)
+
+    override fun close()
+}
+
+/**
+ * 端口版流式字符源：[FileStreamPort.openRead] 分块读字节，[TextCodecPort.decodeUtf8StrictInto]
+ * 只解「完整 UTF-8 前缀」直接写入复用字符缓冲，尾部不完整多字节序列（≤3 字节）原地前移到
+ * 下一块拼接；块内不再整段复制。
+ *
+ * 堆占用有界：单 64 KiB 字节块 + 单复用 64 KiB 字符缓冲，不随侧车文件大小增长。坏序列
+ * （严格解码返回 -1）抛 [PortIoException]（[PortIoKind.INVALID_ENCODING]），与旧
+ * CharacterCodingException 同 fail-closed 口径；底层读失败由 [FileStreamPort] 包成
+ * [PortIoException] 透传。
+ */
+private class PortMetaCharStream(
+    private val path: String,
+    private val streams: FileStreamPort,
+    private val text: TextCodecPort,
+) : MetaCharStream {
+    private val source = streams.openRead(path)
+
+    /**
+     * 分块字节缓冲。上一块尾部不完整 UTF-8 序列（≤3 字节）原地移到头部，下一块直接
+     * `read` 到其后：整趟只此一块字节缓冲，不再每块 `copyOf`/`copyOfRange`/拼接。
+     */
+    private val byteChunk = ByteArray(BYTE_CHUNK)
+    private var leftoverLen = 0
+
+    /** 复用字符缓冲（容量 = 字节块；UTF-8 最坏 1 字节 → 1 字符），decode 直接写入。 */
+    private val charBuf = CharArray(BYTE_CHUNK)
+    private var charPos = 0
+    private var charLen = 0
+    private var closed = false
+
+    override fun read(cbuf: CharArray, off: Int, reqLen: Int): Int = when {
+        reqLen <= 0 -> 0
+        !ensureChars() -> -1
+        else -> {
+            val n = minOf(reqLen, charLen - charPos)
+            System.arraycopy(charBuf, charPos, cbuf, off, n)
+            charPos += n
+            n
+        }
+    }
+
+    /** 保证 charBuf 里有未消费字符；流尽返回 false（EOF）。 */
+    private fun ensureChars(): Boolean {
+        while (charPos >= charLen) {
+            if (!decodeNext()) return false
+        }
+        return true
+    }
+
+    override fun close() {
+        if (!closed) {
+            closed = true
+            source.close()
+        }
+    }
+
+    /** 读下一块字节并解出完整前缀；流尽且无残余返回 false（EOF）。 */
+    private fun decodeNext(): Boolean {
+        val n = source.read(byteChunk, leftoverLen, byteChunk.size - leftoverLen)
+        if (n < 0) return decodeEof()
+        if (n == 0) return true
+        val total = leftoverLen + n
+        val cut = findCompleteCut(byteChunk, total)
+        decodeStrictOrThrow(byteChunk, 0, cut)
+        val rem = total - cut
+        if (rem > 0) System.arraycopy(byteChunk, cut, byteChunk, 0, rem)
+        leftoverLen = rem
+        return true
+    }
+
+    /** 流尽时解掉最后一段残余；无残余返回 false（EOF）。 */
+    private fun decodeEof(): Boolean {
+        if (leftoverLen == 0) return false
+        val n = leftoverLen
+        leftoverLen = 0
+        decodeStrictOrThrow(byteChunk, 0, n)
+        return true
+    }
+
+    /**
+     * 从块尾回退越过 UTF-8 续字节（10xxxxxx），定位最后一个首字节；若其声明长度超出
+     * 块尾，则该序列不完整，cut 退到首字节处保留残余，否则整块都是完整序列。
+     */
+    private fun findCompleteCut(bytes: ByteArray, size: Int): Int {
+        var i = size - 1
+        while (i >= 0 && (bytes[i].toInt() and UTF8_CONT_MASK) == UTF8_CONT_BYTE) i--
+        if (i < 0) return size
+        val lead = bytes[i].toInt() and UTF8_BYTE_MASK
+        val expected = utf8SequenceLength(lead)
+        return if (i + expected > size) i else size
+    }
+
+    private fun utf8SequenceLength(lead: Int): Int = when {
+        lead < UTF8_ASCII_MAX -> UTF8_SEQ_LEN_1
+        lead and UTF8_LEAD2_MASK == UTF8_LEAD2_VALUE -> UTF8_SEQ_LEN_2
+        lead and UTF8_LEAD3_MASK == UTF8_LEAD3_VALUE -> UTF8_SEQ_LEN_3
+        lead and UTF8_LEAD4_MASK == UTF8_LEAD4_VALUE -> UTF8_SEQ_LEN_4
+        else -> UTF8_SEQ_LEN_1 // 非法首字节：交给严格解码判坏
+    }
+
+    /** 严格解码 `bytes[offset, offset + length)` 直接写入 [charBuf]；坏序列抛同一异常口径。 */
+    private fun decodeStrictOrThrow(bytes: ByteArray, offset: Int, length: Int) {
+        val n = text.decodeUtf8StrictInto(bytes, offset, length, charBuf)
+        if (n < 0) {
+            throw PortIoException("严格 UTF-8 解码失败：$path", PortIoKind.INVALID_ENCODING)
+        }
+        charPos = 0
+        charLen = n
+    }
+
+    private companion object {
+        /** 字节分块大小（64 KiB）；残余至多 3 字节（最长 UTF-8 序列）。 */
+        private const val BYTE_CHUNK = 64 * 1024
+
+        // UTF-8 首字节/续字节的位掩码与取值（分块边界切分用）。
+        private const val UTF8_CONT_MASK = 0xC0
+        private const val UTF8_CONT_BYTE = 0x80
+        private const val UTF8_BYTE_MASK = 0xFF
+        private const val UTF8_ASCII_MAX = 0x80
+        private const val UTF8_LEAD2_MASK = 0xE0
+        private const val UTF8_LEAD2_VALUE = 0xC0
+        private const val UTF8_LEAD3_MASK = 0xF0
+        private const val UTF8_LEAD3_VALUE = 0xE0
+        private const val UTF8_LEAD4_MASK = 0xF8
+        private const val UTF8_LEAD4_VALUE = 0xF0
+
+        // UTF-8 首字节声明的序列长度（when 分支结果值，提常量避 MagicNumber）。
+        private const val UTF8_SEQ_LEN_1 = 1
+        private const val UTF8_SEQ_LEN_2 = 2
+        private const val UTF8_SEQ_LEN_3 = 3
+        private const val UTF8_SEQ_LEN_4 = 4
+    }
+}
+
+private class SignatureTailFilterReader(private val src: MetaCharStream) : MetaCharStream {
     companion object {
         /** 行缓冲初始容量（复用缓冲起点；增长翻倍见 [readLineRaw]）。 */
         private const val LINE_BUF_INIT = 256
@@ -1521,7 +1684,7 @@ private object BootMetaCodec {
     }
 
     /** [BootMetadata.read] 的流式源：8 KiB 字符块 + 复用的行背衬，一行一次 toString。 */
-    private class ReaderCursor(private val reader: Reader, total: Int) : Cursor(total) {
+    private class ReaderCursor(private val reader: MetaCharStream, total: Int) : Cursor(total) {
         private val buf = CharArray(READ_CHUNK)
         private val line = LineBuf()
         private var pos = 0
@@ -1615,28 +1778,38 @@ private object BootMetaCodec {
      * 只数行、不落地任何 String：一趟 46.8 MiB 的解码 + 逐字符空白判定，换来第二趟不必
      * 把整本侧车物化成记录表（`checkCount` 的判界分母仍然精确）。
      */
-    fun countRecords(reader: Reader): Int {
+    fun countRecords(reader: MetaCharStream): Int {
         val buf = CharArray(READ_CHUNK)
-        var total = 0
-        var blank = true
-        var pending = false
+        val counter = StreamingRecordCounter()
         while (true) {
             val n = reader.read(buf)
             if (n < 0) break
-            for (k in 0 until n) {
-                val c = buf[k]
-                if (c == '\n') {
-                    if (!blank) total++
-                    blank = true
-                    pending = false
-                } else {
-                    pending = true
-                    if (!c.isWhitespace()) blank = false
-                }
+            for (k in 0 until n) counter.accept(buf[k])
+        }
+        return counter.finish()
+    }
+
+    /** 流式首趟的「非空且非全空白行」计数器；状态机与整文 [countRecords(text)] 同口径。 */
+    private class StreamingRecordCounter {
+        private var total = 0
+        private var blank = true
+        private var pending = false
+
+        fun accept(c: Char) {
+            if (c == '\n') {
+                if (!blank) total++
+                blank = true
+                pending = false
+            } else {
+                pending = true
+                if (!c.isWhitespace()) blank = false
             }
         }
-        if (pending && !blank) total++
-        return total
+
+        fun finish(): Int {
+            if (pending && !blank) total++
+            return total
+        }
     }
 
     fun parse(text: String): BootMetadata = run(StringCursor(text, countRecords(text)))
@@ -1651,7 +1824,7 @@ private object BootMetaCodec {
      *
      * mem4：[total] 由调用方的计数趟给出（文件入口开两次流），解析趟本身不再攒记录表。
      */
-    fun parseReader(reader: Reader, total: Int): BootMetadata = run(ReaderCursor(reader, total))
+    fun parseReader(reader: MetaCharStream, total: Int): BootMetadata = run(ReaderCursor(reader, total))
 
     // ------------------------------------------------------------------
     // 状态机（整文与流式共用）
@@ -2369,6 +2542,14 @@ private object BootMetaCodec {
             if (n is Node.Quoted) throw failAt(line, "表达式 ${tag.text} 第 $i 字段不应是引号串")
             throw failAt(line, "表达式 ${tag.text} 第 $i 字段不是原子")
         }
+        fun doubleAt(i: Int): Double {
+            val n = a[i]
+            val bare = n as? Node.Bare
+            val v = bare?.text?.toDoubleOrNull()
+                ?: throw failAt(line, "表达式 ${tag.text} 第 $i 字段不是浮点数: ${bare?.text ?: n.typeSimpleName()}")
+            if (!v.isFinite()) throw failAt(line, "表达式 ${tag.text} 第 $i 字段不是有限数: ${bare.text}")
+            return v
+        }
         fun strAt(i: Int): String {
             val atom = a[i] as? Node.Atom ?: throw failAt(line, "表达式 ${tag.text} 第 $i 字段不是原子")
             if (atom !is Node.Quoted) throw failAt(line, "表达式 ${tag.text} 第 $i 字段必须是引号串")
@@ -2410,6 +2591,10 @@ private object BootMetaCodec {
             tag.eq("int") -> {
                 need(4)
                 IntLiteral(longAt(1), intAt(2), intAt(3))
+            }
+            tag.eq("float") -> {
+                need(LIT_FIELD_COUNT)
+                FloatLiteral(doubleAt(LIT_VALUE_SLOT), intAt(LIT_LINE_SLOT), intAt(LIT_COL_SLOT))
             }
             tag.eq("str") -> {
                 need(4)

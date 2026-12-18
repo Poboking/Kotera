@@ -1,6 +1,5 @@
 package com.eratw.port.core.patch
 
-import java.util.PriorityQueue
 
 /**
  * 链接请求级的**显式排序配置**（2026-11-12 架构裁决 B'；同日二审冻结排序语义）。
@@ -220,14 +219,15 @@ object ModuleLinkOrder {
     ): List<ModuleDescriptor> {
         // 语义冻结：ready 是「当前就绪模块」的优先级队列，不是对完整偏好列表做最小调整。
         // 键 = (显式排序位置, packageId)；输入下标不参与比较；依赖边靠 indegree 保证优先。
-        val ready = PriorityQueue<Int>(
-            compareBy<Int> { ranks[packages[it].packageId] ?: Int.MAX_VALUE }
-                .thenBy { packages[it].packageId },
-        )
+        // 就绪队列按 (显式排序位置, packageId) 取最小；模块数为个位数，ArrayList + minWith 足够。
+        val ready = ArrayList<Int>()
+        val readyComparator = compareBy<Int> { ranks[packages[it].packageId] ?: Int.MAX_VALUE }
+            .thenBy { packages[it].packageId }
         for (i in graph.indegree.indices) if (graph.indegree[i] == 0) ready.add(i)
         val out = ArrayList<ModuleDescriptor>(packages.size)
         while (ready.isNotEmpty()) {
-            val i = ready.poll()
+            val i = ready.minWithOrNull(readyComparator)!!
+            ready.remove(i)
             out += packages[i]
             for (dep in graph.dependents[i]) {
                 if (--graph.indegree[dep] == 0) ready.add(dep)

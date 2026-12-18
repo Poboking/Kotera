@@ -1,3 +1,4 @@
+/** C 档：引 mod-api jvmMain 的 ActionApi 族（ActionApi.kt），commonMain 不可见；keyOf 已去 Locale.ROOT。 */
 package com.eratw.port.modtesting
 
 import com.eratw.port.modapi.ActionApi
@@ -13,8 +14,6 @@ import com.eratw.port.modapi.ModCallArg
 import com.eratw.port.modapi.ModFunction
 import com.eratw.port.modapi.Registration
 import com.eratw.port.modapi.RosterProjectionApi
-import java.util.Locale
-
 /**
  * 台架内存三面（ModDX4-B6 之后的最小可实现面）：[InMemoryRoster] / [InMemoryActions] /
  * [InMemoryFunctions]，由 [BenchFaces.inMemory] 一次装到 [BenchFaces] 上。
@@ -225,7 +224,7 @@ class InMemoryFunctions : FunctionApi {
         function.call(args)
     }
 
-    private fun keyOf(name: String): String = name.trim().uppercase(Locale.ROOT)
+    private fun keyOf(name: String): String = name.trim().uppercase()
 
     /**
      * 撤销句柄（与 core-vm `NativeFunctionApi` 同形）：一次成功撤销后即失效，重复 `unregister()` 是 no-op。

@@ -29,18 +29,47 @@ pub const EXIT_USAGE: i32 = 2;
 /// 产物目录名：冻结的跨模块路径常量（app 打包与设备侧装载链都以字面量取它）。
 pub const ERBC_DIR_NAME: &str = "erbc.v1";
 
-/// 仓库根定位标记（与 `ErbcCompilerDigest.MARKER_REL` 同源）。
-pub const MARKER_REL: &str = "core-vm/src/main/kotlin/com/eratw/port/core/compile/ErbProgramCompiler.kt";
+/// 仓库根定位标记候选链（与 `ErbcCompilerDigest.MARKER_RELS` 同源）。
+///
+/// 顺序即优先级：KMP jvmMain 布局首选；旧 `main` 布局回落。`find_repo_root` 命中任一即认根。
+pub const MARKER_REL: &str = "core-vm/src/jvmMain/kotlin/com/eratw/port/core/compile/ErbProgramCompiler.kt";
 
-/// 编译器指纹的源码根集合（与 `ErbcCompilerDigest.SOURCE_ROOTS_REL` 同值同序）：
-/// core-vm 主源集 + erbcc 驱动两棵整树。每根都必须存在（缺一根 = 判据缺一角，
-/// `digest::compiler_digest` 直接报错，不许静默降级成单根继续算）。
-pub const COMPILER_SOURCE_ROOTS: &[&str] = &["core-vm/src/main/kotlin", "tools/erbcc/src/main/kotlin"];
+/// 仓库根定位标记候选（顺序即优先级）：[MARKER_REL] 首选，旧 `main` 布局回落。
+pub const MARKER_RELS: &[&str] = &[
+    "core-vm/src/jvmMain/kotlin/com/eratw/port/core/compile/ErbProgramCompiler.kt",
+    "core-vm/src/main/kotlin/com/eratw/port/core/compile/ErbProgramCompiler.kt",
+];
 
-/// 引擎版本的唯一来源：`core-vm/.../Version.kt` 里的 `const val VERSION`。
+/// 编译器指纹的源码根集合（与 `ErbcCompilerDigest.SOURCE_ROOTS_REL`、buildSrc
+/// `COMPILER_SOURCE_ROOTS` 同值同序）：core-vm KMP commonMain + jvmMain 两棵整树 +
+/// erbcc 驱动整树。每根都必须存在（缺一根 = 判据缺一角，`digest::compiler_digest` 直接报错，
+/// 不许静默降级成单根继续算）。
+pub const COMPILER_SOURCE_ROOTS: &[&str] = &[
+    "core-vm/src/commonMain/kotlin",
+    "core-vm/src/jvmMain/kotlin",
+    "tools/erbcc/src/main/kotlin",
+];
+
+/// 引擎版本文件候选（顺序即优先级）：commonMain 首选、jvmMain 次之、旧 `main` 回落。
+const VERSION_CANDIDATES: &[&str] = &[
+    "core-vm/src/commonMain/kotlin/com/eratw/port/core/Version.kt",
+    "core-vm/src/jvmMain/kotlin/com/eratw/port/core/Version.kt",
+    "core-vm/src/main/kotlin/com/eratw/port/core/Version.kt",
+];
+
+/// 引擎版本的唯一来源：`Version.kt` 里的 `const val VERSION`。
 /// 禁止在任何侧硬编码版本串——读不到就报错，不返回默认值冒充。
 pub fn erbcc_version(repo_root: &Path) -> Outcome<String> {
-    let file = repo_root.join("core-vm/src/main/kotlin/com/eratw/port/core/Version.kt");
+    let file = VERSION_CANDIDATES
+        .iter()
+        .map(|rel| repo_root.join(rel))
+        .find(|f| f.is_file())
+        .ok_or_else(|| {
+            ErbccError::Io(format!(
+                "读不到引擎版本文件（候选 {}）：版本串无源可读，拒绝硬编码",
+                VERSION_CANDIDATES.join(" / ")
+            ))
+        })?;
     let text = std::fs::read_to_string(&file)
         .map_err(|e| ErbccError::Io(format!("读不到引擎版本文件 {file:?}: {e}")))?;
     for line in text.lines() {
@@ -72,7 +101,7 @@ pub fn absolutize(path: &Path) -> PathBuf {
     }
 }
 
-/// 从 `start` 逐级向上找含 [MARKER_REL] 的目录；找不到返回 None。
+/// 从 `start` 逐级向上找含 [MARKER_RELS] 任一标记的目录；找不到返回 None。
 pub fn find_repo_root(start: &Path) -> Option<PathBuf> {
     let abs = absolutize(start);
     let mut dir: Option<&Path> = if abs.is_dir() {
@@ -81,7 +110,7 @@ pub fn find_repo_root(start: &Path) -> Option<PathBuf> {
         abs.parent()
     };
     while let Some(d) = dir {
-        if d.join(MARKER_REL).is_file() {
+        if MARKER_RELS.iter().any(|rel| d.join(rel).is_file()) {
             return Some(d.to_path_buf());
         }
         dir = d.parent();

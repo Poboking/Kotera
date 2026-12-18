@@ -1,5 +1,7 @@
 package com.eratw.port.core.host
 
+import kotlin.concurrent.Volatile
+
 /**
  * 一次性的并行装载任务（CMP-18 的接缝，纯 JVM、无 Android 依赖）。
  *

@@ -2,6 +2,7 @@ package com.eratw.port.core.sql
 
 import com.eratw.port.core.diag.FileReadTrail
 import com.eratw.port.core.err.CodeEE
+import com.eratw.port.core.expr.DotNetDoubleFormat
 import com.eratw.port.core.expr.OperandType
 import com.eratw.port.core.expr.Value
 import com.eratw.port.core.fn.BuiltinContext
@@ -12,6 +13,7 @@ import com.eratw.port.core.proc.FileRootReadout
 import com.eratw.port.core.xml.XmlElement
 import com.eratw.port.core.xml.XmlParseException
 import com.eratw.port.core.xml.XmlParser
+import kotlin.math.round
 
 /**
  * SQL 内建函数族（[registerSqlMethods]）。**文件所有者：M1（SQLite 迁移 CORE-METHODS）**。
@@ -478,7 +480,7 @@ private fun sqlParams(args: List<Value?>, start: Int): List<SqlBind> =
         when (v) {
             is Value.IntV -> SqlBind.Text(v.v.toString())
             is Value.StrV -> SqlBind.Text(v.v)
-            is Value.FloatV -> SqlBind.Text(v.v.toString())
+            is Value.FloatV -> SqlBind.Text(DotNetDoubleFormat.format(v.v))
             null -> SqlBind.Null
         }
     }
@@ -494,7 +496,7 @@ private fun scalarLong(value: SqlValue?): Long = when (value) {
  * `Convert.ToInt64(double)` 的 C# 口径：四舍六入五成双（banker's rounding）。
  * `Math.rint` 正好是同一舍入模式；直接 `toLong()` 会截断，`roundToLong()` 是五入。
  */
-private fun doubleToLong(value: Double): Long = Math.rint(value).toLong()
+private fun doubleToLong(value: Double): Long = round(value).toLong()
 
 /**
  * `ExecuteScalar<double>` 的移植：NULL/无行 → 0.0；整数/浮点原样宽化；
@@ -545,7 +547,7 @@ private fun argText(args: List<Value?>, i: Int, fn: String): String {
     return when (v) {
         is Value.IntV -> v.v.toString()
         is Value.StrV -> v.v
-        is Value.FloatV -> v.v.toString()
+        is Value.FloatV -> DotNetDoubleFormat.format(v.v)
     }
 }
 

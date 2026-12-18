@@ -37,7 +37,7 @@ class BootHostsTest {
             Files.createDirectories(root.resolve("resources/sub"))
             Files.writeString(root.resolve("resources/sub/c.xml"), "<c/>")
 
-            val ops = RootedFileOps(root)
+            val ops = RootedFileOps((root).toString())
             assertEquals("<a/>", ops.readText("resources/a.xml"))
             assertEquals("<a/>", ops.readText("resources\\a.xml"))
             assertTrue(ops.exists("resources"))
@@ -60,7 +60,7 @@ class BootHostsTest {
         val root = tempRoot()
         try {
             Files.writeString(root.resolve("inside.txt"), "ok")
-            val ops = RootedFileOps(root)
+            val ops = RootedFileOps((root).toString())
             assertNull(ops.readText("../outside.txt"))
             assertNull(ops.readText("/etc/passwd"))
             assertFalse(ops.exists("../outside.txt"))
@@ -74,7 +74,7 @@ class BootHostsTest {
         val root = tempRoot()
         try {
             Files.writeString(root.resolve("note.txt"), "hello")
-            val host = RootedBuiltinHost(root) { 42L }
+            val host = RootedBuiltinHost((root).toString()) { 42L }
 
             assertEquals(42L, host.clockMillis())
             assertEquals("hello", host.fileOps.readText("note.txt"))
@@ -101,7 +101,7 @@ class BootHostsTest {
 
             // 反向读数：写 emuera.config 打开开关后重新装配宿主 ⇒ 只认 sav/，根目录那档落空
             Files.writeString(root.resolve("emuera.config"), "USE SAV FOLDER:YES\n")
-            val on = RootedBuiltinHost(root, clock = { 42L })
+            val on = RootedBuiltinHost((root).toString(), clock = { 42L })
             assertTrue(on.useSaveFolder, "emuera.config 的 YES 必须经三层链进到条目现值")
             assertNull(on.checkSaveData(1L, SaveFileKind.NORMAL))
             val onSide = assertNotNull(on.checkSaveData(0L, SaveFileKind.NORMAL))
@@ -132,13 +132,13 @@ class BootHostsTest {
         assertTrue(Files.isRegularFile(abs), "语料缺 $abs（本用例按在位资源图取证）")
         val size = Files.size(abs).toInt()
 
-        val rooted = RootedBuiltinHost(gameRoot)
+        val rooted = RootedBuiltinHost((gameRoot).toString())
         val bytes = assertNotNull(rooted.readFileBytes(rel), "$rel 读不到字节 ⇒ 宿主根或 resolvePath 有问题")
         assertEquals(size, bytes.size, "$rel 字节数")
         // 裸名按原版口径就是读不到（PC 上同样落在 ExeDir 找不到 ⇒ 函数返回 0），钉住前缀确实生效
         assertNull(rooted.readFileBytes("152.webp"), "裸名不该在游戏根命中")
 
-        val console = ConsoleBuiltinHost(gameRoot)
+        val console = ConsoleBuiltinHost((gameRoot).toString())
         val wrapped = assertNotNull(
             console.readFileBytes(rel),
             "ConsoleBuiltinHost 没把 readFileBytes 委托给 RootedBuiltinHost ⇒ 真机上等于没装解码器",

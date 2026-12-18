@@ -63,6 +63,39 @@ impl Inst {
     }
 }
 
+/// 段 29..=197 的语句指令（isa.yaml 169 条语句，见 `OpcodeTable.kt` 0..28 内部指令、
+/// 29..197 语句段）：其 `a` 是**段 3 语句池**下标。其余内部指令（0..28 / 198+）的 `a`
+/// 指向函数表 / 常量池 / 表达式池，不在本闸校验范围。
+pub(crate) const STMT_OPCODE_MIN: i32 = 29;
+pub(crate) const STMT_OPCODE_MAX: i32 = 197;
+
+/// 代码 ↔ 段 3 语句池引用闸：每条语句指令的 `a` 必须落在语句池记录区间内；池为空却
+/// 出现语句指令同样拒。失败返回点名（op / 引用下标 / 池长度）的错误，不裸下标访问。
+///
+/// 放在 `Program` 校验位（encode 装配与 decode 解包两条路径都过），而不是各消费点打补丁：
+/// 任何把基线容器读进模型的消费方都在进比较器前被这道闸拦下，越界引用变成可读错误。
+pub(crate) fn validate_stmt_refs(code: &[Inst], stmts: Option<&StmtPool>) -> Result<(), String> {
+    let pool_len = stmts.map(|p| p.stmts.len()).unwrap_or(0);
+    for (pc, inst) in code.iter().enumerate() {
+        if !(STMT_OPCODE_MIN..=STMT_OPCODE_MAX).contains(&inst.op) {
+            continue;
+        }
+        if pool_len == 0 {
+            return Err(format!(
+                "pc {pc} 语句指令 op={} 指向空语句池（段 3 未带记录）",
+                inst.op
+            ));
+        }
+        if inst.a < 0 || inst.a as usize >= pool_len {
+            return Err(format!(
+                "pc {pc} 语句指令 op={} 的语句池下标 a={} 越界（池共 {pool_len} 条）",
+                inst.op, inst.a
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// 函数表条目（`FunctionInfo` 的写侧字段；`ErbcWriter.writeFunctions:393-451`）。
 ///
 /// `labels` 是**平行表**口径的合并形态（名字 + 绝对 pc，保持登记序）；容器里写成
@@ -830,6 +863,7 @@ impl<'a> Program<'a> {
         }
         self.validate_functions()?;
         self.validate_call_args()?;
+        validate_stmt_refs(&self.code, self.stmts.as_ref())?;
         // 分段计时（`ERBCC_TIMING=1`）：装配段 402 MB 里哪一段贵，不量就只能猜。
         let mut tm = crate::timing::Timing::from_env("encode");
         tm.lap("validate");
@@ -1107,6 +1141,7 @@ pub fn decode<'a>(bytes: &'a [u8]) -> Result<Program<'a>, String> {
     // 解码即校验：解出来的结构必须能原样写回（否则「读得进、写不回」本身就是缺陷）。
     program.validate_functions()?;
     program.validate_call_args()?;
+    validate_stmt_refs(&program.code, program.stmts.as_ref())?;
     Ok(program)
 }
 
@@ -2690,11 +2725,12 @@ fn read_stmt_pool(body: &[u8]) -> Result<StmtPool, String> {
     if !c.rest().is_empty() {
         return Err(format!("段 3 记录区尾部多出 {} 字节", c.rest().len()));
     }
-    Ok(StmtPool {
-        strings,
-        nodes,
-        stmts,
-    })
+    let pool = StmtPool { strings, nodes, stmts };
+    // 读期 fail-closed：与段 2 `read_expr_pool` 对称，节点子引用后序 / 语句标签 / 参数标签
+    // 结构校验在装载期就拒，不推迟到编码期。`StmtPool::validate()` 只读本池节点/语句，
+    // 不依赖表达式池或其它池，故可在此收尾处统一校验。
+    pool.validate()?;
+    Ok(pool)
 }
 
 fn read_cases(c: &mut Cur) -> Result<Vec<CaseItem>, String> {
@@ -3518,6 +3554,31 @@ impl Out {
 mod tests {
     use super::*;
 
+    /// 反证用例：语句指令的语句池下标越界 / 空池却带语句指令，validate 必须当场拒并点名下标与池长度，
+    /// 不裸下标访问（越界引用落到消费点就是 panic）。
+    #[test]
+    fn stmt_refs_reject_out_of_range_marker_index() {
+        // 坏输入：语句指令 op=39（IF，落在 29..197），a=99 越界，池共 1 条。
+        let bad = Inst::new(39, 99, 0, 0);
+        let pool = Some(StmtPool {
+            strings: vec![],
+            nodes: vec![],
+            stmts: vec![Stmt::default()],
+        });
+        let err = validate_stmt_refs(&[bad], pool.as_ref()).unwrap_err();
+        assert!(err.contains("99"), "错误须点名越界下标: {err}");
+        assert!(err.contains("1"), "错误须点名池长度: {err}");
+
+        // 空语句池却出现语句指令同样拒。
+        assert!(validate_stmt_refs(&[bad], None).is_err());
+
+        // 合法下标通过；内部指令（0..28 / 198+）的 a 不参与本闸校验。
+        let ok = Inst::new(39, 0, 0, 0);
+        validate_stmt_refs(&[ok], pool.as_ref()).unwrap();
+        let internal = Inst::new(23, 5, 0, 0); // _RET 内部指令
+        validate_stmt_refs(&[internal], None).unwrap();
+    }
+
     /// 一个最小 v2 程序：一条 _RET、一条 _CALL（函数表两项）、一个调用点实参表、
     /// 一个带 `$标签` 的函数、一条行号表 —— 覆盖七个类型化段的全部字段。
     fn sample_program() -> Program<'static> {
@@ -3865,6 +3926,38 @@ mod tests {
         body2.extend(0u32.to_le_bytes());
         let err2 = read_stmt_pool(&body2).unwrap_err();
         assert!(err2.contains("保留位"), "{err2}");
+    }
+
+    /// 段 3：节点子引用越界 / 记录区尾截断，必须在**装载期**拒（与段 2 对称），
+    /// 不能等到编码期才被 `StmtPool::validate()` 拦下。
+    #[test]
+    fn stmt_pool_rejects_bad_child_ref_at_load() {
+        // 节点数 1、语句数 0、串池一条 "X"；Unary 节点 operand=999（越界，且 ≥ 自身下标 0）。
+        let mut body: Vec<u8> = Vec::new();
+        body.extend(1u32.to_le_bytes()); // node_count
+        body.extend(0u32.to_le_bytes()); // stmt_count
+        body.extend(1u32.to_le_bytes()); // 串条数
+        body.extend(1u32.to_le_bytes()); // 数据长度
+        body.extend(0u32.to_le_bytes()); // 偏移 0
+        body.extend(1u32.to_le_bytes()); // 偏移 1
+        body.push(b'X');
+        body.push(7); // Unary
+        body.extend(0u32.to_le_bytes()); // op 串下标 0
+        body.extend(999u32.to_le_bytes()); // operand 越界子引用
+        body.extend(0i32.to_le_bytes()); // line
+        body.extend(0i32.to_le_bytes()); // col
+        let err = read_stmt_pool(&body).unwrap_err();
+        assert!(err.contains("999"), "{err}");
+
+        // 尾截断：节点数 1，但正文在节点记录区之前就结束 → 装载期 EOF 拒。
+        let mut truncated: Vec<u8> = Vec::new();
+        truncated.extend(1u32.to_le_bytes()); // node_count
+        truncated.extend(0u32.to_le_bytes()); // stmt_count
+        truncated.extend(0u32.to_le_bytes()); // 串条数
+        truncated.extend(0u32.to_le_bytes()); // 数据长度
+        truncated.extend(0u32.to_le_bytes()); // 偏移
+        let err2 = read_stmt_pool(&truncated).unwrap_err();
+        assert!(err2.contains("越界") || err2.contains("段正文"), "{err2}");
     }
 
     /// 段 2：结构去重、根复用、含 FORM 串（三型转换）在内的往返。

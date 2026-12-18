@@ -46,6 +46,7 @@ import com.eratw.port.core.err.CodeEE
 import com.eratw.port.core.err.notDefinedLabelName
 import com.eratw.port.core.expr.ArgsEndWith
 import com.eratw.port.core.lexer.LangKey
+import com.eratw.port.core.expr.DotNetDoubleFormat
 import com.eratw.port.core.expr.EvalContext
 import com.eratw.port.core.expr.Expr
 import com.eratw.port.core.expr.ExprEvalException
@@ -127,7 +128,7 @@ import com.eratw.port.core.vars.VarDef
 import com.eratw.port.core.vars.VarType
 import com.eratw.port.core.vars.VariableStore
 import com.eratw.port.core.sem.FlatStmtSource
-import java.util.IdentityHashMap
+import kotlin.concurrent.Volatile
 
 /**
  * [ProcessRuntime.frames] 单次返回的帧数上限：超出只保留**最内**的那几帧（排障最有价值的是
@@ -1465,7 +1466,7 @@ class ProcessRuntime(
         private fun exprSentinelSlot(name: String, prefix: String): Int? {
             if (!name.startsWith(prefix)) return null
             return try {
-                Integer.parseInt(name, prefix.length, name.length, 10)
+                name.substring(prefix.length).toInt()
             } catch (_: NumberFormatException) {
                 null
             }
@@ -1781,6 +1782,10 @@ class ProcessRuntime(
         // 落盘与 SystemVariableBootstrap 的装载链自采原文都在本构造之前完成。
         // perf 池普查（PoolCensus/SizeModel）须在建 ProcessRuntime 之前做。
         program.releaseStatementRaws()
+        // PERF-RAW-LAZY：raw 已确认零读者，惰性池此后**不再解码整行源码**（解了也立刻被
+        // releaseRaw 丢弃）。设备实测 −26% min / −41% avg µs 每条语句。位置必须在上一行
+        // 之后：写回器与装载链自采原文读 raw，提前跳过会把产物写坏。
+        program.skipRawDecodeForRuntime()
         store.lineCountSource = { consoleBridge.lineCount }
         // 4.981 钳制类告警（RAND:n 伪变量等）唯一上屏出口：存储层拿不到 EvalContext，
         // 由这里把系统行桥到 evalContext.printSystemLine —— 它会先 setUseUserStyle(false)
@@ -2560,7 +2565,7 @@ class ProcessRuntime(
         // 就整份丢弃 —— 混着两代的帧栈比空表更误导。
         val after = pauseCtl.pauseState()
         if (!after.paused || after.generation != before.generation) return emptyList()
-        return java.util.Collections.unmodifiableList(out)
+        return out.toList()
     }
 
     /** [frames] 的采集本体（调用方已确认暂停态；返回新列表，出包前再复核一代）。 */
@@ -2649,7 +2654,7 @@ class ProcessRuntime(
         }
         return ErrorSnapshot(
             code = errorCodeOf(error),
-            message = firstLine(error.message ?: error.javaClass.simpleName),
+            message = firstLine(error.message ?: error::class.simpleName.orEmpty()),
             site = site,
             frames = chain.asReversed().mapIndexed { i, f ->
                 FrameView(
@@ -2742,7 +2747,7 @@ class ProcessRuntime(
                     function = env.functionName,
                     depth = depth,
                     code = errorCodeOf(error),
-                    message = firstLine(error.message ?: error.javaClass.simpleName),
+                    message = firstLine(error.message ?: error::class.simpleName.orEmpty()),
                 ),
             )
         }
@@ -2761,8 +2766,20 @@ class ProcessRuntime(
         )
     }
 
-    /** 帧进出 trace（与 [functionProbe] 同一点，各自独立守卫）。 */
-    private fun traceFunction(funcIndex: Int, meta: FuncMeta?, enter: Boolean) {
+    /**
+     * 帧进出 trace（与 [functionProbe] 同一点，各自独立守卫）。
+     *
+     * [depth] 是**本帧**的 0 基帧深度，进入/退出两个事件必须同值才能配对：进入点
+     * （[onFunctionEnter]）在 `scopeDepth++` 之后调，缺省式 `scopeDepth - 1` 即本帧深度；
+     * 退出点（[onFunctionExit]）在 `scopeDepth--` **之前**取好本帧深度再传进来，
+     * 否则嵌套帧退出比进入少 1（旧实现就是先减再算，调试器里进出事件对不上）。
+     */
+    private fun traceFunction(
+        funcIndex: Int,
+        meta: FuncMeta?,
+        enter: Boolean,
+        depth: Int = maxOf(scopeDepth - 1, 0),
+    ) {
         val sink = debugTap?.sink ?: return
         val turn = inputSink.turnId()
         traceTurnBoundary(sink, turn)
@@ -2776,7 +2793,7 @@ class ProcessRuntime(
                 site = siteOf(pc, funcIndex, key),
                 pc = pc,
                 function = meta?.name ?: key,
-                depth = maxOf(scopeDepth - 1, 0),
+                depth = depth,
                 functionIndex = funcIndex,
                 enter = enter,
             ),
@@ -2844,8 +2861,8 @@ class ProcessRuntime(
 
         override fun onWriteFloat(name: String, indices: LongArray, value: Double) {
             chainPrev(name) { it.onWriteFloat(name, indices, value) }
-            val old = runCatching { store.readFloat(name, indices) }.getOrNull()?.toString()
-            emitVarWrite(name, indices, old, value.toString())
+            val old = runCatching { store.readFloat(name, indices) }.getOrNull()?.let(DotNetDoubleFormat::format)
+            emitVarWrite(name, indices, old, DotNetDoubleFormat.format(value))
         }
 
         /** 原探针只在 `watches(name)` 为真时回调（它自己的契约），异常照旧吞掉。 */
@@ -3290,11 +3307,15 @@ class ProcessRuntime(
     }
 
     override fun onFunctionExit(funcIndex: Int) {
+        // 本帧深度必须在 `scopeDepth--` **之前**取：trace 的进入事件记的是
+        // `scopeDepth - 1`（进入自增之后），退出若先减再算会报成父帧深度，
+        // 嵌套帧进出事件恒差 1、调试器按 depth 配对时错位。
+        val frameDepth = maxOf(scopeDepth - 1, 0)
         scopeDepth--
         val meta = table.byFunctionIndex(funcIndex)
         // DBG4 P3 观测口：帧已弹出（VmHost 契约：exit 抛错也不会对同一帧重复调用）
         functionProbe?.let { fp -> runCatching { fp.onFunctionExit(meta, FunctionExitKind.EXIT) } }
-        traceFunction(funcIndex, meta, enter = false)
+        traceFunction(funcIndex, meta, enter = false, depth = frameDepth)
         if (meta == null) return
         // spec: Process.cs:531-536 —— ScopeOut（finally 配对，由 VM 的 finally 兜底异常退出）
         val probeForExit = if (probeInNestedRun) nestedChannelProbe else null
@@ -4854,7 +4875,7 @@ class ProcessRuntime(
      */
     @Suppress("ThrowsCount")
     fun callFromMod(key: String, args: List<Value?>): Long {
-        val normalized = key.trim().uppercase(java.util.Locale.ROOT)
+        val normalized = key.trim().uppercase()
         require(!isEventName(normalized)) {
             "eraCall 只接受非事件函数：「$normalized」是事件名（请用 EventApi.register/trigger）"
         }
@@ -6252,10 +6273,13 @@ class ProcessRuntime(
      * 而波次 C 把侧车的键换成了池下标 —— 没有反查表就只能抛异常。桌面/测试默认开扁平通道，
      * 这条缝直到真机 0.2.1 才暴露（2026-10-29 启动失败「数据节键已改语句池下标」）。
      */
-    private var dataSectionStmtIndex: IdentityHashMap<Statement, Int>? = null
+    // 声明为只读 Map 以去掉 java.util.IdentityHashMap 导入；运行时实际实例必须是引用相等的
+    // IdentityHashMap（由 GameSession 装入）——Statement 实例按身份区分，若误传结构相等的
+    // HashMap 会把不同语句实例错误合并，故调用方不得换成普通 Map。
+    private var dataSectionStmtIndex: Map<Statement, Int>? = null
 
-    /** 装反查表（仅扁平通道关闭时需要；null = 撤掉）。 */
-    fun installDataSectionStatementIndex(index: IdentityHashMap<Statement, Int>?) {
+    /** 装反查表（仅扁平通道关闭时需要；null = 撤掉）。[index] 必须是引用相等的 IdentityHashMap。 */
+    fun installDataSectionStatementIndex(index: Map<Statement, Int>?) {
         dataSectionStmtIndex = index
     }
 

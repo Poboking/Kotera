@@ -250,7 +250,7 @@ class XmlBomLoadTest {
         // 语料根目录挂成 RootedFileOps（root=plugins，相对路径即文件名）。真文件走
         // `RootedFileOps.readText` ⇒ `EncodingHandler` 三段回退解码（BootHosts.kt:258-282），
         // UTF-8 BOM 在解码步被消费；LOADTEXT 层再按 `stripLeadingBom` 兜一次（HostMethods.kt:292）。
-        val ops = RootedFileOps(plugins)
+        val ops = RootedFileOps((plugins).toString())
         val overrides = mapOf("VALID EXTENSIONS FOR LOADTEXT AND SAVETEXT" to "xml,txt")
         val ctx = bomCtx(ops, overrides)
 

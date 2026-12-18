@@ -1,16 +1,19 @@
 //! NativePlugin 账本读取端：`specs/native-plugins.input.yaml` 的**唯一手写权威** → Rust 判定。
 //!
-//! 只解析 R9 无 java 编译链需要的两个面：
+//! 解析 R9 无 java 编译链需要的面：
 //! - `enabled: true` 的插件 id（= Kotlin `NativePluginData.ENABLED_IDS`，manifest `native-plugin` 行）；
 //! - 启用插件的 `constOverrides`（= Kotlin `NativePluginAssembly.resolve(...).constOverrides`，
 //!   manifest `const-override` 行 + meta `str-constants` 的哨兵底色）。
+//! - 各插件的 `enabled` / `erbPathPrefixes`（= `NativePluginData.PLUGINS` 描述符投影）：
+//!   `--native-plugins <id[,id...]>` 的选择集（`NativePluginAssembly.resolve`）、已启用插件路径的
+//!   互斥闸（`Main.kt:310-340`）、未启用插件前缀派生的禁载规则（`ErbDisablePlan.ledgerDerived`）。
 //!
 //! 口径对齐（只读核对，不得自创）：
 //! - 生成器 `devtools/gen_native_plugins.py` 把同一份 YAML 投影成 `NativePluginData.kt`；
 //!   本模块是**第二个读者**，不做第二份手写表（D2 的「冻结表必须带生成脚本/输入哈希」
 //!   精神：真源仍是 YAML，读不到/格式不合就报错，不静默退化成空表）。
-//! - 启用集合缺省 = `ENABLED_IDS`（`Main.kt:525`）；`--native-plugins` 覆盖档不在
-//!   `compile --rust` 的支持面内（本档无该参数）。
+//! - 启用集合缺省 = `ENABLED_IDS`（`Main.kt:533`）；`--native-plugins <id[,id...]>`
+//!   显式覆盖（`none/off/0/false` 或空白 = 全关）。
 //! - 常量名/值都保留 YAML 原样大小写：manifest 的 `const-override` 行写原样
 //!   （`ErbcArtifacts.kt:361-367`），meta 的 `str-constants` 由消费方自行大写归一
 //!   （`CorpusCompile.kt:1558`）。
@@ -36,6 +39,116 @@ pub struct PluginLedger {
     pub enabled_ids: Vec<String>,
     /// `constOverrides` 并集（原名 → 原值，YAML 序）。
     pub const_overrides: Vec<(String, String)>,
+    /// 账本里每个插件的描述符投影（YAML 记录序）。
+    pub plugins: Vec<PluginDesc>,
+}
+
+/// 单个插件的账本描述符（只保留编译期需要的三个字段）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PluginDesc {
+    pub id: String,
+    pub enabled: bool,
+    /// `erbPathPrefixes`（原名，YAML 序；`/` 结尾 = 目录前缀）。
+    pub erb_path_prefixes: Vec<String>,
+    pub const_overrides: Vec<(String, String)>,
+}
+
+/// `NativePluginAssembly.resolve` 的结果投影（+ 三处来源的路径规则）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SelectedPlugins {
+    /// 本次启用的插件 id（描述符序）。
+    pub active_ids: Vec<String>,
+    /// 启用插件的常量覆盖（描述符序拼接；同名冲突已报错）。
+    pub const_overrides: Vec<(String, String)>,
+    /// 账本 `enabled: true` 插件拥有的路径前缀（互斥闸判据）。
+    pub enabled_prefixes: Vec<String>,
+    /// 账本 `enabled: false` 插件的前缀，投影成禁载规则（恒生效）。
+    pub derived_disable_rules: Vec<String>,
+}
+
+/// `NativePluginAssembly.parseEnabledIds`（`NativePluginAssembly.kt:37-45`）：
+/// 空白 / `none/off/0/false`（大小写不敏感）→ 空表；否则按逗号分隔、去空白、小写归一（保序去重）。
+pub fn parse_enabled_ids(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    let lc = trimmed.to_lowercase();
+    if trimmed.is_empty() || matches!(lc.as_str(), "none" | "off" | "0" | "false") {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for tok in trimmed.split(',') {
+        let t = tok.trim().to_lowercase();
+        if !t.is_empty() && !out.contains(&t) {
+            out.push(t);
+        }
+    }
+    out
+}
+
+/// `NativePluginAssembly.resolve` + 账本派生禁载表（`Main.kt:579-610`）。
+/// `raw == None` 等价 Kotlin 缺省（启用账本 `enabled: true` 集合）。
+pub fn select(ledger: &PluginLedger, raw: Option<&str>) -> Result<SelectedPlugins, String> {
+    let requested: Vec<String> = match raw {
+        None => {
+            let mut v: Vec<String> = Vec::new();
+            for id in &ledger.enabled_ids {
+                let t = id.trim().to_lowercase();
+                if !t.is_empty() && !v.contains(&t) {
+                    v.push(t);
+                }
+            }
+            v
+        }
+        Some(r) => parse_enabled_ids(r),
+    };
+    let known: Vec<String> = ledger.plugins.iter().map(|p| p.id.to_lowercase()).collect();
+    let mut unknown: Vec<String> = requested
+        .iter()
+        .filter(|r| !known.contains(r))
+        .cloned()
+        .collect();
+    unknown.sort();
+    unknown.dedup();
+    if !unknown.is_empty() {
+        return Err(format!(
+            "--native-plugins 含未知 id: {}（清单在 specs/native-plugins.input.yaml）",
+            unknown.join("、")
+        ));
+    }
+    let active: Vec<&PluginDesc> = ledger
+        .plugins
+        .iter()
+        .filter(|p| requested.contains(&p.id.to_lowercase()))
+        .collect();
+    let mut overrides: Vec<(String, String)> = Vec::new();
+    let mut owners: Vec<(String, String)> = Vec::new();
+    for p in &active {
+        for (name, value) in &p.const_overrides {
+            if let Some((_, prev)) = owners.iter().find(|(n, _)| n == name) {
+                return Err(format!(
+                    "NativePlugin 清单冲突：常量 {name} 同时被 {prev} 与 {} 覆盖",
+                    p.id
+                ));
+            }
+            owners.push((name.clone(), p.id.clone()));
+            overrides.push((name.clone(), value.clone()));
+        }
+    }
+    Ok(SelectedPlugins {
+        active_ids: active.iter().map(|p| p.id.clone()).collect(),
+        const_overrides: overrides,
+        enabled_prefixes: ledger
+            .plugins
+            .iter()
+            .filter(|p| p.enabled)
+            .flat_map(|p| p.erb_path_prefixes.iter().cloned())
+            .collect(),
+        derived_disable_rules: ledger
+            .plugins
+            .iter()
+            .filter(|p| !p.enabled)
+            .flat_map(|p| p.erb_path_prefixes.iter().cloned())
+            .collect(),
+    })
 }
 
 /// 读 `<repo_root>/specs/native-plugins.input.yaml` 并投影（失败一律 `Err`）。
@@ -50,6 +163,7 @@ struct PluginRec {
     id: String,
     enabled: Option<bool>,
     overrides: Vec<(String, String)>,
+    prefixes: Vec<String>,
 }
 
 /// 解析 YAML 子集（见模块 KDoc 的失败面）。缩进按**空格数**判定，制表符报错。
@@ -59,6 +173,7 @@ pub fn parse(text: &str) -> Result<PluginLedger, String> {
     let mut recs: Vec<PluginRec> = Vec::new();
     let mut cur: Option<PluginRec> = None;
     let mut in_const = false;
+    let mut in_prefixes = false;
 
     for (lineno, raw) in text.lines().enumerate() {
         let lineno = lineno + 1;
@@ -103,8 +218,10 @@ pub fn parse(text: &str) -> Result<PluginLedger, String> {
                     id: value.to_string(),
                     enabled: None,
                     overrides: Vec::new(),
+                    prefixes: Vec::new(),
                 });
                 in_const = false;
+                in_prefixes = false;
             }
             4 => {
                 let rec = cur
@@ -112,6 +229,7 @@ pub fn parse(text: &str) -> Result<PluginLedger, String> {
                     .ok_or_else(|| format!("第 {lineno} 行出现在任何插件记录之前"))?;
                 let (key, value) = split_kv(trimmed, lineno)?;
                 in_const = false;
+                in_prefixes = false;
                 match key {
                     "enabled" => {
                         rec.enabled = Some(match value {
@@ -128,8 +246,16 @@ pub fn parse(text: &str) -> Result<PluginLedger, String> {
                         }
                         in_const = true;
                     }
+                    "erbPathPrefixes" => {
+                        if !value.is_empty() {
+                            return Err(format!(
+                                "第 {lineno} 行 erbPathPrefixes 必须是块式列表"
+                            ));
+                        }
+                        in_prefixes = true;
+                    }
                     // 其余插件级键（displayNameKey / nativeMethods / transportId /
-                    // erbPathPrefixes / configFields）与编译判定无关，按 schema 忽略。
+                    // configFields）与编译判定无关，按 schema 忽略。
                     _ => {}
                 }
             }
@@ -140,6 +266,16 @@ pub fn parse(text: &str) -> Result<PluginLedger, String> {
                         .ok_or_else(|| format!("第 {lineno} 行出现在任何插件记录之前"))?;
                     let (name, value) = split_kv(trimmed, lineno)?;
                     rec.overrides.push((name.to_string(), unquote(value).to_string()));
+                } else if in_prefixes {
+                    let rec = cur
+                        .as_mut()
+                        .ok_or_else(|| format!("第 {lineno} 行出现在任何插件记录之前"))?;
+                    let Some(item) = trimmed.strip_prefix("- ") else {
+                        return Err(format!(
+                            "第 {lineno} 行在 erbPathPrefixes 下不是列表项：{trimmed}"
+                        ));
+                    };
+                    rec.prefixes.push(unquote(item.trim()).to_string());
                 }
             }
             n => {
@@ -166,6 +302,12 @@ pub fn parse(text: &str) -> Result<PluginLedger, String> {
         let enabled = rec
             .enabled
             .ok_or_else(|| format!("插件 {} 缺 enabled 布尔", rec.id))?;
+        ledger.plugins.push(PluginDesc {
+            id: rec.id.clone(),
+            enabled,
+            erb_path_prefixes: rec.prefixes.clone(),
+            const_overrides: rec.overrides.clone(),
+        });
         if !enabled {
             continue;
         }

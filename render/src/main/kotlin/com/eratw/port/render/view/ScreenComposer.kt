@@ -1,3 +1,4 @@
+/** C 档：依赖 core.host 尚未上移 commonMain */
 package com.eratw.port.render.view
 
 import com.eratw.port.core.host.CbgLayerSnapshot
@@ -178,6 +179,26 @@ class ScreenComposer(
     val metrics: CellMetrics = CellMetrics.DEFAULT,
     val canvasHeightPx: Int = heightLines * metrics.lineHeight,
     private val sizeSource: HtmlRunFlatten.ImageSizeSource? = null,
+    /**
+     * 脚本 `px` 的基准字号（= 会话生效 `Config.FontSize`，与 [ConsoleFeed] 同名参数同源）。
+     *
+     * **必须与正文展平器同一把尺**：原版 div 几何（`ConsoleDivPart.cs:178` 的
+     * `PointX + xOffset` / `Height`）、正文 `<img>` 尺寸与字号本来就是同一个脚本像素单位；
+     * 端口把「脚本 px」与「设备 px」拆成两把尺后，div 规划器漏接这一项就会与同屏的
+     * `<img>` 分叉 —— 语料 `神签.ERB:64/80`（`<img height=IMG_H_PX>` 紧跟
+     * `<div xpos='25px'>`）在 23/18 档上实测：锚点 224 脚本 px 未折算，而签图按 286
+     * 设备 px 绘制，div 左沿被压 37px。
+     *
+     * 0/负 = 不折算（恒等档：headless 装置、黄金装置与既有用例的读数逐值不变）。
+     */
+    private val scriptFontPixelSize: Int = 0,
+    /**
+     * 脚本行高（= 会话生效 `Config.LineHeight`，脚本 px）；div **子行推进**与面板高同尺
+     * （`ConsoleDivPart.cs:202` 的 `pointY += Config.LineHeight`）。
+     *
+     * 0/负 = 退回版面行高 [CellMetrics.lineHeight]（同 [DivOverlayPlanner] 的恒等档）。
+     */
+    private val scriptLineHeightPx: Int = 0,
 ) {
 
     init {
@@ -190,16 +211,21 @@ class ScreenComposer(
      * （原版 `ConsoleImagePart.cs:60-71` 的查表在展平期只有一次机会）：传了就以
      * 纵横比推宽 / 按 AltText 落文本，没传才退回见方占位。
      */
-    private val divFlattener: HtmlRunFlatten by lazy { HtmlRunFlatten(metrics, sizeSource) }
+    private val divFlattener: HtmlRunFlatten by lazy {
+        HtmlRunFlatten(metrics, sizeSource, scriptFontPixelSize)
+    }
 
     /**
-     * div 覆盖绘制规划器（CONTRACT-DIV-WIRE W1）：headless 装置没有真机字号可折，
-     * `scriptFontPixelSize` 取 0（恒等档 —— 脚本像素就是设备像素，与黄金基准同尺）；
-     * 真机侧 `CanvasConsoleView` 自持一份带配置字号的规划器，两头的规划输出共用
+     * div 覆盖绘制规划器（CONTRACT-DIV-WIRE W1）：与正文展平器**同一把尺**
+     * （[scriptFontPixelSize] / [scriptLineHeightPx]，来自会话生效 `Config`），
+     * 真机侧 `CanvasConsoleView` 自持一份同参数的规划器，两头的规划输出共用
      * [DivOverlayPlanner] 一份实现。子行折行（`DivChildDraw.wrap`）由规划器统一做，
      * 本侧只消费 [DivOverlayPlanner.ChildRow] 的成品命令。
+     *
+     * 两个参数缺省为 0（恒等档）：headless 装置与既有用例不传，读数逐值不变。
      */
-    val divPlanner: DivOverlayPlanner = DivOverlayPlanner(metrics, 0, divFlattener)
+    val divPlanner: DivOverlayPlanner =
+        DivOverlayPlanner(metrics, scriptFontPixelSize, divFlattener, scriptLineHeightPx = scriptLineHeightPx)
 
     /** 画布宽（像素）：半角格宽度按 [CellMetrics.cellsToPixels] 量化。 */
     val canvasWidthPx: Int = metrics.cellsToPixels(clientWidthCells)
@@ -1321,15 +1347,8 @@ class ScreenComposer(
      * **焦点色与 [DrawCmd.back] 无关**：`back` 是控制台背景色（`SETBGCOLOR` 的行快照），
      * 原版焦点分支从头到尾没有读过背景色；用 `back` 当焦点字色会在默认黑底上得到黑字。
      */
-    private fun glyphFore(cmd: DrawCmd, focusedButton: HitTarget?): Int {
-        val focus = focusedButton
-        if (focus != null && cmd.kind == RunKind.BUTTON && cmd.row == focus.row &&
-            cmd.colStart < focus.colEnd && focus.colStart < cmd.colEnd
-        ) {
-            return opaque(cmd.focusFore)
-        }
-        return opaque(cmd.fore)
-    }
+    private fun glyphFore(cmd: DrawCmd, focusedButton: HitTarget?): Int =
+        opaque(focusForeRgb(cmd, focusedButton))
 
     /**
      * 单码位占几格：走真实字体度量入口 [CellMetrics.cellsOf]。
@@ -1342,6 +1361,28 @@ class ScreenComposer(
     private fun opaque(rgb: Int): Int = (0xFF shl 24) or (rgb and 0xFFFFFF)
 
     companion object {
+        /**
+         * 焦点字色（`0xRRGGBB`）：**被指着按钮覆盖的正文按钮段**取 [DrawCmd.focusFore]
+         * （原文 `ButtonColor`，`ConsoleStyledString.cs:105-111` + `StringStyle.cs:9,11,22`，
+         * 默认 = `Config.FocusColor` `0xFFFF00`，`ConfigData.cs:70`），其余取 [DrawCmd.fore]
+         * （原文 `Color`，`:103`）。区间重叠判定用半开区间（`button/ButtonLayer.kt` 的命中口径）。
+         *
+         * **焦点色与 [DrawCmd.back] 无关**：`back` 是控制台背景色（`SETBGCOLOR` 的行快照），
+         * 原版焦点分支从头到尾没有读过背景色；用 `back` 当焦点字色会在默认黑底上得到黑字。
+         *
+         * 为什么公开：FrameIR 场景装配（`FrameIrSceneSource`）也必须把焦点色**定在视图侧**
+         * （v4 文本 run 自带颜色，编码器不回查命中表，见 `FrameIrImage.kt` 的 `SceneText` 条），
+         * 而焦点规则只许有一份 —— 两处共用本函数，免得 Java2D 与 wgpu 的字色分叉。
+         *
+         * @param focusedButton 绘制口径的焦点按钮（`ConsoleScreen.focusedTarget` 的产物）
+         */
+        fun focusForeRgb(cmd: DrawCmd, focusedButton: HitTarget?): Int {
+            val focus = focusedButton ?: return cmd.fore
+            val overlaps = cmd.row == focus.row &&
+                cmd.colStart < focus.colEnd && focus.colStart < cmd.colEnd
+            return if (cmd.kind == RunKind.BUTTON && overlaps) cmd.focusFore else cmd.fore
+        }
+
         /** 块上下内缩（像素），占位画法用；见类文档「字形块是占位画法」。 */
         const val GLYPH_INSET_PX: Int = 2
 

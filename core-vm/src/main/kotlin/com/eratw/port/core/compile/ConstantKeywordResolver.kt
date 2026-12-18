@@ -3,8 +3,6 @@ package com.eratw.port.core.compile
 import com.eratw.port.core.data.csv.UserKeywordTables
 import com.eratw.port.core.vars.SystemLayout
 import com.eratw.port.core.vars.VariableRegistry
-import java.util.Locale
-
 /**
  * 常量字符串下标（`ITEM:药` / `M_CFLAG:LOCAL:后宫居住标记`）的**编译期 Restructure 解析器**。
  *
@@ -60,7 +58,7 @@ class ConstantKeywordResolver(
         // 空关键字：运行期 `VariableStrArgTerm.GetIntValue` 抛 KeywordCanNotEmpty，
         // 用户变量分支也先抛「关键字不能为空」⇒ 保持运行期报错原样。
         if (keyword.isEmpty()) return null
-        val upper = varName.uppercase(Locale.ROOT)
+        val upper = varName.uppercase()
         // RELATION: 关键字是角色模板名（chara*.csv），不是静态 CSV 名字表 ⇒ 运行期查。
         if (upper == "RELATION") return null
 

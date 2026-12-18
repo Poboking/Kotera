@@ -3,6 +3,10 @@ package com.eratw.port.core.host
 import com.eratw.port.core.diag.LockWatch
 import com.eratw.port.core.err.CodeEE
 import com.eratw.port.core.fn.ColorNames
+import com.eratw.port.core.fn.netParseInt64Hex
+import com.eratw.port.core.fn.stripHtmlColorHexPrefix
+import kotlin.concurrent.Volatile
+import com.eratw.port.core.host.PortChars
 
 /**
  * 生产用行缓冲控制台（M4 渲染层的数据源）。
@@ -588,9 +592,12 @@ class LineBufferConsoleSink(
     /**
      * 当前重绘状态：0=None / 1=Normal（**已折减**，只留 bit0；EmueraConsole.cs:1693-1707，
      * `ConsoleRedraw` 枚举序 None=0 / Normal=1，ConsoleRedraw.cs:6-10）。
+     * 出厂态 = Normal(1)（`EmueraConsole.cs:1762` `ConsoleRedraw redraw = ConsoleRedraw.Normal`）：
+     * 脚本 `PREV_REDRAW = CURRENTREDRAW()`／`REDRAW PREV_REDRAW`（`DLC/开锁系统.ERB:78/:243`）
+     * 依赖它拿到 1，否则 `REDRAW 0` 之后会被「恢复」成 None 而一直冻着发布闸。
      * bit1 的「立即重绘」是副作用，不进状态，故 [setRedraw] 折减后才写进来。
      */
-    override var redraw: Int = 0
+    override var redraw: Int = 1
         private set
 
     /**
@@ -1920,7 +1927,7 @@ class LineBufferConsoleSink(
             if (amp < 0) { out.append(s, i, s.length); break }
             out.append(s, i, amp)
             val semi = s.indexOf(';', amp)
-            val body = if (semi > amp + 1) s.substring(amp + 1, semi).lowercase(java.util.Locale.ROOT) else null
+            val body = if (semi > amp + 1) s.substring(amp + 1, semi).lowercase() else null
             val rep = body?.let { NAMED_ENTITIES[it] ?: numericEntity(it) }
             if (rep == null) { out.append('&'); i = amp + 1 } else { out.append(rep); i = semi + 1 }
         }
@@ -2764,9 +2771,9 @@ class LineBufferConsoleSink(
                 is TextSpan -> {
                     var i = 0
                     while (i < span.text.length) {
-                        val cp = span.text.codePointAt(i)
+                        val cp = PortChars.codePointAt(span.text, i)
                         place(fontWidth.codePointCells(cp, span.font))
-                        i += Character.charCount(cp)
+                        i += PortChars.charCount(cp)
                     }
                 }
                 is ButtonSpan -> {
@@ -2775,9 +2782,9 @@ class LineBufferConsoleSink(
                     } else {
                         var i = 0
                         while (i < span.text.length) {
-                            val cp = span.text.codePointAt(i)
+                            val cp = PortChars.codePointAt(span.text, i)
                             place(fontWidth.codePointCells(cp, span.font))
-                            i += Character.charCount(cp)
+                            i += PortChars.charCount(cp)
                         }
                     }
                 }
@@ -3004,17 +3011,51 @@ class LineBufferConsoleSink(
         // 属性名单之外的键置位 → 整颗放弃（原版对未知属性抛 CodeEE，宽容为不成块）。
         var unknown = false
 
+        /**
+         * `HtmlManager.stringToColorInt32`（HM :1670-1688）的宽容版，**返回完整 ARGB**。
+         *
+         * 原版分两支（HM :1672-1688 逐行对照）：
+         * - **十六进制位数 ≤ 6** → 按 RGB 取，再 `i |= 0xFF000000` 把 alpha 定成不透明（HM :1679）；
+         * - **> 6 位（7 位以上）** → 走 `Convert.ToInt64` 按**完整 ARGB** 取，上限 `0xFFFFFFFF`（HM :1684-1687）；
+         *   越界（含 16 个 F 按 ULong 回绕成负数）原版抛 `OoRColorValue`，本层宽容为 null。
+         *   用 Int64 是必需的：`Convert.ToInt32("80FF0000", 16)` 在 .NET 侧溢出，只有 Int64 支装得下
+         *   高位置了 alpha 的值；取回后 `unchecked((int)val)` 截成 32 位。
+         *
+         * 下游按 ARGB 消费（CDP :19 `Color.FromArgb(color)` → :197-199 `SKPaint` 铺底），
+         * 所以**这里丢 alpha 就等于 div 失去半透明能力**：本函数此前只收 `0..0xFFFFFF`，
+         * 8 位写法一律返回 null，而 null 在 :3477 落成 `backgroundColor = null`，
+         * 绘制侧（DivOverlay 的 `?.let`）据此**整块底色不画** —— 既不是不透明也不是半透明，是直接没有。
+         *
+         * 序列化侧不受影响：`colorString` 仍按 HM :834（`R*0x10000 + G*0x100 + B`，六位）重建，
+         * 与原版一致地在回写时剥掉 alpha —— 那是原版的既有不对称，不是本层的偏差。
+         *
+         * 已知偏差（不变，仍登记）：命名色（原版 :1705-1706 走 `Color.FromName`）本层在此**未接**，
+         * 只认十进制与十六进制；`ColorNames` 在同类的其它色属性解析里已用（见 [colorRgbOf]）。
+         * 语料 `<div>` 的 `color`/`bcolor` 用命名色 0 处（2026-12-11 全量扫描），今日无玩家可见影响。
+         * 十进制支是宽容层自造（原版此路必报 CodeEE）。
+         */
         fun parseColor(value: String): Int? {
-            // stringToColorInt32（HM :1680-1725）的宽容版：#RRGGBB / 十进制整数 / 颜色名
-            // （名单读 core/fn 的 ColorNames 不可达 —— host 不依赖 fn；十进制与 # 十六进制
-            // 覆盖语料全部形态，颜色名形态原版吃而本层放弃 = 不成块，登记为已知偏差）。
             val s = value.trim()
             if (s.isEmpty()) return null
-            return if (s[0] == '#') {
-                val body = if (s.length > 2 && (s[1] == 'x' || s[1] == 'X')) s.substring(2) else s.substring(1)
-                body.toLongOrNull(16)?.takeIf { it in 0..0xFFFFFF }?.toInt()
+            val body = if (s[0] == '#') {
+                // HM :1663-1667：先剥可选的 "0x"/"0X"，再按剩余位数分两支。
+                // 剥离走 [stripHtmlColorHexPrefix]（与 HtmlStrict 同源，不写第二份）。
+                stripHtmlColorHexPrefix(s.substring(1))
             } else {
-                s.toLongOrNull(10)?.takeIf { it in 0..0xFFFFFF }?.toInt()
+                // 十进制支是宽容层自造（原版此路必报 CodeEE），语义按「不透明 RGB」补 alpha。
+                val dec = s.toLongOrNull(DEC_RADIX)?.takeIf { it in 0..RGB_MAX_VALUE } ?: return null
+                return OPAQUE or dec.toInt()
+            }
+            // 十六进制走与严格层**同一个**解析器（`Convert.ToInt64(base16)` 同口径：认一层 0x、
+            // 认前导 +、拒负号与空白、ULong 累加回绕）。原先用 `toLongOrNull(16)` 会漏掉 0x 容错、
+            // 且 Kotlin 版认十六进制负号，两个方向都与原版分叉。
+            val num = netParseInt64Hex(body) ?: return null
+            return if (body.length <= RGB_HEX_DIGITS) {
+                // HM :1672-1680：RGB 模式，越界即不认（宽容层返回 null，原版报 CodeEE）。
+                if (num !in 0..RGB_MAX_VALUE) null else OPAQUE or num.toInt()
+            } else {
+                // HM :1681-1688：ARGB 模式，上限 0xFFFFFFFF；截成 32 位即 unchecked((int)val)。
+                if (num !in 0..ARGB_MAX_VALUE) null else num.toInt()
             }
         }
 
@@ -3053,7 +3094,7 @@ class LineBufferConsoleSink(
                 i++
                 continue
             }
-            val name = attrBody.substring(nameStart, i).lowercase(java.util.Locale.ROOT)
+            val name = attrBody.substring(nameStart, i).lowercase()
             while (i < n && attrBody[i].isWhitespace()) i++
             if (i >= n || attrBody[i] != '=') {
                 unknown = true
@@ -3775,7 +3816,7 @@ class LineBufferConsoleSink(
         val nameStart = i
         while (i < src.length && (src[i].isLetterOrDigit() || src[i] == '_')) i++
         if (i == nameStart) return null
-        val name = src.substring(nameStart, i).lowercase(java.util.Locale.ROOT)
+        val name = src.substring(nameStart, i).lowercase()
         var quote = '\u0000'
         while (i < src.length) {
             val c = src[i]
@@ -3805,7 +3846,7 @@ class LineBufferConsoleSink(
             }
             val nameStart = i
             while (i < raw.length && raw[i] != '=' && !raw[i].isWhitespace() && raw[i] != '>') i++
-            val name = raw.substring(nameStart, i).lowercase(java.util.Locale.ROOT)
+            val name = raw.substring(nameStart, i).lowercase()
             while (i < raw.length && raw[i].isWhitespace()) i++
             if (i >= raw.length || raw[i] != '=') {
                 if (name == want) return ""
@@ -4783,8 +4824,8 @@ class LineBufferConsoleSink(
                 is TextSpan -> {
                     var i = 0
                     while (i < span.text.length) {
-                        val cp = span.text.codePointAt(i)
-                        val n = Character.charCount(cp)
+                        val cp = PortChars.codePointAt(span.text, i)
+                        val n = PortChars.charCount(cp)
                         // SETFONT 的宽度口径：按本段自己的字体问尺，不再一律走静态 CP932 网格。
                         val w = fontWidth.codePointCells(cp, span.font)
                         if (!nobr && width > 0 && cur.col > 0 && cur.col + w > width) newRow()
@@ -4820,8 +4861,8 @@ class LineBufferConsoleSink(
                     var start = -1
                     var i = 0
                     while (i < span.text.length) {
-                        val cp = span.text.codePointAt(i)
-                        val n = Character.charCount(cp)
+                        val cp = PortChars.codePointAt(span.text, i)
+                        val n = PortChars.charCount(cp)
                         val w = fontWidth.codePointCells(cp, span.font)
                         if (!nobr && width > 0 && cur.col > 0 && cur.col + w > width) {
                             if (start >= 0) {
@@ -5308,8 +5349,8 @@ class LineBufferConsoleSink(
         }
         while (w > widthCells && sb.isNotEmpty()) {
             val end = sb.length
-            val cp = sb.codePointBefore(end)
-            sb.setLength(end - Character.charCount(cp))
+            val cp = PortChars.codePointBefore(sb, end)
+            sb.setLength(end - PortChars.charCount(cp))
             w -= CellWidth.displayCodePoint(cp)
         }
         return sb.toString()
@@ -5372,8 +5413,26 @@ class LineBufferConsoleSink(
          */
         const val DEFAULT_FORE_COLOR = 0xC0C0C0
 
-        /** HTML `color` / `shape color` 的可接受上界（`0xRRGGBB`）。 */
+        /** HTML `color` / `shape color` 的 RGB 支上界（≤6 位十六进制，`0xRRGGBB`）。 */
         private const val RGB_MAX_VALUE = 0xFFFFFFL
+
+        /** ARGB 支上界（HM :1685 的 `val > 0xFFFFFFFF` 判据）。 */
+        private const val ARGB_MAX_VALUE = 0xFFFFFFFFL
+
+        /** RGB 写法的十六进制位数上限：<= 此值按 RGB 取，> 此值按 ARGB 取（HM :1672）。 */
+        private const val RGB_HEX_DIGITS = 6
+
+
+        /** 十进制支（宽容层自造）的基数。 */
+        private const val DEC_RADIX = 10
+
+        /**
+         * 不透明 alpha 段（`0xFF000000`）。
+         *
+         * 原版 `stringToColorInt32` 的 ≤6 位支就是这么补的（HM :1679 `i | 0xFF000000`），
+         * 所以本层的 `parseColor` 对 RGB 写法返回的是「alpha 已置满的 ARGB」，不是裸 RGB。
+         */
+        private const val OPAQUE: Int = -0x1000000 // = 0xFF000000
 
         /** Config.BackColor 默认值 0,0,0（ConfigData.cs:69）。 */
         const val DEFAULT_BACK_COLOR = 0x000000

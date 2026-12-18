@@ -18,6 +18,12 @@ import com.eratw.port.core.stmt.Statement
 import java.lang.reflect.Field
 
 /**
+ * C 档：反射。
+ * 为什么不能走端口：本文件依赖 `java.lang.reflect.Field` 运行期反射读取字段，属 JVM 自省能力，
+ * 通用端口无法在不引入静态元数据表的前提下等价承载。
+ * iOS 侧替代 API：Kotlin/Native 无通用反射，改编译期静态表或 `@SymbolName` 导出的常量；
+ * 确需运行期自省时经 cinterop 走 Objective-C Runtime（`class_copyIvarList` 等）。
+ *
  * 装载期实参签名校验（CORE-05）：调用位实参**个数 / 类型** vs 被调形参。
  *
  * ## 修的问题

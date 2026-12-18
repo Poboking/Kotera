@@ -249,7 +249,7 @@ class DataLoadAuditTest {
 
         val warnings = ArrayList<String>()
         val table = CsvNameTable(0, 100)
-        CsvLoader.loadNameTable(dir, "Abl.csv", 0, table, null, warnings)
+        CsvLoader.loadNameTable((dir).toString(), "Abl.csv", 0, table, null, warnings)
 
         assertEquals(" 甲 ", table[0])
         assertEquals(0, table.keywordIndex(" 甲 "))
@@ -267,7 +267,7 @@ class DataLoadAuditTest {
 
         val warnings = ArrayList<String>()
         val table = CsvNameTable(0, 100)
-        CsvLoader.loadNameTable(dir, "Abl.csv", 0, table, null, warnings)
+        CsvLoader.loadNameTable((dir).toString(), "Abl.csv", 0, table, null, warnings)
 
         assertEquals("", table[0])
         assertEquals(0, table.keywordIndex("别名甲"))
@@ -312,7 +312,7 @@ class DataLoadAuditTest {
 
         val warnings = ArrayList<String>()
         val table = CsvNameTable(10, 100)
-        CsvLoader.loadNameTable(dir, "Str.csv", 10, table, null, warnings)
+        CsvLoader.loadNameTable((dir).toString(), "Str.csv", 10, table, null, warnings)
 
         assertEquals("鳥居", table[1])
         assertEquals("境内", table[2])
@@ -325,7 +325,7 @@ class DataLoadAuditTest {
         // 对照：其它槽仍按 :711-724 建索引，本次修正只动槽 10。
         dir.resolve("Abl.csv").writeText("1,能力\n")
         val abl = CsvNameTable(0, 100)
-        CsvLoader.loadNameTable(dir, "Abl.csv", 0, abl, null, warnings)
+        CsvLoader.loadNameTable((dir).toString(), "Abl.csv", 0, abl, null, warnings)
         assertEquals(1, abl.keywordIndex("能力"))
         assertTrue(warnings.isEmpty(), warnings.toString())
     }
@@ -336,14 +336,14 @@ class DataLoadAuditTest {
         // 且会把后续行拼成一行。LOADDATA/CSV 装载链把 CodeEE 当致命错误上抛，不再降级成告警。
         dir.resolve("Abl.csv").writeText("0,甲\n}\n1,乙\n")
         assertFailsWith<CodeEE> {
-            CsvLoader.loadNameTable(dir, "Abl.csv", 0, CsvNameTable(0, 100), null, ArrayList())
+            CsvLoader.loadNameTable((dir).toString(), "Abl.csv", 0, CsvNameTable(0, 100), null, ArrayList())
         }
 
         // 正常形态：块内两行拼成一条逻辑行，分隔符 = ReplaceContinuationBR（本作 `" "`）。
         dir.resolve("Abl.csv").writeText("0,甲\n{\n1,乙\n}\n2,丙\n")
         val warnings = ArrayList<String>()
         val table = CsvNameTable(0, 100)
-        CsvLoader.loadNameTable(dir, "Abl.csv", 0, table, null, warnings)
+        CsvLoader.loadNameTable((dir).toString(), "Abl.csv", 0, table, null, warnings)
         assertEquals("甲", table[0])
         assertEquals("乙 ", table[1], "拼接线带一个尾随空格（EraStreamReader.cs:179）")
         assertEquals("丙", table[2])

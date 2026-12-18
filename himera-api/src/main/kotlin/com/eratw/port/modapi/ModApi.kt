@@ -174,8 +174,9 @@ package com.eratw.port.modapi
  *   这个写口，作用域名全靠作者自己拼、拼法各异导致读数表不可聚合。常量表只是**命名约定**的
  *   固化，不改变 [TimingApi] 的任何校验与上限语义。
  *
- * `24` = 宿主桥窄契约面（Wave 2D，[HeirSelectionBridge] / [HeirSelectionCapable] /
- * [NestedDecisionDriver] / [NestedArbitrationCapable] / [OuterRoundDomainProvider]）：
+ * `24` = 宿主桥窄契约面（Wave 2D，v36 起三个令牌更名为 [SuccessionBridge] / [SuccessionCapable] /
+ * `successionBridge`，成员与语义一个不变；v24–v35 的旧名见 `36` 段）：[NestedDecisionDriver] /
+ * [NestedArbitrationCapable] / [OuterRoundDomainProvider] 三项自 v24 起名字未变。
  * 让宿主（app 壳层）经能力接口探测与转发，彻底斩断壳层对具体业务 mod 的编译期依赖。纯新增接口，
  * 按 v23 及更早编译的 mod 不实现即不受影响。
  *
@@ -279,10 +280,28 @@ package com.eratw.port.modapi
  * 函数在卸载 / 安装失败回滚 / shutdown 时仍被撤销。**surface 整数版本单调增不等于二进制兼容**：
  * 返回类型 / 参数描述符 / 常量值 / 默认参数的变更都可能让已发布第三方 mod 在调用点
  * NoSuchMethodError / NoSuchFieldError；这类变更必须新开方法名（或新常量名），不得改旧口签名。
+ *
+ * `36` = 宿主桥去业务词（MODAPI-UNBRAND 续）：`HeirSelectionBridge` / `HeirSelectionCapable` /
+ * `heirSelectionBridge` 更名为 [SuccessionBridge] / [SuccessionCapable] / `successionBridge`。
+ * 成员签名、返回语义、调用时机一个不变，**只换名字**——动机是这三个词带着具体玩法的业务设定
+ * 挂在框架公共面上（源码业务词闸此前靠路径 + 令牌精确豁免挡着），框架面不该被单一业务玩法染色。
+ * 为什么必须升：这是**源码级破坏性变更**，按 v35 及更早编译的 mod（实现或引用这三个名字的）
+ * 在老内核上仍是旧接口，在新内核上编译不过 ⇒ 必须重编并改三处名字。不引用这三个名字的 mod
+ * 逐位不受影响（其余宿主桥接口与全部既有 API 面零变化）。
+ *
+ * `37` = 跨 mod 服务注册面 [ModServiceRegistry] 的类型键由 JVM-only 的 `Class<T>` 迁移为跨平台
+ * `KClass<T>`（作者侧调用由 `Foo::class.java` 改为 `Foo::class`）。这是 iOS/Native 可编的必要迁移：
+ * `java.lang.Class` 在 Kotlin/Native 不存在，commonMain 无法继续引用。**源码级破坏性变更**：按 v36
+ * 及更早编译、调用 `publish` / `find` / `owners` 并传 `Foo::class.java` 的 mod 在新内核上编译不过，
+ * 必须改传 `Foo::class` 并**整体重编**（v36 及更早的编译产物与新签名不二进制兼容）；JVM 侧另在
+ * jvmMain 提供 `Class<T>` 收口扩展，让旧 `Foo::class.java` 调用形状在 JVM 源码层仍可编译（仅源码
+ * 兼容，不承诺二进制兼容，mod 本就随内核每版重编）。`publishedTypes()` 的全限定名字符串口径不变：
+ * JVM 实现仍取 `Class.name`，嵌套类的 `$` 分隔符原样保留，观测面不悄悄变形。不使用服务面的 mod
+ * 逐位不受影响。
  */
 object ModApi {
     /** 本内核向 mod 作者承诺的 API 面版本（递增规则见本对象 KDoc）。 */
-    const val VERSION: Int = 35
+    const val VERSION: Int = 37
 
     /**
      * 本内核认识的全部能力位（= [ModApiCapability] 枚举全集）。

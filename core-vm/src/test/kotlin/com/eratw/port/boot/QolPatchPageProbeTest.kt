@@ -75,11 +75,11 @@ class QolPatchPageProbeTest {
         val corpus = RealCorpus.load() ?: return
         val gameRoot = corpus.root.parent ?: corpus.root
         val program = ProgramLoader.loadMapped(scenario.erbcDir.resolve("program.erbc"))
-        val metadata = BootMetadata.read(scenario.erbcDir.resolve("program.meta"))
-        val bootOverrides = loadConfigOverrides(gameRoot)
+        val metadata = BootMetadata.read((scenario.erbcDir.resolve("program.meta")).toString())
+        val bootOverrides = loadConfigOverrides((gameRoot).toString())
         val saveInBinary = SystemVariableBootstrap.systemSaveInBinaryFrom(bootOverrides)
         val console = buildConsole(scenario.reflow)
-        val effective = EffectiveConfig.of(EmueraConfigParser.loadChainFromDisk(gameRoot).store)
+        val effective = EffectiveConfig.of(EmueraConfigParser.loadChainFromDisk((gameRoot).toString()).store)
         val store = buildStore(gameRoot, metadata, console, effective, saveInBinary)
         val inputSink = QueueInputSink()
         val rt = buildRuntime(program, ProbeAssembly(gameRoot, metadata, store, console, effective), inputSink)
@@ -178,7 +178,7 @@ class QolPatchPageProbeTest {
             }) + (gameData?.registry?.systemKeywordTables() ?: emptyMap())
         val foldVarSizes = SystemVariableBootstrap.mergedVarSizes(
             base = gameData?.let { com.eratw.port.core.vars.DimVarSizes.ofRegistry(it.registry) }
-                ?: com.eratw.port.core.vars.DimVarSizes.systemSnapshot(null),
+                ?: com.eratw.port.core.vars.DimVarSizes.systemSnapshot(null as String?),
             declarations = metadata.globalDims.map { SystemVariableBootstrap.RawDeclaration(it.raw, it.file, it.line) },
             config = metadata.dimParseConfig.copy(systemSaveInBinary = saveInBinary),
             keywordTables = foldKeywordTables,
@@ -216,7 +216,7 @@ class QolPatchPageProbeTest {
         val saveRoot = Path.of("build", "qol-patch-save").toAbsolutePath().normalize()
         runCatching { saveRoot.toFile().deleteRecursively() }
         Files.createDirectories(saveRoot)
-        val saveRooted = RootedBuiltinHost(saveRoot)
+        val saveRooted = RootedBuiltinHost((saveRoot).toString())
         val saveConfig = SaveConfig(
             systemSaveInBinary = effective.bool(ConfigKey.SystemSaveInBinary),
             zipSaveData = effective.bool(ConfigKey.ZipSaveData),
@@ -236,7 +236,7 @@ class QolPatchPageProbeTest {
             consoleSink = console,
             semConfig = SemConfig(printCPerLine = 5, saveDataNos = effective.saveDataNos),
             systemOps = FileSystemOps(store, RootedSaveFileIo(saveRoot, saveRooted.fileOps), saveConfig),
-            builtinHost = ConsoleBuiltinHost(gameRoot, console),
+            builtinHost = ConsoleBuiltinHost((gameRoot).toString(), console),
             randSeed = 20261112L,
             beginHost = ConsoleBeginHost(inputSink, console),
             inputSink = inputSink,

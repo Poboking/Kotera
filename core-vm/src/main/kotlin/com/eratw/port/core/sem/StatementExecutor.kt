@@ -99,6 +99,10 @@ import com.eratw.port.core.vars.oorInstructionArg
 import com.eratw.port.core.code.ErbcFormat
 import com.eratw.port.core.sem.FlatArgs
 import com.eratw.port.core.sem.FlatStmtSource
+import kotlin.concurrent.Volatile
+import kotlin.math.abs
+import kotlin.math.pow
+import com.eratw.port.core.host.PortChars
 
 /**
  * PICKUPCHARA 实参判界的豁免名单：实参本身是这三个变量之一的引用时不判界
@@ -1092,7 +1096,7 @@ class StatementExecutor {
                 ctx.variables.writeInt(RESULT, longArrayOf(0), num)
                 ctx.variables.writeStr(
                     RESULTS, longArrayOf(0),
-                    "%04d/%02d/%02d %02d:%02d:%02d".format(java.util.Locale.ROOT, now.year, now.monthValue, now.dayOfMonth, now.hour, now.minute, now.second),
+                    formatTimestampYmdHms(now),
                 )
                 ExecResult.Normal
             }
@@ -1169,7 +1173,7 @@ class StatementExecutor {
                         SaveDiagnostics.note(
                             "RESETGLOBAL",
                             "global",
-                            "未认领 global 槽未清空（保留原切片）：${e.javaClass.simpleName}: ${e.message}",
+                            "未认领 global 槽未清空（保留原切片）：${e::class.simpleName}: ${e.message}",
                         )
                     }
                 ExecResult.Normal
@@ -2361,7 +2365,7 @@ class StatementExecutor {
         val yTerm = a.expr()
         val x = xTerm?.getIntValue(ctx.eval)?.toDouble() ?: 0.0
         val y = yTerm?.getIntValue(ctx.eval)?.toDouble() ?: 0.0
-        val r = Math.pow(x, y)
+        val r = x.pow(y)
         if (r.isNaN()) throw CodeEE("幂运算结果不是数值")
         if (r.isInfinite()) throw CodeEE("幂运算结果无限大")
         if (r >= 9.223372036854776E18 || r <= -9.223372036854776E18) {
@@ -2458,10 +2462,10 @@ class StatementExecutor {
         var i = 0
         var off = 0
         while (off < text.length) {
-            val cp = text.codePointAt(off)
+            val cp = PortChars.codePointAt(text, off)
             // RESULT[0] = 字符数，码点从 RESULT[1] 起（spec: VariableEvaluator.cs:1990-1998）
             ctx.variables.writeInt(RESULT, longArrayOf((i + 1).toLong()), cp.toLong())
-            off += Character.charCount(cp)
+            off += PortChars.charCount(cp)
             i++
         }
         ctx.variables.writeInt(RESULT, longArrayOf(0L), i.toLong())
@@ -2543,14 +2547,14 @@ class StatementExecutor {
         var num = if (end == -1) len - start else end
         if (start + num > len) num = len - start
         val fill = if (isStr) (num2?.getStrValue(ctx.eval) ?: "") else (num2?.getIntValue(ctx.eval) ?: 0L)
-        if (Math.abs(shift) >= len && start == 0 && num >= len) {
+        if (abs(shift) >= len && start == 0 && num >= len) {
             for (i in 0 until len) arr[i] = fill
             writeBack1D(ctx, name, idx, arr, isStr)
             return
         }
         var srcOff = 0
         var dstOff = start + shift
-        val keep = num - Math.abs(shift)
+        val keep = num - abs(shift)
         if (shift < 0) {
             srcOff = -shift
             dstOff = start
@@ -3811,7 +3815,7 @@ class StatementExecutor {
             ctx.variables.writeInt(RESULT, longArrayOf(0), num)
             ctx.variables.writeStr(
                 RESULTS, longArrayOf(0),
-                "%04d/%02d/%02d %02d:%02d:%02d".format(java.util.Locale.ROOT, now.year, now.monthValue, now.dayOfMonth, now.hour, now.minute, now.second),
+                formatTimestampYmdHms(now),
             )
             ExecResult.Normal
         }
@@ -3888,7 +3892,7 @@ class StatementExecutor {
                     SaveDiagnostics.note(
                         "RESETGLOBAL",
                         "global",
-                        "未认领 global 槽未清空（保留原切片）：${e.javaClass.simpleName}: ${e.message}",
+                        "未认领 global 槽未清空（保留原切片）：${e::class.simpleName}: ${e.message}",
                     )
                 }
             ExecResult.Normal
@@ -4733,7 +4737,7 @@ class StatementExecutor {
         val arg = stmt.args as SpPowerArgument
         val x = arg.x?.getIntValue(ctx.eval)?.toDouble() ?: 0.0
         val y = arg.y?.getIntValue(ctx.eval)?.toDouble() ?: 0.0
-        val r = Math.pow(x, y)
+        val r = x.pow(y)
         if (r.isNaN()) throw CodeEE("幂运算结果不是数值")
         if (r.isInfinite()) throw CodeEE("幂运算结果无限大")
         if (r >= 9.223372036854776E18 || r <= -9.223372036854776E18) {
@@ -4756,10 +4760,10 @@ class StatementExecutor {
         var i = 0
         var off = 0
         while (off < text.length) {
-            val cp = text.codePointAt(off)
+            val cp = PortChars.codePointAt(text, off)
             // RESULT[0] = 字符数，码点从 RESULT[1] 起（spec: VariableEvaluator.cs:1990-1998）
             ctx.variables.writeInt(RESULT, longArrayOf((i + 1).toLong()), cp.toLong())
-            off += Character.charCount(cp)
+            off += PortChars.charCount(cp)
             i++
         }
         ctx.variables.writeInt(RESULT, longArrayOf(0L), i.toLong())
@@ -4856,14 +4860,14 @@ class StatementExecutor {
         var num = if (end == -1) len - start else end
         if (start + num > len) num = len - start
         val fill = fillValue(arg, ctx, isStr)
-        if (Math.abs(shift) >= len && start == 0 && num >= len) {
+        if (abs(shift) >= len && start == 0 && num >= len) {
             for (i in 0 until len) arr[i] = fill
             writeBack1D(ctx, name, idx, arr, isStr)
             return
         }
         var srcOff = 0
         var dstOff = start + shift
-        val keep = num - Math.abs(shift)
+        val keep = num - abs(shift)
         if (shift < 0) {
             srcOff = -shift
             dstOff = start
@@ -5721,3 +5725,25 @@ internal class SequenceInputState {
         return v
     }
 }
+
+/** 时间戳年份宽度（`%04d`）。 */
+private const val TIMESTAMP_YEAR_WIDTH = 4
+
+/** 时间戳其余字段宽度（`%02d`）。 */
+private const val TIMESTAMP_FIELD_WIDTH = 2
+
+/**
+ * `%04d/%02d/%02d %02d:%02d:%02d` 的 locale 无关等价：`YYYY/MM/DD hh:mm:ss`。
+ *
+ * 原实现用 `String.format(Locale.ROOT, …)` 把数字字形钉在 ASCII；去掉 Locale 参数后
+ * `String.format` 会退回 JVM 默认 locale（阿拉伯-印度数字等 locale 会把 `%d` 输出本地化字形），
+ * 那是玩家可见的回归。改为逐字段补零拼接：与 ROOT 口径逐字节一致，且不依赖 `java.util.Locale`
+ * （iOS 侧没有该类型）。字段全部非负，`padStart` 与 `%0Nd` 在取值域内等价。
+ */
+private fun formatTimestampYmdHms(now: java.time.LocalDateTime): String =
+    now.year.toString().padStart(TIMESTAMP_YEAR_WIDTH, '0') + "/" +
+        now.monthValue.toString().padStart(TIMESTAMP_FIELD_WIDTH, '0') + "/" +
+        now.dayOfMonth.toString().padStart(TIMESTAMP_FIELD_WIDTH, '0') + " " +
+        now.hour.toString().padStart(TIMESTAMP_FIELD_WIDTH, '0') + ":" +
+        now.minute.toString().padStart(TIMESTAMP_FIELD_WIDTH, '0') + ":" +
+        now.second.toString().padStart(TIMESTAMP_FIELD_WIDTH, '0')

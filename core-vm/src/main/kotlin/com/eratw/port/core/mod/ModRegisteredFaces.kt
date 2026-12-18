@@ -66,7 +66,7 @@ fun ModRuntimeHost.registeredFacesOf(packageId: String): RegisteredFaces {
     if (packageId.isBlank()) return RegisteredFaces.EMPTY
     return runCatching { facesOf(this, packageId) }.getOrElse { error ->
         readoutWarningSink(
-            "mod 注册面读数失败（packageId=$packageId）：${error.javaClass.simpleName}: ${error.message}",
+            "mod 注册面读数失败（packageId=$packageId）：${error::class.simpleName}: ${error.message}",
         )
         RegisteredFaces.EMPTY
     }

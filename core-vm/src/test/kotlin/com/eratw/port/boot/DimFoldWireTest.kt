@@ -90,9 +90,7 @@ class DimFoldWireTest {
     private fun syntheticCorpus(root: Path): RealCorpus {
         val files = CorpusCompileValidator.listCorpusFiles(root)
         val ctor = RealCorpus::class.java.getDeclaredConstructor(
-            Path::class.java,
-            List::class.java,
-            String::class.java,
+            Path::class.java, List::class.java, String::class.java,
         )
         ctor.isAccessible = true
         return ctor.newInstance(root, files, "synthetic:DimFoldWireTest") as RealCorpus
@@ -182,7 +180,7 @@ class DimFoldWireTest {
         Files.createDirectories(csv)
         Files.write(csv.resolve("VariableSize.csv"), "PALAM,300".toByteArray(Charsets.UTF_8))
         val tables = mapOf("TALENT" to mapOf("KEY_A" to 7))
-        val snap = DimFoldSnapshot.load(csv, tables, consoleWidth = 199)
+        val snap = DimFoldSnapshot.load((csv).toString(), tables, consoleWidth = 199)
         assertEquals(listOf(300L), snap.varSizes["PALAM"]?.toList(), "load 必须吃 VariableSize.csv")
         assertEquals(tables, snap.keywordTables, "关键字表原样透传")
         assertEquals(199, snap.consoleWidth, "条宽原样透传")
@@ -210,7 +208,7 @@ class DimFoldWireTest {
         val csv = dir.resolve("CSV")
         Files.createDirectories(csv)
         Files.write(csv.resolve("VariableSize.csv"), "PALAM,300".toByteArray(Charsets.UTF_8))
-        val snap = DimFoldSnapshot.load(csv)
+        val snap = DimFoldSnapshot.load((csv).toString())
         // M4-M 首轮接线的原形：只传 varSizes，keywordTables / consoleWidth 吃默认值。
         val varSizesOnly = DimParseConfig(systemSaveInBinary = true)
             .withPureStaticDimFolders(snap.varSizes)

@@ -3,7 +3,7 @@ package com.eratw.port.core.mod
 import com.eratw.port.modapi.EventBucket
 import com.eratw.port.modapi.EventHandler
 import com.eratw.port.modapi.Registration
-import java.util.Locale
+import com.eratw.port.core.host.TextCase
 
 /**
  * 运行期事件处理器注册表（era-arch-v61u.md §6.1 贡献点 / §20 事件面；RT2 P1 真接线）。
@@ -246,7 +246,7 @@ class EventDispatchRegistry {
         private const val BUCKET_COUNT = 4
 
         /** 事件键归一：与 `EventRegistry` / `FuncMeta.key` 同口径（去空白 + 大写）。 */
-        private fun canonical(key: String): String = key.trim().uppercase(Locale.ROOT)
+        private fun canonical(key: String): String = TextCase.upper(key.trim())
     }
 }
 

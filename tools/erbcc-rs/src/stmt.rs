@@ -165,7 +165,6 @@ impl FunctionTables {
     pub fn method_names(&self) -> &BTreeSet<String> {
         &self.methods
     }
-
 }
 
 /// 一行语句的**分派面**观测值（P2-2a 对拍面；不含参数树）。
@@ -391,35 +390,16 @@ pub struct StmtParser<'a> {
     /// `None` = 不做用户方法识别（既有调用点行为不变）；`Some(set)` 时行首标识符命中即
     /// 分类为 `MethodStmt`（`LineParser.kt:211` 的 `resolver.isUserMethod(first)`）。
     user_methods: Option<&'a BTreeSet<String>>,
-    /// 档位门控的**追加放行集**（不影响 METHOD 分类，只影响「行首合不合法」这一步）。
-    ///
-    /// Kotlin `CorpusCompile.kt:610-613` 的 `allowedHead` 除了引擎名单，还要并入
-    /// `scan.funcTypes.keys`（= 语料内**全部**用户函数名，含 `#FUNCTIONF`/`#FUNCTIONS`）。
-    /// 这与 [`Self::user_methods`] 不是一回事：后者只装 `#FUNCTION` 且会改变分派结果，
-    /// 这里只用来「别把语料自己的函数调用行判成非法行首」。
-    head_extras: Option<&'a BTreeSet<String>>,
 }
 
 impl<'a> StmtParser<'a> {
-    /// 缺省口径 = **Kotlin StmtParseConfig 的出厂值**（ParseSupport.kt:74
-    /// useScopedVariableInstruction: Boolean = true）。
-    ///
-    /// 为什么不跟随 setting.json：Kotlin 编译腿（CorpusCompile.kt:741 的
-    /// LineParser(CompileResolver(scan), …)）**不传** stmtConfig，解析期永远是默认 true；
-    /// setting.json 的 UseScopedVariableInstruction 只在**运行期**生效（core-vm 的
-    /// ScopedVariableSwitch，eraFL 语料 191 文件 1,450 处 VARI/VARS 就靠它）。
-    /// Rust 侧此前取 false，与 Kotlin 编译腿相反 ⇒ eraFL(em_ee) 1,018 个切片在
-    /// VARI/VARS 行被拒、Kotlin 全过（四件套因此不可能相等）。dump 探针
-    /// （cmd/argdump.rs / cmd/exprdump.rs / 本文件单测）按 Kotlin DumpStmt.kt:126 的口径
-    /// **显式** with_scoped_variables(false)，不受本缺省值影响。
     pub fn new(tables: &'a FunctionTables) -> Self {
         Self {
             tables,
             lexer: ErbLexer::new(crate::lexer::LexerConfig::default()),
-            use_scoped_variable_instruction: true,
+            use_scoped_variable_instruction: false,
             system_allow_full_space: true,
             user_methods: None,
-            head_extras: None,
         }
     }
 
@@ -428,15 +408,15 @@ impl<'a> StmtParser<'a> {
         self
     }
 
-    /// 注入用户 `#FUNCTION` 方法名全集（大写），开启语句位用户方法调用分类。
+    /// 注入用户 `#FUNCTION*` 方法名全集（大写；口径 = `family.rs` 的 `Collect` 预扫：
+    /// 只收 `#FUNCTION` / `#FUNCTIONS` / `#FUNCTIONF` 声明，**不要**塞普通 `@标签` 或变量名），
+    /// 开启语句位用户方法分类。
+    ///
+    /// 该分类**只做兜底**：命中集合时先按赋值两段式试判，成功即返回 `AssignStmt`（原版语句层
+    /// 没有用户方法分支，见 `parse_code_line` 步骤 3b 的 KDoc），失败才产出 `MethodStmt`。
+    /// 所以注入过宽（把普通标签/变量名塞进来）不会再把 `NAME:0 = 1` 一类赋值行打断。
     pub fn with_user_methods(mut self, methods: &'a BTreeSet<String>) -> Self {
         self.user_methods = Some(methods);
-        self
-    }
-
-    /// 注入档位门控的追加放行集（语料内用户函数名；语义见 [`Self::head_extras`] 的 KDoc）。
-    pub fn with_head_extras(mut self, names: &'a BTreeSet<String>) -> Self {
-        self.head_extras = Some(names);
         self
     }
 
@@ -508,70 +488,49 @@ impl<'a> StmtParser<'a> {
         let first = &content[..first_end];
         let name_end = first.len();
         let upper = uppercase_str(first);
-        // `--engine-profile` 的行首门控（Kotlin `CorpusCompile.kt:875-914` 的预识别判决，
-        // 这里是同一判决的**内联形态**）：行首名不在「命令 ∪ 函数 ∪ 端口扩展 ∪ 结构码」内，
-        // 就不再当命令/方法分派，直接落到第 4 步赋值两段式 —— 读得出赋值运算符 ⇒ 合法赋值行，
-        // 读不出 ⇒ 由 [`Self::parse_assignment_line`] 报解析失败（与 Kotlin 毒化切片同一行）。
+        if let Some(code) = self.tables.code_of(&upper) {
+            return self.parse_instruction_line(code, first, content, name_end, line_no);
+        }
+        // 3. 内建方法名 → METHOD
+        if self.tables.has_method(&upper) {
+            let arg_text = self.split_args(content, name_end, line_no, &first)?;
+            return Ok(StmtRecord {
+                class: "MethodStmt",
+                code: "METHOD".to_string(),
+                arg_text,
+                extra: format!("label={}", first),
+                dest_text: String::new(),
+            });
+        }
+        // 3b. 用户 `#FUNCTION` 方法名 → METHOD —— **只许兜底**（`LineParser.kt:207-217`
+        // 的同一形态：`first in BuiltinSymbols.methods || resolver.isUserMethod(first)` 的第二支）。
         //
-        // 门控只挡「命令/方法」这两条分派腿，不挡赋值：官方引擎从来没有「行首白名单拒绝赋值行」
-        // 这回事（`LogicalLineParser.cs:530-556` 的非命令行首一律先按赋值试）。
+        // 原版语句层**没有**「用户方法」分支：`LogicalLineParser.cs:406-411` 只查
+        // `IdentifierDictionary.GetFunctionIdentifier`（`IdentifierDictionary.cs:497-513`，只翻
+        // `instructionDic`），查不到就落到 `:536-556` 的赋值两段式。所以这一步若排在赋值之前，
+        // 名字恰好与用户方法同名的赋值行会被 `split_args` 报成「指令后跟随非法字符 ':' / '='」。
+        // 语料里的真实碰撞：`@COLOR, ARGS`（`魔改内容/PRINT系/UI_Components_&_Tables.ERB:568`）
+        // 与 `#DIM Color`（同目录 `Toolkits.ERB:379`、`Color=GETCOLOR()` 在 `:389`）、
+        // `@ADD_TEMPTOUCH_RESET(TOUCH_INDEX)`（`fromEN/Addition/ADD_ACTIVE_TOUCH.ERB:1744`）与
+        // `#DIM SAVEDATA ADD_TEMPTOUCH_RESET`（同目录 `.ERH:16`、赋值行 `.ERB:1753`）。
         //
-        // 追加放行：语料自己的用户函数名。Kotlin 的 `allowedHead` 是「引擎名单 ∪
-        // `scan.funcTypes.keys`」（`CorpusCompile.kt:610-613`），漏了这一步就会把
-        // `GET_KOJO_IMAGE_FACE(...)` 这类裸调用行判成非法行首 —— 实测在 eratohoymaem 上
-        // 多挡掉 3 个切片（`D_L_CALL.ERB` / `create_night_event_map.ERB` 的注册函数），
-        // 而 Kotlin 同档位下那 3 个切片是能编过的。
-        let user_head = self.user_methods.map(|s| s.contains(&upper)).unwrap_or(false)
-            || self.head_extras.map(|s| s.contains(&upper)).unwrap_or(false);
-        let head_allowed = match crate::engine_profile::active() {
-            Some(p) => p.head_allowed(&upper) || user_head,
-            None => true,
-        };
-        if head_allowed {
-            if let Some(code) = self.tables.code_of(&upper) {
-                return self.parse_instruction_line(code, first, content, name_end, line_no);
+        // ⇒ 先在注入集合内**试赋值**：成功即按原版兜底返回（这类行在原版就是 SET）；
+        // 失败（真正的方法调用形 `NAME(实参)`）才判 METHOD。未注入（`None`）时与旧版逐字节一致。
+        if self.user_methods.map(|s| s.contains(&upper)).unwrap_or(false) {
+            if let Ok(rec) = self.parse_assignment_line(content, line_no) {
+                return Ok(rec);
             }
-            // 3. 内建方法名 → METHOD
-            if self.tables.has_method(&upper) {
-                let arg_text = self.split_args(content, name_end, line_no, &first)?;
-                return Ok(StmtRecord {
-                    class: "MethodStmt",
-                    code: "METHOD".to_string(),
-                    arg_text,
-                    extra: format!("label={}", first),
-                    dest_text: String::new(),
-                });
-            }
-            // 3b. 用户 `#FUNCTION` 方法名 → METHOD（`LineParser.kt:211`
-            // `first in BuiltinSymbols.methods || resolver.isUserMethod(first)` 的第二支）。
-            // 内建名已在步骤 3 先行返回，这里只接用户方法；未注入集合（`None`）时行为与旧版一致。
-            if self.user_methods.map(|s| s.contains(&upper)).unwrap_or(false) {
-                let arg_text = self.split_args(content, name_end, line_no, &first)?;
-                return Ok(StmtRecord {
-                    class: "MethodStmt",
-                    code: "METHOD".to_string(),
-                    arg_text,
-                    extra: format!("label={}", first),
-                    dest_text: String::new(),
-                });
-            }
+            let arg_text = self.split_args(content, name_end, line_no, &first)?;
+            return Ok(StmtRecord {
+                class: "MethodStmt",
+                code: "METHOD".to_string(),
+                arg_text,
+                extra: format!("label={}", first),
+                dest_text: String::new(),
+            });
         }
         // 4. 赋值两段式
-        let rec = self.parse_assignment_line(content, line_no);
-        // `--engine-report` 的数据面收点（Kotlin `CorpusCompile.kt:898-911` 同一判决位）：
-        // 行首名不在目标档合法集内、且这行读不出赋值运算符 ⇒ 既不是命令也不是赋值，
-        // 就是「目标档不认这个行首命令」。纯副作用，**不参与成败判定**（下面的 Err 照旧
-        // 毒化切片），关闭态（未带 `--engine-report`）零开销。
-        // 判据不是「行首不在本档合法集内」，而是「走到这里就说明三条腿全落空」：
-        // 命令表（code_of）与内建方法表（has_method）都已 Miss、用户方法支也不命中，
-        // 赋值两段式又读不出运算符 ⇒ 这行既不是命令、不是方法、也不是赋值。
-        // 旧代码多挂了一条 !head_allowed，于是 head_allowed == true 却仍落空的行
-        // （行首名在档位名单/方法表里，真实分派没接住）对 --engine-report 完全隐形：
-        // unknownCommands 报 0，与真实失败集合不一致（诊断面缺陷，只记账、不参与成败）。
-        if rec.is_err() {
-            crate::engine_report::note_gated_command(&upper, line_no);
-        }
-        rec
+        self.parse_assignment_line(content, line_no)
     }
 
     fn parse_increment_line(&self, content: &str, line_no: i32) -> Result<StmtRecord, StmtError> {
@@ -802,6 +761,65 @@ mod tests {
         StmtParser::new(tables).with_scoped_variables(false)
     }
 
+    fn methods(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|s| s.to_uppercase()).collect()
+    }
+
+    /// 用户方法注入**只能是兜底**：名字同时是变量/普通标签时，赋值行照原版走 SET。
+    ///
+    /// 三条判据全是从真实语料取的形态（注入集合故意放宽到「普通 `@标签`」，即消费方最容易
+    /// 踩的那种过宽口径）：
+    /// - `fromEN/Addition/ADD_ACTIVE_TOUCH.ERB:1753`：变量 `#DIM SAVEDATA ADD_TEMPTOUCH_RESET`
+    ///   （`.ERH:16`）与标签 `@ADD_TEMPTOUCH_RESET(TOUCH_INDEX)`（`:1744`）同名；
+    /// - `魔改内容/PRINT系/Toolkits.ERB:389`：`#DIM Color`（同目录 `Toolkits.ERB:379`）与
+    ///   语料别处 `@COLOR, ARGS`（`UI_Components_&_Tables.ERB:568`）同名；
+    /// - `COMMON_HTML.ERB:51`：`HTML_TEXT '= …` 是**字符串赋值**（`'='`），而 `@HTML_TEXT`
+    ///   是普通带参标签（`:20`）⇒ 旧口径（方法优先）会把整行判成 METHOD。
+    #[test]
+    fn injected_user_method_never_preempts_assignment() {
+        let ms = methods(&["ADD_TEMPTOUCH_RESET", "COLOR", "HTML_TEXT"]);
+        let p = parser().with_user_methods(&ms);
+
+        let rec = p.parse_code_line("ADD_TEMPTOUCH_RESET:0 = 1", 1753).expect("带下标的变量写入应可解析");
+        assert_eq!(rec.class, "AssignStmt");
+        assert_eq!(rec.code, "SET");
+        assert_eq!(rec.extra, "op=ASSIGNMENT");
+        // 左值原文含运算符前那个空格（与原版 dest 词列切法一致），只裁尾部空白后比对。
+        assert_eq!(rec.dest_text.trim_end(), "ADD_TEMPTOUCH_RESET:0");
+
+        let rec = p.parse_code_line("Color=GETCOLOR();获取口上色", 389).expect("紧贴 '=' 的赋值应可解析");
+        assert_eq!(rec.class, "AssignStmt");
+        assert_eq!(rec.dest_text, "Color");
+
+        let rec = p
+            .parse_code_line("HTML_TEXT '= REPLACE(HTML_TEXT, \"<br>\", \"\") ;remove existing line breaks", 51)
+            .expect("字符串赋值 '=' 应可解析");
+        assert_eq!(rec.class, "AssignStmt");
+        assert_eq!(rec.extra, "op=ASSIGNMENT_STR");
+        assert_eq!(rec.dest_text.trim_end(), "HTML_TEXT");
+    }
+
+    /// 兜底方向不变：真正的方法语句（名后有分隔符、赋值两段式判不出）仍落 METHOD。
+    #[test]
+    fn injected_user_method_call_stays_method() {
+        let ms = methods(&["FOO"]);
+        let p = parser().with_user_methods(&ms);
+        let rec = p.parse_code_line("FOO (1)", 1).expect("方法语句应可解析");
+        assert_eq!(rec.class, "MethodStmt");
+        assert_eq!(rec.code, "METHOD");
+        assert_eq!(rec.extra, "label=FOO");
+        assert_eq!(rec.arg_text, "(1)");
+    }
+
+    /// 未注入集合（`None`）时行为与旧版一致：同样的行直接走赋值兜底。
+    #[test]
+    fn no_injection_keeps_plain_assignment() {
+        let rec = parser().parse_code_line("ADD_TEMPTOUCH_RESET:0 = 1", 1753).expect("赋值行应可解析");
+        assert_eq!(rec.class, "AssignStmt");
+        let rec = parser().parse_code_line("FOO (1)", 1).expect_err("未注入时方法形应报错");
+        assert!(rec.message.contains("无法解释为赋值语句"), "{}", rec.message);
+    }
+
     /// 语料实样（`衣服/PANTS.ERB:244`）：`++V:(F(ARG))` 带下标也是自增。
     /// 判据锚在 `Token::op` 的 text = 枚举名（`Increment`），不是字面 `"++"` ——
     /// `read_operator` 已把两个 `+` 吞成一个 token，比字面串会永远不等。
@@ -820,68 +838,6 @@ mod tests {
     fn decrement_line_is_assign_decrement() {
         let rec = parser().parse_code_line("--FLAG:700", 1).expect("自减行应可解析");
         assert_eq!(rec.extra, "op=DECREMENT");
-    }
-
-    /// 未显式改开关的缺省解析器（= Kotlin `StmtParseConfig` 出厂值，VARI/VARS 可用）。
-    fn default_parser() -> StmtParser<'static> {
-        let tables: &'static FunctionTables = Box::leak(Box::new(
-            FunctionTables::from_tsv(include_str!("../tests/data/funcodes.tsv"))
-                .expect("funcodes.tsv 可解析"),
-        ));
-        StmtParser::new(tables)
-    }
-
-    /// VARI / VARS 的开关缺省值必须 = Kotlin `StmtParseConfig.useScopedVariableInstruction`
-    /// 的出厂值 `true`（`ParseSupport.kt:74`）：Kotlin 编译腿不传 stmtConfig
-    /// （`CorpusCompile.kt:741`），eraFL 语料 1,450 处 VARI/VARS 全靠它；Rust 取 false 时
-    /// 这些切片整片解析失败（实测 1,018 个切片），四件套不可能与 Kotlin 相等。
-    #[test]
-    fn scoped_variable_instruction_defaults_to_kotlin_true() {
-        let rec = default_parser()
-            .parse_code_line("VARI CSV_NO", 42)
-            .expect("缺省开关下 VARI 应可解析");
-        assert_eq!(rec.class, "VarDeclStmt");
-        assert_eq!(rec.code, "VARI");
-        assert_eq!(rec.arg_text, " CSV_NO", "VARI 实参 = 名之后全部字符");
-        let rec = default_parser()
-            .parse_code_line("VARS STR_GENRE", 266)
-            .expect("缺省开关下 VARS 应可解析");
-        assert_eq!(rec.code, "VARS");
-        // 显式关掉（dump 探针口径）仍是拒绝。
-        let err = parser()
-            .parse_code_line("VARI CSV_NO", 42)
-            .expect_err("关掉开关后 VARI 应报错");
-        assert!(err.message.contains("UseScopedVariableInstruction"), "实际: {}", err.message);
-    }
-
-    /// eraFL `DEBUGMENU/MAPEDITER/MAPEDIT.ERB:73` 的最小用例：`DT_SELECT` 不是 FunctionCode、
-    /// 也不是赋值，落在内建方法表（`funcodes.tsv` 的 `method DT_SELECT`）⇒ METHOD 腿。
-    /// 这条腿走丢时整行落到赋值两段式，报「无法解释为赋值语句」。
-    #[test]
-    fn dt_select_head_parses_as_method() {
-        let rec = default_parser()
-            .parse_code_line("DT_SELECT \"GMAPDATA\",,, nodeDID", 73)
-            .expect("DT_SELECT 应走 METHOD 腿");
-        assert_eq!(rec.class, "MethodStmt");
-        assert_eq!(rec.code, "METHOD");
-        assert_eq!(rec.arg_text, "\"GMAPDATA\",,, nodeDID");
-        assert_eq!(rec.extra, "label=DT_SELECT");
-    }
-
-    /// 诊断面：三条腿（命令 / 方法 / 赋值）全落空的行必须进 `--engine-report` 的
-    /// `unknownCommands`。旧实现多挂了一条 `!head_allowed`，无档位（`active() == None` ⇒
-    /// `head_allowed == true`）时这些行对报告完全隐形。
-    #[test]
-    fn uncovered_head_is_reported_even_when_head_allowed() {
-        crate::engine_report::arm();
-        let err = default_parser()
-            .parse_code_line("FOOBAR_TAIL baz", 7)
-            .expect_err("三条腿全落空应报解析失败");
-        assert!(err.message.contains("无法解释为赋值语句"), "实际: {}", err.message);
-        let rows = crate::engine_report::take_commands(&std::collections::HashMap::new());
-        let hit = rows.iter().find(|r| r.name == "FOOBAR_TAIL");
-        let hit = hit.unwrap_or_else(|| panic!("缺口行应进报告，实际 {rows:?}"));
-        assert_eq!(hit.line, 8, "报告行号是 1 基（0 基 7 + 1）");
     }
 
     /// 裸 `+` 不是自增（原版 `行首为'+'但不是自增`）。

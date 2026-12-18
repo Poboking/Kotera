@@ -1,7 +1,5 @@
 package com.eratw.port.core.config
 
-import java.util.Locale
-
 /**
  * 一个配置条目在**设置页**上显示的标签 —— 「页面标签 ↔ 配置键」对账表的一行。
  *
@@ -84,7 +82,7 @@ data class ConfigPageLabel(
  *
  * 键形查询 [labelFor] / [configKeyFor] 的匹配口径（照抄现状、不修原版缺陷，ADR-005）：
  *   1. 输入 `trim()`（读文件路径的大写化与裁剪入口 spec: `ConfigData.cs:539`）；
- *   2. `uppercase(Locale.ROOT)`（`ToUpper(InvariantCulture)` 的对应物，spec: `ConfigData.cs:264`、
+ *   2. `uppercase()`（`ToUpper(InvariantCulture)` 的对应物，spec: `ConfigData.cs:264`、
  *      `:300`、`:332`）；
  *   3. 按 `GetItem(string)` 的三级顺序查找（spec: `ConfigData.cs:236-248`）：
  *      configArray 比 `Name` / `Text` / `EngText`（spec: `ConfigData.cs:262-284`），
@@ -635,7 +633,7 @@ object ConfigPageLabels {
      * `array[0].Trim()`（:539）与 `ToUpper(InvariantCulture)`（:264）。
      */
     private fun specFor(keyText: String): ConfigSpec? {
-        val upperKey = keyText.trim().uppercase(Locale.ROOT)
+        val upperKey = keyText.trim().uppercase()
         if (upperKey.isEmpty()) {
             return null // 空键在 C# 侧同样什么都匹配不上
         }

@@ -1,8 +1,9 @@
 package com.eratw.port.core.data.csv
 
+import com.eratw.port.core.proc.defaultFileSystemPort
 import com.eratw.port.core.vars.VariableCode
 import com.eratw.port.core.vars.VariableSizes
-import java.nio.file.Path
+import com.eratw.port.spi.FileSystemPort
 
 /**
  * `VariableSize.CSV` 装载。spec: ConstantData.loadVariableSizeData / changeVariableSizeData
@@ -51,13 +52,22 @@ object VariableSizeLoader {
     private const val MAX_2D_ELEMENTS = 1_000_000L
     private const val MAX_3D_ELEMENTS = 10_000_000L
 
-    fun load(dir: Path, sizes: VariableSizes, warnings: MutableList<String>) {
-        val path = CsvLoader.resolveFile(dir, "VariableSize.csv") ?: return
-        for (raw in CsvLoader.readEnabledLines(path, warnings, "VariableSize.csv")) {
+    fun load(
+        dir: String,
+        sizes: VariableSizes,
+        warnings: MutableList<String>,
+        files: FileSystemPort = defaultFileSystemPort(),
+    ) {
+        val path = CsvLoader.resolveFile(dir, "VariableSize.csv", files) ?: return
+        for (raw in CsvLoader.readEnabledLines(path, warnings, "VariableSize.csv", files)) {
             changeOne(raw, sizes, warnings)
         }
         sizes.decideActualArraySize(warnings)
     }
+
+    /** 过渡兼容：core-vm 内 DimVarSizes 等仍传 java.nio.file.Path；收口后删。 */
+    fun load(dir: java.nio.file.Path, sizes: VariableSizes, warnings: MutableList<String>): Unit =
+        load(dir.toString(), sizes, warnings)
 
     /** 单行 = `changeVariableSizeData`（ConstantData.cs:309-551）。 */
     private fun changeOne(raw: String, sizes: VariableSizes, warnings: MutableList<String>) {

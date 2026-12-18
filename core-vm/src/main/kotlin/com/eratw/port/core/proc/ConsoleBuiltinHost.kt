@@ -22,7 +22,6 @@ import com.eratw.port.core.host.FileOps
 import com.eratw.port.core.host.GlyphMaskHostProvider
 import com.eratw.port.core.host.LineBufferConsoleSink
 import com.eratw.port.core.sql.SqlDriver
-import java.nio.file.Path
 
 /**
  * Console 感知的 [BuiltinHost]：把 [RootedBuiltinHost] 的文件 / 时钟 / 存档探测 / 配置能力
@@ -117,13 +116,13 @@ import java.nio.file.Path
  */
 @Suppress("LongParameterList")
 class ConsoleBuiltinHost(
-    root: Path,
+    root: String,
     private val console: ConsoleSink? = null,
     private val delegate: RootedBuiltinHost = RootedBuiltinHost(root),
     override val inputState: InputState = IdleInputState,
     /** 声道表所在变量池（HOST-03）；null = 未接音频宿主，四项走接口缺省（0 / false / null）。 */
     private val audioStore: com.eratw.port.core.vars.VariableStore? = null,
-    writeRoot: Path? = null,
+    writeRoot: String? = null,
     override val fontSize: Long = BuiltinHost.DEFAULT_FONT_SIZE,
     clientWidth: Long = BuiltinHost.DEFAULT_CLIENT_WIDTH,
     clientHeight: Long = BuiltinHost.DEFAULT_CLIENT_HEIGHT,

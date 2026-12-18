@@ -1,0 +1,27 @@
+[package]
+name = "demo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "S0 桌面 PoC：1000 字单 draw call + p99 + 离屏截图"
+
+[dependencies]
+frame-ir.workspace = true
+canvas.workspace = true
+imgio = { workspace = true, features = ["webp", "gif"] }
+desktop.workspace = true
+wgpu.workspace = true
+pollster.workspace = true
+png.workspace = true
+winit.workspace = true
+env_logger.workspace = true
+log.workspace = true
+
+[[bin]]
+name = "ktx2_pack"
+path = "src/ktx2_pack.rs"
+
+[[bin]]
+name = "bench_text"
+path = "src/bench_text.rs"

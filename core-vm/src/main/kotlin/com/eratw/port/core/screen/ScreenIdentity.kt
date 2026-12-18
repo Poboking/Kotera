@@ -146,7 +146,7 @@ private const val HEX_RADIX = 16
  * 分隔线条目：横线、等号、下划线、日文长音、星号等。
  *
  * 星号是 4.981 语料的真实分隔线：SHOW_USERCOM 首行是整行 `*`
- * （`docs/agent/RECON-HYBRID-W3-RUNTIME-SCREENS.md` 的 864 行实测），不补会被判成正文，
+ * （`docs/RECON-HYBRID-W3-RUNTIME-SCREENS.md` 的 864 行实测），不补会被判成正文，
  * 让上方按钮行与下方正文连成一片。
  */
 private const val DIVIDER_CHARS = "─━═=-_―—‐‑‒–−ー┄┈┅┉┊┋＝*"

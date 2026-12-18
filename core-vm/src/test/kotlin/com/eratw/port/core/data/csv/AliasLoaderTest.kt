@@ -73,7 +73,7 @@ class AliasLoaderTest {
         )
         val warnings = ArrayList<String>()
         val table = CsvNameTable(7, 100)
-        CsvLoader.loadNameTable(dir, "Base.csv", 7, table, null, warnings)
+        CsvLoader.loadNameTable((dir).toString(), "Base.csv", 7, table, null, warnings)
 
         assertEquals("体力", table[0])                      // CSV 名字数组不被别名改写
         assertEquals("気力", table[1])
@@ -99,7 +99,7 @@ class AliasLoaderTest {
         )
         val warnings = ArrayList<String>()
         val table = CsvNameTable(0, 100)
-        CsvLoader.loadNameTable(dir, "Abl.csv", 0, table, null, warnings)
+        CsvLoader.loadNameTable((dir).toString(), "Abl.csv", 0, table, null, warnings)
 
         assertEquals(5, table.keywordIndex("别名甲"))        // 首次序号生效
         assertNull(table.keywordIndex("坏序号"))
@@ -116,7 +116,7 @@ class AliasLoaderTest {
         dir.resolve("Mark.als").writeText("999,越界别名\n-3,负序号\n")
         val warnings = ArrayList<String>()
         val table = CsvNameTable(5, 100)
-        CsvLoader.loadNameTable(dir, "Mark.csv", 5, table, null, warnings)
+        CsvLoader.loadNameTable((dir).toString(), "Mark.csv", 5, table, null, warnings)
 
         // 原版 dictionary.Add 只记序号（:1883），范围由使用端检查；CsvNameTable.setKeyword 同样不校验。
         assertEquals(999, table.keywordIndex("越界别名"))
@@ -129,14 +129,14 @@ class AliasLoaderTest {
         dir.resolve("Orphan.als").writeText("0,孤儿别名\n")
         val warnings = ArrayList<String>()
         val orphan = CsvNameTable(5, 100)
-        CsvLoader.loadNameTable(dir, "Orphan.csv", 5, orphan, null, warnings)
+        CsvLoader.loadNameTable((dir).toString(), "Orphan.csv", 5, orphan, null, warnings)
         // C# loadDataTo 在 File.Exists 检查处就返回（:1749-1752），别名文件不会被读。
         assertNull(orphan.keywordIndex("孤儿别名"))
         assertTrue(warnings.isEmpty(), warnings.toString())
 
         dir.resolve("Solo.csv").writeText("0,独行\n")
         val solo = CsvNameTable(5, 100)
-        CsvLoader.loadNameTable(dir, "Solo.csv", 5, solo, null, warnings)
+        CsvLoader.loadNameTable((dir).toString(), "Solo.csv", 5, solo, null, warnings)
         // 同名 .als 缺失 → 静默（C# `if (File.Exists(text))`，:1835）。
         assertEquals(0, solo.keywordIndex("独行"))
         assertTrue(warnings.isEmpty(), warnings.toString())

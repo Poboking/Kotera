@@ -554,7 +554,7 @@ class BootMetadataTest {
             bytes.size < 3 || !(bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()),
             "UTF-8 不得带 BOM",
         )
-        val decoded = BootMetadata.read(path)
+        val decoded = BootMetadata.read((path).toString())
         assertEquals(original.encodeText(), decoded.encodeText(), "读回后文本相同")
         assertEquals(original.functions, decoded.functions, "读回后函数元数据相同")
     }

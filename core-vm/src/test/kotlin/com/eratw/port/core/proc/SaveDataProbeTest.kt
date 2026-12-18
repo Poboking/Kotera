@@ -97,7 +97,7 @@ private fun hostWithFlag(root: Path, useSaveFolder: Boolean): RootedBuiltinHost 
         "USE SAV FOLDER:" + (if (useSaveFolder) "YES" else "NO") + "\n",
         StandardCharsets.UTF_8,
     )
-    return RootedBuiltinHost(root)
+    return RootedBuiltinHost((root).toString())
 }
 
 /** 合成二进制存档字节（NORMAL/GLOBAL/VAR/CHARVAR 四类共用骨架）。 */
@@ -141,7 +141,7 @@ class SaveDataProbeTest {
     fun `CHKDATA 空槽位返回 1 与四横线`() {
         // VariableEvaluator.cs:2162-2166。空目录时两条分支（Config.cs:471-477 / :478-481）
         // 都必然落空 ⇒ 开关取什么都不影响本用例，故不装接线。
-        val ctx = fnCtx(RootedBuiltinHost(tempRoot()))
+        val ctx = fnCtx(RootedBuiltinHost((tempRoot()).toString()))
         assertEquals(1L, (ctx.callFunction("CHKDATA", listOf(Value.IntV(5))) as Value.IntV).v)
         assertEquals("----", ctx.store.readStr("RESULTS", longArrayOf(0)))
     }
@@ -154,7 +154,7 @@ class SaveDataProbeTest {
         val root = tempRoot()
         val file = root.resolve(SaveDataProbe.saveName(9))
         Files.write(file, ByteArray(32))
-        val rooted = RootedBuiltinHost(root)
+        val rooted = RootedBuiltinHost((root).toString())
         val host = object : BuiltinHost by rooted {
             override fun readFileBytes(path: String): ByteArray? = null
         }
@@ -197,7 +197,7 @@ class SaveDataProbeTest {
         // SavDir = ExeDir 时 `sav/save02.sav` 不在探测范围内（VariableEvaluator.cs:2162 的一次 File.Exists）。
         assertEquals(
             EraDataState.FILENOTFOUND,
-            SaveDataProbe.check(RootedBuiltinHost(root), SaveFileKind.NORMAL, 2L, GameBaseData(), false)?.state,
+            SaveDataProbe.check(RootedBuiltinHost((root).toString()), SaveFileKind.NORMAL, 2L, GameBaseData(), false)?.state,
             "UseSaveFolder=false 时 sav/ 的档不算存在（Config.cs:478-481）",
         )
     }
@@ -238,7 +238,7 @@ class SaveDataProbeTest {
     @Test
     fun `CHKDATA 参数越界仍先于探测报错`() {
         // FunctionMethodCreator.cs:3527-3534：负值 ArgIsNegative / 过大 ArgIsTooLarge。
-        val ctx = fnCtx(RootedBuiltinHost(tempRoot()))
+        val ctx = fnCtx(RootedBuiltinHost((tempRoot()).toString()))
         assertFailsWith<CodeEE> { ctx.callFunction("CHKDATA", listOf(Value.IntV(-1))) }
         assertFailsWith<CodeEE> { ctx.callFunction("CHKDATA", listOf(Value.IntV(Long.MAX_VALUE))) }
     }
@@ -267,7 +267,7 @@ class SaveDataProbeTest {
         // 再让探测走这条候选（不再靠双候选命中第二项）。
         val root = tempRoot()
         writeSave(root, "sav/global.sav", binarySave(SaveFileKind.GLOBAL, text = "全局档描述"))
-        val host = RootedBuiltinHost(root)
+        val host = RootedBuiltinHost((root).toString())
         assertEquals(
             listOf("sav/global.sav"),
             SaveDataProbe.candidatePaths(host, SaveFileKind.GLOBAL, 42L, true),
@@ -292,7 +292,7 @@ class SaveDataProbeTest {
         val root = tempRoot()
         writeSave(root, "dat/var_02.dat", binarySave(SaveFileKind.VAR, text = "变量档"))
         writeSave(root, "dat/chara_03.dat", binarySave(SaveFileKind.CHARVAR, text = "角色档"))
-        val host = RootedBuiltinHost(root)
+        val host = RootedBuiltinHost((root).toString())
         for (flag in listOf(true, false, null)) {
             assertEquals(listOf("dat/var_02.dat"), SaveDataProbe.candidatePaths(host, SaveFileKind.VAR, 2L, flag))
             assertEquals(listOf("dat/chara_03.dat"), SaveDataProbe.candidatePaths(host, SaveFileKind.CHARVAR, 3L, flag))
@@ -311,7 +311,7 @@ class SaveDataProbeTest {
         // 档在根目录 ⇒ 单候选口径用 false（Config.cs:478-481）。
         val root = tempRoot()
         writeSave(root, SaveDataProbe.saveName(9), binarySave(SaveFileKind.GLOBAL, text = "放错目录的全局档"))
-        val host = RootedBuiltinHost(root)
+        val host = RootedBuiltinHost((root).toString())
         val r = SaveDataProbe.check(host, SaveFileKind.NORMAL, 9L, GameBaseData(), false)
         assertNotNull(r)
         assertEquals(EraDataState.ETC_ERROR, r.state)
@@ -327,7 +327,7 @@ class SaveDataProbeTest {
         // 档在根目录 ⇒ false 单候选（Config.cs:478-481）。
         val root = tempRoot()
         writeSave(root, "global.sav", "0\n7\n文本档描述\n".toByteArray(Charsets.UTF_8))
-        val r = SaveDataProbe.check(RootedBuiltinHost(root), SaveFileKind.GLOBAL, 0L, GameBaseData(), false)
+        val r = SaveDataProbe.check(RootedBuiltinHost((root).toString()), SaveFileKind.GLOBAL, 0L, GameBaseData(), false)
         assertNotNull(r)
         assertEquals(EraDataState.OK, r.state)
         assertEquals("文本档描述", r.mes)
@@ -365,7 +365,7 @@ class SaveDataProbeTest {
             sav00 != null && Files.isRegularFile(sav00),
             "缺 ERATW_GAMEDIR/ERATW_CORPUS 或 sav/save00.sav，跳过语料判据",
         )
-        val host = RootedBuiltinHost(dir!!)
+        val host = RootedBuiltinHost((dir!!).toString())
 
         // 候选目录口径：`emuera.config:51` 与 `CSV/_default.config:17` 都是 YES
         // ⇒ Config.cs:471-477 的分支 ⇒ SavDir = ExeDir\sav\，**唯一候选就是 sav/ 那一条**

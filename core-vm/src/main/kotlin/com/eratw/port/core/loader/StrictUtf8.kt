@@ -1,8 +1,5 @@
 package com.eratw.port.core.loader
 
-import java.nio.ByteBuffer
-import java.nio.charset.CodingErrorAction
-
 /**
  * 严格 UTF-8 解码的**零临时对象**实现（装载期的热路径）。
  *
@@ -21,38 +18,44 @@ import java.nio.charset.CodingErrorAction
  *
  * ## 等价性怎么保证
  *
- * 热路径是手写的 UTF-8 结构校验（与 `sun.nio.cs.UTF_8` 的 REPORT 口径逐条对齐：
+ * 热路径是手写的 UTF-8 结构校验（与 JVM `sun.nio.cs.UTF_8` 的 REPORT 口径逐条对齐：
  * 拒绝过长编码 0xC0/0xC1、拒绝代理项区间 0xD800..0xDFFF、拒绝 > U+10FFFF、
  * 拒绝 5/6 字节序列、拒绝截断的多字节序列），校验通过后走
- * `String(byte[], off, len, UTF_8)` 的一次拷贝快路径（值相同、实例不同 ——
- * `String` 是值语义，装载链上没有任何一处按字符串身份取数）。
+ * `ByteArray.decodeToString` 的一次拷贝快路径（JVM 实现即
+ * `String(byte[], off, len, UTF_8)`；值相同、实例不同 —— `String` 是值语义，
+ * 装载链上没有任何一处按字符串身份取数）。
  *
- * 非法序列的处理**不复制**上游行为，而是把它原样委托给 JDK 解码器：
- * 只有校验失败（冷路径，正常产物零次）才构造那个一次性解码器，于是抛出的异常类型、
- * 异常消息与 `decodeToString(..., throwOnInvalidSequence = true)` 逐字相同
- * （`CharacterCodingException` 家族；`ErbcStreamEquivalenceTest` 的逐字节变异差分
- * 比的就是「两条路径的异常类型 + 消息」，这条委托是让该判据继续成立的关键）。
+ * 非法序列的处理：校验失败（冷路径，正常产物零次）直接抛 [StrictUtf8DecodeException]
+ * （common 可用的 `IllegalArgumentException` 子类），不再委托平台严格解码器。旧实现冷路径
+ * 走 `decodeToString(..., throwOnInvalidSequence = true)`，JVM 上抛 `CharacterCodingException`
+ * 家族，迫使 jvmMain 调用方 import java.nio 类型；K1 归零把失败信号归一到 common 类型，
+ * 严格性不变（坏字节仍失败，绝不降级成替换字符的宽松解码）。
+ *
+ * KMP 上移（kmp3-m1）：本文件只依赖 kotlin 标准库，已从 jvmMain 迁入 commonMain；
+ * 上述 JVM 解码器行为由 stdlib 的 JVM actual 保证，common 侧不直接引用任何 JDK 类型。
  */
 internal object StrictUtf8 {
 
     /**
      * 解码 `src[from, from + len)` 为 `String`。
      *
-     * @throws java.nio.charset.CharacterCodingException 序列非法（与上游同类型同消息，
-     *   它是 `IOException` 支，两条装载路径都照原样漏给 `ProgramLoader` 的收口）
+     * @throws StrictUtf8DecodeException 序列非法时抛出（common 失败信号；两条装载路径
+     *   都在装载层包成 ErbcDecodeException 后漏给 ProgramLoader 的收口）。
      */
     fun decode(
         src: ByteArray,
         from: Int,
         len: Int,
     ): String {
-        if (isWellFormed(src, from, len)) return String(src, from, len, Charsets.UTF_8)
-        // 冷路径：让 JDK 自己产异常，类型与消息与上游逐字相同
-        return Charsets.UTF_8.newDecoder()
-            .onMalformedInput(CodingErrorAction.REPORT)
-            .onUnmappableCharacter(CodingErrorAction.REPORT)
-            .decode(ByteBuffer.wrap(src, from, len))
-            .toString()
+        if (isWellFormed(src, from, len)) {
+            // 快路径：stdlib 默认（throwOnInvalidSequence=false）在 JVM 上就是
+            // String(src, from, from+len, UTF_8) 一次拷贝，与旧实现逐字相同。
+            return src.decodeToString(from, from + len)
+        }
+        // 冷路径：isWellFormed 已判定字节非法（正常产物零次）。直接抛 common 失败信号，
+        // 不再委托平台严格解码器（JVM 的 CharacterCodingException 家族），使 jvmMain 调用方
+        // 无需 import java.nio.charset；严格性不变——坏字节仍然失败，不做宽松替换。
+        throw StrictUtf8DecodeException("非法 UTF-8 序列（严格解码失败）")
     }
 
     /**
@@ -138,3 +141,14 @@ internal object StrictUtf8 {
         return v in 0x80..0xBF
     }
 }
+
+/**
+ * [StrictUtf8.decode] 的 common 失败信号：`IllegalArgumentException` 子类，不依赖任何 JDK 异常类型。
+ *
+ * 严格解码语义不变（坏字节即失败，不做替换字符宽松解码）；jvmMain 装载层 catch 后统一包成
+ * ErbcDecodeException，与旧 `CharacterCodingException` 收口同一条装载异常路径。
+ */
+internal class StrictUtf8DecodeException(
+    message: String,
+    cause: Throwable? = null,
+) : IllegalArgumentException(message, cause)

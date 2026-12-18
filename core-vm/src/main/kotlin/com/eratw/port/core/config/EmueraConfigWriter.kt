@@ -1,7 +1,5 @@
 package com.eratw.port.core.config
 
-import java.util.Locale
-
 /**
  * 配置文件的**写出**侧 —— C# `ConfigData.SaveConfig`（spec: `ConfigData.cs:424-464`）与
  * `SaveDebugConfig`（spec: `:641-665`）的数据层等价物。
@@ -197,17 +195,17 @@ object EmueraConfigWriter {
             // 可达形状只有 ValidExtension 列表为空时写出的裸标签（ConfigData.cs:446 连冒号一起删），
             // 不这样认会在下一轮合并时重复追加一份。
             val bare = line.trim()
-            return if (bare.isEmpty()) null else store.resolveGame(bare.uppercase(Locale.ROOT))
+            return if (bare.isEmpty()) null else store.resolveGame(bare.uppercase())
         }
         val rawKey = line.substring(0, colon)
         val trimmed = rawKey.trim()
         if (trimmed.isEmpty()) {
             return null
         }
-        store.resolveGame(trimmed.uppercase(Locale.ROOT))?.let { return it } // ConfigData.cs:539 + :264
+        store.resolveGame(trimmed.uppercase())?.let { return it } // ConfigData.cs:539 + :264
         // 写出侧的标签可能带尾随空格（ConfigData.cs:140），读取侧 Trim 后永远匹配不上；
         // 用未裁剪的键再比一次日/英标签原文（两者都在 AConfigItem.cs:22-23 大写化过）。
-        val upperRaw = rawKey.uppercase(Locale.ROOT)
+        val upperRaw = rawKey.uppercase()
         for (item in store.itemsOf(ConfigGroup.GAME)) {
             val spec = item.spec
             if (upperRaw == spec.upperJpLabel || upperRaw == spec.upperEnLabel) {

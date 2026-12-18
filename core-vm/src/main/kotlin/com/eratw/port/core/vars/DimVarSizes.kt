@@ -1,7 +1,6 @@
 package com.eratw.port.core.vars
 
 import com.eratw.port.core.data.csv.VariableSizeLoader
-import java.nio.file.Path
 
 /**
  * `#DIM` 装载期折叠用的 **VARSIZE 尺寸快照**（大写变量名 → 各维长度）。
@@ -75,11 +74,17 @@ object DimVarSizes {
      * @param csvDir `CSV` 目录（原版 `Program.CsvDir`，spec: Process.cs:293）；null = 不装载 CSV。
      * @param warnings 收集 `VariableSize.csv` 的告警行（调用方决定打印还是丢弃）。
      */
-    fun systemSnapshot(csvDir: Path?, warnings: MutableList<String> = ArrayList()): Map<String, LongArray> {
+    fun systemSnapshot(csvDir: String?, warnings: MutableList<String> = ArrayList()): Map<String, LongArray> {
         val sizes = VariableSizes()
         if (csvDir != null) VariableSizeLoader.load(csvDir, sizes, warnings)
         return ofRegistry(VariableRegistry(sizes))
     }
+
+    /** 过渡重载：UserVariables.DimFoldSnapshot.load 与 tools erbcc 仍传 java.nio.file.Path?；迁 String 后删除。 */
+    fun systemSnapshot(
+        csvDir: java.nio.file.Path?,
+        warnings: MutableList<String> = ArrayList(),
+    ): Map<String, LongArray> = systemSnapshot(csvDir?.toString(), warnings)
 
     /**
      * 把装载期已解析成功的**全局**用户 `#DIM` 并入快照

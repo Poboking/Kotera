@@ -1,10 +1,9 @@
 package com.eratw.port.core.save
 
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
-import java.util.zip.CRC32
+import com.eratw.port.core.proc.defaultCompressionPort
+import com.eratw.port.spi.ByteReader
+import com.eratw.port.spi.ByteWriter
+import com.eratw.port.spi.CompressionPort
 
 /**
  * .rt2 sidecar 容器编解码 —— v6.1-u ABI-6 冻结契约（era-arch-v61u.md §8/§10）。
@@ -116,6 +115,11 @@ class SidecarSaveBundle(
     val stateSegments: SidecarStateSegments = SidecarStateSegments.EMPTY,
     /** v3 固定声明段；空 = v2 旧档（无声明，禁止推断可安全重映射）。 */
     val entityRefDeclarationPayload: ByteArray = ByteArray(0),
+    /**
+     * CRC32 压缩端口（K1-P3 注入）。缺省回落装配根默认实现，仅供 app/platform 静态入口
+     * 源码兼容；core-vm 生产装配应经 SaveService / save 装配显式传入（CONTRACT-KMP-IOS-3 §2）。
+     */
+    private val compression: CompressionPort = defaultCompressionPort(),
 ) {
     /** 决策态段原样字节（观察面；空 = 旧档无段，读取侧回落「未初始化 seed + 无动态实例」）。 */
     val decisionStatePayload: ByteArray get() = stateSegments.decisionState
@@ -164,57 +168,56 @@ class SidecarSaveBundle(
         val version = if (entityRefDeclarationPayload.isEmpty()) FORMAT_VERSION else FORMAT_VERSION_V3
         val writeStateSegments =
             stateSegments.decisionState.isNotEmpty() || stateSegments.jobState.isNotEmpty()
-        val buf = ByteArrayOutputStream()
-        val out = DataOutputStream(buf)
+        val out = ByteWriter()
         out.writeInt(MAGIC)
         out.writeShort(version)
         out.writeLong(binding.uniqueCode)
         out.writeLong(binding.scriptVersion)
         out.writeInt(binding.saveTextHash)
         out.writeInt(registrySnapshot.size)
-        out.write(registrySnapshot)
+        out.writeBytes(registrySnapshot)
         out.writeInt(virtualNoSnapshot.size)
-        out.write(virtualNoSnapshot)
+        out.writeBytes(virtualNoSnapshot)
         out.writeInt(entityGraphPayload.size)
-        out.write(entityGraphPayload)
+        out.writeBytes(entityGraphPayload)
         out.writeInt(chunks.size)
         writeChunks(out)
         // v3：声明段固定在 chunks 之后、可选 decision/job 之前。
         if (version == FORMAT_VERSION_V3) {
             out.writeInt(entityRefDeclarationPayload.size)
-            out.write(entityRefDeclarationPayload)
+            out.writeBytes(entityRefDeclarationPayload)
         }
         // v2 增补尾段：要么都写（决策段在前、任务段在后），要么都不写（旧档同形）。
         if (writeStateSegments) {
             writeStateSegments(out)
         }
-        out.flush()
-        val body = buf.toByteArray()
-        val crc = CRC32()
-        crc.update(body)
-        val withTrailer = ByteArrayOutputStream(body.size + 4)
-        withTrailer.write(body)
-        DataOutputStream(withTrailer).writeInt(crc.value.toInt())
-        return withTrailer.toByteArray()
+        val body = out.toByteArray()
+        // CRC32 走 CompressionPort（JVM 实现 = CRC32().update(data,off,len).value，与原调用逐位同构）。
+        val crc = compression.crc32(body, 0, body.size)
+        // 尾部 CRC 大端 4 字节，与 DataOutputStream.writeInt 同序。
+        val trailer = ByteWriter()
+        trailer.writeBytes(body)
+        trailer.writeInt(crc.toInt())
+        return trailer.toByteArray()
     }
 
     /** 分片序列化（encode 的主体拆出；字节序 = 名长 + UTF-8 名 + 载荷长 + 载荷，逐片）。 */
-    private fun writeChunks(out: DataOutputStream) {
+    private fun writeChunks(out: ByteWriter) {
         for (chunk in chunks) {
             val nameBytes = chunk.packageId.toByteArray(Charsets.UTF_8)
             out.writeInt(nameBytes.size)
-            out.write(nameBytes)
+            out.writeBytes(nameBytes)
             out.writeInt(chunk.payload.size)
-            out.write(chunk.payload)
+            out.writeBytes(chunk.payload)
         }
     }
 
     /** 状态尾段序列化（决策段在前、任务段在后；是否写出由 encode 的「都写或都不写」闸决定）。 */
-    private fun writeStateSegments(out: DataOutputStream) {
+    private fun writeStateSegments(out: ByteWriter) {
         out.writeInt(stateSegments.decisionState.size)
-        out.write(stateSegments.decisionState)
+        out.writeBytes(stateSegments.decisionState)
         out.writeInt(stateSegments.jobState.size)
-        out.write(stateSegments.jobState)
+        out.writeBytes(stateSegments.jobState)
     }
 
     companion object {
@@ -255,16 +258,23 @@ class SidecarSaveBundle(
          * 任何损坏抛 [SidecarFormatException]——容器级损坏前置拦截，
          * 不进「先复位后解析」的官方语义路径（那是 .sav 变量层，ADR-005 不动）。
          */
-        fun decode(bytes: ByteArray): SidecarSaveBundle {
-            fun fail(msg: String): Nothing = throw SidecarFormatException(msg)
+        /** 容器级 fail-closed 统一抛点：detekt ThrowsCount 只数 `throw` 关键字，故集中到本函数。 */
+        private fun fail(msg: String): Nothing = throw SidecarFormatException(msg)
+
+        fun decode(
+            bytes: ByteArray,
+            compression: CompressionPort = defaultCompressionPort(),
+        ): SidecarSaveBundle {
             if (bytes.size < MIN_BYTES) fail("长度不足: ${bytes.size}")
             val bodyLen = bytes.size - 4
-            val expected = DataInputStream(ByteArrayInputStream(bytes, bodyLen, 4)).readInt()
-            val crc = CRC32()
-            crc.update(bytes, 0, bodyLen)
-            if (crc.value.toInt() != expected) fail("CRC32 不符（容器损坏）")
+            // 尾部 4 字节 CRC 大端读；ByteReader 绝对偏移读不移动游标。
+            val expected = ByteReader(bytes).readIntAt(bodyLen)
+            val crc = compression.crc32(bytes, 0, bodyLen)
+            if (crc.toInt() != expected) fail("CRC32 不符（容器损坏）")
 
-            val input = DataInputStream(ByteArrayInputStream(bytes, 0, bodyLen))
+            // ByteReader 覆盖整份 bytes（含尾部 CRC），用 bodyLen - position 把读取面约束在 body 内，
+            // 等价原 ByteArrayInputStream(bytes, 0, bodyLen) 的长度上限。
+            val input = ByteReader(bytes)
             if (input.readInt() != MAGIC) fail("魔数不符")
             val version = input.readUnsignedShort()
             if (version != FORMAT_VERSION && version != FORMAT_VERSION_V3) {
@@ -272,48 +282,61 @@ class SidecarSaveBundle(
             }
             val binding = SidecarBinding(input.readLong(), input.readLong(), input.readInt())
 
-            fun readBlob(cap: Int, what: String): ByteArray {
-                val len = input.readInt()
-                if (len < 0 || len > cap) fail("$what 长度越界: $len")
-                if (len > input.available()) fail("$what 长度超出剩余字节: $len")
-                val data = ByteArray(len)
-                input.readFully(data)
-                return data
-            }
-
-            val registry = readBlob(MAX_REGISTRY_BYTES, "注册表快照")
-            val virtualNo = readBlob(MAX_VIRTUAL_NO_BYTES, "虚拟 NO 注册表段")
-            val graph = readBlob(MAX_GRAPH_BYTES, "实体图载荷")
-            val chunkCount = input.readInt()
-            if (chunkCount < 0 || chunkCount > MAX_CHUNKS) fail("分片数越界: $chunkCount")
-            val chunks = ArrayList<PackageChunk>(chunkCount)
-            repeat(chunkCount) {
-                val nameLen = input.readInt()
-                if (nameLen <= 0 || nameLen > input.available()) fail("分片名长越界: $nameLen")
-                val nameBytes = ByteArray(nameLen)
-                input.readFully(nameBytes)
-                val name = String(nameBytes, Charsets.UTF_8)
-                if (name.isEmpty()) fail("空分片名")
-                chunks.add(PackageChunk(name, readBlob(MAX_CHUNK_BYTES, "分片 [$name]")))
-            }
+            val registry = readBlob(input, bodyLen, MAX_REGISTRY_BYTES, "注册表快照")
+            val virtualNo = readBlob(input, bodyLen, MAX_VIRTUAL_NO_BYTES, "虚拟 NO 注册表段")
+            val graph = readBlob(input, bodyLen, MAX_GRAPH_BYTES, "实体图载荷")
+            val chunks = readChunks(input, bodyLen)
             // v3 的声明段固定存在；v2 没有这一段，继续执行原严格 decision/job 尾规则。
             val declarationPayload = if (version == FORMAT_VERSION_V3) {
-                readBlob(EntityRefDeclarationCodec.MAX_BYTES, "entity-ref 声明段").also {
+                readBlob(input, bodyLen, EntityRefDeclarationCodec.MAX_BYTES, "entity-ref 声明段").also {
                     EntityRefDeclarationCodec.decode(it)
                 }
             } else {
                 ByteArray(0)
             }
-            // v2 增补尾段：分片后有剩余字节才读（旧档无段 = 空缺省回落，不拒载）；
-            // 有剩余但读不满两段 / 读完后仍有剩余 = 容器损坏，既有 fail-closed 口径。
-            var segments = SidecarStateSegments.EMPTY
-            if (input.available() > 0) {
-                val decision = readBlob(MAX_DECISION_STATE_BYTES, "决策态段")
-                val jobState = readBlob(MAX_JOB_STATE_BYTES, "任务态段")
-                if (input.available() != 0) fail("尾部多余字节")
-                segments = SidecarStateSegments(decision, jobState)
-            }
+            val segments = readTailSegments(input, bodyLen)
             return SidecarSaveBundle(binding, registry, graph, chunks, virtualNo, segments, declarationPayload)
+        }
+
+        /** 读一个带长度前缀的 Blob，并做容量 / 剩余字节越界闸（原 decode 内局部 readBlob）。 */
+        private fun readBlob(input: ByteReader, bodyLen: Int, cap: Int, what: String): ByteArray {
+            val len = input.readInt()
+            if (len < 0 || len > cap) fail("$what 长度越界: $len")
+            if (len > bodyLen - input.position) fail("$what 长度超出剩余字节: $len")
+            val data = ByteArray(len)
+            input.readFully(data)
+            return data
+        }
+
+        /** 读分片表：分片数 + 逐片名长/名/载荷（原 decode 内联 repeat 块）。 */
+        private fun readChunks(input: ByteReader, bodyLen: Int): List<PackageChunk> {
+            val chunkCount = input.readInt()
+            if (chunkCount < 0 || chunkCount > MAX_CHUNKS) fail("分片数越界: $chunkCount")
+            val chunks = ArrayList<PackageChunk>(chunkCount)
+            repeat(chunkCount) {
+                val nameLen = input.readInt()
+                if (nameLen <= 0 || nameLen > bodyLen - input.position) {
+                    fail("分片名长越界: $nameLen")
+                }
+                val nameBytes = ByteArray(nameLen)
+                input.readFully(nameBytes)
+                val name = String(nameBytes, Charsets.UTF_8)
+                if (name.isEmpty()) fail("空分片名")
+                chunks.add(PackageChunk(name, readBlob(input, bodyLen, MAX_CHUNK_BYTES, "分片 [$name]")))
+            }
+            return chunks
+        }
+
+        /**
+         * v2 增补尾段：分片后有剩余字节才读（旧档无段 = 空缺省回落，不拒载）；
+         * 有剩余但读不满两段 / 读完后仍有剩余 = 容器损坏，既有 fail-closed 口径。
+         */
+        private fun readTailSegments(input: ByteReader, bodyLen: Int): SidecarStateSegments {
+            if (bodyLen - input.position <= 0) return SidecarStateSegments.EMPTY
+            val decision = readBlob(input, bodyLen, MAX_DECISION_STATE_BYTES, "决策态段")
+            val jobState = readBlob(input, bodyLen, MAX_JOB_STATE_BYTES, "任务态段")
+            if (bodyLen - input.position != 0) fail("尾部多余字节")
+            return SidecarStateSegments(decision, jobState)
         }
     }
 }

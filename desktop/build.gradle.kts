@@ -42,6 +42,8 @@ dependencies {
     // 两者都不带 Android API —— 这是「同一份渲染链跑在桌面」的前提。
     implementation(project(":render"))
     implementation(project(":render-jvm"))
+    implementation(project(":render-ir"))
+    implementation(libs.jna)
     // 真实 SQLite 引擎（与 tools:vmdbg 同一适配器 + sqlite-bundled-jvm 2.5.2 / SQLite 3.46.0）。
     // TITLE 链 @SYSTEM_TITLE → QOL_DB_INIT → GRAPH_DB_INIT 会真实执行 SQL；
     // 不接驱动会在 SQL_CONNECT 抛 CodeEE（实测阻断点）。写盘由适配器限定在沙箱 sql/ 子树。

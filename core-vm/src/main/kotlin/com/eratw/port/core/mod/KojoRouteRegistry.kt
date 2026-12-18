@@ -7,7 +7,7 @@ import com.eratw.port.modapi.KojoRouteKind
 import com.eratw.port.modapi.KojoRouteRegistration
 import com.eratw.port.modapi.ModCallArg
 import com.eratw.port.modapi.Registration
-import java.util.Locale
+import com.eratw.port.core.host.TextCase
 
 /**
  * 口上四级回退路由表（FAMILY-READY M2 = CONTRACT-A2-KOJO-ROUTING 实现波；会话级单份，
@@ -139,7 +139,7 @@ class KojoRouteRegistry {
             onFailure = { t ->
                 logSink(
                     "[${claim.packageId}][WARN] kojoRoute 处理器异常已按让位放行 key=$canonicalKey " +
-                        "cause=${t.javaClass.simpleName}: ${t.message}",
+                        "cause=${t::class.simpleName}: ${t.message}",
                 )
                 null
             },
@@ -166,7 +166,7 @@ class KojoRouteRegistry {
         const val KOJO_KEY_PREFIX = "M_KOJO"
 
         /** 键归一与 HookPipeline 同一单源口径（`HookPipeline.kt:479`）。 */
-        private fun canonical(key: String): String = key.trim().uppercase(Locale.ROOT)
+        private fun canonical(key: String): String = TextCase.upper(key.trim())
 
         /**
          * 键内最后一个 `_K<数字>` 段的角色号（数字段后随串尾或 `_`）；无 `M_KOJO` 前缀或解析
@@ -235,7 +235,7 @@ class KojoRouteRegistry {
                     capped = true
                     break
                 }
-                System.arraycopy(cur, 0, prev, 0, cur.size)
+                cur.copyInto(prev, 0, 0, cur.size)
             }
             return if (capped) band + 1 else prev[b.length]
         }

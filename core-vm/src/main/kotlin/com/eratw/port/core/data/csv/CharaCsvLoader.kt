@@ -1,11 +1,13 @@
 package com.eratw.port.core.data.csv
 
 import com.eratw.port.core.lexer.longFromScaledDouble
+import com.eratw.port.core.proc.defaultFileSystemPort
 import com.eratw.port.core.vars.CharacterTemplate
 import com.eratw.port.core.vars.VariableRegistry
 import com.eratw.port.core.vars.VariableSizes
-import java.nio.file.Files
-import java.nio.file.Path
+import com.eratw.port.spi.FileSystemPort
+import com.eratw.port.spi.PortIoException
+import kotlin.math.pow
 
 /**
  * `CHARA*.CSV` 角色模板装载。spec: ConstantData.loadCharacterData / loadCharacterDataFile /
@@ -51,12 +53,17 @@ import java.nio.file.Path
  */
 object CharaCsvLoader {
 
-    fun load(dir: Path, registry: VariableRegistry, warnings: MutableList<String>): List<CharacterTemplate> {
-        if (!Files.isDirectory(dir)) return emptyList()
-        val files = findCharaFiles(dir)
+    fun load(
+        dir: String,
+        registry: VariableRegistry,
+        warnings: MutableList<String>,
+        files: FileSystemPort = defaultFileSystemPort(),
+    ): List<CharacterTemplate> {
+        if (!files.isDirectory(dir)) return emptyList()
+        val charaFiles = findCharaFiles(dir, files)
         val result = ArrayList<CharacterTemplate>()
-        for (path in files) {
-            loadOne(path, registry, warnings, result)
+        for (path in charaFiles) {
+            loadOne(path, registry, warnings, result, files)
         }
         result.sortBy { it.no }
         return result
@@ -74,29 +81,30 @@ object CharaCsvLoader {
      * 与「收集完再按全路径排序」不同：`Chara9.csv` 会排在 `Chara0/Chara5.csv` **之前**
      * （原版是逐层排序后即输出，不是最后全局排）。
      */
-    private fun findCharaFiles(dir: Path): List<Path> {
-        val out = ArrayList<Path>()
-        visit(dir, out)
+    private fun findCharaFiles(dir: String, files: FileSystemPort): List<String> {
+        val out = ArrayList<String>()
+        visit(dir, out, files)
         return out
     }
 
-    private fun visit(d: Path, out: MutableList<Path>) {
-        val entries = try {
-            Files.list(d).use { s -> s.collect(java.util.stream.Collectors.toList()) }
-        } catch (_: java.io.IOException) {
+    private fun visit(d: String, out: MutableList<String>, files: FileSystemPort) {
+        val names = try {
+            files.list(d)
+        } catch (_: PortIoException) {
             return
         }
-        val files = entries.filter { !Files.isDirectory(it) }.sortedWith(compareBy(PATH_COLLATOR) { it.toString() })
-        val subdirs = entries.filter { Files.isDirectory(it) }.sortedWith(compareBy(PATH_COLLATOR) { it.toString() })
-        for (e in files) {
-            val n = e.fileName.toString()
+        val children = names.mapNotNull { files.resolve(d, it) }
+        val filePaths = children.filter { files.isFile(it) }.sortedWith(compareBy(PATH_COLLATOR) { it })
+        val subdirs = children.filter { files.isDirectory(it) }.sortedWith(compareBy(PATH_COLLATOR) { it })
+        for (e in filePaths) {
+            val n = files.baseName(e)
             if (n.length >= 5 && n.substring(0, 5).equals("chara", ignoreCase = true) &&
                 n.substring(5).endsWith(".csv", ignoreCase = true)
             ) {
                 out.add(e)
             }
         }
-        for (sub in subdirs) visit(sub, out)
+        for (sub in subdirs) visit(sub, out, files)
     }
 
     /**
@@ -130,8 +138,8 @@ object CharaCsvLoader {
      * OverflowException）→ 被 :1505-1516 的 catch 吃掉：该模板**不入表**（:1492 在抛点之后）、
      * 本文件剩余行不再读。故这里返回 null，由调用方按「中止本文件」处理。
      */
-    private fun csvNoOf(path: Path): Long? {
-        val name = path.fileName.toString()
+    private fun csvNoOf(path: String, files: FileSystemPort): Long? {
+        val name = files.baseName(path)
         val i = name.indexOf("chara", ignoreCase = true)
         if (i < 0) return 0L
         val digits = StringBuilder()
@@ -147,12 +155,13 @@ object CharaCsvLoader {
     }
 
     private fun loadOne(
-        path: Path,
+        path: String,
         registry: VariableRegistry,
         warnings: MutableList<String>,
         result: MutableList<CharacterTemplate>,
+        files: FileSystemPort,
     ) {
-        val fileName = path.fileName.toString()
+        val fileName = files.baseName(path)
         // 可变累加器（C# 直接改模板字段；Kotlin 侧文件读完再构造不可变数据类）
         var no: Long? = null
         var csvNo: Long = 0L
@@ -183,15 +192,17 @@ object CharaCsvLoader {
             )
         }
 
-        for (raw in CsvLoader.readEnabledLines(path, warnings, fileName)) {
+        var stopReading = false
+        CsvLoader.readEnabledLines(path, warnings, fileName, files).forEach { raw ->
+            if (stopReading) return@forEach
             val cols = CsvLoader.splitRow(raw)
             if (cols.size < 2) {
                 warnings.add("$fileName: 列数不足，已跳过（$raw）")
-                continue
+                return@forEach
             }
             if (cols[0].isEmpty()) {
                 warnings.add("$fileName: 行首为空，已跳过（$raw）")
-                continue
+                return@forEach
             }
             val tag = cols[0].uppercase()
 
@@ -206,29 +217,30 @@ object CharaCsvLoader {
             if (tag == "NO" || cols[0].equals("番号", ignoreCase = true)) {
                 if (no != null) {
                     warnings.add("$fileName: 重复定义角色编号，已跳过（$raw）")
-                    continue
+                    return@forEach
                 }
                 // C# long.TryParse(array[1].TrimEnd())：TryParse 容忍前导空白，故两端都 trim；
                 // 数字集同样只认 ASCII（全角「９」在 PC 上 TryParse=false ⇒ 跳过该行）。
                 val parsed = dotnetParseLong(cols[1].trim())
                 if (parsed == null) {
                     warnings.add("$fileName: 角色编号非整数，已跳过（$raw）")
-                    continue
+                    return@forEach
                 }
-                val csv = csvNoOf(path)
+                val csv = csvNoOf(path, files)
                 if (csv == null) {
                     // :1479-1491 的 Convert.ToInt64 抛 → :1505-1516 的 catch：模板在 :1492 才 Add，
                     // 所以本文件产出 0 个模板、剩余行不再读。no 保持 null，flush() 自然空转。
                     warnings.add("$fileName: 文件名编号无法解析（UnexpectedError），本文件剩余行不再读")
-                    break
+                    stopReading = true
+                    return@forEach
                 }
                 no = parsed
                 csvNo = csv
-                continue
+                return@forEach
             }
             if (no == null) {
                 warnings.add("$fileName: 编号定义前出现数据行，已跳过（$raw）")
-                continue
+                return@forEach
             }
             var recognized = toTemplate(fileName, tag, cols, registry.sizes, registry.csvTables, warnings) { slot, key, value ->
                 when (slot) {
@@ -287,7 +299,8 @@ object CharaCsvLoader {
                     if (cstr.containsKey(idx)) warnings.add("$fileName: 标签 CSTR 的下标 $idx 重复定义，后者覆盖")
                     if (cols.size < 3) {
                         warnings.add("$fileName: CSTR 处理中断，本文件剩余行不再读")
-                        break
+                        stopReading = true
+                        return@forEach
                     }
                     cstr[idx] = cols[2]
                 }
@@ -442,7 +455,7 @@ object CharaCsvLoader {
             val exp = readDigits(s, digits.end + 1, base) ?: return null
             val e = exp.value.toInt() // C# `num2 = (int)readDigits(...)`：先截断成 Int
             if (e != 0) {
-                val d = value.toDouble() * Math.pow(mul.toDouble(), e.toDouble())
+                val d = value.toDouble() * mul.toDouble().pow(e.toDouble())
                 // :83-86：NaN / Inf / 超 Long 范围 → CodeEE(OoRInt64) → tryToInt64 false
                 if (d.isNaN() || d.isInfinite() || d > 9.223372036854776E18 || d < -9.223372036854776E18) {
                     return null

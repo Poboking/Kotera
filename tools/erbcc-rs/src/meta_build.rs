@@ -7,14 +7,15 @@
 //! - `labels` / `files` / `functions`：`Program.functions` + unit 的 defIndex/位置；
 //! - `data-sections`：段 3 语句池的 PRINTDATA 家族（按池下标）；
 //! - `global-dims` / `load-warnings`：按 `listCorpusFiles` 的绝对路径序重放 ERB/ERH；
-//! - `private-dims`：标签行之后紧跟的 `#DIM/#DIMS/#DIMF` **+ 函数体内的 `VARI/VARS`**；
+//! - `private-dims`：标签行之后紧跟的 `#DIM/#DIMS/#DIMF`（只做声明子集）；
 //! - `macros` / `constants` / `str-constants`：ERH `#DEFINE` + `#DIM CONST` 定点折叠，
 //!   叠加 NativePlugin 账本的常量覆盖；
 //! - `param-defaults` / `method-types` / 尾部 `signatures`：unit 级编译期模型。
 //!
 //! 尚未闭合（如实保留差异，不伪造）：
-//! 1. 非字面量形参默认值在 `param-defaults`/`signatures` 里只能记 `-`/`NONE`；
-//! 2. `#DIM` 初值表达式只支持整数/引号串，复合表达式留空。
+//! 1. 函数体里的 `VARI/VARS` 私有声明（`collectPrivateDims` 的第二段）未进 `private-dims`；
+//! 2. 非字面量形参默认值在 `param-defaults`/`signatures` 里只能记 `-`/`NONE`；
+//! 3. `#DIM` 初值表达式只支持整数/引号串，复合表达式留空。
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -43,6 +44,11 @@ pub struct MetaInputs<'a> {
     pub game_root: &'a Path,
     pub repo_root: &'a Path,
     pub program_sha256: &'a str,
+    /// NativePlugin 常量覆盖表；`None` = 按仓库账本（`native_plugins::load`）。
+    pub const_overrides: Option<&'a [(String, String)]>,
+    /// 降级空体桩的 unit（`(file, line)`）：Kotlin `SignatureExport` 只收有真实切片的 unit
+    /// （CorpusCompile.kt:1737 `val s = u.slice ?: return@mapNotNull null`），桩不得进签名段。
+    pub stub_units: &'a std::collections::HashSet<(String, i32)>,
 }
 
 const EVENT_ENTRY_POSITION: &str = "·event-entry·";
@@ -89,20 +95,10 @@ struct GlobalCtx<'a> {
     version: String,
     scan: Scan,
     consts: BTreeMap<String, i64>,
-    /// 解析面常量表（`consts` + 折叠面重折的那一份）。
-    ///
-    /// 与 `consts` 刻意不同：`consts` 是侧车 `constants` 段的口径（**无折叠面**，
-    /// 与 Kotlin `sizeConsts(table)` 逐字节同解）；`resolve_consts` 才带 `VARSIZE` /
-    /// `STRLENS` 这些装载期可折函数，用来解析 `#DIM` 的尺寸段与初值。
-    ///
-    /// 分开的原因（2026-12-14 真机事故）：`#DIM CONST SKILL_GENRE_NUM = VARSIZE(...)`、
-    /// `#DIM CONST MAX_CHARANAME_LENGTH = STRLENS("…") + 1` 这类 ERH 常量在无折叠面口径下
-    /// 折不出 ⇒ 不进表 ⇒ 引用它们的私有 `#DIM` 整条消失（eratk/eraFGOK/eraFL 各 9 条），
-    /// 运行期报「未定义的变量」。Kotlin 侧对应 `CorpusCompile` 的 `resolveConsts`。
-    resolve_consts: BTreeMap<String, i64>,
     str_consts: BTreeMap<String, String>,
     save_in_binary: bool,
     dim_ctx: DimCtx,
+    stub_units: &'a std::collections::HashSet<(String, i32)>,
 }
 
 /// 单个 unit 的元数据行块（1c-1 结构拆分）。
@@ -115,37 +111,9 @@ struct GlobalCtx<'a> {
 #[derive(Default)]
 struct UnitMetaRows {
     function_rows: Vec<FuncRowSeed>,
-    private_dim_rows: Vec<PrivateDimSeed>,
+    private_dim_rows: Vec<Cow<'static, str>>,
     param_default_rows: Vec<(Cow<'static, str>, Cow<'static, str>)>,
     signature_rows: Vec<(String, String)>,
-}
-
-/// 逐 unit 收的私有 `#DIM` 种子（**尚未**编码成 `private-dims` 行）。
-///
-/// 为什么不能就地编码成字符串：同名事件的第 2..N 条定义要按「维数逐维取最大、其余标志取
-/// 首定义」折进**首定义**那一行（Kotlin `CorpusCompile.collectPrivateDims/absorbPrivateDim/
-/// mergePrivateSpec`，锚 `LabelDictionary.cs:87-119`），折并需要结构化的 spec；
-/// 同时要留一条把这次折损写明的 load-warning。行与告警的产出点因此推迟到
-/// [`assemble`]（那里才有装载序全景）。
-struct PrivateDimSeed {
-    /// `LabelDef.key`（family 已大写、不带 `#defIndex` 后缀）—— 合并键的前半。
-    key: String,
-    /// 变量名大写（合并键的后半；同一函数内 `#DIM`/`VARI` 同名是病态声明，取先登记者）。
-    name_upper: String,
-    spec: PrivateDim,
-    /// 本条定义所在的 `@` 行（告警里「本条定义在 X 的 N 行」）。
-    file: String,
-    line1: i64,
-}
-
-/// 一个 `(函数键, 变量名)` 的私有声明累积器（Kotlin `PrivateDimAcc`）。
-struct PrivateDimAcc {
-    key: String,
-    spec: PrivateDim,
-    /// 首条（基准）声明所属定义的位置与装载序下标（`unit` 用于挡「同一条定义内部」的重名）。
-    owner_file: String,
-    owner_line: i64,
-    unit: usize,
 }
 
 /// `function` 行的载荷（不含 `index` / `def_index`，见 [`UnitMetaRows`] 的硬约束）。
@@ -191,8 +159,15 @@ fn build_global_ctx<'a>(inp: &'a MetaInputs<'_>) -> Result<GlobalCtx<'a>, String
     let mut tm = crate::timing::Timing::from_env("meta-ctx");
     let version = crate::types::erbcc_version(inp.repo_root)
         .map_err(|e| format!("读引擎版本失败: {e:?}"))?;
-    let ledger = crate::native_plugins::load(inp.repo_root)
-        .map_err(|e| format!("读 NativePlugin 账本失败: {e:?}"))?;
+    // `--native-plugins` 选中的覆盖表由 rustcompile 解析后注入；旧调用方没给时回落账本默认。
+    let ledger = match inp.const_overrides {
+        Some(overrides) => crate::native_plugins::PluginLedger {
+            const_overrides: overrides.to_vec(),
+            ..Default::default()
+        },
+        None => crate::native_plugins::load(inp.repo_root)
+            .map_err(|e| format!("读 NativePlugin 账本失败: {e:?}"))?,
+    };
     tm.lap("head");
 
     let mut scan = scan_corpus(inp.erb_root, inp.units, inp.sig_keys, inp.game_root, inp.macros, inp.funcs)?;
@@ -239,24 +214,14 @@ fn build_global_ctx<'a>(inp: &'a MetaInputs<'_>) -> Result<GlobalCtx<'a>, String
     scan.warnings = warnings;
     tm.lap("scan");
 
-    let consts = size_consts(inp.macros, &scan.dim_decls, None);
+    let consts = size_consts(inp.macros, &scan.dim_decls);
+    let str_consts = fold_str_consts(&scan.dim_decls, &consts, &ledger.const_overrides);
     tm.lap("consts");
 
     let save_in_binary = save_in_binary(inp.game_root);
 
     let dim_ctx = build_dim_ctx(inp.game_root, &scan, &consts);
     tm.lap("dim-ctx");
-
-    // 字符串常量表与 Kotlin `foldStringConstants` 同口径：挂折叠面，`#DIMS CONST X = UNICODE(65)`
-    // / `GETLINESTR("=")` 这类初值要折出来，否则私有 `#DIM` 引用它们时整条丢。
-    let str_consts = fold_str_consts(&scan.dim_decls, &consts, &ledger.const_overrides, &dim_ctx);
-    tm.lap("str-consts");
-
-    // 解析面常量表：同一张宏表 + 同一份 `#DIM CONST` 声明，但**带折叠面**重折一遍
-    // （Kotlin `CorpusCompile.kt` 的 `resolveConsts = consts + resolveSizeConsts(table, dimFolder)`）。
-    // 只喂 `#DIM` 的尺寸段/初值解析，不进侧车 `constants` 段。
-    let resolve_consts = size_consts(inp.macros, &scan.dim_decls, Some(&dim_ctx));
-    tm.lap("resolve-consts");
     tm.report();
 
     Ok(GlobalCtx {
@@ -269,10 +234,10 @@ fn build_global_ctx<'a>(inp: &'a MetaInputs<'_>) -> Result<GlobalCtx<'a>, String
         version,
         scan,
         consts,
-        resolve_consts,
         str_consts,
         save_in_binary,
         dim_ctx,
+        stub_units: inp.stub_units,
     })
 }
 
@@ -385,80 +350,16 @@ fn build_unit_rows(uidx: usize, ctx: &GlobalCtx<'_>) -> UnitMetaRows {
                 if let Some(lm) = ctx.scan.labels.get(&uidx) {
                     let mut seen: HashSet<String> = HashSet::new();
                     for raw in &lm.dim_lines {
-                        // 尺寸段/初值走**解析面**常量表（带折叠面）：`#DIM X, SKILL_GENRE_NUM`
-                        // 这类引用 ERH 的 `VARSIZE`/`STRLENS` 常量，用无折叠面的 `ctx.consts`
-                        // 会解析失败 ⇒ 整条声明静默消失（eratk/eraFGOK/eraFL 各 9 条）。
-                        let Some(spec) = parse_private_dim(
-                            raw,
-                            &ctx.resolve_consts,
-                            &ctx.str_consts,
-                            &ctx.dim_ctx,
-                        ) else {
+                        let Some(spec) =
+                            parse_private_dim(raw, &ctx.consts, &ctx.str_consts, &ctx.dim_ctx)
+                        else {
                             continue;
                         };
                         if !seen.insert(spec.name.to_uppercase()) {
                             continue;
                         }
-                        rows.private_dim_rows.push(PrivateDimSeed {
-                            key: u.name.clone(),
-                            name_upper: spec.name.to_uppercase(),
-                            spec,
-                            file: u.file.clone(),
-                            line1: u.line as i64 + 1,
-                        });
-                    }
-                    // VARI/VARS 私有声明（`CorpusCompile.kt:2220-2258` 的**第二段**）。
-                    //
-                    // 原版装载期同样走 `parentLine.AddPrivateVariable`（spec:
-                    // `LogicalLineParser.cs:463-471` / `:500-508`），`Static=false` ⇒ 每次进
-                    // 函数都由 `ScopeIn` 重新压栈。侧车缺这一整段时，运行期
-                    // `ctx.variables.userVar(name)` 查不到 ⇒ `execVarDeclFlat` 退回 Normal、
-                    // 初值赋值与后续引用整条落空（eraFL 实测缺 1,437 条 / −109,296 B）。
-                    //
-                    // 三条口径与基线逐字一致：
-                    // ① 长度列 = 语句参数记录里的 `lengths`（**无维时替身 `[1]`**，
-                    //    `family::parse_var_decl_record` 与 `LineParser.kt:480-491` 同源），
-                    //    不是「维数」（维数另收 1..3 给私有变量表，与侧车无关）；
-                    // ② `isStr` 取 `VARS`/`VARI`，其余标志与初值全空（`Static=false`；
-                    //    `isPrivate` 由 [`encode_private_dim`] 恒写 1，与 `:2253` 的
-                    //    `isPrivate = true` 同值）；
-                    // ③ `seen` 与上面 `#DIM` **共用同一个集合** —— 同一条定义内 `#DIM X`
-                    //    之后又 `VARI X` 属病态声明，取先出现的类（`:2191-2192` / `:2245`），
-                    //    与「跨定义重名折并」是两条不同的通道，不混。
-                    for st in &u.stmts {
-                        let Some(crate::family::SBody::VarDecl { arg, .. }) = st.body.as_ref()
-                        else {
-                            continue;
-                        };
-                        let (name, is_str, lengths) = match &arg.arg {
-                            crate::args::SArg::IntAsign(v) => (&v.name, false, &v.lengths),
-                            crate::args::SArg::StrAsign(v) => (&v.name, true, &v.lengths),
-                            _ => continue,
-                        };
-                        let name_upper = name.to_uppercase();
-                        if !seen.insert(name_upper.clone()) {
-                            continue;
-                        }
-                        rows.private_dim_rows.push(PrivateDimSeed {
-                            key: u.name.clone(),
-                            name_upper,
-                            spec: PrivateDim {
-                                name: name.clone(),
-                                is_str,
-                                is_const: false,
-                                is_ref: false,
-                                is_global: false,
-                                is_savedata: false,
-                                is_chara: false,
-                                is_static: false,
-                                is_float: false,
-                                dims: lengths.iter().map(|v| i64::from(*v)).collect(),
-                                defaults_int: None,
-                                defaults_str: None,
-                            },
-                            file: u.file.clone(),
-                            line1: u.line as i64 + 1,
-                        });
+                        rows.private_dim_rows
+                            .push(Cow::Owned(encode_private_dim(&u.name, &spec)));
                     }
                 }
             }
@@ -468,15 +369,7 @@ fn build_unit_rows(uidx: usize, ctx: &GlobalCtx<'_>) -> UnitMetaRows {
     // ---- param-default 行 ----
     if ctx.fn_by_uidx.get(uidx).copied().flatten().is_some()
         && !u.defaults.is_empty()
-        // 清单只收「至少一位折得出值」的行：Kotlin `CallDefaultsCollector` 的 `ParamDefault(expr=null)`
-        // （裸常量名/表达式折不出的位）**不入清单**，整行全 null 时该函数整行缺席
-        // （yma staging 实测 279 vs 273：`K2008F_CAN_EJAC` 等 6 个函数本侧曾多出 `(-)` 空行）。
-        && {
-            let lm0 = ctx.scan.labels.get(&uidx);
-            (0..u.defaults.len()).any(|i| {
-                default_value(u, i, lm0, &ctx.consts, ctx.macros, u.line).is_some()
-            })
-        }
+        && u.defaults.iter().any(|d| d.is_some())
     {
         if let Some(sig_key) = ctx.sig_keys.get(uidx).and_then(|k| k.as_ref()) {
             if sig_key == &u.name {
@@ -485,7 +378,7 @@ fn build_unit_rows(uidx: usize, ctx: &GlobalCtx<'_>) -> UnitMetaRows {
                     .defaults
                     .iter()
                     .enumerate()
-                    .map(|(i, d)| default_atom(u, i, d, lm, &ctx.consts, ctx.macros, u.line))
+                    .map(|(i, d)| default_atom(u, i, d, lm, &ctx.consts, u.line))
                     .collect();
                 let atom = format!("({})", items.join(" "));
                 rows.param_default_rows
@@ -495,7 +388,9 @@ fn build_unit_rows(uidx: usize, ctx: &GlobalCtx<'_>) -> UnitMetaRows {
     }
 
     // ---- signature 行 ----
-    if ctx.fn_by_uidx.get(uidx).copied().flatten().is_some() {
+    if ctx.fn_by_uidx.get(uidx).copied().flatten().is_some()
+        && !ctx.stub_units.contains(&(u.file.clone(), u.line))
+    {
         if let Some(sig_key) = ctx.sig_keys.get(uidx).and_then(|k| k.as_ref()) {
             let lm = ctx.scan.labels.get(&uidx);
             let params = lm.map(|l| l.params.clone()).unwrap_or_default();
@@ -506,7 +401,7 @@ fn build_unit_rows(uidx: usize, ctx: &GlobalCtx<'_>) -> UnitMetaRows {
                 // **裸标识符** = 非字面量 → `N<b64(原文)>`（语料实况
                 // `@DT_SEARCH_MAPID(…, ARG_COLUMN = DT_COL_MAPID)`、`@QOL_CRAFTINGDENY(…, Type_Item)`）；
                 // 其余表达式 = `-`。
-                let def = match default_kotlin(u, i, lm, &ctx.consts, ctx.macros, u.line) {
+                let def = match default_kotlin(u, i, lm, &ctx.consts, u.line) {
                     Some(txt) => format!("L{}", b64_url(txt.as_bytes())),
                     None => match lm
                         .and_then(|l| l.default_tokens.get(i))
@@ -608,11 +503,7 @@ fn assemble(
     // 硬约束 1：`index` = `fn_by_uidx[uidx]`（declare 序），`def_index` = `uidx + 1`
     // （装载序位置）。二者只在此处按 uidx 现赋，绝不进 per-unit 行块。
     let mut functions: Vec<FuncRow<'static>> = Vec::with_capacity(ctx.units.len());
-    // 私有 #DIM：先按 (函数键, 变量名) 累积（插入序 = 首定义序 = Kotlin LinkedHashMap 口径），
-    // 全部 unit 走完才编码成 `private-dims` 行 —— 折并要看得见后面的定义。
-    let mut merged_dims: Vec<PrivateDimAcc> = Vec::new();
-    let mut pd_index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    let mut fold_warnings: Vec<(String, i64, String)> = Vec::new();
+    let mut private_dims: Vec<Cow<'static, str>> = Vec::new();
     let mut param_defaults: Vec<(Cow<'static, str>, Cow<'static, str>)> = Vec::new();
     let mut signatures: Vec<(String, String)> = Vec::new();
     for (uidx, rows) in unit_rows.into_iter().enumerate() {
@@ -628,63 +519,10 @@ fn assemble(
                 });
             }
         }
-        // 私有 `#DIM` 折并（Kotlin `absorbPrivateDim`/`mergePrivateSpec`）：键 =
-        // (函数键大写, 变量名大写)，插入序 = 首次出现（= 首定义 = 原版 `list[0]`）；
-        // 同名事件的第 2..N 条定义折进基准并留一条 load-warning。
-        for seed in rows.private_dim_rows {
-            let k = format!("{}\u{0}{}", seed.key.to_uppercase(), seed.name_upper);
-            match pd_index.get(&k).copied() {
-                None => {
-                    pd_index.insert(k, merged_dims.len());
-                    merged_dims.push(PrivateDimAcc {
-                        key: seed.key,
-                        spec: seed.spec,
-                        owner_file: seed.file,
-                        owner_line: seed.line1,
-                        unit: uidx,
-                    });
-                }
-                Some(i) => {
-                    // 同一条定义内部的重名已被 `seen` 挡住（两条重名的留痕通道不同，不混）；
-                    // 这里只处理跨定义，与 Kotlin `if (base.ownerUnit == unitIndex) return` 同判决。
-                    if merged_dims[i].unit == uidx {
-                        continue;
-                    }
-                    let diff = describe_private_spec_diff(&merged_dims[i].spec, &seed.spec);
-                    let merged_spec = merge_private_spec(&merged_dims[i].spec, &seed.spec);
-                    let (base_key, base_file, base_line) = (
-                        merged_dims[i].key.clone(),
-                        merged_dims[i].owner_file.clone(),
-                        merged_dims[i].owner_line,
-                    );
-                    merged_dims[i].spec = merged_spec;
-                    // 文案逐字照 Kotlin `absorbPrivateDim`（折叠本身是语义折损，必须留痕）。
-                    let mut msg = format!(
-                        "函数\"@{base_key}\"已经被定义过({base_file}的{base_line}行)，\
-                         私有变量\"{}\"的重复声明已折成一条\
-                         （同名事件的多条定义共用一份私有变量表：维数逐维取最大、\
-                         其余标志取首定义，spec: LabelDictionary.cs:87-119）；\
-                         本条定义在 {}的{}行",
-                        seed.spec.name, seed.file, seed.line1
-                    );
-                    if diff.is_empty() {
-                        msg.push_str("，声明与首定义相同");
-                    } else {
-                        msg.push_str("，差异: ");
-                        msg.push_str(&diff);
-                    }
-                    fold_warnings.push((seed.file, seed.line1, msg));
-                }
-            }
-        }
+        private_dims.extend(rows.private_dim_rows);
         param_defaults.extend(rows.param_default_rows);
         signatures.extend(rows.signature_rows);
     }
-    // 折并完成 → 按插入序编码（行位置 = 首定义出现的 defIndex 位置，与 Kotlin 同序）。
-    let private_dims: Vec<Cow<'static, str>> = merged_dims
-        .into_iter()
-        .map(|a| Cow::Owned(encode_private_dim(&a.key, &a.spec)))
-        .collect();
     let max_def = ctx.units.len() as i64;
     tm.lap("functions");
     for (seq, (fidx, ev)) in ctx.events.iter().enumerate() {
@@ -778,17 +616,10 @@ fn assemble(
             .map(|(k, v)| (Cow::Owned(k.clone()), Cow::Owned(v.clone())))
             .collect(),
         warnings: Some(
-            // 私有序 = 语料扫描告警（逐文件 + 重复定义）→ 本次私有 #DIM 折并告警（Kotlin 在
-            // `collectPrivateDims` 里 append 到同一个 list 的尾部，同序）。
             ctx.scan
                 .warnings
                 .iter()
                 .map(|(f, l, m)| (Cow::Owned(f.clone()), *l, Cow::Owned(m.clone())))
-                .chain(
-                    fold_warnings
-                        .iter()
-                        .map(|(f, l, m)| (Cow::Owned(f.clone()), *l, Cow::Owned(m.clone()))),
-                )
                 .collect(),
         ),
         param_defaults,
@@ -821,14 +652,18 @@ struct LabelMeta {
     single: bool,
 }
 
+/// 一条 `#DIM/#DIMS/#DIMF` 声明的**已切好**形态（`parse_dim_decl` 的产物）。
+///
+/// 公开给 `dim-dump`（Rust-only 声明面导出）：单文件解析消费方（LSP 等）不必再拿原文
+/// 自己按文本切名字 —— 切分口径只有这一份实现。
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
-struct DimDecl {
-    name: String,
-    is_str: bool,
-    keywords: Vec<String>,
+pub struct DimDecl {
+    pub name: String,
+    pub is_str: bool,
+    pub keywords: Vec<String>,
     /// 维长原文（第一个顶层逗号之后的各段）。
-    dims: Vec<String>,
-    initializer: Option<String>,
+    pub dims: Vec<String>,
+    pub initializer: Option<String>,
 }
 
 struct Scan {
@@ -1014,9 +849,8 @@ fn scan_corpus(
                 }
                 misses.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let mut part = FilePart::default();
-                let Some(bytes) = crate::corpus_cache::read_cow(&file.path).ok() else {
-                    return Ok(part);
-                };
+                let bytes = crate::corpus_cache::read_cow(&file.path)
+                    .map_err(|e| format!("读 {} 失败: {e}", file.rel))?;
                 let physical = crate::logical::read_all_lines(&bytes);
                 let mut reader = crate::logical::LogicalLineReader::with_config(
                     physical,
@@ -1157,49 +991,6 @@ fn scan_corpus(
     Ok(scan)
 }
 
-/// 同名非事件函数重复定义的归因表（`Symbols.kt:714-732` 的 `duplicateFunctionWarnings`）。
-///
-/// 输入 `rows` = 各 `@标签` 定义 `(装载序, 文件下标, 文件内出现序, 名, 行号 1 基, 事件位)`，
-/// `rels` = 文件下标 → 相对路径。返回 `(本条文件, 本条行号, 文案)`，按「被遮蔽定义」的
-/// 装载序输出。
-///
-/// 三条口径（照抄 Kotlin，别改）：
-/// 1. **参照首定义** —— `group.drop(1)` 逐条告警，文案援引 `group.first()`；
-/// 2. **事件函数不告警** —— 同名事件全进桶按 `_CALL` 序执行，不是覆盖关系；
-/// 3. **告警挂在后到的那条定义上** —— 判据是装载序，不是文件路径序（见调用点注释）。
-fn duplicate_def_warnings(
-    mut rows: Vec<(usize, usize, usize, String, i64, bool)>,
-    rels: &[String],
-) -> Vec<(String, i64, String)> {
-    // 装载序即 `defIndex` 序；同 rank 只在「该文件没有任何 unit」时出现，用路径/文件内序
-    // 兜底成确定序（绝不退化为无序，否则告警顺序随 HashMap 抖动）。
-    rows.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| rels[a.1].cmp(&rels[b.1]))
-            .then_with(|| a.2.cmp(&b.2))
-    });
-    let mut first_def: HashMap<String, (usize, i64)> = HashMap::new();
-    let mut out: Vec<(String, i64, String)> = Vec::new();
-    for (_, ridx, _, name, line1, is_event) in rows {
-        let key = name.to_uppercase();
-        match first_def.get(&key) {
-            Some(&(fidx, fline)) => {
-                if !is_event {
-                    out.push((
-                        rels[ridx].clone(),
-                        line1,
-                        format!("函数\"@{name}\"已经被定义过({}的{fline}行)", rels[fidx]),
-                    ));
-                }
-            }
-            None => {
-                first_def.insert(key, (ridx, line1));
-            }
-        }
-    }
-    out
-}
-
 struct PendingLabel {
     line_no: i32,
     content: String,
@@ -1292,7 +1083,8 @@ fn sharp_keyword(t: &str) -> String {
         .to_uppercase()
 }
 
-fn is_dim_keyword(kw: &str) -> bool {
+/// `#DIM` 家族关键字判定（`DIM` / `DIMS` / `DIMF`；`dim-dump` 与扫描同用这一份）。
+pub fn is_dim_keyword(kw: &str) -> bool {
     matches!(kw, "DIM" | "DIMS" | "DIMF")
 }
 
@@ -1566,30 +1358,12 @@ enum DefVal {
     Float(f64),
 }
 
-/// 裸标识符（`IDENT_TERMINATORS` 之外无任何字符）。
-fn is_bare_ident(t: &str) -> bool {
-    !t.is_empty()
-        && (t.chars().next().map(|c| c.is_alphabetic() || c == '_').unwrap_or(false))
-        && t.chars().all(|c| c.is_alphanumeric() || c == '_' || c as u32 > 0x2000)
-}
-
-/// 宏表查找（先原文，再大小写不敏感；`#DEFINE` 的键按书写原样存）。
-fn lookup_macro(macros: &BTreeMap<String, String>, name: &str) -> Option<String> {
-    if let Some(v) = macros.get(name) {
-        return Some(v.clone());
-    }
-    macros
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(name))
-        .map(|(_, v)| v.clone())
-}
 /// 解析一位形参缺省值：字面量/标识符常量（Kotlin `ParamDefault` 的 LITERAL 口径）。
 fn default_value(
     u: &Unit,
     i: usize,
     lm: Option<&LabelMeta>,
     consts: &BTreeMap<String, i64>,
-    macros: &BTreeMap<String, String>,
     _line: i32,
 ) -> Option<DefVal> {
     if let Some(lm) = lm {
@@ -1598,30 +1372,12 @@ fn default_value(
             if let Some((text, _)) = quoted_literal(t) {
                 return Some(DefVal::Str(text, lm.default_cols.get(i).copied().flatten()));
             }
-            // `#DEFINE` 宏名**先于** `consts` 折叠：`size_consts` 把宏也并进了 consts 表
-            // （`meta_build.rs:134`），照旧走 `eval_int` 会拿到 `(int v -1 -1)`，而 Kotlin 在
-            // 词法层展开成 `Tok.Num`（位置 = 标签行、列 0）⇒ `(int v <line> 0)`。
-            if is_bare_ident(t) {
-                if let Some(body) = lookup_macro(macros, t) {
-                    let b = body.trim();
-                    if is_plain_num(b) {
-                        if let Some(v) = eval_int(b, &BTreeMap::new()) {
-                            return Some(DefVal::Int(v, Some(0)));
-                        }
-                    }
-                    if let Some((text, _)) = quoted_literal(b) {
-                        return Some(DefVal::Str(text, Some(0)));
-                    }
-                }
-            }
-            // `#DEFINE` 宏之外的常量名 / 表达式：按原判据折。
             if let Some(v) = eval_int(t, consts) {
                 if is_plain_num(t) {
                     return Some(DefVal::Int(v, lm.default_cols.get(i).copied().flatten()));
                 }
                 return Some(DefVal::Int(v, None));
             }
-
             let key = t.to_uppercase();
             if let Some(v) = consts.get(&key) {
                 return Some(DefVal::Int(*v, None));
@@ -1649,10 +1405,9 @@ fn default_atom(
     _d: &Option<Expr>,
     lm: Option<&LabelMeta>,
     consts: &BTreeMap<String, i64>,
-    macros: &BTreeMap<String, String>,
     line: i32,
 ) -> String {
-    match default_value(u, i, lm, consts, macros, line) {
+    match default_value(u, i, lm, consts, line) {
         None => "-".to_string(),
         Some(DefVal::Int(v, Some(c))) => format!("(int {v} {line} {c})"),
         Some(DefVal::Int(v, None)) => format!("(int {v} -1 -1)"),
@@ -1674,10 +1429,9 @@ fn default_kotlin(
     i: usize,
     lm: Option<&LabelMeta>,
     consts: &BTreeMap<String, i64>,
-    macros: &BTreeMap<String, String>,
     line: i32,
 ) -> Option<String> {
-    match default_value(u, i, lm, consts, macros, line)? {
+    match default_value(u, i, lm, consts, line)? {
         DefVal::Int(v, Some(c)) => Some(format!("IntLiteral(value={v}, line={line}, col={c})")),
         DefVal::Int(v, None) => Some(format!("IntLiteral(value={v}, line=-1, col=-1)")),
         DefVal::Str(s, Some(c)) => Some(format!("StrLiteral(value={s}, line={line}, col={c})")),
@@ -1802,7 +1556,7 @@ fn strip_comment(s: &str) -> String {
 
 /// `LogicalLineReader.kt:203-207` 的 useRename 替换：键 = `[[原名]]` 全串。
 /// 表已按键长降序（`family.rs::load_rename_dic`），逐键全量替换。
-fn apply_rename(mut s: String, dic: &[(String, String)]) -> String {
+pub fn apply_rename(mut s: String, dic: &[(String, String)]) -> String {
     if !s.contains("[[") {
         return s;
     }
@@ -1905,7 +1659,14 @@ fn split_assignment(body: &str) -> (&str, Option<&str>) {
     (body.trim(), None)
 }
 
-fn parse_dim_decl(raw: &str) -> Option<DimDecl> {
+/// `#DIM*` 声明行 → 名字/修饰符/维长/初值。两条切分规则（语料实测口径，别改成按逗号切）：
+///
+/// 1. **名字区截止到第一个顶层 `=`**（`split_assignment`：引号内、括号里的 `=` 不算）——
+///    初始化表达式里的 `GETNUM(A, B)` 之类不会被当成分段。
+/// 2. **名字 = 名字区首段（第一个顶层逗号之前）的最后一个空白分隔词**，其余词进 `keywords`；
+///    因此「只有修饰符 + 名字」时剥修饰符（`#DIM SAVEDATA X, …` ⇒ name=X、keywords=[SAVEDATA]），
+///    而 `#DIM CONST` 这种把 CONST 当变量名的写法仍 name=CONST、keywords=[]（见单测）。
+pub fn parse_dim_decl(raw: &str) -> Option<DimDecl> {
     let t = raw.trim_start_matches('\u{feff}').trim_start();
     let t = strip_comment(t);
     let rest = t.trim_start().strip_prefix('#')?.trim_start();
@@ -1934,7 +1695,6 @@ fn parse_dim_decl(raw: &str) -> Option<DimDecl> {
     })
 }
 
-#[derive(Clone)]
 struct PrivateDim {
     name: String,
     is_str: bool,
@@ -1953,43 +1713,11 @@ struct PrivateDim {
 /// `DimFunctionFolders.pureStatic`（`CorpusCompile.kt:1151`）的数据面：
 /// 变量尺寸快照（`DimVarSizes.systemSnapshot` + 用户全局 `#DIM` 并入，
 /// `mergeGlobalUserDimSizes` `CorpusCompile.kt:1142-1150`）与 CSV/ALS 关键字表。
-/// 只喂装载期可折函数（名单见 `specs/foldable-functions.tsv` 的 `supported` 行：
-/// int 九支 + str 两支），两侧测试读同一份清单，不再各写一份硬编码。
+/// 只喂装载期可折函数（`POWER` / `VARSIZE` / `GETNUM`）。
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct DimCtx {
     var_sizes: BTreeMap<String, Vec<i64>>,
-    /// 装载期静态颜色面（`Config.ForeColor`，`GETDEFCOLOR()` 的折叠值）。
-    /// `None` = 无配置面（Kotlin `UserVariables.kt:261` 的 null 分支 ⇒ 不折）。
-    #[serde(default)]
-    def_fore: Option<i64>,
     keywords: BTreeMap<String, BTreeMap<String, i64>>,
-    /// `GETDEFBGCOLOR()` 的装载期静态背景色（`Config.BackColor`，缺省 0）。
-    #[serde(default)]
-    def_back: Option<i64>,
-    /// `GETFOCUSCOLOR()` 的装载期静态选中色（`Config.FocusColor`，缺省 0xFFFF00）。
-    #[serde(default)]
-    focus: Option<i64>,
-    /// `GETLINESTR` 的填充格数（erbcc 侧 = `CorpusCompile.FOLD_CONSOLE_WIDTH_CELLS` = 199）。
-    #[serde(default = "default_console_width")]
-    console_width: i64,
-    /// `STRLENS` 折叠面的码页（Kotlin `pureStatic(..., langCodepage)`，
-    /// 取值 = `LangCodec.fromConfig(configOverrides).codepage`）。
-    ///
-    /// 缺省 932 = 原版出厂 `UseLanguage.JAPANESE`（`ConfigData.cs:103`），与运行期
-    /// `langCodepageOf(emptyMap())` 同值；宿主读到真配置时必须用真值，否则装载期折出的
-    /// `STRLENS` 与运行期读到的会分叉（936 与 932 对汉字/假名同值，对码页外字符不同值）。
-    #[serde(default = "default_lang_codepage")]
-    lang_codepage: i64,
-}
-
-/// `STRLENS` 折叠面的缺省码页（原版出厂 JAPANESE = 932，spec: `ConfigData.cs:103`）。
-fn default_lang_codepage() -> i64 {
-    932
-}
-
-/// erbcc 侧 `GETLINESTR` 的填充格数（`CorpusCompile.FOLD_CONSOLE_WIDTH_CELLS`）。
-fn default_console_width() -> i64 {
-    199
 }
 
 /// `dim-ctx` 缓存的外壳（PERF-13 候选 2b）：键 = CSV/ALS 文件指纹 + 用户全局 `#DIM` 原文 +
@@ -1999,17 +1727,7 @@ struct DimCtxBlob {
     format: String,
     key: String,
     var_sizes: BTreeMap<String, Vec<i64>>,
-    #[serde(default)]
-    def_fore: Option<i64>,
     keywords: BTreeMap<String, BTreeMap<String, i64>>,
-    #[serde(default)]
-    def_back: Option<i64>,
-    #[serde(default)]
-    focus: Option<i64>,
-    #[serde(default = "default_console_width")]
-    console_width: i64,
-    #[serde(default = "default_lang_codepage")]
-    lang_codepage: i64,
 }
 
 /// `CSV` 目录探测（`CSV` 优先，退 `csv`）。
@@ -2018,106 +1736,6 @@ fn dim_csv_dir(game_root: &Path) -> PathBuf {
         .into_iter()
         .find(|d| d.is_dir())
         .unwrap_or_else(|| game_root.join("CSV"))
-}
-
-/// 三个装载期静态颜色（`GETDEFCOLOR` / `GETDEFBGCOLOR` / `GETFOCUSCOLOR`）的取值。
-///
-/// **统一走 `config::chain_value`**（`CSV/_default.config` → `emuera.config` →
-/// `CSV/_fixed.config`，后层覆盖前层），与 Kotlin `RootedBuiltinHost.configOverrides`
-/// 和本仓 `save_in_binary` 同一份链实现。此前本函数手写只读 `emuera.config` 一层，
-/// 语料把颜色写在 CSV 配置里时就会折出出厂值 —— 与 `save_in_binary` 2026-12-10 修掉的
-/// 是同一个「两处口径漂移」根因，不再留第二份读盘代码。
-///
-/// 键标签三条（`ConfigData.cs:425-440` 的 Name / Text / EngText），出厂值取
-/// `ConfigSpec.kt:131-133`：文字色 192,192,192 / 背景色 0,0,0 / 選択中文字色 255,255,0。
-fn config_rgb(game_root: &Path, keys: &[&str], default: i64) -> i64 {
-    let Some(raw) = crate::config::chain_value(game_root, keys) else {
-        return default;
-    };
-    let parts: Vec<&str> = raw.split(',').collect();
-    // Kotlin `parseColorTriple` 只要求前三项、忽略多余逗号（ConfigItem.cs:256-272）。
-    if parts.len() >= 3 {
-        if let (Ok(r), Ok(g), Ok(b)) = (
-            parts[0].trim().parse::<i64>(),
-            parts[1].trim().parse::<i64>(),
-            parts[2].trim().parse::<i64>(),
-        ) {
-            if (0..=255).contains(&r) && (0..=255).contains(&g) && (0..=255).contains(&b) {
-                return (r << 16) | (g << 8) | b;
-            }
-        }
-    }
-    default
-}
-
-fn def_fore_color(game_root: &Path) -> i64 {
-    config_rgb(
-        game_root,
-        &["ForeColor", "文字色", "Text color", "文本颜色"],
-        0x00C0_C0C0,
-    )
-}
-
-fn def_back_color(game_root: &Path) -> i64 {
-    config_rgb(
-        game_root,
-        &["BackColor", "背景色", "Background color"],
-        0x0000_0000,
-    )
-}
-
-fn focus_color(game_root: &Path) -> i64 {
-    config_rgb(
-        game_root,
-        &["FocusColor", "選択中文字色", "Highlight color"],
-        0x00FF_FF00,
-    )
-}
-
-/// `emuera.config` 的界面语言码页（`LangCodec.fromConfig` 的 Rust 同解）。
-///
-/// 行形态 = `<标签>:<值>`。命中的键形三条（`ConfigSpec.kt:103` 的行定义 + `AConfigItem.cs:22-23`
-/// 的 Text/EngText 大写化）：`USELANGUAGE` / `内部で使用する東アジア言語` / `DEFAULT ANSI ENCODING`。
-/// 值的解析与 Kotlin 逐段对齐（`ConfigItem.cs:196-202` 的 `Enum.TryParse(ignoreCase)`）：
-/// ① 先按 enum 名（大小写不敏感）：JAPANESE/KOREAN/CHINESE_HANS/CHINESE_HANT；
-/// ② 再按 **ASCII 十进制**整数（可带一个前导 `+`/`-`）取 `VALUES` 下标；
-/// ③ 都不中 ⇒ 932（「无法识别 ⇒ 保留默认」，与 `ConfigData.cs:579-586` 的 ConfigWarn 同形）。
-fn read_config_lang_codepage(game_root: &Path) -> i64 {
-    const DEFAULT: i64 = 932;
-    const VALUES: [i64; 4] = [932, 949, 936, 950];
-    // 与三个颜色一样走同一条配置链，不再手读 emuera.config 单层。
-    let Some(raw) = crate::config::chain_value(
-        game_root,
-        &["UseLanguage", "内部で使用する東アジア言語", "DEFAULT ANSI ENCODING"],
-    ) else {
-        return DEFAULT;
-    };
-    let raw = raw.trim();
-    if raw.is_empty() {
-        return DEFAULT;
-    }
-    let by_name = match raw.to_uppercase().as_str() {
-        "JAPANESE" => Some(932),
-        "KOREAN" => Some(949),
-        "CHINESE_HANS" => Some(936),
-        "CHINESE_HANT" => Some(950),
-        _ => None,
-    };
-    if let Some(cp) = by_name {
-        return cp;
-    }
-    // 整数段只认 ASCII 十进制（.NET 的 Int32 解析不接受全角数字）。
-    let body = raw.strip_prefix(['+', '-']).unwrap_or(raw);
-    let signed = raw.len() > body.len() && raw.starts_with('-');
-    if !body.is_empty() && body.bytes().all(|b| b.is_ascii_digit()) {
-        if let Ok(v) = body.parse::<i64>() {
-            let idx = if signed { -v } else { v };
-            if (0..VALUES.len() as i64).contains(&idx) {
-                return VALUES[idx as usize];
-            }
-        }
-    }
-    DEFAULT
 }
 
 /// PERF-13 候选 2b：`build_dim_ctx`（CSV/ALS 名字表 + 变量尺寸快照）的内容寻址缓存。
@@ -2133,11 +1751,7 @@ fn build_dim_ctx(game_root: &Path, scan: &Scan, consts: &BTreeMap<String, i64>) 
         return build_dim_ctx_uncached(game_root, scan, consts);
     }
     let csv_dir = dim_csv_dir(game_root);
-    // `STRLENS` 折叠面的码页：参与缓存键（换 `UseLanguage` 必须换掉整张 DimCtx，
-    // 否则会拿旧码页折出的私有 dim 尺寸当命中）。
-    let lang_codepage = read_config_lang_codepage(game_root);
-    let mut keyg = format!("dim-ctx-v4\0{lang_codepage}\0{}\0{}\0",
-        def_fore_color(game_root), focus_color(game_root));
+    let mut keyg = String::from("dim-ctx-v1\0");
     if let Ok(entries) = std::fs::read_dir(&csv_dir) {
         // 用 `DirEntry::metadata()`（Windows 上取的是目录扫描已带回的元数据，不再逐条
         // 开句柄 stat）。2026-12-09 实测：`fs::metadata(&path)` 在本机 69 个文件要 0.36–0.45 s，
@@ -2181,17 +1795,12 @@ fn build_dim_ctx(game_root: &Path, scan: &Scan, consts: &BTreeMap<String, i64>) 
     let path = crate::corpus_cache::cache_dir(&absolutize(game_root)).join("dim-ctx.bin");
     if let Ok(bytes) = std::fs::read(&path) {
         if let Ok(b) = bincode::deserialize::<DimCtxBlob>(&bytes) {
-            if b.format == "dim-ctx-v4" && b.key == key {
+            if b.format == "dim-ctx-v1" && b.key == key {
                 tm.lap("hit");
                 tm.report();
                 return DimCtx {
                     var_sizes: b.var_sizes,
-                    def_fore: b.def_fore,
                     keywords: b.keywords,
-                    def_back: b.def_back,
-                    focus: b.focus,
-                    console_width: b.console_width,
-                    lang_codepage: b.lang_codepage,
                 };
             }
         }
@@ -2199,15 +1808,10 @@ fn build_dim_ctx(game_root: &Path, scan: &Scan, consts: &BTreeMap<String, i64>) 
     tm.lap("miss-read");
     let ctx = build_dim_ctx_uncached(game_root, scan, consts);
     let blob = DimCtxBlob {
-        format: "dim-ctx-v4".to_string(),
+        format: "dim-ctx-v1".to_string(),
         key,
         var_sizes: ctx.var_sizes.clone(),
-        def_fore: ctx.def_fore,
         keywords: ctx.keywords.clone(),
-        def_back: ctx.def_back,
-        focus: ctx.focus,
-        console_width: ctx.console_width,
-        lang_codepage: ctx.lang_codepage,
     };
     if let Ok(bytes) = bincode::serialize(&blob) {
         if let Some(dir) = path.parent() {
@@ -2231,9 +1835,6 @@ fn build_dim_ctx_uncached(
         .into_iter()
         .find(|d| d.is_dir())
         .unwrap_or_else(|| game_root.join("CSV"));
-    // 装载期静态颜色面（Fore/Back/Focus）统一在下面构造 DimCtx 时按三层配置链读；
-    // 反例：eraFL 的 `SYSTEM/FUNCTION/_FUNCTION_DESIGN.ERB:429` `#DIM 指定カラー = GETDEFCOLOR()`
-    // 折不出初值时整条私有声明消失（侧车 −72 B）。
     let mut var_sizes: BTreeMap<String, Vec<i64>> = BTreeMap::new();
     // `VariableSize.csv`：`NAME,尺寸[,尺寸…]`（`;` 注释行跳过）。
     for name in ["VariableSize.csv", "VariableSize.CSV"] {
@@ -2271,21 +1872,8 @@ fn build_dim_ctx_uncached(
             continue;
         };
         let mut sizes = Vec::new();
-        // 尺寸段要按**已建到这一行的快照**折（原版装载序：`VariableSize.csv` 先、
-        // ERH 边装边注册）。`#DIM CHARADATA ABL引き継ぎ, VARSIZE("ABL")` 这类链就靠它：
-        // 用不含快照的 `eval_int` 折不出 VARSIZE ⇒ 该名不进快照 ⇒ 下游
-        // `#DIM ABL保存, VARSIZE("ABL引き継ぎ")` 整条丢失（eraFL 实测 4 条）。
-        let partial = DimCtx {
-            var_sizes: user_ctx.clone(),
-            def_fore: None,
-            keywords: BTreeMap::new(),
-            def_back: None,
-            focus: None,
-            console_width: default_console_width(),
-            lang_codepage: read_config_lang_codepage(game_root),
-        };
         for seg in &d.dims {
-            match eval_int_ctx(seg, consts, Some(&partial)) {
+            match eval_int(seg, consts) {
                 Some(v) => sizes.push(v),
                 None => {
                     sizes.clear();
@@ -2293,30 +1881,9 @@ fn build_dim_ctx_uncached(
                 }
             }
         }
-        // 无显式尺寸段但带初值 ⇒ 尺寸 = 初值个数（`DimParser.parse` 的
-        // `if (dims.isEmpty()) dims.add(if (isStr) strs.size else ints.size)`，
-        // `UserVariables.kt:836-838`）。此前这里直接跳过：`#DIM CONST
-        // WPN_EQUIP_SLOT_ID_LIST = 0, 14, 15`（`EQUIP/VARIABLE_CLOTH.ERH:95` 的 `{ }`
-        // 续行块）不进快照 ⇒ 12 条 `#DIM X, VARSIZE("WPN_EQUIP_SLOT_ID_LIST")` 私有声明
-        // 在 `parse_private_dim` 折不出尺寸、整条丢失（eraFL 实测）。
-        if sizes.is_empty() && d.dims.is_empty() {
-            if let Some(init) = &d.initializer {
-                let n = top_level_commas(init).len();
-                if n > 0 {
-                    sizes.push(n as i64);
-                }
-            }
-        }
         if !sizes.is_empty() {
             user_ctx.insert(d.name.to_uppercase(), sizes);
         }
-    }
-    // 名字表与数据表同尺寸（原版 `CsvLoader` 的口径：`CSTR.CSV` 的尺寸来自
-    // VariableSize，`CSTRNAME` 跟着 `CSTR` 走）。语料实况 `#DIMS TMP_CSTRNAME,
-    // VARSIZE("CSTRNAME")`（`SHOW_INFO_PORTRAIT_EDIT.ERB:840`）：只登记 `CSTR` 时
-    // 这条声明折不出尺寸、整条丢失。
-    if let Some(sz) = user_ctx.get("CSTR").cloned() {
-        user_ctx.entry("CSTRNAME".to_string()).or_insert(sz);
     }
     var_sizes = user_ctx;
 
@@ -2363,11 +1930,6 @@ fn build_dim_ctx_uncached(
     DimCtx {
         var_sizes,
         keywords,
-        def_fore: Some(def_fore_color(game_root)),
-        def_back: Some(def_back_color(game_root)),
-        focus: Some(focus_color(game_root)),
-        console_width: default_console_width(),
-        lang_codepage: read_config_lang_codepage(game_root),
     }
 }
 
@@ -2511,15 +2073,6 @@ fn parse_private_dim(
                 let tt = p.trim();
                 if let Some(s) = parse_str_literal(tt) {
                     vals.push(s);
-                } else if let Some(s) = tt.strip_prefix('@').and_then(parse_str_literal) {
-                    // `@"…"`（FORM 串字面量）：**无替换位**时它就是字面量本身
-                    // （语料实况 `#DIMS EVENT_SLOT_NAME = @"潮池"`、
-                    // `#DIMS CONST ATR_DIV = @"rect = '5000, …'"`）。带 `%…%` 替换位
-                    // 的交给运行期求值，本侧不猜 ⇒ 整条丢弃（与 `reduceStr` 折不出同结局）。
-                    if s.contains('%') {
-                        return None;
-                    }
-                    vals.push(s);
                 } else if let Some(s) = strs.get(&tt.to_uppercase()) {
                     vals.push(s.clone());
                 } else {
@@ -2590,123 +2143,6 @@ fn parse_private_dim(
     })
 }
 
-/// 同组（同名事件的多条定义）两条私有声明的合并：**维数逐维取最大** + 其余标志取 `base`。
-///
-/// 原版依据 `LabelDictionary.cs:87-119`：同组各定义先把 `LocalLength`/`LocalsLength`
-/// 统一放大到组内最大值再分回每条 —— 取小的会把宽定义的量程砍掉，取大的最坏只是多留几格。
-/// 初值取元素较多的那份（原版初值只填前缀，多出来的格子仍是 0）。
-/// Kotlin 同源实现 = `CorpusCompile.mergePrivateSpec`。
-fn merge_private_spec(base: &PrivateDim, other: &PrivateDim) -> PrivateDim {
-    let mut dims = if base.dims.len() >= other.dims.len() {
-        base.dims.clone()
-    } else {
-        other.dims.clone()
-    };
-    for i in 0..base.dims.len().min(other.dims.len()) {
-        dims[i] = dims[i].max(other.dims[i]);
-    }
-    let wider_of_int = |a: &Option<Vec<i64>>, b: &Option<Vec<i64>>| -> Option<Vec<i64>> {
-        match (a, b) {
-            (None, _) => b.clone(),
-            (_, None) => a.clone(),
-            (Some(x), Some(y)) if y.len() > x.len() => Some(y.clone()),
-            (Some(x), _) => Some(x.clone()),
-        }
-    };
-    let wider_of_str = |a: &Option<Vec<String>>, b: &Option<Vec<String>>| -> Option<Vec<String>> {
-        match (a, b) {
-            (None, _) => b.clone(),
-            (_, None) => a.clone(),
-            (Some(x), Some(y)) if y.len() > x.len() => Some(y.clone()),
-            (Some(x), _) => Some(x.clone()),
-        }
-    };
-    PrivateDim {
-        name: base.name.clone(),
-        is_str: base.is_str,
-        is_const: base.is_const,
-        is_ref: base.is_ref,
-        is_global: base.is_global,
-        is_savedata: base.is_savedata,
-        is_chara: base.is_chara,
-        is_static: base.is_static,
-        is_float: base.is_float,
-        dims,
-        defaults_int: wider_of_int(&base.defaults_int, &other.defaults_int),
-        defaults_str: wider_of_str(&base.defaults_str, &other.defaults_str),
-    }
-}
-
-/// 两条私有声明的逐字段差异（只用于合并告警文案；完全一致返回空串）。
-///
-/// 文案逐字照 Kotlin `CorpusCompile.describePrivateSpecDiff`：字段序、`是/否`、`无`、
-/// 列表的 `[a, b]` 形态、分隔符 `、` 全部一致 —— 这条告警是「同一函数名只有一份私有
-/// 变量表」这层折损的唯一可见面，措辞分叉就等于两条腿的留痕对不上。
-fn describe_private_spec_diff(base: &PrivateDim, other: &PrivateDim) -> String {
-    fn bit(b: bool) -> &'static str {
-        if b {
-            "是"
-        } else {
-            "否"
-        }
-    }
-    let mut d: Vec<String> = Vec::new();
-    if base.is_str != other.is_str {
-        d.push(format!("isStr {}≠{}", bit(base.is_str), bit(other.is_str)));
-    }
-    if base.is_float != other.is_float {
-        d.push(format!("isFloat {}≠{}", bit(base.is_float), bit(other.is_float)));
-    }
-    if base.is_static != other.is_static {
-        d.push(format!("isStatic {}≠{}", bit(base.is_static), bit(other.is_static)));
-    }
-    if base.is_const != other.is_const {
-        d.push(format!("isConst {}≠{}", bit(base.is_const), bit(other.is_const)));
-    }
-    if base.is_ref != other.is_ref {
-        d.push(format!("isRef {}≠{}", bit(base.is_ref), bit(other.is_ref)));
-    }
-    if base.is_global != other.is_global {
-        d.push(format!("isGlobal {}≠{}", bit(base.is_global), bit(other.is_global)));
-    }
-    if base.is_savedata != other.is_savedata {
-        d.push(format!("isSavedata {}≠{}", bit(base.is_savedata), bit(other.is_savedata)));
-    }
-    if base.is_chara != other.is_chara {
-        d.push(format!("isCharaData {}≠{}", bit(base.is_chara), bit(other.is_chara)));
-    }
-    // `isPrivate` 两侧恒真（Rust 侧没有该字段）⇒ Kotlin 那一格永远不进差异。
-    if base.defaults_int != other.defaults_int {
-        let show = |v: &Option<Vec<i64>>| match v {
-            None => "无".to_string(),
-            Some(list) => format!("{list:?}"),
-        };
-        d.push(format!(
-            "初值(整数) {}≠{}",
-            show(&base.defaults_int),
-            show(&other.defaults_int)
-        ));
-    }
-    if base.defaults_str != other.defaults_str {
-        let show = |v: &Option<Vec<String>>| match v {
-            None => "无".to_string(),
-            Some(list) => format!("{list:?}"),
-        };
-        d.push(format!(
-            "初值(字符串) {}≠{}",
-            show(&base.defaults_str),
-            show(&other.defaults_str)
-        ));
-    }
-    if base.dims != other.dims {
-        let join = |v: &Vec<i64>| {
-            v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",")
-        };
-        d.push(format!("dims {}≠{}", join(&base.dims), join(&other.dims)));
-    }
-    d.join("、")
-}
-
 fn encode_private_dim(key: &str, s: &PrivateDim) -> String {
     let bit = |b: bool| if b { "1" } else { "0" };
     let dims = if s.dims.is_empty() {
@@ -2762,20 +2198,9 @@ fn encode_private_dim(key: &str, s: &PrivateDim) -> String {
 // 常量 / 字符串常量折叠
 // ---------------------------------------------------------------------------
 
-/// 常量表：宏表 + ERH 的 `#DIM CONST` 初值，按「能折就折、折不出留待下一轮」迭代到不动点。
-///
-/// `folder` 决定这份表是哪一种口径（与 Kotlin `SizeConstEvaluator` 的两个入参一一对应）：
-/// - `None` ⇒ **侧车 `constants` 段口径**（`sizeConsts(table)`）：不折装载期函数，
-///   Rust 腿与 Kotlin 腿在这份表上必须逐字节同解；
-/// - `Some(&dim_ctx)` ⇒ **解析面口径**（`resolveSizeConsts(table, folder)`）：折 `VARSIZE` /
-///   `STRLENS` / `STRLENSU` / `POWER` / `GETNUM` / `GETDEFCOLOR`，用来解析 `#DIM` 尺寸与初值。
-///
-/// 两种口径必须**同时存在**：侧车 `constants` 段沿用无折叠面口径（改它会动已登记款的
-/// 产物字节），而私有 `#DIM` 的解析必须带折叠面（否则整条声明消失）。
 fn size_consts(
     macros: &BTreeMap<String, String>,
     decls: &[DimDecl],
-    folder: Option<&DimCtx>,
 ) -> BTreeMap<String, i64> {
     let mut pending: Vec<(String, String)> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -2813,7 +2238,7 @@ fn size_consts(
         let mut progressed = false;
         let mut next = Vec::new();
         for (k, expr) in pending {
-            match eval_int_ctx(&expr, &resolved, folder) {
+            match eval_int(&expr, &resolved) {
                 Some(v) => {
                     resolved.insert(k, v);
                     progressed = true;
@@ -2833,7 +2258,6 @@ fn fold_str_consts(
     decls: &[DimDecl],
     consts: &BTreeMap<String, i64>,
     overrides: &[(String, String)],
-    ctx: &DimCtx,
 ) -> BTreeMap<String, String> {
     let mut seeds: BTreeMap<String, String> = BTreeMap::new();
     for (k, v) in overrides {
@@ -2887,7 +2311,7 @@ fn fold_str_consts(
             if resolved.contains_key(&k) {
                 continue;
             }
-            match eval_str_ctx(&expr, &resolved, consts, Some(ctx)) {
+            match eval_str(&expr, &resolved, consts) {
                 Some(v) => {
                     resolved.insert(k, v);
                     progressed = true;
@@ -2912,18 +2336,6 @@ fn eval_str(
     vars: &BTreeMap<String, String>,
     consts: &BTreeMap<String, i64>,
 ) -> Option<String> {
-    eval_str_ctx(expr, vars, consts, None)
-}
-
-/// 字符串常量求值的**带折叠面**版本（`Kotlin foldStringConstants` 用 `foldCfg`，
-/// 其中挂了 `functionFolder`；Rust 此前完全没有这一支，`#DIMS CONST X = UNICODE(65)`
-/// 之类会在 Rust 腿丢掉而 Kotlin 腿折出 —— 与 STRLENS 同一类静默分叉）。
-fn eval_str_ctx(
-    expr: &str,
-    vars: &BTreeMap<String, String>,
-    consts: &BTreeMap<String, i64>,
-    ctx: Option<&DimCtx>,
-) -> Option<String> {
     let t = expr.trim();
     // `@"...{MACRO}..."` 格式化串：`{名}` 用整数常量或已折字符串替换。
     if let Some(body) = t.strip_prefix('@') {
@@ -2933,50 +2345,17 @@ fn eval_str_ctx(
         }
         return None;
     }
-    // `"a" + "b" + VAR` 顶层拼接（函数实参里的加号在括号内，不会被切开）。
+    // `"a" + "b" + VAR` 顶层拼接。
     let parts = split_top_level_plus(t);
     if parts.len() > 1 {
         let mut out = String::new();
         for p in parts {
-            out.push_str(&eval_str_ctx(&p, vars, consts, ctx)?);
+            out.push_str(&eval_str(&p, vars, consts)?);
         }
         return Some(out);
     }
     if t.starts_with('"') {
         return parse_str_literal(t);
-    }
-    // 可折字符串函数（与 IntParser::string_operand 同一份语义，名单由
-    // specs/foldable-functions.tsv 的 str/supported 行钉住）。
-    if let Some(open) = t.find('(') {
-        // 与 int 侧同一道闸：无折叠面就一个函数都不折（UNICODE 自身不需要配置，
-        // 漏闸会在侧车 str-constants 段偷偷生效）。
-        let ctx = ctx?;
-        if t.ends_with(')') {
-            let name = t[..open].trim().to_uppercase();
-            let inner = &t[open + 1..t.len() - 1];
-            let args = top_level_commas(inner);
-            match name.as_str() {
-                "UNICODE" if args.len() == 1 => {
-                    let code = eval_int_ctx(args[0].trim(), consts, Some(ctx))?;
-                    if !(0..=65535).contains(&code) {
-                        return None;
-                    }
-                    if (code < 31 && code != 10 && code != 13) || (127..=159).contains(&code) {
-                        return Some(String::new());
-                    }
-                    return Some(char::from_u32(code as u32)?.to_string());
-                }
-                "GETLINESTR" if args.len() == 1 => {
-                    let s = eval_str_ctx(args[0].trim(), vars, consts, Some(ctx))?;
-                    if s.is_empty() {
-                        return None;
-                    }
-                    let width = ctx.console_width;
-                    return Some(if width <= 0 { s } else { pad_to_cells(&s, width) });
-                }
-                _ => {}
-            }
-        }
     }
     let key = t.to_uppercase();
     if key.chars().all(|c| c.is_alphanumeric() || c == '_') {
@@ -3238,52 +2617,6 @@ fn is_ident_break(c: char) -> bool {
     c.is_whitespace() || is_label_sep(c)
 }
 
-/// `CellWidth.displayCodePoint` 的 Rust 同解（`core-vm/.../host/CellWidth.kt:105-109, 801-811`）：
-/// TAB = 8 格、增补平面 = 4 格、CP932 半角四档 = 1 格、其余 = 2 格。
-fn display_cells(s: &str) -> i64 {
-    s.chars()
-        .map(|c| {
-            let cp = c as u32;
-            if cp == 9 {
-                8
-            } else if cp > 0xFFFF {
-                4
-            } else if (0x20..=0x7E).contains(&cp)
-                || (0xFF61..=0xFF9F).contains(&cp)
-                || cp <= 0x1F
-                || cp == 0x7F
-                || cp == 0x80
-                || cp == 0x00A5
-                || cp == 0x203E
-            {
-                1
-            } else {
-                2
-            }
-        })
-        .sum()
-}
-
-/// `GETLINESTR(s)`：把 `s` 重复/裁剪到 `consoleWidth` 个显示格（Kotlin `getLineStr`）。
-fn pad_to_cells(s: &str, width: i64) -> String {
-    let mut cells = display_cells(s);
-    if cells <= 0 {
-        return s.to_string();
-    }
-    let mut out = s.to_string();
-    while cells < width {
-        out.push_str(s);
-        cells += display_cells(s);
-    }
-    while cells > width {
-        if out.pop().is_none() {
-            break;
-        }
-        cells = display_cells(&out);
-    }
-    out
-}
-
 struct IntParser<'a> {
     toks: &'a [ITok],
     pos: usize,
@@ -3391,180 +2724,46 @@ impl<'a> IntParser<'a> {
         }
     }
 
-    /// 装载期可折函数 —— 与 Kotlin `PureStaticDimFunctionFolder.foldInt` **逐支对齐**。
-    ///
-    /// 名单由 `specs/foldable-functions.tsv` 的 `supported` 行钉住（两侧测试都读它），
-    /// 任何一侧多一支/少一支都会红。此前两侧各写一份硬编码名单，正是 STRLENS 事故的根因。
+    /// 装载期可折函数（`DimFunctionFolders.pureStatic`，判据 =
+    /// `CorpusCompile.kt:1168-1170` 的 CMP-40 名单；本波语料只用到前三支）。
     fn call(&mut self, name: &str) -> Option<i64> {
-        // 没有折叠面 = 一个函数都不折（Kotlin `DimParseConfig.functionFolder == null` 的口径）。
-        // 必须放在最前面：COLOR_FROMNAME / POWER / STRLENSU / UNICODE 的实现本身不需要
-        // 配置数据，若漏了这道闸，它们会在侧车 `constants` 段（folder=None）偷偷生效，
-        // 让 Rust 腿偏离「无折叠面」的逐字节口径（2026-12-14 eraTW 红线实测：
-        // LIST_COLOR_DEFAULT 多出一条 ⇒ meta +38 B）。
-        if self.ctx.is_none() {
-            return None;
-        }
         match name.to_uppercase().as_str() {
-            // `POWER(a,b)`：Kotlin 对 NaN / 无穷 / Int64 越界抛 CodeEE ⇒ 折叠层返回 None。
-            // Rust 的 `as i64` 是饱和转换，直接照搬会静默折出 9223372036854775807。
+            // `POWER(a,b)` = `Math.pow(a,b).toLong()`（截断）。
             "POWER" => {
                 let a = self.expr(0)?;
                 self.comma()?;
                 let b = self.expr(0)?;
-                let d = (a as f64).powf(b as f64);
-                if d.is_nan() || d.is_infinite()
-                    || d >= 9.223372036854776E18 || d <= -9.223372036854776E18
-                {
-                    return None;
-                }
-                Some(d as i64)
+                Some((a as f64).powf(b as f64) as i64)
             }
-            // `VARSIZE("X"[,dim])`：实参必须是字符串字面量（Kotlin 只接 StrArg）；
-            // 下标越界 = 不折叠（Kotlin `dims.getOrNull(n)`），**不得回落第 0 维**。
+            // `VARSIZE("X"[,dim])`：快照表的下标 `dim`（缺省 0）。
             "VARSIZE" => {
-                let key = match self.peek() {
-                    Some(ITok::Str(s)) => s.clone(),
-                    _ => return None,
-                };
-                self.pos += 1;
+                let key = self.var_name_arg()?;
                 let mut dim = 0usize;
                 if matches!(self.peek(), Some(ITok::Op(','))) {
                     self.pos += 1;
                     dim = self.expr(0)?.max(0) as usize;
                 }
                 let sizes = self.ctx?.var_sizes.get(&key.to_uppercase())?;
-                sizes.get(dim).copied()
+                sizes.get(dim).or_else(|| sizes.first()).copied()
             }
-            // 三个装载期取色函数：实参必须**空表**（原版 argumentTypeArray 为空，
-            // 多传一个就是 TooManyArguments）；Kotlin 还统一 `and 0xFFFFFF`。
-            "GETDEFCOLOR" | "GETDEFBGCOLOR" | "GETFOCUSCOLOR" => {
-                if matches!(self.peek(), Some(ITok::Op(','))) {
-                    return None;
-                }
-                let ctx = self.ctx?;
-                let v = match name.to_uppercase().as_str() {
-                    "GETDEFCOLOR" => ctx.def_fore,
-                    "GETDEFBGCOLOR" => ctx.def_back,
-                    _ => ctx.focus,
-                }?;
-                Some(v & 0xFFFFFF)
-            }
-            // `COLOR_FROMNAME("名")`：色名表与 Kotlin 同源（specs/color-names.tsv）。
-            // transparent 装载期抛 CodeEE ⇒ None；未知名返回 -1（原版 :3832）。
-            "COLOR_FROMNAME" => {
-                let s = match self.peek() {
-                    Some(ITok::Str(s)) => s.clone(),
-                    _ => return None,
-                };
-                self.pos += 1;
-                if s.eq_ignore_ascii_case(crate::color_names::TRANSPARENT) {
-                    return None;
-                }
-                Some(crate::color_names::rgb_or_unknown(&s))
-            }
-            // `GETNUM(变量, "名"[,pos])`：第一参必须是裸标识符、第二参必须是字符串字面量
-            // （Kotlin 只接 IdentArg + StrArg）。查表序与原版一致：内置表 → `变量@pos` 的
-            // ERD 表 → 内置表在册但未命中返回 -1 → 表全缺席不折叠。
+            // `GETNUM(TABLE, "名"[,dim])`：CSV 名表 + ALS 别名的反查。
             "GETNUM" => {
-                let table = match self.peek() {
-                    Some(ITok::Ident(s)) => s.clone(),
-                    _ => return None,
-                };
-                self.pos += 1;
+                let table = self.var_name_arg()?;
                 self.comma()?;
-                let key = match self.peek() {
-                    Some(ITok::Str(s)) => s.clone(),
+                let key = match self.peek()? {
+                    ITok::Str(s) => s.clone(),
+                    ITok::Ident(s) => s.clone(),
                     _ => return None,
                 };
                 self.pos += 1;
-                let pos = if matches!(self.peek(), Some(ITok::Op(','))) {
+                if matches!(self.peek(), Some(ITok::Op(','))) {
                     self.pos += 1;
-                    Some(self.expr(0)?)
-                } else {
-                    None
-                };
-                let ctx = self.ctx?;
-                let upper = table.to_uppercase();
-                let builtin = ctx.keywords.get(&upper);
-                if let Some(v) = builtin.and_then(|m| m.get(&key)) {
-                    return Some(*v);
+                    self.expr(0)?;
                 }
-                let erd_key = match pos {
-                    Some(p) => format!("{upper}@{p}"),
-                    None => upper.clone(),
-                };
-                if let Some(erd) = ctx.keywords.get(&erd_key) {
-                    return Some(erd.get(&key).copied().unwrap_or(-1));
-                }
-                if builtin.is_some() { Some(-1) } else { None }
-            }
-            // `STRLENS` / `STRLENSU`：实参走**已折字符串段**（字面量拼接、嵌套
-            // `GETLINESTR`/`UNICODE`），与 Kotlin `callArgs` 的 `reduceStr` 同口径。
-            // 语料实形 `STRLENS(GETLINESTR("="))` 在 eramegaten 两处命中。
-            "STRLENS" | "STRLENSU" => {
-                let s = self.string_arg()?;
-                if name.eq_ignore_ascii_case("STRLENSU") {
-                    Some(s.encode_utf16().count() as i64)
-                } else {
-                    Some(crate::ms932::strlen_lang(&s, self.ctx?.lang_codepage) as i64)
-                }
+                self.ctx?.keywords.get(&table.to_uppercase())?.get(&key).copied()
             }
             _ => None,
         }
-    }
-
-    /// 字符串实参段：字面量拼接 + 可折字符串函数（`GETLINESTR` / `UNICODE`）。
-    fn string_arg(&mut self) -> Option<String> {
-        let mut out = self.string_operand()?;
-        while matches!(self.peek(), Some(ITok::Op('+'))) {
-            self.pos += 1;
-            out.push_str(&self.string_operand()?);
-        }
-        Some(out)
-    }
-
-    fn string_operand(&mut self) -> Option<String> {
-        let name = match self.peek()? {
-            ITok::Str(s) => {
-                let s = s.clone();
-                self.pos += 1;
-                return Some(s);
-            }
-            ITok::Ident(n) => n.clone(),
-            _ => return None,
-        };
-        self.pos += 1;
-        if !matches!(self.peek(), Some(ITok::Op('('))) {
-            return None;
-        }
-        self.pos += 1;
-        let out = match name.to_uppercase().as_str() {
-            "GETLINESTR" => {
-                let s = self.string_arg()?;
-                if s.is_empty() {
-                    return None; // 原版空串抛 CodeEE
-                }
-                let width = self.ctx?.console_width;
-                if width <= 0 { s } else { pad_to_cells(&s, width) }
-            }
-            "UNICODE" => {
-                let code = self.expr(0)?;
-                if !(0..=65535).contains(&code) {
-                    return None;
-                }
-                if (code < 31 && code != 10 && code != 13) || (127..=159).contains(&code) {
-                    String::new()
-                } else {
-                    char::from_u32(code as u32)?.to_string()
-                }
-            }
-            _ => return None,
-        };
-        if !matches!(self.peek(), Some(ITok::Op(')'))) {
-            return None;
-        }
-        self.pos += 1;
-        Some(out)
     }
 
     fn var_name_arg(&mut self) -> Option<String> {
@@ -3983,24 +3182,21 @@ fn signature_section(sigs: &[(String, String)]) -> String {
 // ---------------------------------------------------------------------------
 
 fn save_in_binary(game_root: &Path) -> bool {
-    // 原版 `ConfigData.LoadConfig` 的**三层链**（spec: `ConfigData.cs:479-510`，Kotlin 同位
-    // `RootedBuiltinHost.configOverrides` / `EmueraConfigParser.loadChainFromDisk`）：
-    //   CSV/_default.config（缺则 CSV/default.config）→ ExeDir/emuera.config → CSV/_fixed.config（缺则 fixed.config）
-    // 后层覆盖前层。此前只看 `emuera.config` 一层 ⇒ 语料把该值写在 CSV 配置里时全部漏读
-    // （实测 eraMaouEx `CSV/_fixed.config` = YES、eratohoymaem staging `_default`/`_fixed` = YES，
-    // 而 queen `_default` = NO；meta 的 `dim-config` 位因此三款分别是 1/1/0）。
-    //
-    // 2026-12-10 收口：层定位与取值折法**统一走** `config::chain_files` / `config::chain_value`
-    // （与词法器开关同一份实现）—— 本函数原先把这段链手写第二遍，正是「两处口径漂移」的来源。
-    crate::config::chain_value(
-        game_root,
-        &[
-            "USE THE BINARY FORMAT FOR SAVING DATA",
-            "セーブデータをバイナリ形式で保存する",
-        ],
-    )
-    .and_then(|v| parse_bool(&v))
-    .unwrap_or(false)
+    let Ok(text) = std::fs::read_to_string(game_root.join("emuera.config")) else {
+        return false;
+    };
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let key = k.trim().to_uppercase();
+        if key == "USE THE BINARY FORMAT FOR SAVING DATA"
+            || key == "セーブデータをバイナリ形式で保存する"
+        {
+            return parse_bool(v.trim()).unwrap_or(false);
+        }
+    }
+    false
 }
 
 fn parse_bool(raw: &str) -> Option<bool> {
@@ -4019,176 +3215,6 @@ fn parse_bool(raw: &str) -> Option<bool> {
 mod tests {
     use super::*;
 
-    /// 与 Kotlin `FoldSpecCoverageTest` 读**同一份** `specs/foldable-functions.tsv`：
-    /// supported 行必须由本侧折叠器真折出，spec-gap 行必须折不出。名单漏接/多接必红。
-    #[test]
-    fn fold_spec_coverage_matches_kotlin() {
-        const SPEC: &str = include_str!("../../../specs/foldable-functions.tsv");
-        let mut ctx = DimCtx {
-            var_sizes: [("CFLAG".to_string(), vec![100i64, 200i64])].into_iter().collect(),
-            keywords: [(
-                "TALENT".to_string(),
-                [("人类".to_string(), 190i64)].into_iter().collect(),
-            )].into_iter().collect(),
-            def_fore: Some(0xC0C0C0),
-            def_back: Some(0),
-            focus: Some(0xFFFF00),
-            console_width: 199,
-            lang_codepage: 932,
-        };
-        let vars = BTreeMap::new();
-        let strs = BTreeMap::new();
-        let supported_int = [
-            "VARSIZE(\"CFLAG\")", "POWER(2,10)", "COLOR_FROMNAME(\"dimgray\")",
-            "GETNUM(TALENT, \"人类\")", "STRLENS(\"abc\")", "STRLENSU(\"abc\")",
-            "GETDEFCOLOR()", "GETDEFBGCOLOR()", "GETFOCUSCOLOR()",
-        ];
-        let supported_str = ["UNICODE(65)", "GETLINESTR(\"=\")"];
-        let mut seen = 0usize;
-        for line in SPEC.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') { continue; }
-            let cols: Vec<&str> = line.split('\t').collect();
-            let (name, ret, status) = (cols[0], cols[1], cols[2]);
-            let expr = format!("{name}()");
-            let got = if ret == "str" {
-                eval_str_ctx(&expr, &strs, &vars, Some(&ctx))
-            } else {
-                eval_int_ctx(&expr, &vars, Some(&ctx)).map(|v| v.to_string())
-            };
-            if status == "supported" {
-                seen += 1;
-                let probe = if ret == "str" {
-                    supported_str.iter().find(|p| p.starts_with(name))
-                } else {
-                    supported_int.iter().find(|p| p.starts_with(name))
-                };
-                let probed = match probe {
-                    Some(p) if ret == "str" => eval_str_ctx(p, &strs, &vars, Some(&ctx)),
-                    Some(p) => eval_int_ctx(p, &vars, Some(&ctx)).map(|v| v.to_string()),
-                    None => None,
-                };
-                assert!(probed.is_some(), "{name} 列在 supported 但 Rust 折不出");
-            } else {
-                assert!(got.is_none(), "{name} 列在 spec-gap 但 Rust 折出了 {got:?}");
-            }
-        }
-        assert_eq!(seen, 11, "supported 必须是 9 支 int + 2 支 str");
-        // 顺带钉住嵌套可折实参（eramegaten 的 STRLENS(GETLINESTR("=")) 现场）。
-        ctx.console_width = 199;
-        let nested = eval_int_ctx("STRLENS(GETLINESTR(\"=\"))", &vars, Some(&ctx));
-        assert_eq!(nested, Some(199), "STRLENS(GETLINESTR(...)) 必须折出 199");
-    }
-
-    /// 「无折叠面 = 一个函数都不折」的闸。2026-12-14 eraTW 红线漂移就是漏了这道闸：
-    /// COLOR_FROMNAME 不需要配置数据，于是在侧车 `constants` 段（folder=None）也折出了
-    /// LIST_COLOR_DEFAULT，meta +38 B。Kotlin 的判据是 functionFolder 是否为 null，
-    /// Rust 必须在 `call()` 入口统一挡住，不能靠各分支自己记得检查 ctx。
-    #[test]
-    fn no_folder_never_folds_any_function() {
-        let vars = BTreeMap::new();
-        let strs = BTreeMap::new();
-        for expr in [
-            "POWER(2,10)", "COLOR_FROMNAME(\"dimgray\")", "STRLENSU(\"abc\")",
-            "STRLENS(\"abc\")", "VARSIZE(\"X\")", "GETNUM(TALENT, \"人类\")",
-            "UNICODE(65)", "GETDEFCOLOR()",
-        ] {
-            assert_eq!(eval_int_ctx(expr, &vars, None), None, "{expr} 在无折叠面时不得折出");
-        }
-        assert_eq!(eval_str_ctx("UNICODE(65)", &strs, &vars, None), None);
-        assert_eq!(eval_str_ctx("GETLINESTR(\"=\")", &strs, &vars, None), None);
-    }
-
-    /// 两张常量表必须**并存且口径不同**（2026-12-14 真机事故的 Rust 侧回归钉）：
-    /// 侧车 `constants` 段不收 VARSIZE/STRLENS 型 ERH 常量（与 Kotlin `sizeConsts(table)`
-    /// 逐字节同解），解析面要折出 `SKILL_GENRE_NUM=6` / `MAX_CHARANAME_LENGTH=17`，
-    /// 否则引用它们的 9 条私有 `#DIM`（スキルNO群 …）会整条消失。
-    #[test]
-    fn size_consts_keeps_sidecar_and_resolved_faces_apart() {
-        let macros = BTreeMap::new();
-        let decls = vec![
-            DimDecl {
-                name: "SKILL_GENRE_NUM".into(),
-                is_str: false,
-                keywords: vec!["CONST".into()],
-                dims: vec![],
-                initializer: Some("VARSIZE(\"SKILL_GENRE_ENG\")".into()),
-            },
-            DimDecl {
-                name: "MAX_CHARANAME_LENGTH".into(),
-                is_str: false,
-                keywords: vec!["CONST".into()],
-                dims: vec![],
-                initializer: Some("STRLENS(\"スターサファイア\") + 1".into()),
-            },
-        ];
-        let ctx = DimCtx {
-            var_sizes: [("SKILL_GENRE_ENG".to_string(), vec![6i64])]
-                .into_iter()
-                .collect(),
-            def_fore: None,
-            keywords: BTreeMap::new(),
-            def_back: None,
-            focus: None,
-            console_width: 199,
-            lang_codepage: 932,
-        };
-
-        let sidecar = size_consts(&macros, &decls, None);
-        assert!(!sidecar.contains_key("SKILL_GENRE_NUM"), "侧车段不得接折叠面");
-        assert!(!sidecar.contains_key("MAX_CHARANAME_LENGTH"), "侧车段不得接折叠面");
-
-        let resolved = size_consts(&macros, &decls, Some(&ctx));
-        assert_eq!(resolved.get("SKILL_GENRE_NUM"), Some(&6));
-        assert_eq!(resolved.get("MAX_CHARANAME_LENGTH"), Some(&17));
-    }
-
-    /// 同名事件多定义的私有声明折并（Kotlin `mergePrivateSpec`，锚 `LabelDictionary.cs:87-119`）：
-    /// 维数逐维取最大、其余标志取首定义、初值取元素较多的一份。
-    #[test]
-    fn merge_private_spec_takes_per_dim_max_and_keeps_base_flags() {
-        let base = PrivateDim {
-            name: "LCOUNT".into(),
-            is_str: false,
-            is_const: false,
-            is_ref: false,
-            is_global: false,
-            is_savedata: false,
-            is_chara: false,
-            is_static: true,
-            is_float: false,
-            dims: vec![3],
-            defaults_int: Some(vec![1, 2]),
-            defaults_str: None,
-        };
-        let other = PrivateDim {
-            name: "LCOUNT".into(),
-            is_str: false,
-            is_const: false,
-            is_ref: false,
-            is_global: false,
-            is_savedata: false,
-            is_chara: false,
-            is_static: false, // 差异位：合并后应取首定义（true）
-            is_float: false,
-            dims: vec![5],
-            defaults_int: Some(vec![7]),
-            defaults_str: Some(vec!["x".into()]),
-        };
-        let m = merge_private_spec(&base, &other);
-        assert_eq!(m.dims, vec![5], "维数逐维取最大");
-        assert!(m.is_static, "其余标志取首定义");
-        assert_eq!(m.defaults_int, Some(vec![1, 2]), "初值取元素较多的那份（同长取首定义）");
-        assert_eq!(m.defaults_str, Some(vec!["x".into()]), "首定义没有的初值取另一份");
-        // 差异文案逐字对齐 Kotlin `describePrivateSpecDiff`（字段序 + 、分隔 + 是/否）。
-        assert_eq!(
-            describe_private_spec_diff(&base, &other),
-            "isStatic 是≠否、初值(整数) [1, 2]≠[7]、初值(字符串) 无≠[\"x\"]、dims 3≠5"
-        );
-        // 完全一致 ⇒ 空串（告警文案走「，声明与首定义相同」那一支）。
-        assert!(describe_private_spec_diff(&base, &base).is_empty());
-    }
-
     #[test]
     fn int_eval_handles_arith_and_hex() {
         let vars = BTreeMap::new();
@@ -4204,19 +3230,40 @@ mod tests {
         assert_eq!(parse_str_literal("\"x\" + \"y\""), None);
     }
 
+    /// `#DIM` 名字切分两条规则（`parse_dim_decl` 的 KDoc）：公开给 `dim-dump` 后必须钉死，
+    /// 否则消费方（LSP）会把 `GETNUM(…)` 里的逗号/等号当分段。
+    #[test]
+    fn dim_decl_split_stops_at_top_level_equals_and_keeps_const_as_name() {
+        let d = parse_dim_decl("#DIM CONST").expect("#DIM CONST 是合法声明（CONST 当变量名）");
+        assert_eq!(d.name, "CONST");
+        assert!(d.keywords.is_empty(), "单词形态不剥修饰符: {:?}", d.keywords);
+        assert!(d.dims.is_empty());
+        assert_eq!(d.initializer, None);
+
+        let d = parse_dim_decl("#DIM SAVEDATA ADD_TEMPTOUCH_RESET, ADD_MAXTEMPTOUCH").unwrap();
+        assert_eq!(d.name, "ADD_TEMPTOUCH_RESET");
+        assert_eq!(d.keywords, vec!["SAVEDATA".to_string()]);
+        assert_eq!(d.dims, vec!["ADD_MAXTEMPTOUCH".to_string()]);
+
+        // 初始化表达式里的 `=` / `,` 都不是名字区边界（语料实样 `DIM.ERH` 的 GETNUM 折叠式）。
+        let d = parse_dim_decl("#DIM C_REF_TALENT = GETNUM(TALENT, \"神霊\")").unwrap();
+        assert_eq!(d.name, "C_REF_TALENT");
+        assert!(d.dims.is_empty(), "初值不参与维长: {:?}", d.dims);
+        assert_eq!(d.initializer.as_deref(), Some("GETNUM(TALENT, \"神霊\")"));
+
+        let d = parse_dim_decl("#DIMS DYNAMIC L_NAME, 10 = \"a,b\"").unwrap();
+        assert!(d.is_str);
+        assert_eq!(d.name, "L_NAME");
+        assert_eq!(d.keywords, vec!["DYNAMIC".to_string()]);
+        assert_eq!(d.dims, vec!["10".to_string()]);
+        assert_eq!(d.initializer.as_deref(), Some("\"a,b\""));
+    }
+
     #[test]
     fn private_dim_bits_match_fixture() {
         let consts = BTreeMap::new();
         let strs = BTreeMap::new();
-        let ctx = DimCtx {
-            var_sizes: Default::default(),
-            def_fore: None,
-            keywords: Default::default(),
-            def_back: None,
-            focus: None,
-            console_width: 199,
-            lang_codepage: 932,
-        };
+        let ctx = DimCtx { var_sizes: Default::default(), keywords: Default::default() };
         let d = parse_private_dim("#DIM SC_LOCAL, 2", &consts, &strs, &ctx).unwrap();
         let atom = encode_private_dim("SC_ALPHA", &d);
         assert_eq!(atom, "\"SC_ALPHA\" \"SC_LOCAL\" 0 0 0 0 0 0 1 1 0 2 - -");
@@ -4233,7 +3280,6 @@ mod tests {
         .into_iter()
         .collect();
         let ctx = DimCtx {
-            def_fore: None,
             var_sizes: [("DLC_TOGGLE".to_string(), vec![200i64, 10i64])]
                 .into_iter()
                 .collect(),
@@ -4245,10 +3291,6 @@ mod tests {
             )]
             .into_iter()
             .collect(),
-            def_back: None,
-            focus: None,
-            console_width: 199,
-            lang_codepage: 932,
         };
         // VARSIZE 尺寸段 + POWER/COLOR 函数初值 + `·` 标识符（基线 nLoc / C_G_END 形态）。
         let d = parse_private_dim("#DIM C_List, VARSIZE(\"DLC_Toggle\")", &consts, &strs, &ctx)
@@ -4317,52 +3359,6 @@ mod tests {
         // 例：`I,LSW50...,R,1|ret:I` 的编码口径由 core-vm 实现决定，这里只验 base64。
         assert_eq!(b64_url(b"IntLiteral(value=7, line=0, col=27)"),
             "SW50TGl0ZXJhbCh2YWx1ZT03LCBsaW5lPTAsIGNvbD0yNyk");
-    }
-
-    /// eraFL 残差（2026-12-11）：装载序（`getFiles` DFS：**同层文件先于同层子目录**）与
-    /// 全路径码元序倒挂时，重复定义告警必须挂在**后到的那条定义**上、援引**首定义**。
-    ///
-    /// 实况：`QUEST/クエストデータ/QUEST_23_飛竜退治.ERB`（本层文件，装载序 3）先装，
-    /// `QUEST/クエストデータ/QUEST_22_…/QUEST_22_….ERB`（子目录内文件，装载序 7）后装。
-    /// 两条 `@QST_QUEST_22_ABORT` 定义在 125 / 131 行，两行等长 ⇒ 反向时字节数不变。
-    #[test]
-    fn duplicate_warning_blames_the_later_definition_not_the_path_order() {
-        let p22 = "QUEST/クエストデータ/QUEST_22_ノアレルム辺境の賊徒/QUEST_22_ノアレルム辺境の賊徒.ERB";
-        let p23 = "QUEST/クエストデータ/QUEST_23_飛竜退治.ERB";
-        let rels = vec![p22.to_string(), p23.to_string()];
-        // (rank, 文件下标, 文件内序, 名, 行号, 事件位)：下标 1（23）装载在先。
-        let rows = vec![
-            (7usize, 0usize, 0usize, "QST_QUEST_22_ABORT".to_string(), 131i64, false),
-            (3usize, 1usize, 0usize, "QST_QUEST_22_ABORT".to_string(), 125i64, false),
-        ];
-        let got = duplicate_def_warnings(rows, &rels);
-        assert_eq!(got.len(), 1, "同名非事件函数的两条定义只出 1 条告警");
-        assert_eq!(got[0].0, p22, "告警必须挂在**后到的**那条定义上");
-        assert_eq!(got[0].1, 131, "行号是后到定义的 1 基行号");
-        assert_eq!(
-            got[0].2,
-            format!("函数\"@QST_QUEST_22_ABORT\"已经被定义过({p23}的125行)"),
-            "文案援引首定义"
-        );
-    }
-
-    /// 三条口径：事件函数不告警（同名事件按桶执行，不是覆盖）；第 3 次定义仍援引**首**定义。
-    #[test]
-    fn duplicate_warning_skips_event_labels_and_cites_first_definition() {
-        let rels = vec!["A.ERB".to_string(), "B.ERB".to_string(), "C.ERB".to_string()];
-        let rows = vec![
-            (0usize, 0usize, 0usize, "FOO".to_string(), 10i64, false),
-            (1usize, 1usize, 0usize, "FOO".to_string(), 20i64, false),
-            (2usize, 2usize, 0usize, "FOO".to_string(), 30i64, false),
-            (3usize, 0usize, 1usize, "EV_ONLY".to_string(), 40i64, true),
-            (4usize, 1usize, 1usize, "EV_ONLY".to_string(), 50i64, true),
-        ];
-        let got = duplicate_def_warnings(rows, &rels);
-        assert_eq!(got.len(), 2, "FOO 的两条被遮蔽定义各一条；事件组零告警");
-        assert_eq!(got[0].0, "B.ERB");
-        assert_eq!(got[0].2, "函数\"@FOO\"已经被定义过(A.ERB的10行)");
-        assert_eq!(got[1].0, "C.ERB", "第 3 次定义仍报首定义");
-        assert_eq!(got[1].2, "函数\"@FOO\"已经被定义过(A.ERB的10行)");
     }
 }
 

@@ -61,7 +61,7 @@ class BootMetaSignatureTailTest {
         assertNotNull(BaseSignatureCatalog.decode(canonicalB), "canonicalB 必须可解")
         val withSection =
             baseText + section(listOf("FN_A $canonicalA", "FN_B $canonicalB"))
-        val read = BootMetadata.read(writeMeta(dir, "program.meta", withSection))
+        val read = BootMetadata.read((writeMeta(dir, "program.meta", withSection)).toString())
         assertEquals(baseText, read.encodeText(), "读回重编码与无段文本逐字节一致（旁路块不进模型）")
         // 同一文本交给扫描器（生产消费链 = ModChainAssembly 有界尾读 → parse）解出真表。
         val table = BaseSignatureCatalog.parse(withSection)
@@ -72,7 +72,7 @@ class BootMetaSignatureTailTest {
     fun `空段 signatures 0 读回成功`(@TempDir dir: Path) {
         val base = minimalMeta()
         val withSection = base.encodeText() + section(emptyList(), declared = 0)
-        val read = BootMetadata.read(writeMeta(dir, "program.meta", withSection))
+        val read = BootMetadata.read((writeMeta(dir, "program.meta", withSection)).toString())
         assertEquals(base.encodeText(), read.encodeText())
     }
 
@@ -82,7 +82,7 @@ class BootMetaSignatureTailTest {
             section(listOf("FN_A $canonicalA")) +
             "labels X 1\n"
         val ex = assertThrows<BootMetaFormatException> {
-            BootMetadata.read(writeMeta(dir, "program.meta", bad))
+            BootMetadata.read((writeMeta(dir, "program.meta", bad)).toString())
         }
         assertTrue(ex.message!!.contains("end 之后还有记录"), ex.message)
     }
@@ -91,7 +91,7 @@ class BootMetaSignatureTailTest {
     fun `end 与段头夹空行 不容差 严格相邻`(@TempDir dir: Path) {
         val bad = minimalMeta().encodeText() + "\n" + section(listOf("FN_A $canonicalA"))
         val ex = assertThrows<BootMetaFormatException> {
-            BootMetadata.read(writeMeta(dir, "program.meta", bad))
+            BootMetadata.read((writeMeta(dir, "program.meta", bad)).toString())
         }
         assertTrue(ex.message!!.contains("end 之后还有记录"), ex.message)
     }
@@ -101,7 +101,7 @@ class BootMetaSignatureTailTest {
         val baseText = minimalMeta().encodeText()
         val bad = baseText.removeSuffix("end\n") + section(emptyList(), declared = 3) + "end\n"
         val ex = assertThrows<BootMetaFormatException> {
-            BootMetadata.read(writeMeta(dir, "program.meta", bad))
+            BootMetadata.read((writeMeta(dir, "program.meta", bad)).toString())
         }
         assertTrue(ex.message!!.contains("期望 end"), ex.message)
     }
@@ -118,7 +118,7 @@ class BootMetaSignatureTailTest {
         val big = BootMetadata(labels = (0 until 2000).associate { "FN_$it" to mapOf("S" to it) })
         val withSection = big.encodeText() +
             section((0 until 500).map { "KEY_$it $canonicalA" })
-        val read = BootMetadata.read(writeMeta(dir, "program.meta", withSection))
+        val read = BootMetadata.read((writeMeta(dir, "program.meta", withSection)).toString())
         assertEquals(big.encodeText(), read.encodeText())
         assertEquals(500, BaseSignatureCatalog.parse(withSection).size)
     }

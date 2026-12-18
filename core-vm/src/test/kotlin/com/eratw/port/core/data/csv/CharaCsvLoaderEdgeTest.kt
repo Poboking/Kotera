@@ -24,7 +24,7 @@ class CharaCsvLoaderEdgeTest {
     private fun tempDir(): Path = createTempDirectory("eratw-chara-edge")
 
     private fun load(dir: Path, warnings: MutableList<String> = ArrayList()) =
-        CharaCsvLoader.load(dir, VariableRegistry(), warnings)
+        CharaCsvLoader.load((dir).toString(), VariableRegistry(), warnings)
 
     /**
      * 同 No 的多份文件是**追加**不是覆盖：原版逐文件 `CharacterTmplList.Add`（:1492），

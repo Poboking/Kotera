@@ -38,9 +38,9 @@ abstract class DeclKey(open val name: String) {
     }
 
     override fun equals(other: Any?): Boolean =
-        other != null && other.javaClass == javaClass && (other as DeclKey).name == name
+        other != null && other::class == this::class && (other as DeclKey).name == name
 
-    override fun hashCode(): Int = name.hashCode() * 31 + javaClass.hashCode()
+    override fun hashCode(): Int = name.hashCode() * 31 + this::class.hashCode()
 
     override fun toString(): String = name
 }

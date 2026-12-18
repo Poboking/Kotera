@@ -76,11 +76,15 @@ impl FileMap {
         self.by_key.is_empty()
     }
 
-    /// 查函数 → 源文件。先原样查（键本来就是大写），再按 ASCII 大写兜底。
+    /// 查函数 → 源文件。先原样查（键本来就是大写），再按 JDK ROOT 大写兜底
+    /// （`uppercase_str` 含非 ASCII 特例，对齐 Kotlin 写侧 `uppercase(Locale.ROOT)`，F-C-06）。
     pub fn file_of(&self, function: &str) -> Option<&str> {
         self.by_key
             .get(function)
-            .or_else(|| self.by_key.get(function.to_ascii_uppercase().as_str()))
+            .or_else(|| {
+                self.by_key
+                    .get(&crate::java_unicode_upper::uppercase_str(function))
+            })
             .map(|s| s.as_str())
     }
 }

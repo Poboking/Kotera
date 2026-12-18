@@ -1,12 +1,8 @@
 package com.eratw.port.core.mod
 
 import com.eratw.port.modapi.ReservationKey
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
-import java.io.EOFException
-import java.io.IOException
+import com.eratw.port.spi.ByteReader
+import com.eratw.port.spi.ByteWriter
 
 /**
  * `DecisionPipeline` 决策态的二进制编解码（M6-2，§21.3.5 + §8；纯 JVM，无静态可变全局）。
@@ -106,8 +102,7 @@ object DecisionStateCodec {
             }
         }
 
-        val buf = ByteArrayOutputStream()
-        val out = DataOutputStream(buf)
+        val out = ByteWriter()
         out.writeInt(MAGIC)
         out.writeInt(VERSION)
         out.writeLong(state.decisionSeed)
@@ -137,20 +132,19 @@ object DecisionStateCodec {
             out.writeUTF(entry.kind)
             out.writeUTF(entry.key)
         }
-        out.flush()
-        return buf.toByteArray()
+        return out.toByteArray()
     }
     /** 解码决策态；畸形字节一律 fail-closed。 */
     fun decode(bytes: ByteArray): DecisionState = try {
         decodeInner(bytes)
-    } catch (e: EOFException) {
-        throw IllegalArgumentException("决策态截断", e)
-    } catch (e: IOException) {
-        throw IllegalArgumentException("决策态字节流畸形", e)
+    } catch (e: IllegalArgumentException) {
+        // ByteReader 截断/非法 UTF-8 与 require 校验同为 IAE；统一包成 fail-closed 解码异常，
+        // cause 保留原始信息（原 EOFException→「截断」、IOException→「畸形」两支合并为同一口径）。
+        throw IllegalArgumentException("决策态字节流截断或畸形: ${e.message}", e)
     }
 
     private fun decodeInner(bytes: ByteArray): DecisionState {
-        val input = DataInputStream(ByteArrayInputStream(bytes))
+        val input = ByteReader(bytes)
         require(input.readInt() == MAGIC) { "决策态魔数不符" }
         val version = input.readInt()
         require(version == VERSION) { "决策态只接受版本 2（读到版本 $version）" }
@@ -214,17 +208,17 @@ object DecisionStateCodec {
             held += reservation
         }
 
-        require(input.available() == 0) { "决策态尾部多余字节" }
+        require(input.remaining == 0) { "决策态尾部多余字节" }
         return DecisionState(seed, ordinal, days, actors, cooldowns, held)
     }
 
-    private fun readCount(input: DataInputStream, segment: String): Int {
+    private fun readCount(input: ByteReader, segment: String): Int {
         val count = input.readInt()
         require(count in 0..MAX_ENTRIES) { "决策态 $segment 条目数越界：$count" }
         return count
     }
 
-    private fun readKey(input: DataInputStream, field: String): String {
+    private fun readKey(input: ByteReader, field: String): String {
         val value = input.readUTF()
         require(value.isNotBlank()) { "决策态 $field 键为空" }
         return value

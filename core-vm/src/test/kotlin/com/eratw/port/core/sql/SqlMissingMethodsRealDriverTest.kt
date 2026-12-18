@@ -416,7 +416,7 @@ private class RealSqlEnv(root: Path) {
         ctx = BuiltinEvalContext(
             base,
             store,
-            RealHost(RootedFileOps(root), driver),
+            RealHost(RootedFileOps((root).toString()), driver),
         )
     }
 }

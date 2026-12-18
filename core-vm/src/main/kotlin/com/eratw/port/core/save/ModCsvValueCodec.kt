@@ -5,12 +5,8 @@ import com.eratw.port.core.vars.CsvValue
 import com.eratw.port.core.vars.CsvValueSlot
 import com.eratw.port.core.vars.ModCsvValueBag
 import com.eratw.port.core.vars.ModCsvValueKey
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
-import java.io.EOFException
-import java.nio.ByteBuffer
+import com.eratw.port.spi.ByteReader
+import com.eratw.port.spi.ByteWriter
 
 /** Mod CSV 段/包装损坏。宿主的恢复路径按 fail-closed 上警告（不改变 .sav 语义）。 */
 class ModCsvFormatException(message: String, cause: Throwable? = null) : IllegalArgumentException(message, cause)
@@ -38,21 +34,23 @@ object ModCsvValueCodec {
     fun encode(storage: ByteArray, csv: ModCsvValueBag): ByteArray {
         if (csv.isEmpty) return storage
         val csvBytes = encodeCsv(csv)
-        val buffer = ByteArrayOutputStream(storage.size + csvBytes.size + PACKAGE_HEADER_BYTES)
-        DataOutputStream(buffer).use { out ->
-            out.writeInt(PACKAGE_MAGIC)
-            out.writeShort(VERSION)
-            out.writeInt(storage.size)
-            out.write(storage)
-            out.writeInt(csvBytes.size)
-            out.write(csvBytes)
-        }
-        return buffer.toByteArray()
+        val out = ByteWriter()
+        out.writeInt(PACKAGE_MAGIC)
+        out.writeShort(VERSION)
+        out.writeInt(storage.size)
+        out.writeBytes(storage)
+        out.writeInt(csvBytes.size)
+        out.writeBytes(csvBytes)
+        return out.toByteArray()
     }
 
     fun decode(bytes: ByteArray): ModCsvChunkPayload = try {
         if (hasPackageMagic(bytes)) decodePackage(bytes) else ModCsvChunkPayload(bytes, ModCsvValueBag.EMPTY)
-    } catch (e: EOFException) {
+    } catch (e: ModCsvFormatException) {
+        // 领域异常（版本/长度/尾部/魔数）原样上抛，不能被下面的 IAE 兜底改写成「字节不足」。
+        throw e
+    } catch (e: IllegalArgumentException) {
+        // ByteReader 越界（截断）与 ModCsvFormatException 同为 IAE；此处只兜底读取越界。
         throw ModCsvFormatException("Mod CSV 分片字节不足: ${e.message}", e)
     }
 
@@ -90,30 +88,27 @@ private const val VALUE_STR = 1
 private const val MAGIC_BYTES = 4
 private const val MAX_TEXT_BYTES = 0xFFFF
 
-/** 包装头长度：魔数 4 + 版本 2 + storage 长度 4 + csv 长度 4。 */
-private const val PACKAGE_HEADER_BYTES = 14
-
 // ----------------------------------------------------------------------
 // 分片包装
 // ----------------------------------------------------------------------
 
 private fun hasPackageMagic(bytes: ByteArray): Boolean =
-    bytes.size >= MAGIC_BYTES && ByteBuffer.wrap(bytes, 0, MAGIC_BYTES).int == PACKAGE_MAGIC
+    bytes.size >= MAGIC_BYTES && ByteReader(bytes, 0).readIntAt(0) == PACKAGE_MAGIC
 
 private fun decodePackage(bytes: ByteArray): ModCsvChunkPayload {
-    val input = DataInputStream(ByteArrayInputStream(bytes))
+    val input = ByteReader(bytes)
     input.readInt()
     requireVersion(input.readUnsignedShort())
     val storage = readBlob(input, "存储载荷")
     val csv = ModCsvValueCodec.decodeCsv(readBlob(input, "CSV 值段"))
-    if (input.available() != 0) throw ModCsvFormatException("Mod CSV 分片尾部多余 ${input.available()} 字节")
+    if (input.remaining != 0) throw ModCsvFormatException("Mod CSV 分片尾部多余 ${input.remaining} 字节")
     return ModCsvChunkPayload(storage, csv)
 }
 
-private fun readBlob(input: DataInputStream, label: String): ByteArray {
+private fun readBlob(input: ByteReader, label: String): ByteArray {
     val length = input.readInt()
-    if (length < 0 || length > input.available()) {
-        throw ModCsvFormatException("Mod CSV $label 长度越界: $length（剩余 ${input.available()}）")
+    if (length < 0 || length > input.remaining) {
+        throw ModCsvFormatException("Mod CSV $label 长度越界: $length（剩余 ${input.remaining}）")
     }
     return ByteArray(length).also { input.readFully(it) }
 }
@@ -158,46 +153,46 @@ private object CsvSegmentCodec {
                     { sortValue(it.identity) },
                 )
             }
-        val buffer = ByteArrayOutputStream()
-        DataOutputStream(buffer).use { out ->
-            out.writeInt(CSV_MAGIC)
-            out.writeShort(VERSION)
-            out.writeInt(ordered.size)
-            for ((slot, value) in ordered) writeEntry(out, slot, value)
-        }
-        return buffer.toByteArray()
+        val out = ByteWriter()
+        out.writeInt(CSV_MAGIC)
+        out.writeShort(VERSION)
+        out.writeInt(ordered.size)
+        for ((slot, value) in ordered) writeEntry(out, slot, value)
+        return out.toByteArray()
     }
 
     fun decode(bytes: ByteArray): ModCsvValueBag = try {
         decodeBody(bytes)
-    } catch (e: EOFException) {
+    } catch (e: ModCsvFormatException) {
+        throw e
+    } catch (e: IllegalArgumentException) {
         throw ModCsvFormatException("Mod CSV 值段字节不足: ${e.message}", e)
     }
 
     private fun decodeBody(bytes: ByteArray): ModCsvValueBag {
         if (bytes.size < MAGIC_BYTES) throw ModCsvFormatException("Mod CSV 值段长度不足: ${bytes.size}")
-        val input = DataInputStream(ByteArrayInputStream(bytes))
+        val input = ByteReader(bytes)
         val count = readHeader(input)
         val slots = LinkedHashMap<CsvValueSlot, CsvValue>(count * 2)
         repeat(count) {
             val entry = readEntry(input)
             slots[entry.first] = entry.second
         }
-        if (input.available() != 0) throw ModCsvFormatException("Mod CSV 值段尾部多余 ${input.available()} 字节")
+        if (input.remaining != 0) throw ModCsvFormatException("Mod CSV 值段尾部多余 ${input.remaining} 字节")
         return ModCsvValueBag.ofSlots(slots)
     }
 
-    private fun readHeader(input: DataInputStream): Int {
+    private fun readHeader(input: ByteReader): Int {
         if (input.readInt() != CSV_MAGIC) throw ModCsvFormatException("Mod CSV 值段魔数不符")
         requireVersion(input.readUnsignedShort())
         val count = input.readInt()
-        if (count < 0 || count > input.available()) {
-            throw ModCsvFormatException("Mod CSV 值段条目数非法: $count（剩余 ${input.available()}）")
+        if (count < 0 || count > input.remaining) {
+            throw ModCsvFormatException("Mod CSV 值段条目数非法: $count（剩余 ${input.remaining}）")
         }
         return count
     }
 
-    private fun writeEntry(out: DataOutputStream, slot: CsvValueSlot, value: CsvValue) {
+    private fun writeEntry(out: ByteWriter, slot: CsvValueSlot, value: CsvValue) {
         writeText(out, slot.packageId)
         writeText(out, slot.tableId)
         writeText(out, slot.keyword)
@@ -223,7 +218,7 @@ private object CsvSegmentCodec {
         }
     }
 
-    private fun readEntry(input: DataInputStream): Pair<CsvValueSlot, CsvValue> {
+    private fun readEntry(input: ByteReader): Pair<CsvValueSlot, CsvValue> {
         val packageId = readText(input)
         val tableId = readText(input)
         val keyword = readText(input)
@@ -231,7 +226,7 @@ private object CsvSegmentCodec {
         return CsvValueSlot(packageId, tableId, keyword, identity) to readValue(input)
     }
 
-    private fun readIdentity(input: DataInputStream): CharIdentity =
+    private fun readIdentity(input: ByteReader): CharIdentity =
         when (val kind = input.readUnsignedByte()) {
             KIND_CSV_NO -> {
                 val no = input.readInt()
@@ -242,21 +237,21 @@ private object CsvSegmentCodec {
             else -> throw ModCsvFormatException("Mod CSV 值段身份形态未知: $kind")
         }
 
-    private fun readValue(input: DataInputStream): CsvValue =
+    private fun readValue(input: ByteReader): CsvValue =
         when (val kind = input.readUnsignedByte()) {
             VALUE_INT -> CsvValue.IntValue(input.readLong())
             VALUE_STR -> CsvValue.StrValue(readText(input))
             else -> throw ModCsvFormatException("Mod CSV 值段值形态未知: $kind")
         }
 
-    private fun writeText(out: DataOutputStream, text: String) {
+    private fun writeText(out: ByteWriter, text: String) {
         val bytes = text.toByteArray(Charsets.UTF_8)
         if (bytes.size > MAX_TEXT_BYTES) throw ModCsvFormatException("Mod CSV 文本超 u16 长度上限: ${bytes.size}")
         out.writeShort(bytes.size)
-        out.write(bytes)
+        out.writeBytes(bytes)
     }
 
-    private fun readText(input: DataInputStream): String {
+    private fun readText(input: ByteReader): String {
         val length = input.readUnsignedShort()
         val bytes = ByteArray(length)
         input.readFully(bytes)

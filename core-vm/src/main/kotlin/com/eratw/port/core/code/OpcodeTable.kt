@@ -2,11 +2,11 @@
 // flow -> display -> variable -> call -> input -> io -> data -> debug -> other 分段，段内按语句名升序连续编号。
 // 校验：OpcodeTableTest 直接解析 specs/isa.yaml，断言名字/数量/别名一一对应。
 //
-// 198..248 是**手维护扩展区**（isa.yaml 不覆盖，OpcodeTableTest 逐条锁死名字与顺序）：
+// 198..249 是**手维护扩展区**（isa.yaml 不覆盖，OpcodeTableTest 逐条锁死名字与顺序）：
 // 198..201 编译器扩展（CALLFORM/GOTOFORM/#FUNCTIONS 等运行期名字解析），
 // 202..243 栈码组（T2-21：表达式降级的落地目标），244 浮点返回（_RETF，4.981 升版），
 // 245 运行期字符串调用（_CALL_STR，WIRE-1/WIRE-2），246 条件位融合（_EVAL_INT_JZ，MODERN-T1），
-// 247/248 循环条件融合（_LT_JZ/_GT_JZ，PERF-LOOP）。全部进 NAMES/BY_NAME，
+// 247/248 循环条件融合（_LT_JZ/_GT_JZ，PERF-LOOP），249 浮点实参求值（_EVAL_FLOAT）。全部进 NAMES/BY_NAME，
 // 保证反汇编可读、文本汇编可写回（asm(disasm(p)) 往返）。
 // 逐操作数的池引用分类（拼接平移/装载判界共用）在 OpcodeRelocation，不在本文件。
 package com.eratw.port.core.code
@@ -35,15 +35,18 @@ package com.eratw.port.core.code
  * | 栈码组 | 202..243 | 42 |
  * | 浮点返回追加段 | 244 | 1 |
  * | 运行期字符串调用追加段 | 245 | 1 |
- * | **合计** | 0..245 | 246 |
+ * | 条件位融合（_EVAL_INT_JZ） | 246 | 1 |
+ * | 循环条件融合（_LT_JZ/_GT_JZ） | 247..248 | 2 |
+ * | 浮点实参求值（_EVAL_FLOAT） | 249 | 1 |
+ * | **合计** | 0..249 | 250 |
  *
  * 下划线开头的名字是 VM 内部指令（0..28）、编译器扩展指令（198..201）、栈码（202..243）
- * 或末尾追加段（244..245），不对应任何 ERB 语句（isa.yaml 中 JUMP/CALL 等也是语句别名，
+ * 或末尾追加段（244..249），不对应任何 ERB 语句（isa.yaml 中 JUMP/CALL 等也是语句别名，
  * 直接复用会撞名）；29..197 的名字与 isa.yaml 的 `name` 字段逐字相同（169 条）。
  * ERB 书写用的是 `aliases`，映射见 [StatementAliases]。
  *
  * 198..201 是 `core.compile` 追加的**编译器扩展指令**，202..243 是**栈码组**（T2-21），
- * 244..245 是只许末尾追加的扩展码；三者合起来是 [EXTENSION_OPS]，都不是 isa.yaml 语句：
+ * 244..249 是只许末尾追加的扩展码；三者合起来是 [EXTENSION_OPS]，都不是 isa.yaml 语句：
  * 它们有独立的操作数语义与 VM 分支，但同样进 [NAMES]/[BY_NAME] 以保证反汇编可读、
  * 文本汇编可写回（`asm(disasm(p))` 往返）。
  *
@@ -820,8 +823,8 @@ object Opcode {
     val STACK_OPS: IntRange = _STK_PUSH_IMM.._STK_POP_SLOT_S
 
     /**
-     * 全部**非 isa.yaml 语句**的操作码区间（198..248 = 编译器扩展 + 栈码组 + 浮点返回追加段
-     * + 运行期字符串调用追加段 + 条件位融合附加段 + 循环条件融合附加段）。
+     * 全部**非 isa.yaml 语句**的操作码区间（198..249 = 编译器扩展 + 栈码组 + 浮点返回追加段
+     * + 运行期字符串调用追加段 + 条件位融合附加段 + 循环条件融合附加段 + 浮点实参求值）。
      *
      * 语义与改造前一致：`isExtension` 回答「这不是 169 条 ERB 语句之一，操作数语义由
      * [Opcode] 各常量的 KDoc 单独定义」。需要区分两类时用 [isStackOp]。

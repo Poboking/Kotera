@@ -4,7 +4,6 @@ import com.eratw.port.core.entity.EntityIdRemapTable
 import com.eratw.port.core.patch.CsvKeywordBinding
 import com.eratw.port.core.patch.DeclarationSnapshot
 import com.eratw.port.core.patch.EntityRefScope
-import java.util.Collections
 
 /**
  * Mod 注入 CSV 关键字在角色列上的一个「注入位」。
@@ -56,8 +55,7 @@ sealed interface CsvValue {
  */
 class ModCsvValueBag private constructor(slots: Map<CsvValueSlot, CsvValue>) {
 
-    private val slots: Map<CsvValueSlot, CsvValue> =
-        Collections.unmodifiableMap(LinkedHashMap(slots))
+    private val slots: Map<CsvValueSlot, CsvValue> = slots.toMap()
 
     val size: Int get() = slots.size
 
@@ -504,7 +502,7 @@ object ModCsvValueRestorer {
         ): PreparedWrite? {
             val effectiveValue = if (
                 value is CsvValue.IntValue &&
-                entityRefs[slot.packageId]?.get(def.name.uppercase(java.util.Locale.ROOT)) == EntityRefScope.CHARA
+                entityRefs[slot.packageId]?.get(def.name.uppercase()) == EntityRefScope.CHARA
             ) {
                 CsvValue.IntValue(remapTable.remap(value.v))
             } else {

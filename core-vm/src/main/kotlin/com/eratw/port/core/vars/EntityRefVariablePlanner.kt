@@ -3,7 +3,7 @@ package com.eratw.port.core.vars
 import com.eratw.port.core.entity.EntityIdRemapTable
 import com.eratw.port.core.patch.DeclaredEntityRef
 import com.eratw.port.core.patch.EntityRefScope
-import java.util.Locale
+import com.eratw.port.core.host.TextCase
 
 /** 专用实体引用槽；CHARA 的 index = 角色位 × 实际发射块长 + 块内扁平下标。 */
 data class EntityRefVariableSlot(
@@ -101,7 +101,7 @@ object EntityRefVariablePlanner {
         declaration: DeclaredEntityRef,
         csvPlan: ModCsvInjectionPlan?,
     ): ResolvedTarget? {
-        val key = declaration.key.uppercase(Locale.ROOT)
+        val key = TextCase.upper(declaration.key)
         val uv = store.userVar(key, null)
         val def = uv?.def ?: store.registry.def(key) ?: return null
         if (def.type != VarType.INT || !def.isSavedata || def.isConst) return null
@@ -135,7 +135,7 @@ object EntityRefVariablePlanner {
             val elem: Int,
         )
         val targets = changes.map { change ->
-            val key = change.key.uppercase(Locale.ROOT)
+            val key = TextCase.upper(change.key)
             val uv = store.userVar(key, null)
             val def = uv?.def ?: store.registry.def(key)
                 ?: throw IllegalArgumentException("entity-ref 变更目标未注册：$key")

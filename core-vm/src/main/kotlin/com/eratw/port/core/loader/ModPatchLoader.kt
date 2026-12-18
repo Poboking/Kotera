@@ -1,3 +1,8 @@
+/**
+ * K1-P3：load 主签名收 String 目录并注入 FileSystemPort/LogPort；保留 java.nio.file.Path
+ * 过渡重载供 core-vm GameSession 等尚未迁 String 的调用点。app 侧只用无 Path 的
+ * hasPatchExtension 与 LoadedPatch 类型，不受影响。
+ */
 package com.eratw.port.core.loader
 
 import com.eratw.port.core.code.ErbcDecodeException
@@ -17,16 +22,17 @@ import com.eratw.port.core.patch.PatchFormatException
 import com.eratw.port.core.patch.PatchHeader
 import com.eratw.port.core.patch.PatchIdentityMismatchException
 import com.eratw.port.core.patch.patchBaseIdentity
+import com.eratw.port.core.proc.defaultFileSystemPort
+import com.eratw.port.core.proc.defaultLogPort
 import com.eratw.port.core.stmt.DataListStmt
 import com.eratw.port.core.stmt.DataStmt
 import com.eratw.port.core.stmt.EndBlockStmt
 import com.eratw.port.core.stmt.ExpressionArgument
 import com.eratw.port.core.stmt.FunctionCode
 import com.eratw.port.core.stmt.PrintDataStmt
-import java.io.IOException
-import java.nio.file.Files
-import java.nio.file.Path
-import java.util.logging.Logger
+import com.eratw.port.spi.FileSystemPort
+import com.eratw.port.spi.LogPort
+import com.eratw.port.spi.PortIoException
 
 /**
  * R7-C4：mods 补丁装载器（CONTRACT-R7-C §2/C4）。扫描 mods 目录里的补丁产物，
@@ -104,8 +110,8 @@ import java.util.logging.Logger
  */
 object ModPatchLoader {
 
-    /** 纯 JDK logger：容器补丁分流的 FINE 留痕（裁定 3「跳过 + FINE 留痕」）。 */
-    private val LOGGER: Logger = Logger.getLogger(ModPatchLoader::class.java.name)
+    /** 日志 tag（等价原 JUL logger 名）。 */
+    private const val LOG_TAG: String = "ModPatchLoader"
 
     /**
      * 补丁产物的扩展名（含点，小写形）。C5 导入链把设备端补丁编译器（C1 的 PatchCompiler）
@@ -179,7 +185,7 @@ object ModPatchLoader {
      *   补丁层面的失败一律走 [Result.rolledBack]，不抛）
      */
     fun load(
-        modsDirectory: Path,
+        modsDirectory: String,
         base: Program,
         baseSha256: String,
         /**
@@ -187,11 +193,13 @@ object ModPatchLoader {
          * 512 MiB 额度，F-I-08）。测试可注入小阈值构造超限文件；生产调用走默认值。
          */
         maxPatchFileBytes: Long = ErbModuleContainer.MAX_CONTAINER_BYTES.toLong(),
+        files: FileSystemPort = defaultFileSystemPort(),
+        log: LogPort = defaultLogPort(),
     ): Result {
         val baseIdentity = base.patchBaseIdentity(baseSha256)
         val candidates = try {
-            scanPatchFiles(modsDirectory)
-        } catch (e: IOException) {
+            scanPatchFiles(modsDirectory, files)
+        } catch (e: PortIoException) {
             // 目录列不出来是配置/权限事故：整体回退 + 失败清单，不静默说成「没有补丁」。
             return Result(
                 program = base,
@@ -248,10 +256,11 @@ object ModPatchLoader {
                 // F-I-08：mods 目录是玩家可写的不可信输入，畸形/巨型文件不得 readAllBytes
                 // 一次性进堆（OOM）。读字节前先按文件大小预检；超限走与补丁格式失败同形的
                 // I5 整体回退（不读字节、不抛崩），WARN 留痕，不静默跳过（全或无契约）。
-                val candidateSize = Files.size(candidate)
+                val candidateSize = files.size(candidate)
                 if (candidateSize > maxPatchFileBytes) {
-                    LOGGER.warning(
-                        "mods/${candidate.fileName} 补丁文件 $candidateSize B 超过单文件上界 " +
+                    log.warn(
+                        LOG_TAG,
+                        "mods/${files.baseName(candidate)} 补丁文件 $candidateSize B 超过单文件上界 " +
                             "$maxPatchFileBytes B（ErbModuleContainer.MAX_CONTAINER_BYTES 同量级）" +
                             "—— 整体回退，不读入堆",
                     )
@@ -263,22 +272,23 @@ object ModPatchLoader {
                         functionMetas = emptyMap(),
                         loadedPatches = emptyList(),
                         failures = listOf(
-                            "${candidate.fileName}: 文件大小 $candidateSize 超过单文件上界 " +
+                            "${files.baseName(candidate)}: 文件大小 $candidateSize 超过单文件上界 " +
                                 "$maxPatchFileBytes 字节，拒绝装载",
                         ),
                         warnings = emptyList(),
                         rolledBack = true,
                     )
                 }
-                val bytes = Files.readAllBytes(candidate)
+                val bytes = files.readBytes(candidate)
                 // 容器补丁分流（裁定 3，先探后读）：probe 命中 = 四池容器件，跳过 legacy
                 // 解析（容器件归 Mod 链装配消费）。FINE 留痕但不进 failures/warnings ——
                 // 这是设计内的分流而非异常；探测只看前缀，legacy 文本头（小写 erbc-patch
                 // 首行）按字节比较永不可能命中（类 KDoc「扫描口径」负控锚）。
                 val probedRole = ModuleContainerFormat.probe(bytes)
                 if (probedRole != null) {
-                    LOGGER.fine(
-                        "mods/${candidate.fileName} 是四池容器件（CONTAINER_ROLE=$probedRole）" +
+                    log.info(
+                        LOG_TAG,
+                        "mods/${files.baseName(candidate)} 是四池容器件（CONTAINER_ROLE=$probedRole）" +
                             "—— 跳过 legacy 补丁装载，归 Mod 链装配消费",
                     )
                     continue
@@ -315,7 +325,7 @@ object ModPatchLoader {
                         // 补丁容器缺形参名（.erbc v1 无段 8）⇒ ARG/ARGS 桶分不出 ⇒ 桶长 0，
                         // 函数体内 ARG:i 读不到实参。不静默：登记告警（I7），装载继续。
                         warnings.add(
-                            "${candidate.fileName}: 函数 ${f.name} 的形参名缺失（arity=${f.arity}），" +
+                            "${files.baseName(candidate)}: 函数 ${f.name} 的形参名缺失（arity=${f.arity}），" +
                                 "ARG/ARGS 桶不绑定（补丁容器需 v2 形参名段）",
                         )
                     }
@@ -324,10 +334,10 @@ object ModPatchLoader {
                 labels.putAll(harvestLabels(patchProgram))
                 dataSections.putAll(harvestDataSections(patchProgram))
                 privateDims.addAll(artifact.header.privateDims)
-                harvestFunctionMetas(artifact.header, patchProgram, candidate, functionMetas)
+                harvestFunctionMetas(artifact.header, patchProgram, files.baseName(candidate), functionMetas)
                 loaded.add(
                     LoadedPatch(
-                        name = candidate.fileName.toString(),
+                        name = files.baseName(candidate),
                         functionCount = patchProgram.functions.size,
                         patchInstructionCount =
                             patchProgram.instructionCount - current.instructionCount,
@@ -342,7 +352,7 @@ object ModPatchLoader {
                 // NPE / IndexOutOfBounds / IllegalState 也折成「补丁格式错误」：玩家被指成肇事者、
                 // 缺陷被藏起来，而且全量回退会把上一份可用补丁一起作废。
                 if (!isRejectablePatchFailure(e)) {
-                    LOGGER.log(java.util.logging.Level.SEVERE, "补丁装载遇到非补丁类异常（引擎缺陷）", e)
+                    log.error(LOG_TAG, "补丁装载遇到非补丁类异常（引擎缺陷）", e)
                     throw e
                 }
                 return Result(
@@ -353,7 +363,7 @@ object ModPatchLoader {
                     functionMetas = emptyMap(),
                     loadedPatches = emptyList(),
                     failures = listOf(
-                        "${candidate.fileName}: ${e.message ?: e.toString()}",
+                        "${files.baseName(candidate)}: ${e.message ?: e.toString()}",
                     ),
                     warnings = emptyList(),
                     rolledBack = true,
@@ -377,32 +387,42 @@ object ModPatchLoader {
         )
     }
 
+    /**
+     * 过渡重载：core-vm 内尚未迁 String 的调用方（GameSession 等）仍传 java.nio.file.Path；
+     * 委托 String 主实现（files/log 走主实现默认装配）。跨模块 app/platform 调用点由组长
+     * 统一迁 String 后删除本重载。
+     */
+    fun load(
+        modsDirectory: java.nio.file.Path,
+        base: Program,
+        baseSha256: String,
+        maxPatchFileBytes: Long = ErbModuleContainer.MAX_CONTAINER_BYTES.toLong(),
+    ): Result = load(modsDirectory.toString(), base, baseSha256, maxPatchFileBytes)
+
     // ------------------------------------------------------------------
     // 扫描
     // ------------------------------------------------------------------
 
     /**
-     * 列出 mods 目录里的补丁候选（绝对路径不承诺，原样返回 [Files.list] 的条目），
+     * 列出 mods 目录里的补丁候选（[FileSystemPort.listFiles] 的常规文件绝对路径），
      * 按文件名序（[compareNames]）排序。口径见类 KDoc「扫描口径」。
      *
-     * @throws IOException 路径存在但不是目录，或列不出目录条目
+     * @throws PortIoException 路径存在但不是目录，或列不出目录条目
      */
-    private fun scanPatchFiles(modsDirectory: Path): List<Path> {
-        if (!Files.exists(modsDirectory)) return emptyList()
-        if (!Files.isDirectory(modsDirectory)) {
-            throw IOException("mods 路径不是目录：$modsDirectory")
+    private fun scanPatchFiles(modsDirectory: String, files: FileSystemPort): List<String> {
+        if (!files.exists(modsDirectory)) return emptyList()
+        if (!files.isDirectory(modsDirectory)) {
+            throw PortIoException("mods 路径不是目录：$modsDirectory")
         }
-        val out = ArrayList<Path>()
-        Files.list(modsDirectory).use { stream ->
-            for (p in stream) {
-                val name = p.fileName.toString()
-                if (name.startsWith(".")) continue
-                if (!hasPatchExtension(name)) continue
-                if (!Files.isRegularFile(p)) continue
-                out.add(p)
-            }
+        val out = ArrayList<String>()
+        // listFiles 已只返回常规文件（端口契约），无需再判 isRegularFile。
+        files.listFiles(modsDirectory).forEach { p ->
+            val name = files.baseName(p)
+            if (name.startsWith(".")) return@forEach
+            if (!hasPatchExtension(name)) return@forEach
+            out.add(p)
         }
-        out.sortWith { a, b -> compareNames(a.fileName.toString(), b.fileName.toString()) }
+        out.sortWith { a, b -> compareNames(files.baseName(a), files.baseName(b)) }
         return out
     }
 
@@ -549,26 +569,26 @@ object ModPatchLoader {
     private fun harvestFunctionMetas(
         header: PatchHeader,
         patchProgram: Program,
-        candidate: Path,
+        candidateName: String,
         out: MutableMap<Int, FunctionMetaRecord>,
     ) {
         for (m in header.functionMetas) {
             val f = patchProgram.functions.getOrNull(m.offset)
             if (f == null) {
                 throw IllegalArgumentException(
-                    "${candidate.fileName}: function-metas 的 offset 越出补丁函数表：" +
+                    "$candidateName: function-metas 的 offset 越出补丁函数表：" +
                         "${m.offset}（patch-functions = ${patchProgram.functions.size}，函数 ${m.name}）",
                 )
             }
             if (f.name != m.name) {
                 throw IllegalArgumentException(
-                    "${candidate.fileName}: function-metas 的函数名与补丁体不符：" +
+                    "$candidateName: function-metas 的函数名与补丁体不符：" +
                         "头写 ${m.name}（offset = ${m.offset}），补丁体同序位是 ${f.name}",
                 )
             }
             if (out.put(m.offset, m) != null) {
                 throw IllegalArgumentException(
-                    "${candidate.fileName}: function-metas 的 offset 与更早装载的补丁撞键：" +
+                    "$candidateName: function-metas 的 offset 与更早装载的补丁撞键：" +
                         "${m.offset}（${m.name}）——多张补丁不是合法形态,请把口上源重新导入为一张",
                 )
             }
@@ -587,7 +607,7 @@ private fun isRejectablePatchFailure(e: Exception): Boolean = when (e) {
     is PatchFormatException,
     is PatchIdentityMismatchException,
     is ErbcDecodeException,
-    is IOException,
+    is PortIoException,
     is IllegalArgumentException,
     -> true
     else -> false

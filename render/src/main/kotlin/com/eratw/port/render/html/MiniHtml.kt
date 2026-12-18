@@ -1,10 +1,12 @@
+/** C 档：依赖 core-vm jvmMain 的 com.eratw.port.core.fn（ColorNames/netParseInt64Hex/stripHtmlColorHexPrefix，定义于 core-vm/src/jvmMain/.../core/fn/），待 core.fn 上移 commonMain；Locale.ROOT 已替换为 lowercase()。 */
 package com.eratw.port.render.html
 
 import com.eratw.port.core.fn.ColorNames
+import com.eratw.port.core.fn.netParseInt64Hex
+import com.eratw.port.core.fn.stripHtmlColorHexPrefix
 import com.eratw.port.render.Grid
 import com.eratw.port.render.RunKind
 import com.eratw.port.render.TextRun
-import java.util.Locale
 
 /**
  * mini-HTML → 显示列表段（M4-HTML 路，契约 CONTRACT-M4-B §2 m-html）。
@@ -123,7 +125,7 @@ class MiniHtml(
             }
             val body = text.substring(num + 1, semi)
             num = semi + 1
-            val lower = body.lowercase(Locale.ROOT)
+            val lower = body.lowercase()
             val named = NAMED_ENTITIES[lower]
             if (named != null) {
                 sb.append(named)
@@ -229,7 +231,7 @@ class MiniHtml(
             if (start < html.length && html[start] == '/') {
                 val gt = html.indexOf('>', start + 1)
                 if (gt < 0) return html.length
-                closeTag(html.substring(start + 1, gt).trim().lowercase(Locale.ROOT))
+                closeTag(html.substring(start + 1, gt).trim().lowercase())
                 return gt
             }
             var i = start
@@ -252,7 +254,7 @@ class MiniHtml(
                 attrs = parsed.first
                 i = parsed.second
             }
-            val name = rawName.lowercase(Locale.ROOT)
+            val name = rawName.lowercase()
             // 空标签名（`<>`、`< >`）：HM :1056 跳过整个 switch，直落 :1677 HtmlTagError
             if (name.isEmpty()) throw MiniHtmlException(MiniHtmlErrorKind.TAG_ERROR, html)
             openTag(name, attrs)
@@ -336,7 +338,7 @@ class MiniHtml(
             if (!key.equals("align", ignoreCase = true)) {
                 throw MiniHtmlException(MiniHtmlErrorKind.UNKNOWN_P_ATTRIBUTE, html)
             }
-            align = when (unescape(value).lowercase(Locale.ROOT)) {
+            align = when (unescape(value).lowercase()) {
                 "left" -> MiniHtmlAlign.LEFT
                 "center" -> MiniHtmlAlign.CENTER
                 "right" -> MiniHtmlAlign.RIGHT
@@ -350,7 +352,7 @@ class MiniHtml(
             val frame = FontFrame(-1, -1, null)
             for ((key, rawValue) in attrs) {
                 val value = unescape(rawValue)
-                when (key.lowercase(Locale.ROOT)) {
+                when (key.lowercase()) {
                     "color" -> {
                         if (frame.color >= 0) throw MiniHtmlException(MiniHtmlErrorKind.DUPLICATE_ATTRIBUTE, html)
                         frame.color = stringToColor(value)
@@ -393,7 +395,7 @@ class MiniHtml(
             var yPosPx = false
             for ((key, rawValue) in attrs) {
                 val value = unescape(rawValue)
-                when (key.lowercase(Locale.ROOT)) {
+                when (key.lowercase()) {
                     "src" -> {
                         if (src != null) throw MiniHtmlException(MiniHtmlErrorKind.DUPLICATE_ATTRIBUTE, html)
                         src = value
@@ -484,14 +486,28 @@ class MiniHtml(
         private fun stringToColor(value: String): Int {
             if (value.isEmpty()) throw MiniHtmlException(MiniHtmlErrorKind.COLOR_REQUIRED, html)
             if (value[0] == '#') {
-                // 官方结构照抄：范围检查写在 try 内（:1690-1697），抛出的 OoRColorValue
-                // 被同块的裸 catch 吞掉、实际报 CanNotInterpretNumValue（:1698-1701）。
-                // 即 COLOR_OUT_OF_RANGE 在原版是死代码，这里同样永不抛它。
-                val digits = value.substring(1)
-                val num = parseInt32Hex(digits)
+                // 越界文案是 OoRColorValue（:1676/:1685）而非 CanNotInterpretNumValue：
+                // :1690-1693 是 `catch (CodeEE) { throw; }` **原样重抛**，只有 Format/Overflow
+                // 才被 :1694-1697 转成后者 ⇒ COLOR_OUT_OF_RANGE 在原版**可达**（9 位以上十六进制）。
+                // HM :1663-1667：先剥可选 0x，**剥完的位数**才决定 RGB/ARGB 支（:1672）。
+                val digits = stripHtmlColorHexPrefix(value.substring(1))
+                if (digits.length <= RGB_HEX_DIGITS) {
+                    // RGB 支（HM :1672-1680）：<=6 位恒落 0..0xFFFFFF，越界分支实际不可达。
+                    val num = parseInt32Hex(digits)
+                        ?: throw MiniHtmlException(MiniHtmlErrorKind.COLOR_UNPARSABLE, html)
+                    if (num < 0 || num > RGB_MAX_VALUE) {
+                        throw MiniHtmlException(MiniHtmlErrorKind.COLOR_OUT_OF_RANGE, html)
+                    }
+                    return num
+                }
+                // ARGB 支（HM :1681-1688）：越 0xFFFFFFFF（含 16 个 F 回绕成负数）报越界，
+                // 17 位以上才是解析失败。本层返回 RGB 低 24 位（与本类其余路径同口径）。
+                val wide = netParseInt64Hex(digits)
                     ?: throw MiniHtmlException(MiniHtmlErrorKind.COLOR_UNPARSABLE, html)
-                if (num < 0 || num > 0xFFFFFF) throw MiniHtmlException(MiniHtmlErrorKind.COLOR_UNPARSABLE, html)
-                return num
+                if (wide < 0L || wide > ARGB_MAX_VALUE) {
+                    throw MiniHtmlException(MiniHtmlErrorKind.COLOR_OUT_OF_RANGE, html)
+                }
+                return wide.toInt() and RGB_MASK
             }
             val named = ColorNames.rgb(value)
             if (named != null) return named
@@ -598,6 +614,18 @@ class MiniHtml(
     companion object {
         /** 十六进制字母段的偏移（`a`/`A` 记 10）。 */
         private const val HEX_LETTER_OFFSET: Int = 10
+
+        /** HTML 颜色的 RGB 支位数上限：<= 此值按 RGB，> 此值按 ARGB（HM :1672）。 */
+        private const val RGB_HEX_DIGITS: Int = 6
+
+        /** RGB 上界（HM :1676 的 `i > 0xFFFFFF`）。 */
+        private const val RGB_MAX_VALUE: Int = 0xFFFFFF
+
+        /** 取 RGB 低 24 位（ARGB 支的返回值口径）。 */
+        private const val RGB_MASK: Int = 0xFFFFFF
+
+        /** ARGB 支上界（HM :1685 的 `val > 0xFFFFFFFF`）。 */
+        private const val ARGB_MAX_VALUE: Long = 0xFFFFFFFFL
 
         /**
          * 自封闭裸 `/` 的属性位哨兵（R-F4，见 Parser.readAttributes 的文档）：

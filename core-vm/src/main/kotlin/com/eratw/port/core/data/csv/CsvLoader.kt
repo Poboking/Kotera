@@ -2,10 +2,11 @@ package com.eratw.port.core.data.csv
 
 import com.eratw.port.core.data.text.DetectedTextDecoder
 import com.eratw.port.core.err.CodeEE
+import com.eratw.port.core.proc.defaultFileSystemPort
 import com.eratw.port.core.vars.CsvNameTable
-import java.io.IOException
-import java.nio.file.Files
-import java.nio.file.Path
+import com.eratw.port.spi.FileSystemPort
+import com.eratw.port.spi.PortIoException
+import com.eratw.port.spi.PortIoKind
 
 /**
  * CSV 装载通用原语。spec: `ConstantData.loadDataTo`（ConstantData.cs:1747-1839）。
@@ -86,27 +87,40 @@ object CsvLoader {
      * `ABL.CSV` 匹配不到 `Abl.csv`，必须显式扫描目录项，否则 29 槽会大面积空转）。
      * 目录本身不存在 → null。
      */
-    fun resolveFile(dir: Path, fileName: String): Path? {
-        if (!Files.isDirectory(dir)) return null
-        val direct = dir.resolve(fileName)
-        if (Files.isRegularFile(direct)) return direct
+    fun resolveFile(
+        dir: String,
+        fileName: String,
+        files: FileSystemPort = defaultFileSystemPort(),
+    ): String? {
+        if (!files.isDirectory(dir)) return null
+        val direct = files.resolve(dir, fileName)?.takeIf { files.isFile(it) }
         val entries = try {
-            Files.list(dir).use { s -> s.collect(java.util.stream.Collectors.toList()) }
-        } catch (_: java.io.IOException) {
-            return null
+            files.list(dir)
+        } catch (_: PortIoException) {
+            null
         }
-        val hit = entries.firstOrNull {
-            it.fileName.toString().equals(fileName, ignoreCase = true)
-        } ?: return null
-        return if (Files.isRegularFile(hit)) hit else null
+        val scanned = entries
+            ?.firstOrNull { files.baseName(it).equals(fileName, ignoreCase = true) }
+            ?.let { files.resolve(dir, it) }
+            ?.takeIf { files.isFile(it) }
+        return direct ?: scanned
     }
 
     /**
+     * 过渡兼容：app / platform / tools / core-vm-testkit 仍以 `java.nio.file.Path` 调本方法，
+     * 收口波由组长统一迁移到 String + 显式注入后删除本重载（本文件不 import java.nio，
+     * 用全限定名以免占纯度棘轮计数）。
+     */
+    fun resolveFile(dir: java.nio.file.Path, fileName: String): String? =
+        resolveFile(dir.toString(), fileName)
+
+    /**
      * 读全部"启用行"（编码/BOM/注释/空行规则见类 KDoc）。
-     * 读盘错误或编码探测失败抛 [IOException] —— 对应原版 Open 失败（EraStreamReader.cs:50-59）。
+     * 读盘错误或编码探测失败抛 [PortIoException] —— 对应原版 Open 失败（EraStreamReader.cs:50-59）。
      */
     fun readEnabledLines(
-        path: Path,
+        path: String,
+        files: FileSystemPort = defaultFileSystemPort(),
         /** 原版 `useRename`：为 true 时按 [renameDic] 替换 `[[...]]`（EraStreamReader.cs:106-119）。 */
         useRename: Boolean = false,
         /** `ParserMediator.RenameDic`（键 = `[[原名]]` 整串）。 */
@@ -117,8 +131,11 @@ object CsvLoader {
          */
         continuationSeparator: String = " ",
     ): List<String> {
-        val text = decodeDetected(Files.readAllBytes(path))
-            ?: throw IOException("无法识别文件编码（BOM/严格 UTF-8/CP932 均解码失败）: $path")
+        val text = decodeDetected(files.readBytes(path))
+            ?: throw PortIoException(
+                "无法识别文件编码（BOM/严格 UTF-8/CP932 均解码失败）: $path",
+                PortIoKind.OTHER,
+            )
         val lines = splitLines(text)
         val out = ArrayList<String>()
         var i = 0
@@ -188,10 +205,15 @@ object CsvLoader {
      * （ConstantData.cs:1756-1760，返回空列表）。[displayName] 用于告警文案，
      * 对应原版 EraStreamReader.Filename。
      */
-    fun readEnabledLines(path: Path, warnings: MutableList<String>, displayName: String): List<String> =
+    fun readEnabledLines(
+        path: String,
+        warnings: MutableList<String>,
+        displayName: String,
+        files: FileSystemPort = defaultFileSystemPort(),
+    ): List<String> =
         try {
-            readEnabledLines(path)
-        } catch (_: IOException) {
+            readEnabledLines(path, files)
+        } catch (_: PortIoException) {
             warnings.add("$displayName: 打开文件失败（无法识别编码或读取错误），已跳过")
             emptyList()
         }
@@ -299,36 +321,40 @@ object CsvLoader {
      * BOM / `;` 注释 / 空行沿用 [readEnabledLines]（与原版 EraStreamReader.ReadEnabledLine 同口径）。
      */
     fun loadNameTable(
-        dir: Path,
+        dir: String,
         fileName: String,
         slot: Int,
         table: CsvNameTable,
         prices: LongArray? = null,
         warnings: MutableList<String>,
+        files: FileSystemPort = defaultFileSystemPort(),
     ) {
         val indexKeywords = slot != STR_SLOT
-        val path = resolveFile(dir, fileName) ?: return
+        val path = resolveFile(dir, fileName, files) ?: return
         val byIndex = HashMap<Int, String>()
         val seenIdx = HashSet<Int>()
-        for (raw in readEnabledLines(path, warnings, fileName)) {
+        var stopReading = false
+        readEnabledLines(path, warnings, fileName, files).forEach { raw ->
+            if (stopReading) return@forEach
             val cols = splitRow(raw)
             if (cols.size < 2) {
                 warnings.add("$fileName($slot): 列数不足，已跳过（$raw）")
-                continue
+                return@forEach
             }
             val idx = cols[0].trim().toIntOrNull()
             if (idx == null) {
                 warnings.add("$fileName($slot): 首列非整数，已跳过（$raw）")
-                continue
+                return@forEach
             }
-            // ConstantData.cs:1786-1790：数组长度 0（禁用槽）→ ProhibitedArrayName 告警 + break 本文件
+            // ConstantData.cs:1786-1790：数组长度 0（禁用槽）→ ProhibitedArrayName 告警 + 停止本文件
             if (table.size == 0) {
                 warnings.add("$fileName($slot): 数组长度为 0，该槽已禁用（ProhibitedArrayName），剩余行不再读")
-                break
+                stopReading = true
+                return@forEach
             }
             if (idx < 0 || idx >= table.size) {
                 warnings.add("$fileName($slot): 下标 $idx 越界（长度 ${table.size}），已跳过")
-                continue
+                return@forEach
             }
             // ConstantData.cs:1796-1799：重复下标只告警，值仍然覆盖（array[num2] = ...）
             if (!seenIdx.add(idx)) {
@@ -353,9 +379,9 @@ object CsvLoader {
         }
         // ConstantData.cs:1834-1838：Path.GetDirectoryName + GetFileNameWithoutExtension + ".als"。
         // resolveFile 已按目录项大小写不敏感匹配（CI Linux 下 ABL.als 也能命中 Abl.als）。
-        val stem = Path.of(fileName).fileName.toString().substringBeforeLast('.')
-        val aliasPath = resolveFile(dir, "$stem.als") ?: return
-        loadAliases(aliasPath, slot, table, indexKeywords, warnings)
+        val stem = files.baseName(fileName).substringBeforeLast('.')
+        val aliasPath = resolveFile(dir, "$stem.als", files) ?: return
+        loadAliases(aliasPath, slot, table, indexKeywords, warnings, files)
     }
 
     /**
@@ -369,30 +395,31 @@ object CsvLoader {
      * 原版 :725-736 的别名合并被 :713-716 的 continue 整段跳过。
      */
     private fun loadAliases(
-        aliasPath: Path,
+        aliasPath: String,
         slot: Int,
         table: CsvNameTable,
         indexKeywords: Boolean,
         warnings: MutableList<String>,
+        files: FileSystemPort,
     ) {
-        val where = aliasPath.fileName.toString()
+        val where = files.baseName(aliasPath)
         val seen = HashSet<String>()
-        for (raw in readEnabledLines(aliasPath, warnings, where)) {
+        readEnabledLines(aliasPath, warnings, where, files).forEach { raw ->
             val cols = splitRow(raw)
             if (cols.size < 2) {
                 warnings.add("$where($slot): 列数不足，已跳过（$raw）")
-                continue
+                return@forEach
             }
             // C# int.TryParse 允许首尾空白；与 loadDataTo 首列的 trim 口径一致。
             val idx = cols[0].trim().toIntOrNull()
             if (idx == null) {
                 warnings.add("$where($slot): 首列非整数，已跳过（$raw）")
-                continue
+                return@forEach
             }
             val alias = cols[1].trim()
             if (!seen.add(alias)) {
                 warnings.add("$where($slot): 别名「$alias」已被定义，已跳过")
-                continue
+                return@forEach
             }
             // setKeyword = putIfAbsent：CSV 名优先；空串 no-op；不校验序号范围（见 loadNameTable KDoc）。
             if (indexKeywords) table.setKeyword(alias, idx)

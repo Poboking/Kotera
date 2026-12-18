@@ -3,8 +3,13 @@ package com.eratw.port.core.host
 import com.eratw.port.core.diag.LockWatch
 import com.eratw.port.core.err.CodeEE
 import com.eratw.port.core.image.DemotedPngPixels
-import java.util.zip.CRC32
-import java.util.zip.Deflater
+import com.eratw.port.core.proc.defaultCompressionPort
+import com.eratw.port.spi.ByteSink
+import com.eratw.port.spi.CompressionPort
+import kotlin.math.PI
+import kotlin.math.roundToInt
+import kotlin.math.cos
+import kotlin.math.sin
 
 /**
  * 图形缓冲 / Sprite / CBG 的软件实现（纯 JVM，无 Android / AWT 依赖）。
@@ -28,6 +33,18 @@ import java.util.zip.Deflater
 
 /** ARGB 颜色转无符号 32 位（原版 `ToArgb() & 0xFFFFFFFF`）。 */
 fun unsignedArgb(argb: Int): Long = argb.toLong() and 0xFFFFFFFFL
+
+/** 半圈度数：度→弧度换算的分母（等价 `Math.toRadians` 的 `PI / 180`）。 */
+private const val DEGREES_IN_HALF_TURN = 180.0
+
+/** 8 位通道满值（Float），`(v * 255f).roundToInt()` 的乘数。 */
+private const val CHANNEL_MAX_F = 255f
+
+/** 32 位无符号十六进制位宽（`toSaveText` 的每像素列宽）。 */
+private const val HEX_DIGITS_IN_INT = 8
+
+/** 十六进制基数。 */
+private const val HEX_RADIX = 16
 
 /**
  * 宿主侧**二进制写**能力（GSAVE 落真 PNG 的通道）。
@@ -278,7 +295,7 @@ class GraphicsBuffer(
     /**
      * 「本缓冲有一发出堆还在飞」的闸（见 [submitSpill]）：同一张 PNG 不许并发重复写盘。
      *
-     * 只在 `demotePixelsToPng` 的提交点与 `adoptOffHeap` 的回调收尾处动，中间不读 —— 目的是
+     * 只在 `demotePixelsToPng` 的提交点与 `claimOffHeap` 的回调收尾处动，中间不读 —— 目的是
      * 把「每问一次就再递一次」压成「落地前只递一次」，不是做状态机。
      */
     private val spillInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -357,6 +374,17 @@ class GraphicsBuffer(
             // 无锁快路径：一次取引用即自洽快照；未创建/已 dispose 给空数组，绝不触发解码。
             val fast = surface ?: return EMPTY_PIXELS
             if (fast.pendingPixels == null) return fast.pixelData
+            // MEMBUDGET-1 接线（A 相，2026-12-18）：延迟源真正落地前过门禁。acquire 在缓冲
+            // 监视器**外**做（shed 回调可能去逐出别的缓冲、要拿别人的监视器；持本锁调它会锁序互撞）。
+            // 未武装时 request 必发票据，行为与接线前逐字相同；武装后额度不足抛 ImageLoadFailure。
+            val ledger = MemoryGovernor.ledger
+            val grant = DecodeGate.acquire(
+                ledger = ledger,
+                resource = "gfx:$id:pixels:${fast.width}x${fast.height}",
+                peak = DecodeGate.estimatePeak(fast.width, fast.height),
+                cap = MemoryGovernor.pixelCapBytes(),
+                shed = MemoryGovernor::shed,
+            )
             // FEEL1-L3 探针（只观测，锁的粒度/顺序/语义一字未动）：未挂载时 watch == null
             // ⇒ 不取时钟、不进 LockWatch、零分配；两个早退分支（已 dispose / 无延迟源）没在
             // 锁里干活，按 LockWatch 类 KDoc「早退不记样本」的口径直接跳过。
@@ -364,60 +392,78 @@ class GraphicsBuffer(
             val enterNs = if (watch === null) 0L else System.nanoTime()
             var acquiredNs = 0L
             var decodeTag = 0L
-            val decoded = synchronized(this) {
-                if (watch !== null) acquiredNs = System.nanoTime()
-                val cur = surface ?: return EMPTY_PIXELS
-                val load = cur.pendingPixels ?: return cur.pixelData
-                // 解码全程持锁 ⇒ 同一代只解一次；create/dispose 的换代在锁外排队，
-                // 醒来后看到的一定是解码完成后的状态，不会再出现「解完才发现已被 dispose」。
-                val loadW = cur.width
-                val loadH = cur.height
-                val decoded = try {
-                    load()
-                } catch (t: Throwable) {
-                    // 宿主解码器是实现方（Android 侧 BitmapFactory / 桌面侧纯 JVM PNG），
-                    // 抛异常一律按「读不出这张图」处理，不让它穿到 VM 线程或 UI 线程。
-                    null
-                }
-                // `decoded != null` 同时承担判据与智能转换：写成先算 `usable` 再 `&& decoded != null`
-                // 会让编译器报「Condition is always 'true'」（HEAD 既有的冗余条件），语义逐字不变。
-                val next = if (decoded != null && decoded.size == loadW * loadH) {
-                    Surface(loadW, loadH, decoded, null, cur.deferredSource)
-                } else {
-                    // 解码失败：原版这一行在装载期就被丢弃（AppContents.cs:274-278，`LoadImage`
-                    // 抛异常折成 null 后 `continue`）。延迟源拿不到像素，这里退化成同尺寸全透明图，
-                    // 保持 `pixels.length == width * height` 这条不变量 —— 下游按尺寸索引
-                    // （`GDRAWSPRITE` 的 arraycopy、`SpriteBitmapSource` 建 Bitmap）才不会越界；
-                    // 全透明在屏上等价于「没画」。失败结果同样清掉源，免得每次访问都重试解码
-                    // （`GCREATEFROMFILE` 读不出图时折成 0 同口径，FunctionMethodCreator.cs:6905）。
-                    //
-                    // W4 错误可见性（契约 §3.3 第一类）：原版语义要求的空白图**保留**，但不再静默 ——
-                    // 记一笔到池级 [poolSourceMisses]（`GraphicsPool.stats().sourceMisses` 可见），
-                    // 语义即契约的 `reason=BASELINE_BLANK`。注意此处**不会**与 `blitFrom` 的
-                    // 同一计数器重复：本分支发出的是**同尺寸**透明图，那里
-                    // `srcPixels.size != srcW * srcH` 的判式不成立。
-                    poolSourceMisses?.incrementAndGet()
-                    val transparent = try {
-                        IntArray(loadW * loadH)
-                    } catch (t: Throwable) {
-                        // 连透明图都分配不出来（真机堆已满）：退回「未创建」，让下游画写入口
-                        // 全部静默早退。尺寸与像素在同一代里成对清零，读者不会拿到半套状态。
-                        // 这是**像素层**的「缺图降级」，只允许影响这一笔能否画出内容；
-                        // 脚本可见的 `SPRITECREATED / SPRITEWIDTH / SPRITEHEIGHT` 由
-                        // [SpritePool.Sprite.isCreated] 的 SpriteF 登记期口径独立兜住
-                        // （ASpriteSingle.cs:24-34 的官方语义）——不许把整张 CSV 父图切出来的
-                        // sprite 一起判死，否则 `Toolkits.ERB:135` 会拿到 0 分母。
-                        // W4：连透明图都建不出时再记一笔，诊断上表现为同一资源两笔（解码失败 +
-                        // 分配失败），这是有意的——两件事都发生了，账上不该只留一件。
-                        poolSourceMisses?.incrementAndGet()
-                        publishSurfaceLocked(Surface(0, 0, EMPTY_PIXELS, null, null))
+            val decoded = try {
+                synchronized(this) {
+                    if (watch !== null) acquiredNs = System.nanoTime()
+                    val cur = surface
+                    if (cur == null) {
+                        // 已 dispose：本票据没有承载任何解码，按空成功结清（幂等，不影响计数）。
+                        DecodeGate.settle(ledger, grant, success = true, finalBytes = 0L)
                         return EMPTY_PIXELS
                     }
-                    Surface(loadW, loadH, transparent, null, null)
+                    val load = cur.pendingPixels
+                    if (load == null) {
+                        // 并发的另一线程已解完这一代：本票据空结清，返回现成像素。
+                        DecodeGate.settle(ledger, grant, success = true, finalBytes = 0L)
+                        return cur.pixelData
+                    }
+                    // 解码全程持锁 ⇒ 同一代只解一次；create/dispose 的换代在锁外排队，
+                    // 醒来后看到的一定是解码完成后的状态，不会再出现「解完才发现已被 dispose」。
+                    val loadW = cur.width
+                    val loadH = cur.height
+                    val decoded = try {
+                        load()
+                    } catch (t: Throwable) {
+                        // 宿主解码器是实现方（Android 侧 BitmapFactory / 桌面侧纯 JVM PNG），
+                        // 抛异常一律按「读不出这张图」处理，不让它穿到 VM 线程或 UI 线程。
+                        null
+                    }
+                    // `decoded != null` 同时承担判据与智能转换：写成先算 `usable` 再 `&& decoded != null`
+                    // 会让编译器报「Condition is always 'true'」（HEAD 既有的冗余条件），语义逐字不变。
+                    val next = if (decoded != null && decoded.size == loadW * loadH) {
+                        DecodeGate.settle(ledger, grant, success = true, finalBytes = loadW.toLong() * loadH * 4L)
+                        Surface(loadW, loadH, decoded, null, cur.deferredSource)
+                    } else {
+                        DecodeGate.settle(ledger, grant, success = false)
+                        // 解码失败：原版这一行在装载期就被丢弃（AppContents.cs:274-278，`LoadImage`
+                        // 抛异常折成 null 后 `continue`）。延迟源拿不到像素，这里退化成同尺寸全透明图，
+                        // 保持 `pixels.length == width * height` 这条不变量 —— 下游按尺寸索引
+                        // （`GDRAWSPRITE` 的 arraycopy、`SpriteBitmapSource` 建 Bitmap）才不会越界；
+                        // 全透明在屏上等价于「没画」。失败结果同样清掉源，免得每次访问都重试解码
+                        // （`GCREATEFROMFILE` 读不出图时折成 0 同口径，FunctionMethodCreator.cs:6905）。
+                        //
+                        // W4 错误可见性（契约 §3.3 第一类）：原版语义要求的空白图**保留**，但不再静默 ——
+                        // 记一笔到池级 [poolSourceMisses]（`GraphicsPool.stats().sourceMisses` 可见），
+                        // 语义即契约的 `reason=BASELINE_BLANK`。注意此处**不会**与 `blitFrom` 的
+                        // 同一计数器重复：本分支发出的是**同尺寸**透明图，那里
+                        // `srcPixels.size != srcW * srcH` 的判式不成立。
+                        poolSourceMisses?.incrementAndGet()
+                        val transparent = try {
+                            IntArray(loadW * loadH)
+                        } catch (t: Throwable) {
+                            // 连透明图都分配不出来（真机堆已满）：退回「未创建」，让下游画写入口
+                            // 全部静默早退。尺寸与像素在同一代里成对清零，读者不会拿到半套状态。
+                            // 这是**像素层**的「缺图降级」，只允许影响这一笔能否画出内容；
+                            // 脚本可见的 `SPRITECREATED / SPRITEWIDTH / SPRITEHEIGHT` 由
+                            // [SpritePool.Sprite.isCreated] 的 SpriteF 登记期口径独立兜住
+                            // （ASpriteSingle.cs:24-34 的官方语义）——不许把整张 CSV 父图切出来的
+                            // sprite 一起判死，否则 `Toolkits.ERB:135` 会拿到 0 分母。
+                            // W4：连透明图都建不出时再记一笔，诊断上表现为同一资源两笔（解码失败 +
+                            // 分配失败），这是有意的——两件事都发生了，账上不该只留一件。
+                            poolSourceMisses?.incrementAndGet()
+                            publishSurfaceLocked(Surface(0, 0, EMPTY_PIXELS, null, null))
+                            return EMPTY_PIXELS
+                        }
+                        Surface(loadW, loadH, transparent, null, null)
+                    }
+                    publishSurfaceLocked(next)
+                    if (watch !== null) decodeTag = loadW.toLong() * loadH
+                    next.pixelData
                 }
-                publishSurfaceLocked(next)
-                if (watch !== null) decodeTag = loadW.toLong() * loadH
-                next.pixelData
+            } catch (t: Throwable) {
+                // 非预期异常（publish 换代等）：票据按失败归还（幂等，已结清的票据不受影响）。
+                DecodeGate.settle(ledger, grant, success = false)
+                throw t
             }
             // 记录点在监视器**外侧**（LockWatch 的叶锁不变式 + QueueInputSink 的回调锁外口径）。
             if (watch !== null) {
@@ -524,9 +570,21 @@ class GraphicsBuffer(
         dispose()
         val need = w.toLong() * h.toLong() * 4L
         pixelAllocationRefusal(need)?.let { throw CodeEE(it) }
+        // MEMBUDGET-1 接线（A 相，2026-12-18）：像素分配前过门禁（账本 = MemoryGovernor 唯一实例）。
+        // 未武装（ledger.enabled=false）时 request 必发票据、行为与接线前逐字相同；
+        // 武装后拿不到额度按契约抛 ImageLoadFailure（不返回假画布），成功则原子转交为 EVICTABLE。
+        val ledger = MemoryGovernor.ledger
+        val grant = DecodeGate.acquire(
+            ledger = ledger,
+            resource = "gfx:$id:create:${w}x${h}",
+            peak = need,
+            cap = MemoryGovernor.pixelCapBytes(),
+            shed = MemoryGovernor::shed,
+        )
         val px = try {
             IntArray(w * h)
         } catch (_: OutOfMemoryError) {
+            DecodeGate.settle(ledger, grant, success = false)
             // 不静默、不给假画布、不重试：按原版语义（GraphicsImage.cs:109 的 new Bitmap 抛
             // OutOfMemoryException）折成携带堆读数的可诊断错误，让上报面拿到 CodeEE + ERB 帧栈。
             throw CodeEE(
@@ -534,7 +592,11 @@ class GraphicsBuffer(
                     "Java 堆已用 ${heapUsedBytes() shr 20} MiB / 上限 " +
                     "${Runtime.getRuntime().maxMemory() shr 20} MiB）",
             )
+        } catch (t: Throwable) {
+            DecodeGate.settle(ledger, grant, success = false)
+            throw t
         }
+        DecodeGate.settle(ledger, grant, success = true, finalBytes = need)
         synchronized(this) { publishSurfaceLocked(Surface(w, h, px, null, null)) }
     }
 
@@ -898,7 +960,39 @@ class GraphicsBuffer(
         admission: DemoteAdmission = DemoteAdmission.currentHeap(),
     ): Long {
         // 第一段：持缓冲锁，只编码 + 发布堆内载荷。锁内零 IO（见 KDoc）。
-        val outcome = if (isDemotable()) synchronized(this) { demoteLocked(admission) } else null
+        // MEMBUDGET-1 接线（A 相，2026-12-18）：编码前过门禁（账本 = MemoryGovernor 唯一实例）。
+        // 峰值按「像素 + 一份同尺寸 PNG 产物」的保守 K=2 估（DecodeGate.estimatePeak，见报告 A3）；
+        // 未武装时 request 必发票据，行为与接线前逐字相同；武装后拿不到额度抛 ImageLoadFailure
+        // （由预算闸按「这张退不了」处理，不静默假装已降级）。
+        val ledger = MemoryGovernor.ledger
+        val demotable = isDemotable()
+        val grant = if (demotable) {
+            val cur = surface
+            DecodeGate.acquire(
+                ledger = ledger,
+                resource = "gfx:$id:demote",
+                peak = if (cur != null) DecodeGate.estimatePeak(cur.width, cur.height) else 0L,
+                cap = MemoryGovernor.scratchCapBytes(),
+                shed = MemoryGovernor::shed,
+            )
+        } else {
+            null
+        }
+        val outcome = try {
+            if (demotable) synchronized(this) { demoteLocked(admission) } else null
+        } catch (t: Throwable) {
+            if (grant != null) DecodeGate.settle(ledger, grant, success = false)
+            throw t
+        }
+        if (grant != null) {
+            val spilled = outcome?.spill
+            if (outcome != null) {
+                // 成功：编码产物若落堆内按 png.size 记账（堆外落地口径见 PngPayloadStore）。
+                DecodeGate.settle(ledger, grant, success = true, finalBytes = spilled?.png?.size?.toLong() ?: 0L)
+            } else {
+                DecodeGate.settle(ledger, grant, success = false)
+            }
+        }
         val demoted = outcome?.spill
         if (demoted != null) {
             // 第二段：锁外提交出堆；落地回调里短锁换代（通道缺省 = 同步 spill 的替身实现）。
@@ -976,12 +1070,12 @@ class GraphicsBuffer(
      * 在一次静默窗内可能被连问几十次；落盘是毫秒级、且通道是**异步车道**，前一发的回调还没
      * 回来时后面每一问都会再 `spillAsync` 一份同一张 PNG —— 队列里攒一堆同内容的写盘任务，
      * 落地后除第一发之外全部走 `close()` 丢弃（正确但纯浪费，且在贴顶时正抢同一份堆）。
-     * 回调必定到达（[PngPayloadStore.spillAsync] 契约），闸在 [adoptOffHeap] 的 finally 里放。
+     * 回调必定到达（[PngPayloadStore.spillAsync] 契约），闸在 [claimOffHeap] 的 finally 里放。
      */
     private fun submitSpill(payloadStore: PngPayloadStore?, demoted: DemotedPng) {
         if (payloadStore == null) return
         if (!spillInFlight.compareAndSet(false, true)) return
-        runCatching { payloadStore.spillAsync(demoted.png) { payload -> adoptOffHeap(demoted, payload) } }
+        runCatching { payloadStore.spillAsync(demoted.png) { payload -> claimOffHeap(demoted, payload) } }
             .onFailure { spillInFlight.set(false) }
     }
 
@@ -1018,7 +1112,7 @@ class GraphicsBuffer(
     /**
      * 第一段的主体（**调用方必须持有本实例监视器**）：准入判定 → 编码 → 发布**堆内**降级代。
      *
-     * 只做这三件事，**不碰** [PngPayloadStore] —— 写盘 + mmap 是 [adoptOffHeap] 的事，
+     * 只做这三件事，**不碰** [PngPayloadStore] —— 写盘 + mmap 是 [claimOffHeap] 的事，
      * 必须在锁外、在后台车道上做（见 [demotePixelsToPng] 的「两段式」KDoc）。
      *
      * 编码之后的**小对象分配**（`DemotedPngPixels` / [DemotedPng] / `Surface`）也按「这张退不了」
@@ -1132,16 +1226,16 @@ class GraphicsBuffer(
      *
      * 关闭责任用 `try/finally` 兜住而不是「if 分支里记账」：这一发跑在通道的后台车道上，
      * 任何从换代口穿出来的异常都会被车道吞掉（它的契约就是「不得抛」），吞掉之后这个
-     * 载荷就再没人经手 —— 映射与临时文件会一路活到 GC。`adopted` 只在换代成功后置真，
+     * 载荷就再没人经手 —— 映射与临时文件会一路活到 GC。`claimed` 只在换代成功后置真，
      * 于是「抛了」与「这一代已被抢走」走同一条 close 路。
      */
-    private fun adoptOffHeap(demoted: DemotedPng, payload: PngPayloadStore.Payload?) {
+    private fun claimOffHeap(demoted: DemotedPng, payload: PngPayloadStore.Payload?) {
         if (payload == null) {
             // 通道拒收 / IO 失败：保持堆内闭包；放闸让下一趟（零编码）再递一次。
             spillInFlight.set(false)
             return
         }
-        var adopted = false
+        var claimed = false
         try {
             synchronized(this) {
                 val cur = surface
@@ -1156,11 +1250,11 @@ class GraphicsBuffer(
                         ),
                         retainedPayloadBytes = 0L,
                     )
-                    adopted = true
+                    claimed = true
                 }
             }
         } finally {
-            if (!adopted) runCatching { payload.close() }
+            if (!claimed) runCatching { payload.close() }
             spillInFlight.set(false)
         }
     }
@@ -1569,9 +1663,9 @@ class GraphicsBuffer(
         if (src.width <= 0 || src.height <= 0) return
         // 不在这里 markDirty：采样全落源外（大角度转出画布）时一个像素都不写；
         // 作废由真正落笔的 blendPixel 负责（类 KDoc 的画写不变量）。
-        val rad = Math.toRadians(angleDegrees.toDouble())
-        val cos = Math.cos(rad)
-        val sin = Math.sin(rad)
+        val rad = angleDegrees.toDouble() * PI / DEGREES_IN_HALF_TURN
+        val cos = cos(rad)
+        val sin = sin(rad)
         for (ty in 0 until height) {
             for (tx in 0 until width) {
                 val dx = tx - cx
@@ -1657,7 +1751,7 @@ class GraphicsBuffer(
      * - **每扫描线 filter 类型 0（None）**：GDI+ 的 filter 选择是编码器内部启发式
      *   （反编译无行号、也无基准读数），复刻它既不可验证也无收益；像素级等价即够
      *   （契约 §4 A4 的像素近似口径）；
-     * - **zlib 用 [Deflater] 默认级别**，逐行喂入：不物化整幅 RGBA 原始流
+     * - **zlib 用 Deflater 默认级别**，逐行喂入：不物化整幅 RGBA 原始流
      *   （8192×8192 的扫描线是 256 MB，一次分配就会在真机堆上炸）。
      *
      * ## 失败口径
@@ -1701,13 +1795,16 @@ class GraphicsBuffer(
      * 产出的**字节**与 [toSavePng] 逐字相同（同一套 Deflater 参数、同一份逐行 RGBA 输入、
      * 同一套块结构）；上限只决定「要不要做」，不改「做成什么样」。
      */
-    private fun encodePng(maxEncodedBytes: Long): ByteArray? {
+    private fun encodePng(
+        maxEncodedBytes: Long,
+        compression: CompressionPort = defaultCompressionPort(),
+    ): ByteArray? {
         check(width > 0 && height > 0) { "未创建的缓冲不能编码 PNG（${width}x$height）" }
         // 像素数组取**一次**再进循环：旧写法是 `pixels[base + x]` —— 每格一次属性取值
         // （volatile 读 surface + 两次判空），一张 600×600 就是 36 万次。2026-12-02 的
         // 真机栈帧正落在这条循环里（`toSavePng:1431`），把它提成局部变量是纯收益。
         val px = pixels
-        val sink = PngByteSink(PNG_HEADER_RESERVED)
+        val sink = PngByteSink(PNG_HEADER_RESERVED, compression)
         // PNG 文件签名（PNG 规范 5.2）：89 50 4E 47 0D 0A 1A 0A
         sink.write(PNG_SIGNATURE)
         sink.writeChunk("IHDR", ihdrBytes())
@@ -1717,12 +1814,12 @@ class GraphicsBuffer(
         sink.writeIntBe(0)
         sink.write(IDAT_TAG)
         val dataStart = sink.length
-        if (!deflateInto(sink, px, maxEncodedBytes)) return null
+        if (!deflateInto(sink, px, maxEncodedBytes, compression)) return null
         val dataLength = sink.length - dataStart
         sink.putIntBe(lengthAt, dataLength)
         // CRC32 覆盖「类型 + 数据」，不含长度字段（PNG 规范 5.3）。
-        val crc = CRC32()
-        crc.update(IDAT_TAG)
+        val crc = compression.openCrc32()
+        crc.update(IDAT_TAG, 0, IDAT_TAG.size)
         crc.update(sink.buffer, dataStart, dataLength)
         sink.writeIntBe(crc.value.toInt())
         sink.writeChunk("IEND", ByteArray(0))
@@ -1748,43 +1845,32 @@ class GraphicsBuffer(
      * @return false = 产物超过 [maxEncodedBytes]（中途放弃，不留半开资源：deflater 在
      *   finally 里收尾，攒到的那块随本函数返回成垃圾）。
      */
-    private fun deflateInto(sink: PngByteSink, px: IntArray, maxEncodedBytes: Long): Boolean {
-        val deflater = Deflater()
+    private fun deflateInto(
+        sink: PngByteSink,
+        px: IntArray,
+        maxEncodedBytes: Long,
+        compression: CompressionPort,
+    ): Boolean {
+        // zlib 默认级别（nowrap=false，PNG IDAT 带 zlib 头）；会话内部以与旧 Deflater 同参的
+        // 缓冲泵出，逐行喂入、不中途 flush，输出字节与旧写法逐字节相同。
+        val session = compression.openZlibEncoder(
+            CompressionPort.DEFAULT_LEVEL,
+            false,
+            ByteSink { b, o, l -> sink.write(b, o, l) },
+        )
         try {
             val row = ByteArray(1 + width * BYTES_PER_PIXEL)
-            val buf = ByteArray(DemoteAdmission.DEFLATE_OUTPUT_BUFFER_BYTES.toInt())
             for (y in 0 until height) {
                 fillRow(row, px, y)
-                deflater.setInput(row)
-                if (!pump(deflater, sink, buf, maxEncodedBytes) { deflater.needsInput() }) return false
+                session.write(row, 0, row.size)
+                if (sink.length + DemoteAdmission.PNG_TAIL_BYTES > maxEncodedBytes) return false
             }
-            deflater.finish()
-            return pump(deflater, sink, buf, maxEncodedBytes) { deflater.finished() }
+            session.finish()
+            return sink.length + DemoteAdmission.PNG_TAIL_BYTES <= maxEncodedBytes
         } finally {
-            deflater.end()
+            // 成功时 finish() 已结束（abort 幂等空操作）；超限 / 异常路径释放底层 deflate 状态。
+            session.abort()
         }
-    }
-
-    /**
-     * 从 deflater 里抽压缩输出写进 [sink]，直到 [done] 成立。
-     *
-     * 两处调用口径不同：喂行阶段以「输入已吃完」为终止（`needsInput`），收尾阶段以
-     * 「压缩流已完」为终止（`finished`）—— 与旧写法的两段循环逐字对应。
-     */
-    private fun pump(
-        deflater: Deflater,
-        sink: PngByteSink,
-        buf: ByteArray,
-        maxEncodedBytes: Long,
-        done: () -> Boolean,
-    ): Boolean {
-        while (!done()) {
-            val n = deflater.deflate(buf)
-            if (n <= 0) break
-            sink.write(buf, 0, n)
-            if (sink.length + DemoteAdmission.PNG_TAIL_BYTES > maxEncodedBytes) return false
-        }
-        return true
     }
 
     /** 把第 [y] 行像素按 RGBA 逐通道写进 [row]（首字节是 filter 标记）。 */
@@ -1823,9 +1909,7 @@ class GraphicsBuffer(
         sb.append(SAVE_MAGIC).append('\n')
         sb.append(width).append(' ').append(height).append('\n')
         for (v in pixels) {
-            val h = Integer.toHexString(v)
-            for (k in h.length until 8) sb.append('0')
-            sb.append(h).append('\n')
+            sb.append(v.toUInt().toString(HEX_RADIX).padStart(HEX_DIGITS_IN_INT, '0')).append('\n')
         }
         return sb.toString()
     }
@@ -2134,7 +2218,7 @@ class GraphicsBuffer(
             // `(float)long / 256f`：1.824 FunctionMethodCreator.cs:9432、蛇版
             // Creator.Method.cs:7054（二维）/ :7083（三维））；NaN 走夹取会原样漏到 round 里，显式折 0。
             val v = if (f.isNaN()) 0f else f.coerceIn(0f, 1f)
-            return Math.round(v * 255f)
+            return (v * CHANNEL_MAX_F).roundToInt()
         }
 
         /**
@@ -2180,7 +2264,7 @@ class GraphicsBuffer(
  * - [credential]：发布出去的那一代的凭据本体。第二段换代前按**引用**比对
  *   `surface.pendingPixels === credential`，判「这一代还是不是当初那一代」——
  *   晋升 / 重画 / dispose 都会换对象，换了就说明产物已经没主，见
- *   [GraphicsBuffer.adoptOffHeap]。
+ *   [GraphicsBuffer.claimOffHeap]。
  */
 private class DemotedPng(
     val pixels: Long,
@@ -2545,11 +2629,27 @@ class GraphicsPool {
             for (buffer in buffers.values) {
                 if (residentPixelBytes.get() <= budgetBytes) break
                 if (buffer === protect) continue
-                freed += buffer.demotePixelsToPng(payloadStore, admission)
+                freed += demoteOrRefuse(buffer, payloadStore, admission)
                 if (System.nanoTime() >= deadline) break
             }
         }
         return freed
+    }
+
+    /**
+     * 预算闸的一张降级候选：门禁拒单（[ImageLoadFailure]）按「这张退不了」处理 ——
+     * 记一笔到 [MemoryGovernor.noteDemoteRefusal] 并返回 0，让循环继续试下一张；其余异常
+     * （含 Error）原样上抛。不静默吞、不假装已降级（返回 0 ⇒ 不计入释放字节）。
+     */
+    private fun demoteOrRefuse(
+        buffer: GraphicsBuffer,
+        payloadStore: PngPayloadStore?,
+        admission: DemoteAdmission,
+    ): Long = try {
+        buffer.demotePixelsToPng(payloadStore, admission)
+    } catch (f: ImageLoadFailure) {
+        MemoryGovernor.noteDemoteRefusal(f)
+        0L
     }
 
     /**
@@ -2672,7 +2772,7 @@ class GraphicsPool {
             for (buffer in buffers.values) {
                 if (residentPixelBytes.get() <= budget) break
                 if (buffer === protect) continue
-                freed += buffer.demotePixelsToPng(payloadStore, admission)
+                freed += demoteOrRefuse(buffer, payloadStore, admission)
                 if (System.nanoTime() >= deadline) break
             }
         }
@@ -3032,7 +3132,10 @@ class GraphicsPool {
  * `aux:sprite` 簇（该类 KDoc「不新增实例字段是本池的硬纪律」一节），本类是
  * 参数不是字段，池的登记形状一个字没动。
  */
-class SpriteEvictScratch {
+class SpriteEvictScratch(
+    /** 护单表 gid 增删回调（MEMBUDGET-1 三源 hook；缺省 = 不镜像，行为与接线前逐字相同）。 */
+    private val onGuardChanged: ((Int, Boolean) -> Unit)? = null,
+) {
 
     private var candidateTable = arrayOfNulls<GraphicsBuffer>(0)
     private var candidateOrder = arrayOfNulls<GraphicsBuffer>(0)
@@ -3042,6 +3145,12 @@ class SpriteEvictScratch {
 
     /** 清空两张表的**内容**（容量保留——缩表就等于把稳态零分配还回去）。 */
     fun clear() {
+        // MEMBUDGET-1 三源 hook：清表前把仍在护单表里的 gid 逐个摘出镜像（先读后清）。
+        if (onGuardChanged != null) {
+            for (i in guardTable.indices) {
+                guardTable[i]?.let { onGuardChanged.invoke(it.id, false) }
+            }
+        }
         java.util.Arrays.fill(candidateTable, null)
         java.util.Arrays.fill(guardTable, null)
         candidateSize = 0
@@ -3130,6 +3239,7 @@ class SpriteEvictScratch {
         if (guardTable[slot] === buffer) return false
         guardTable[slot] = buffer
         guardSize++
+        onGuardChanged?.invoke(buffer.id, true)
         return true
     }
 
@@ -4323,7 +4433,10 @@ fun seedGoldenRuntimeSprites(aux: RuntimeAux, count: Int): SpritePool =
  * 块结构、Deflater 参数、逐行 RGBA 输入都旧写法逐字一致 ⇒ PNG 产物**逐字节相同**
  * （GSAVE 落盘字节、降级载荷字节两条契约都不受影响）。
  */
-private class PngByteSink(initialCapacity: Int) {
+private class PngByteSink(
+    initialCapacity: Int,
+    private val compression: CompressionPort,
+) {
 
     /** 底层数组；容量按倍增增长（与 BAOS 同口径），`size` 是有效长度。 */
     private var buf: ByteArray = ByteArray(if (initialCapacity < MIN_CAPACITY) MIN_CAPACITY else initialCapacity)
@@ -4373,9 +4486,9 @@ private class PngByteSink(initialCapacity: Int) {
         val tag = type.toByteArray(Charsets.US_ASCII)
         write(tag)
         write(data)
-        val crc = CRC32()
-        crc.update(tag)
-        crc.update(data)
+        val crc = compression.openCrc32()
+        crc.update(tag, 0, tag.size)
+        crc.update(data, 0, data.size)
         writeIntBe(crc.value.toInt())
     }
 

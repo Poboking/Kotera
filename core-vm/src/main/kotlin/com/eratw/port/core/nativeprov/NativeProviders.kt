@@ -142,7 +142,7 @@ class NativeProviders(
 
     private fun describeFailure(e: Throwable): String {
         val message = e.message
-        return if (message.isNullOrEmpty()) e.javaClass.simpleName else "${e.javaClass.simpleName}: $message"
+        return if (message.isNullOrEmpty()) e::class.simpleName.orEmpty() else "${e::class.simpleName}: $message"
     }
 
     /** AUTO 回落的恰一条告警文案（确定性：同 kind 同原因 ⇒ 同文案，可等值断言）。 */

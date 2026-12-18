@@ -295,7 +295,7 @@ internal class ExprCanonicalizer {
         // 重建），故保留分支不损失折叠；它是对「将来某子类携带可折叠表达式」的契约级防御。
         // 只有 InstructionStmt 的**直接实例**（169 条 isa 语句共用的通用指令行）才重建。
         is InstructionStmt -> {
-            if (s.javaClass != InstructionStmt::class.java) s
+            if (s::class != InstructionStmt::class) s
             else {
                 val args = canonArg(s.args)
                 if (args === s.args) s else InstructionStmt(s.code, args, s.line, s.raw)

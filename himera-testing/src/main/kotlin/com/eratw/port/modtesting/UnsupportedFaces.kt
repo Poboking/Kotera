@@ -1,3 +1,4 @@
+/** C 档：引 mod-api jvmMain 的 ActionApi/ActionConstraint/ActionHandler/ActionProvider（ActionApi.kt）。 */
 package com.eratw.port.modtesting
 
 import com.eratw.port.modapi.ActionApi

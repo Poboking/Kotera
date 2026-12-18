@@ -1,0 +1,19 @@
+[package]
+name = "eratw-kernel-ffi"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "eratw Rust 内核 C ABI 1.0 的 FFI 导出面（单线程句柄、wire 命令分发、固定错误缓冲）"
+
+[lib]
+name = "eratw_kernel_ffi"
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[dependencies]
+eratw-vm-types = { path = "../eratw-vm-types" }
+eratw-vm-ports = { path = "../eratw-vm-ports" }
+eratw-vm-exec = { path = "../eratw-vm-exec" }
+eratw-vm-ir = { path = "../eratw-vm-ir" }
+eratw-vm-runtime = { path = "../eratw-vm-runtime" }
+eratw-kernel-wire = { path = "../eratw-kernel-wire" }

@@ -65,7 +65,7 @@ class FuncTableRootSplitProbeTest {
         val metaFile = dir!!.resolve("program.meta")
         assumeTrue(Files.isRegularFile(metaFile), "无 program.meta：跳过")
 
-        val metadata = BootMetadata.read(metaFile)
+        val metadata = BootMetadata.read((metaFile).toString())
         val metas: List<FuncMeta> = metadata.functions
         val table = FunctionTable(metas)
 

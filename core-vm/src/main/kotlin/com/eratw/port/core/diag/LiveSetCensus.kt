@@ -314,7 +314,7 @@ object LiveSetCensus {
         val charaStrBytes: Long,
         /**
          * 容量冗余字节：`(capacity - count) × rowBytes`（**移植侧独有的一笔**，原版按角色逐条建、
-         * 没有为不存在角色预留的整行；见 `CharacterTable.RESERVE_TAIL_FLOOR_ROWS` 的判性）。
+         * 没有为不存在角色预留的整行；见 `CharacterTable.RESERVE_TAIL_BUDGET_BYTES` 的判性）。
          * 这是「贴顶的活对象」里最可疑的一块，负数按 0。
          *
          * 判性 = **真读数但已被上两列含住（诊断读数，不入和）**：`rowBytes` 恰是 [charaIntBytes]

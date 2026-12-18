@@ -142,7 +142,7 @@ private fun registerProbeFaces(context: ModContext, onHook: () -> Unit = {}) {
     }
     context.events.register(EVENT_KEY, EventBucket.NORMAL) { EventResult.CONTINUE }
     context.interactions.registerHook(InteractionPhase.PRE) { InteractionResult.CONTINUE }
-    context.services.publish(ReinstallProbeService::class.java, object : ReinstallProbeService {}, context.packageId)
+    context.services.publish(ReinstallProbeService::class, object : ReinstallProbeService {}, context.packageId)
     context.strings.declare("greet", "你好", "hello", "こんにちは")
 }
 

@@ -1,5 +1,7 @@
 package com.eratw.port.core.config
 
+import kotlin.concurrent.Volatile
+
 /**
  * 一个配置条目的**运行期状态**（值 + `Fixed` 位），C# 对应 `ConfigItem<T>` 的实例
  * （spec: `ConfigItem.cs:10-51`）。
@@ -241,8 +243,11 @@ sealed interface TryParseOutcome {
  *
  * @return 解析出的布尔值；`null` 表示「既不是数字也不是六个认可的写法」，调用方据此抛
  *   `InvalidSpecification`（spec: `ConfigItem.cs:249`）
+ *
+ * 可见性：I1（CONTRACT-KMP-IOS-2）后测试装置抽到独立模块 :core-vm-testkit，
+ * RealCorpusCompile 需跨模块调用本纯解析函数，故由 internal 升 public；解析语义不变。
  */
-internal fun parseBoolLiteral(text: String): Boolean? {
+fun parseBoolLiteral(text: String): Boolean? {
     parseIntStrictly(text)?.let { return it != 0 } // ConfigItem.cs:234-238
     if (text.equals("NO", ignoreCase = true) || text.equals("FALSE", ignoreCase = true) || text == "後") {
         return false // ConfigItem.cs:239-243
@@ -252,6 +257,12 @@ internal fun parseBoolLiteral(text: String): Boolean? {
     }
     return null // ConfigItem.cs:249
 }
+
+/**
+ * 跨模块窄门面：供 :core-vm-testkit 等模块解析配置布尔字面量；语义完全委托 [parseBoolLiteral]。
+ * Kotlin 顶层函数默认 public，跨模块可见。
+ */
+fun parseConfigBoolLiteral(text: String): Boolean? = parseBoolLiteral(text)
 
 private val SIGNED_INTEGER = Regex("^[+-]?[0-9]+$")
 

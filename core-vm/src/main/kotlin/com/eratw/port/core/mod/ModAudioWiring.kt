@@ -116,14 +116,14 @@ internal class PackageAudioApi(
         val bytes = loadAudioBytes(resources, packageId, resourceName, warn) ?: return false
         val clamped = volume.coerceIn(MIN_VOLUME, MAX_VOLUME)
         return runCatching { sink.play(packageId, bytes, loop, clamped) }.getOrElse { t ->
-            warn("mod.audio 宿主播放汇异常已隔离：${t::class.java.simpleName}: ${t.message}")
+            warn("mod.audio 宿主播放汇异常已隔离：${t::class.simpleName}: ${t.message}")
             false
         }
     }
 
     override fun stop() {
         runCatching { sink.stop() }.onFailure { t ->
-            warn("mod.audio stop 异常已隔离：${t::class.java.simpleName}: ${t.message}")
+            warn("mod.audio stop 异常已隔离：${t::class.simpleName}: ${t.message}")
         }
     }
 }

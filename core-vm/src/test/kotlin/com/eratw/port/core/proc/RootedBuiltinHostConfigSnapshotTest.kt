@@ -83,7 +83,7 @@ class RootedBuiltinHostConfigSnapshotTest {
      */
     private fun readSnapshot(root: Path): RootedConfigSnapshot {
         val store = ConfigStore()
-        val reader = RootedBuiltinHost(root)
+        val reader = RootedBuiltinHost((root).toString())
         reader.applyChainTo(store)
         return RootedConfigSnapshot(reader.configOverrides, store)
     }
@@ -105,11 +105,11 @@ class RootedBuiltinHostConfigSnapshotTest {
         writeConfig(dir, "DISK_POISON", maxLog = 777, useSavFolder = true, windowWidth = 1234)
         writeReplace(dir, "$", moneyFirst = true)
         // 反证前半：盘上读数确实已换成反向值（否则下面的断言不具区分力）。
-        val onDisk = RootedBuiltinHost(dir)
+        val onDisk = RootedBuiltinHost((dir).toString())
         assertEquals("$", onDisk.moneyLabel, "盘上 _Replace.csv 已改写为美元")
         assertTrue(onDisk.useSaveFolder, "盘上 emuera.config 已改写为 USE SAV FOLDER:YES")
 
-        val host = RootedBuiltinHost(dir, configSnapshot = snapshot)
+        val host = RootedBuiltinHost((dir).toString(), configSnapshot = snapshot)
 
         assertEquals("￥", host.moneyLabel, "货币名取快照（盘上 $ 不生效）")
         assertFalse(host.moneyLabelFirst, "货币位置取快照（盘上 YES 不生效）")
@@ -143,7 +143,7 @@ class RootedBuiltinHostConfigSnapshotTest {
         writeConfig(dir, "DISK_POISON", maxLog = 777, useSavFolder = true, windowWidth = 1234)
         writeReplace(dir, "$", moneyFirst = true)
 
-        val host = RootedBuiltinHost(dir, configSnapshot = snapshot)
+        val host = RootedBuiltinHost((dir).toString(), configSnapshot = snapshot)
         val vmStore = ConfigMethods.storeFromHost(host)
 
         assertEquals(
@@ -164,7 +164,7 @@ class RootedBuiltinHostConfigSnapshotTest {
         val snapshot = readSnapshot(dir)
 
         // 不创建这个目录：若构造器仍走 loadChainFromDisk + _Replace.csv，读数会回落注册默认。
-        val host = RootedBuiltinHost(dir.resolve("not-a-game-root"), configSnapshot = snapshot)
+        val host = RootedBuiltinHost((dir.resolve("not-a-game-root")).toString(), configSnapshot = snapshot)
 
         assertEquals("￥", host.moneyLabel, "无盘可读也必须给快照货币名（$ 就是自读痕迹）")
         assertFalse(host.moneyLabelFirst)

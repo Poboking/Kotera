@@ -149,7 +149,7 @@ class U981Config981GateTest {
         val root = gameRoot981OrNull()
         assumeTrue(root != null, "跳过 <解析闸：4_981 真实 emuera_config 走三层链零告警零中止>：$skipCondition")
 
-        val load = EmueraConfigParser.loadChainFromDisk(root!!, ConfigStore())
+        val load = EmueraConfigParser.loadChainFromDisk((root!!).toString(), ConfigStore())
 
         // 三层全在位（语料实测：emuera.config、CSV/_default.config、CSV/_fixed.config 都存在）。
         for (layer in load.layers) {
@@ -169,7 +169,7 @@ class U981Config981GateTest {
         val root = gameRoot981OrNull()
         assumeTrue(root != null, "跳过 <五条 4_981 未注册新键按未知键静默忽略>：$skipCondition")
 
-        val load = EmueraConfigParser.loadChainFromDisk(root!!, ConfigStore())
+        val load = EmueraConfigParser.loadChainFromDisk((root!!).toString(), ConfigStore())
         val emuera = load.result(ConfigChainRole.EMUERA)!!
         val byKey = emuera.records.associateBy {
             it.rawLine.substringBefore(':').trim().uppercase(java.util.Locale.ROOT)
@@ -196,7 +196,7 @@ class U981Config981GateTest {
         val root = gameRoot981OrNull()
         assumeTrue(root != null, "跳过 <改值键落表：链后 MaxLog=1500、FPS=3 且生效视图不夹取>：$skipCondition")
 
-        val load = EmueraConfigParser.loadChainFromDisk(root!!, ConfigStore())
+        val load = EmueraConfigParser.loadChainFromDisk((root!!).toString(), ConfigStore())
         assertEquals(1500, load.store.itemOf(ConfigKey.MaxLog).int(), "MAX HISTORY LOG LINES（4.981 emuera.config:18）")
         assertEquals(3, load.store.itemOf(ConfigKey.FPS).int(), "FPS（4.981 emuera.config:28）")
 
@@ -211,7 +211,7 @@ class U981Config981GateTest {
         val root = gameRoot981OrNull()
         assumeTrue(root != null, "跳过 <4_981 的 CRLF 换行被 ReadLine 口径归一>：$skipCondition")
 
-        val lines = EmueraConfigParser.readConfigLines(root!!.resolve("emuera.config"))
+        val lines = EmueraConfigParser.readConfigLines((root!!.resolve("emuera.config")).toString())
         assumeTrue(lines != null, "跳过条件 = EmueraConfigParser.readConfigLines 返回 null（emuera.config 读不动）：<4_981 的 CRLF 换行被 ReadLine 口径归一>")
         assertEquals(103, lines!!.size, "ReadLine 口径行数（4.981 实测 103 行）")
         assertTrue(lines.none { it.contains('\r') }, "行文本不得残留 CR（EmueraConfigParser.kt:519 前置剥 CR）")
@@ -234,7 +234,7 @@ class U981Config981GateTest {
         assumeTrue(root != null, "跳过 <消费档：loadConfigOverrides 读出 1500 与 3 供 GameSession 消费>：$skipCondition")
 
         // 这张表就是 GameSession 取数源（configOverrides）。
-        val overrides = loadConfigOverrides(root!!)
+        val overrides = loadConfigOverrides((root!!).toString())
         assertEquals("1500", overrides["MAX HISTORY LOG LINES"], "GameSession CONFIG_MAX_LOG 键")
         assertEquals("3", overrides["FPS"], "GETCONFIG(\"FPS\") 的脚本消费链取同一条目")
     }
@@ -267,7 +267,7 @@ class U981Config981GateTest {
         val root = gameRoot981OrNull()
         assumeTrue(root != null, "跳过 <DISABLE 键已注册语料档 261111 行 78 落表 YES>：$skipCondition")
 
-        val load = EmueraConfigParser.loadChainFromDisk(root!!, ConfigStore())
+        val load = EmueraConfigParser.loadChainFromDisk((root!!).toString(), ConfigStore())
         val emuera = load.result(ConfigChainRole.EMUERA)!!
         val record = emuera.records.firstOrNull {
             it.rawLine.substringBefore(':').trim().uppercase(java.util.Locale.ROOT) ==

@@ -1,3 +1,4 @@
+/** C 档：依赖同模块留 jvmMain 的 PixelPreflight（commonMain 不可见 jvmMain），待 render 模型层随步 2 上移 */
 package com.eratw.port.render.sprite
 
 import com.eratw.port.render.memory.PixelPreflight

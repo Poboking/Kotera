@@ -6,16 +6,17 @@ import com.eratw.port.core.entity.ComponentSchema
 import com.eratw.port.core.entity.EntityArchetype
 import com.eratw.port.core.entity.RelationshipSchema
 import com.eratw.port.core.vars.DimSpec
-import java.nio.ByteBuffer
-import java.nio.charset.CharacterCodingException
-import java.nio.charset.CodingErrorAction
-import java.nio.charset.StandardCharsets
+import com.eratw.port.core.proc.defaultTextCodecPort
+import com.eratw.port.spi.PortIoException
+import com.eratw.port.spi.TextCharset
+import com.eratw.port.spi.TextCodecPort
 
 /**
  * Manifest 载体格式错误。任一坏档一律抛本异常（消息带行号与定位信息），
  * 解码器绝不返回半成品描述符，装载侧据此整包拒绝。
  */
-class ManifestFormatException(message: String) : IllegalArgumentException(message)
+class ManifestFormatException(message: String, cause: Throwable? = null) :
+    IllegalArgumentException(message, cause)
 
 // ---------------------------------------------------------------------------
 // 线格式的小工具（文件级私有，Writer 与 Reader 共用同一份编码真源）
@@ -66,16 +67,15 @@ private fun bytesOfHex(s: String, where: String): ByteArray {
 }
 
 /** 严格 UTF-8 解码：非法字节序列即坏档，不用默认替换字符掩盖。 */
-private fun utf8Strict(bytes: ByteArray): String {
-    val decoder = StandardCharsets.UTF_8.newDecoder()
-        .onMalformedInput(CodingErrorAction.REPORT)
-        .onUnmappableCharacter(CodingErrorAction.REPORT)
-    return try {
-        decoder.decode(ByteBuffer.wrap(bytes)).toString()
-    } catch (e: CharacterCodingException) {
-        throw ManifestFormatException("Manifest 含非法 UTF-8 字节序列（坏档）")
+private fun utf8Strict(
+    bytes: ByteArray,
+    textCodec: TextCodecPort = defaultTextCodecPort(),
+): String =
+    try {
+        textCodec.decodeStrictOrThrow(bytes, 0, bytes.size, TextCharset.UTF8)
+    } catch (e: PortIoException) {
+        throw ManifestFormatException("Manifest 含非法 UTF-8 字节序列（坏档）", e)
     }
-}
 
 private val CSV_OPS: Map<String, CsvPatchOp> = enumValues<CsvPatchOp>().associateBy { it.name }
 private val FIELD_TYPES: Map<String, ComponentFieldType> =
@@ -586,7 +586,7 @@ object ManifestCodec {
 
         fun tail() = line("/")
 
-        fun str(v: String) = line("S" + hexOf(v.toByteArray(StandardCharsets.UTF_8)))
+        fun str(v: String) = line("S" + hexOf(v.encodeToByteArray()))
 
         fun nstr(v: String?) = if (v == null) line("Z") else str(v)
 
@@ -605,7 +605,7 @@ object ManifestCodec {
                 line("F" + java.lang.Long.toHexString(v.toRawBits()).padStart(16, '0'))
             }
 
-        fun enum(v: Enum<*>) = line("E" + hexOf(v.name.toByteArray(StandardCharsets.UTF_8)))
+        fun enum(v: Enum<*>) = line("E" + hexOf(v.name.encodeToByteArray()))
 
         fun <T> list(items: List<T>, body: (T) -> Unit) {
             long(items.size.toLong())
@@ -832,7 +832,7 @@ object ManifestCodec {
             }
         }
 
-        fun bytes(): ByteArray = sb.toString().toByteArray(StandardCharsets.UTF_8)
+        fun bytes(): ByteArray = sb.toString().encodeToByteArray()
     }
     // -----------------------------------------------------------------------
     // 读侧

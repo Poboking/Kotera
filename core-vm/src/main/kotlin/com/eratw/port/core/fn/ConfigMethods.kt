@@ -15,7 +15,6 @@ import com.eratw.port.core.expr.Value
 import com.eratw.port.core.host.RuntimeAux
 import com.eratw.port.core.lexer.LexerConfig
 import com.eratw.port.core.save.SaveWiring
-import java.nio.file.Path
 
 /**
  * `GETCONFIG` / `GETCONFIGS` —— 从条目表按名字读一个配置值（int 形与 string 形）。
@@ -158,7 +157,7 @@ object ConfigMethods {
      *     `Program.cs:95` 的 `LoadConfig()` 之后才装载脚本，同样吃这份配置；
      *     移植侧编译发生在 erbcc 离线（无配置通道），维持出厂默认 true/false，
      *     差异登记在交付报告（语料 golden 装载告警里没有一条全角空格告警，
-     *     编译期读数不可观察，见 `docs/agent/golden-pc-loadwarnings.txt`）。
+     *     编译期读数不可观察，见 `docs/golden-pc-loadwarnings.txt`）。
      *
      * 条目表走 [store]（aux 槽单例）：首次取用播种与 GETCONFIG 同一条路
      * （rooted 宿主三层链重放 / 覆盖表降级），语料 `emuera.config` 的
@@ -203,12 +202,14 @@ object ConfigMethods {
      */
     fun installFromDisk(
         c: BuiltinContext,
-        gameDir: Path,
-        csvDir: Path? = null,
+        gameDir: String,
+        csvDir: String? = null,
         analysisMode: Boolean = false,
         debugMode: Boolean = false,
         store: ConfigStore = ConfigStore(),
     ): ConfigChainLoad {
+        // K1-PB：EmueraConfigParser 磁盘入口已改 String + FileSystemPort/TextCodecPort，
+        // 本口公开签名本就是 String，直接透传（原 java.nio.file.Path FQN 过渡适配已删）。
         val load = EmueraConfigParser.loadChainFromDisk(gameDir, store, csvDir, analysisMode)
         if (debugMode) EmueraConfigParser.loadDebugFromDisk(gameDir, store, debugDir = null)
         install(c, load)

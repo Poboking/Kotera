@@ -5,10 +5,8 @@ import com.eratw.port.core.save.SaveRecovery.Journal
 import com.eratw.port.core.save.SaveRecovery.MemberJournal
 import com.eratw.port.core.save.SaveRecovery.MemberObservation
 import com.eratw.port.core.save.SaveRecovery.RecoveryPlan
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
+import com.eratw.port.spi.ByteReader
+import com.eratw.port.spi.ByteWriter
 
 /**
  * 存档事务编排器（ERA Runtime 2.0 第 8 节；M1-5 的事务日志层，关闭 12.1 的事务编排半边）。
@@ -133,8 +131,8 @@ class SaveTransaction(
 
         /** 把 Journal 确定性序列化为字节，RT2 自研、无 C# 锚、TODO(verify)。 */
         fun encodeJournal(journal: Journal): ByteArray {
-            val buf = ByteArrayOutputStream()
-            val out = DataOutputStream(buf)
+            // ByteWriter.writeUTF 走 modified UTF-8，与 DataOutputStream.writeUTF 逐字节等价。
+            val out = ByteWriter()
             out.writeInt(JOURNAL_MAGIC)
             out.writeInt(JOURNAL_VERSION)
             out.writeUTF(journal.transactionId)
@@ -149,8 +147,7 @@ class SaveTransaction(
                 out.writeUTF(m.oldSha256)
                 out.writeUTF(m.newSha256)
             }
-            out.flush()
-            return buf.toByteArray()
+            return out.toByteArray()
         }
 
         /**
@@ -160,7 +157,7 @@ class SaveTransaction(
          * 本函数不做任何 I/O 决策。
          */
         fun decodeJournal(bytes: ByteArray): Journal {
-            val input = DataInputStream(ByteArrayInputStream(bytes))
+            val input = ByteReader(bytes)
             require(input.readInt() == JOURNAL_MAGIC) { "journal 魔数不符" }
             require(input.readInt() == JOURNAL_VERSION) { "journal 版本不支持" }
             val tx = input.readUTF()
@@ -178,7 +175,7 @@ class SaveTransaction(
                     input.readUTF(), input.readUTF(),
                 )
             }
-            require(input.available() == 0) { "journal 尾部多余字节" }
+            require(input.remaining == 0) { "journal 尾部多余字节" }
             return Journal(tx, oldGen, newGen, members, state)
         }
     }
@@ -216,14 +213,14 @@ class SaveTransaction(
             // Android libcore 的 Files.getFileStore 恒抛它；权限被削也是它的子类面。
             SaveDiagnostics.note(
                 "SAVETX", journalPath,
-                "空间探测抛 ${t.javaClass.name}: ${t.message}；按未知放行，不以计量异常否决存档",
+                "空间探测抛 ${t::class.qualifiedName}: ${t.message}；按未知放行，不以计量异常否决存档",
             )
             SaveTransactionIo.AVAILABLE_UNKNOWN
         } catch (t: java.io.IOException) {
             // 外部根 / document provider 取用量失败：同样只是「读不到」。
             SaveDiagnostics.note(
                 "SAVETX", journalPath,
-                "空间探测抛 ${t.javaClass.name}: ${t.message}；按未知放行，不以计量异常否决存档",
+                "空间探测抛 ${t::class.qualifiedName}: ${t.message}；按未知放行，不以计量异常否决存档",
             )
             SaveTransactionIo.AVAILABLE_UNKNOWN
         }
@@ -254,7 +251,7 @@ class SaveTransaction(
             // 保存本来就要整对重写并逐字节校验，等于顺手治愈撕裂窗口内的任何半配对。
             if (quarantineTornJournal("SAVETX") == null) {
                 return ExecuteResult.Rejected(
-                    "journal 不可解码且隔离失败: ${ignore.javaClass.simpleName}: ${ignore.message}；" +
+                    "journal 不可解码且隔离失败: ${ignore::class.simpleName}: ${ignore.message}；" +
                         "拒绝覆盖不可判定现场（先恢复/隔离 journal 再保存）",
                 )
             }
@@ -371,7 +368,7 @@ class SaveTransaction(
         val journal = try {
             decodeJournal(bytes)
         } catch (ignore: Exception) {
-            return RecoveryResult.TornJournal("${ignore.javaClass.simpleName}: ${ignore.message}")
+            return RecoveryResult.TornJournal("${ignore::class.simpleName}: ${ignore.message}")
         }
         val observations = journal.members.map { m ->
             MemberObservation(

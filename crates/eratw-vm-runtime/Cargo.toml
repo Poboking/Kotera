@@ -1,0 +1,16 @@
+[package]
+name = "eratw-vm-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "eratw VM 运行时适配：真实 erbc.v1 ProgramImage → KernelExec 的 FlatStmtSource 适配器与 M0 驱动"
+
+[lib]
+name = "eratw_vm_runtime"
+path = "src/lib.rs"
+
+[dependencies]
+eratw-vm-ir = { path = "../eratw-vm-ir" }
+eratw-vm-exec = { path = "../eratw-vm-exec" }
+eratw-vm-types = { path = "../eratw-vm-types" }

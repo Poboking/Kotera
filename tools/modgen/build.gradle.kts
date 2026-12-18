@@ -225,10 +225,11 @@ val generateScaffoldSmoke by tasks.registering(JavaExec::class) {
 }
 
 kotlin.sourceSets.named("test") {
-    kotlin.srcDir(generateScaffoldSmoke)
+    kotlin.srcDir(scaffoldSmokeModule.map { it.dir("src/main/kotlin") })
+    kotlin.srcDir(scaffoldSmokeModule.map { it.dir("src/test/kotlin") })
 }
 tasks.named("compileTestKotlin") {
-    mustRunAfter(generateScaffoldSmoke)
+    dependsOn(generateScaffoldSmoke)
 }
 
 tasks.named("processTestResources") {

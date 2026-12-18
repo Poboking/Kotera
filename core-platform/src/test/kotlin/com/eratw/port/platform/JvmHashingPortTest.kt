@@ -1,6 +1,5 @@
-package com.eratw.port.platform
-
-import com.eratw.port.platform.jvm.JvmHashingPort
+package com.eratw.port.spi
+import com.eratw.port.spi.jvm.JvmHashingPort
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
 

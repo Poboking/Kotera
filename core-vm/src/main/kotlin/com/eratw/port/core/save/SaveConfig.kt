@@ -1,7 +1,7 @@
 package com.eratw.port.core.save
 
-import java.nio.charset.Charset
-import java.util.Locale
+import com.eratw.port.core.host.NumberCulture
+import com.eratw.port.spi.TextCharset
 /**
  * 存档落盘策略（原版 `Config` 里与存档读写相关的四项 + 文本行尾/编码）。
  *
@@ -22,17 +22,16 @@ import java.util.Locale
  * @property datDir             原版 `Program.DatDir` 的相对形（SaveDataProbe 的既有口径 = `dat`）
  * @property newline            文本格式行尾。.NET `StreamWriter.WriteLine` 用 `Environment.NewLine`
  *   （Windows = CRLF）；JVM/Android 侧固定 LF，读侧两种都收（EraDataReader 用 `ReadLine`）。
- * @property charset            文本格式编码。原版 `Config.SaveEncode` 恒为 UTF-8 with BOM
- *   （Config.cs:19、EncodingHandler.cs:13）。
+ * @property charset            文本格式编码（[TextCharset]）。原版 `Config.SaveEncode` 恒为
+ *   UTF-8 with BOM（Config.cs:19、EncodingHandler.cs:13），默认 [TextCharset.UTF8]。
  * @property writeBom           写出时是否带 UTF-8 BOM（原版恒带）
  * @property textExtensionSegments 文本档扩展区的段集（[TextExtensionSegments]）；默认
  *   [TextExtensionSegments.CLASSIC_6] = 4.980 口径，产物字节与既有一致。
- * @property locale             文本档浮点行的**当前文化**（`double.ToString("G")` /
- *   `double.TryParse` 都不带 InvariantCulture，EraDataStream.cs:686-690 / :74-83）。
- *   `null` = 每次调用现取 `Locale.getDefault()`（默认，与加本字段之前逐字等价）。
- *   刻意用「null = 现取」而不是 `= Locale.getDefault()`：[ERATW] / [DEFAULT] 是 companion
- *   里的 `val` 单例，默认值会在**类初始化那一刻**被冻结，而宿主（Android）运行期可以改
- *   默认文化 —— 那种冻结就是行为变化。
+ * @property locale             文本档浮点行的文化符号（[NumberCulture]）。`double.ToString("G")` /
+ *   `double.TryParse` 都不带 InvariantCulture（EraDataStream.cs:686-690 / :74-83）。
+ *   `null` = [NumberCulture.ROOT]（默认）。commonMain 目前只落 ROOT/Invariant 一套符号
+ *   （`.` / `,` / `-` / `NaN` / `∞`）；非 ROOT 文化（如 de-DE 的逗号小数点）待文化端口注入，
+ *   见 [NumberCulture] KDoc。JVM 旧口径的 `Locale.getDefault()` 动态默认在 common 侧无对应物。
  */
 data class SaveConfig(
     val systemSaveInBinary: Boolean = false,
@@ -40,10 +39,10 @@ data class SaveConfig(
     val useSaveFolder: Boolean = false,
     val datDir: String = "dat",
     val newline: String = "\n",
-    val charset: Charset = Charsets.UTF_8,
+    val charset: TextCharset = TextCharset.UTF8,
     val writeBom: Boolean = true,
     val textExtensionSegments: TextExtensionSegments = TextExtensionSegments.CLASSIC_6,
-    val locale: Locale? = null,
+    val locale: NumberCulture? = null,
 ) {
     /** `SavDir` 的相对前缀（`UseSaveFolder` 打开时是 `sav/`）。spec: Config.cs:470-481 */
     val saveFolderPrefix: String get() = if (useSaveFolder) "sav/" else ""

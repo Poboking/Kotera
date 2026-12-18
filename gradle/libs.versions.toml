@@ -7,13 +7,15 @@
 # 注：JUnit4 与 JUnit5 并存是刻意现状（本波只收纳不统一，统一另立波）。
 
 [versions]
-agp = "8.8.2"
-kotlin = "2.0.20"
+agp = "9.5.3"
+kotlin = "2.4.21"
 junitJupiter = "5.10.2"
+twelvemonkeys = "3.12.0"
+jna = "5.17.0"
 junit4 = "4.13.2"
 asm = "9.8"
 desugarJdkLibsNio = "2.1.5"
-composeBom = "2024.12.01"
+composeBom = "2026.11.01"
 activityCompose = "1.9.3"
 androidxTestRunner = "1.7.0"
 androidxTestCore = "1.7.0"
@@ -24,8 +26,8 @@ androidxProfileinstaller = "1.4.1"
 androidxSqlite = "2.5.2"
 # 构建常量：三个 sdk 值是 Int 域，使用处 toInt()；jvmTarget 同时喂
 # jvmToolchain(int)、JvmTarget.fromTarget(str) 与 JavaVersion.toVersion(str)。
-compileSdk = "36"
-minSdk = "21"
+compileSdk = "37.1"
+minSdk = "24"
 targetSdk = "36"
 jvmTarget = "17"
 # A-6 质量闸：detekt 静态扫描；1.23.x 的最新补丁版，解析器兼容 Kotlin 2.0.20 源面。
@@ -35,9 +37,11 @@ commonsCompress = "1.26.2"
 xz = "1.10"
 # Compose Multiplatform（2026-11-11）：uipreview 的**壳层预览口**用它把 Compose 件真渲染成
 # 像素（Skiko 光栅化，Windows/Linux/macOS 通吃）。1.7.1 与 Kotlin 2.0.20 配对。
-composeMultiplatform = "1.7.1"
+composeMultiplatform = "1.13.0"
 
 [libraries]
+twelvemonkeys-webp = { module = "com.twelvemonkeys.imageio:imageio-webp", version.ref = "twelvemonkeys" }
+jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junitJupiter" }
 # 无版本声明，与改前逐字同值：launcher 版由 junit-jupiter 的传递元数据供给。
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }

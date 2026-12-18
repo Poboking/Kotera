@@ -30,7 +30,7 @@ class OmikujiFullChainLayoutTest {
     fun `probe 神签打印真语料驱动 dump`() {
         val (erbc, game) = corpusOrNull() ?: return
         val program = ProgramLoader.loadMapped(erbc.resolve("program.erbc"))
-        val metadata = BootMetadata.read(erbc.resolve("program.meta"))
+        val metadata = BootMetadata.read((erbc.resolve("program.meta")).toString())
         val session = GameSession(
             gameRoot = game,
             program = program,

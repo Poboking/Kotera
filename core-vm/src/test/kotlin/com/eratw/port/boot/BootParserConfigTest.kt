@@ -212,8 +212,8 @@ class BootParserConfigTest {
         // 判据①：生产 erbcc 用 `RootedBuiltinHost(gameRoot).configOverrides`
         //（CorpusCompile.kt:651 同款），装置侧用 loadConfigOverrides（其无宿主形态）——
         // 三键在两边必须读出同一个值。
-        val hostOverrides = RootedBuiltinHost(gameRoot!!).configOverrides
-        val rigOverrides = loadConfigOverrides(gameRoot)
+        val hostOverrides = RootedBuiltinHost((gameRoot!!).toString()).configOverrides
+        val rigOverrides = loadConfigOverrides((gameRoot).toString())
 
         // 判据③的取数过程：覆盖表原值（出厂 false ⇒ NO 即零翻转）。
         assertEquals("NO", hostOverrides[enCompatiRAND], "CompatiRAND 原值（语料 emuera.config:52）")

@@ -8,6 +8,9 @@ import com.eratw.port.core.loader.BootMetadata
 import com.eratw.port.core.loader.ProgramLoader
 import com.eratw.port.core.proc.GameSession
 import com.eratw.port.core.proc.RootedFileOps
+import com.eratw.port.core.proc.SessionIdentity
+import com.eratw.port.core.proc.SessionRuntime
+import com.eratw.port.core.proc.SessionUi
 import com.eratw.port.core.save.FileSystemOps
 import com.eratw.port.core.save.RootedSaveFileIo
 import com.eratw.port.core.save.SaveFileIo
@@ -90,7 +93,7 @@ object Assembler {
             throw CliError("产物装载失败: $programPath（${e.message}）", e)
         }
         val metadata = try {
-            BootMetadata.read(metaPath)
+            BootMetadata.read(metaPath.toString())
         } catch (e: Exception) {
             throw CliError("侧车读取失败: $metaPath（${e.message}）", e)
         }
@@ -104,13 +107,19 @@ object Assembler {
         }
         val s = try {
             GameSession(
-                gameRoot = gameRoot,
-                program = program,
-                metadata = metadata,
-                consoleWidth = a.intOr("--columns", Cli.DEFAULT_COLUMNS),
-                maxStepsPerRun = a.longOr("--steps", Cli.DEFAULT_STEPS),
-                randSeed = Cli.RAND_SEED,
-                systemOps = systemOps,
+                sessionIdentity = SessionIdentity(
+                    gameRoot = gameRoot,
+                    program = program,
+                    metadata = metadata,
+                ),
+                sessionRuntime = SessionRuntime(
+                    maxStepsPerRun = a.longOr("--steps", Cli.DEFAULT_STEPS),
+                    randSeed = Cli.RAND_SEED,
+                    systemOps = systemOps,
+                ),
+                sessionUi = SessionUi(
+                    consoleWidth = a.intOr("--columns", Cli.DEFAULT_COLUMNS),
+                ),
             )
         } catch (e: Exception) {
             throw CliError("会话装配失败: ${e.message}", e)
@@ -176,7 +185,7 @@ class DeferredSandboxSystemOps(
     sessionRef: () -> GameSession,
 ) : SystemOps {
 
-    private val io = SandboxedSaveFileIo(gameRoot, sandboxDir, RootedFileOps(gameRoot))
+    private val io = SandboxedSaveFileIo(gameRoot, sandboxDir, RootedFileOps(gameRoot.toString()))
 
     private val delegate: FileSystemOps by lazy {
         val s = sessionRef()

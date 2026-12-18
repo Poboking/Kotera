@@ -7,7 +7,7 @@
 RUST7 那一轮把 22 条软差异拆成四簇（A 宏 / B GET_MAPID / C FORM 子词 / D 表达式丢实参），
 但**逐条清单没入库**：四路 worker 各自重扫一遍全量对拍（每次 ≈5 分钟 + 4517 份语料），
 进度也无法共享。本脚本把「跑一次 family-cmp → 解析成表」固化成一条命令，输出即
-`docs/agent/SOFT-DIFF-CENSUS.md` 的表体。
+`docs/SOFT-DIFF-CENSUS.md` 的表体。
 
 ## 判据
 
@@ -38,7 +38,7 @@ RUST7 那一轮把 22 条软差异拆成四簇（A 宏 / B GET_MAPID / C FORM �
 
 ```bash
 python eratw-android/devtools/soft-diff-census.py                 # 跑全量 → 打印表
-python eratw-android/devtools/soft-diff-census.py --out docs/agent/SOFT-DIFF-CENSUS.md
+python eratw-android/devtools/soft-diff-census.py --out docs/SOFT-DIFF-CENSUS.md
 python eratw-android/devtools/soft-diff-census.py --log /tmp/famcmp.log   # 复用已有输出（不重跑）
 ```
 

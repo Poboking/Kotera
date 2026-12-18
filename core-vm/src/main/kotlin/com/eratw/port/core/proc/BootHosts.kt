@@ -27,14 +27,14 @@ import com.eratw.port.core.host.GlyphMaskHost
 import com.eratw.port.core.host.GlyphMaskHostProvider
 import com.eratw.port.core.save.SaveDataProbe
 import com.eratw.port.core.sql.SqlDriver
-import java.io.File
-import java.nio.ByteBuffer
-import java.nio.charset.Charset
-import java.nio.charset.CodingErrorAction
-import java.nio.charset.StandardCharsets
-import java.nio.file.Files
-import java.nio.file.Path
-import java.nio.file.StandardOpenOption
+import com.eratw.port.spi.CompressionPort
+import com.eratw.port.spi.FileSystemPort
+import com.eratw.port.spi.HashingPort
+import com.eratw.port.spi.LogPort
+import com.eratw.port.spi.PlatformPorts
+import com.eratw.port.spi.TextCharset
+import com.eratw.port.spi.TextCodecPort
+import com.eratw.port.spi.jvm.JvmPlatformPorts
 
 /**
  * 以固定根目录为基准的 [FileOps]（原版 `Program.ExeDir` 口径）。
@@ -58,11 +58,16 @@ import java.nio.file.StandardOpenOption
  * TODO(verify)：原版 `Directory.EnumerateFiles` 的返回序依赖文件系统；这里 `sorted()`
  * 以保证可复现。若资源加载序影响结果，需要以 PC 实机顺序为准。
  */
-class RootedFileOps(root: Path) : DirectoryProbeFileOps, BinaryFileOps, FileRootReadout {
+class RootedFileOps(
+    root: String,
+    private val files: FileSystemPort = defaultFileSystemPort(),
+    private val textCodec: TextCodecPort = defaultTextCodecPort(),
+) : DirectoryProbeFileOps, BinaryFileOps, FileRootReadout {
 
-    private val base: Path = root.toAbsolutePath().normalize()
+    private val base: String = files.normalize(root)
 
-    override fun exists(path: String): Boolean = resolvePath(base, path)?.let { Files.exists(it) } ?: false
+    override fun exists(path: String): Boolean =
+        files.resolve(base, path)?.let { files.exists(it) } ?: false
 
     /**
      * `Directory.Exists(path)`（`FunctionMethodCreator.cs:355`）。**与 [exists] 分开**：
@@ -70,7 +75,7 @@ class RootedFileOps(root: Path) : DirectoryProbeFileOps, BinaryFileOps, FileRoot
      * `ENUMFILES("plain.txt")` 同时错（F3 / F4）。
      */
     override fun isDirectory(path: String): Boolean =
-        resolvePath(base, path)?.let { Files.isDirectory(it) } ?: false
+        files.resolve(base, path)?.let { files.isDirectory(it) } ?: false
 
     /**
      * 读文本 —— 原版 `File.ReadAllText(path, EncodingHandler.DetectEncoding(path))`（:8082）。
@@ -81,11 +86,11 @@ class RootedFileOps(root: Path) : DirectoryProbeFileOps, BinaryFileOps, FileRoot
      * 把 `ReadAllText` 整个包在 try/catch 里给 ""，:8084-8087）。
      */
     override fun readText(path: String): String? {
-        val f = resolvePath(base, path) ?: return null
-        if (!Files.isRegularFile(f)) return null
-        val bytes = runCatching { Files.readAllBytes(f) }.getOrNull() ?: return null
+        val f = files.resolve(base, path) ?: return null
+        if (!files.isFile(f)) return null
+        val bytes = runCatching { files.readBytes(f) }.getOrNull() ?: return null
         if (bytes.isEmpty()) return ""
-        return decodeWithDetectedEncoding(bytes)
+        return decodeWithDetectedEncoding(bytes, textCodec)
     }
 
     /**
@@ -97,29 +102,26 @@ class RootedFileOps(root: Path) : DirectoryProbeFileOps, BinaryFileOps, FileRoot
      * 这样「带 BOM / 不带 BOM」是各调用点自己的口径，宿主不替所有调用方决定。
      */
     override fun writeText(path: String, text: String, append: Boolean): Boolean = runCatching {
-        val f = resolvePath(base, path) ?: return false
-        Files.createDirectories(f.parent)
-        val bytes = text.toByteArray(StandardCharsets.UTF_8)
+        val f = files.resolve(base, path) ?: return false
+        files.parent(f)?.let { files.createDirectories(it) }
+        val bytes = text.encodeToByteArray()
         if (append) {
-            Files.write(f, bytes, StandardOpenOption.APPEND, StandardOpenOption.CREATE)
+            files.appendBytes(f, bytes)
         } else {
-            Files.write(f, bytes)
+            files.writeBytes(f, bytes, atomic = false)
         }
         true
     }.getOrDefault(false)
 
     override fun list(dir: String, pattern: String, recursive: Boolean): List<String> {
-        val d = resolvePath(base, dir) ?: return emptyList()
-        if (!Files.isDirectory(d)) return emptyList()
+        val d = files.resolve(base, dir) ?: return emptyList()
+        if (!files.isDirectory(d)) return emptyList()
         val regex = globToRegex(pattern)
-        val stream = if (recursive) Files.walk(d) else Files.list(d)
-        return stream.use { s ->
-            s.filter { Files.isRegularFile(it) }
-                .map { base.relativize(it).toString().replace('\\', '/') }
-                .filter { regex.matches(it.substringAfterLast('/')) }
-                .sorted()
-                .collect(java.util.stream.Collectors.toList())
-        }
+        val absolute = if (recursive) files.walkFiles(d) else files.listFiles(d)
+        return absolute
+            .map { relativizeUnderBase(base, it) }
+            .filter { regex.matches(it.substringAfterLast('/')) }
+            .sorted()
     }
 
     /**
@@ -138,9 +140,9 @@ class RootedFileOps(root: Path) : DirectoryProbeFileOps, BinaryFileOps, FileRoot
      *   一律 false，与读路径同一边界，不逃逸。
      */
     override fun writeBytes(path: String, bytes: ByteArray): Boolean = runCatching {
-        val f = resolvePath(base, path) ?: return false
-        Files.createDirectories(f.parent)
-        Files.write(f, bytes)
+        val f = files.resolve(base, path) ?: return false
+        files.parent(f)?.let { files.createDirectories(it) }
+        files.writeBytes(f, bytes, atomic = false)
         true
     }.getOrDefault(false)
 
@@ -154,23 +156,20 @@ class RootedFileOps(root: Path) : DirectoryProbeFileOps, BinaryFileOps, FileRoot
      * （2026-11-04 装置红「SQL_IMPORT_MAP_XML：找不到文件 plugins/tw_csv_chs.xml」的判读代价）。
      */
     override fun describeReadAttempt(path: String): FileReadAttempt = runCatching {
-        val abs = resolvePath(base, path)
-        // resolvePath 给 null 的三个来源里，「出根被拒」的判据 = 路径本身合法且非空。
-        // 与 resolvePath 的前两行同式（那里空串与 Path.of 失败先返回 null）；这里只为
-        // **归因**重算一次谓词，不改写任何解析结果。
-        val rel = path.replace('\\', '/')
-        val parsable = rel.isNotEmpty() && runCatching { Path.of(rel) }.isSuccess
+        val abs = files.resolve(base, path)
+        // resolve 给 null 的来源里，「出根被拒」的判据 = 路径本身合法且非空（isValidPath）。
+        val parsable = files.isValidPath(path)
         FileReadAttempt(
             request = path,
-            root = base.toString(),
-            resolved = abs?.toString(),
+            root = base,
+            resolved = abs,
             rejectedOutOfRoot = abs == null && parsable,
-            regularFile = abs != null && runCatching { Files.isRegularFile(abs) }.getOrDefault(false),
-            isDirectory = abs != null && runCatching { Files.isDirectory(abs) }.getOrDefault(false),
+            regularFile = abs != null && runCatching { files.isFile(abs) }.getOrDefault(false),
+            isDirectory = abs != null && runCatching { files.isDirectory(abs) }.getOrDefault(false),
         )
     }.getOrElse {
         // 读数出口自我要求同 SaveDiagnostics：永远不抛，做不到就给「无从判读」的形状。
-        FileReadAttempt(path, base.toString(), null, rejectedOutOfRoot = false, regularFile = false, isDirectory = false)
+        FileReadAttempt(path, base, null, rejectedOutOfRoot = false, regularFile = false, isDirectory = false)
     }
 
     /**
@@ -227,78 +226,76 @@ interface FileRootReadout {
 }
 
 /**
- * 按名字取字符集，取不到给 null。
- *
- * 为什么不用 `Charset.forName` 直接初始化：这些是**平台相关**名字。`windows-31J` 与
- * `UTF-32*` 在桌面 JDK 上恒在（见 `LangCodec` 的实测表），但 Android 的字符集注册表
- * 由 ICU 提供，缺名时 `forName` 抛 `UnsupportedCharsetException`——写在 `val` 初始化里
- * 会让 `RootedFileOps` 类初始化直接失败（连 UTF-8 的读都做不了）。这里降级为「该编码不可用」，
- * 由解码器按 LOADTEXT 的失败口径返回 null。
- */
-private fun charsetOrNull(name: String): Charset? = runCatching { Charset.forName(name) }.getOrNull()
-
-/** 原版 `shiftjisEncoding = GetEncoding(932)`（`EncodingHandler.cs:11`）在 JDK 侧的名字。 */
-private val CP932: Charset? = charsetOrNull("windows-31J")
-
-/** UTF-32 两种字节序 —— `StandardCharsets` 没有这两个常量（JDK 只给 UTF-8/16 族）。 */
-private val UTF32_LE: Charset? = charsetOrNull("UTF-32LE")
-private val UTF32_BE: Charset? = charsetOrNull("UTF-32BE")
-
-/**
- * `EncodingHandler.DetectEncoding(string)`（:15-41）的移植：先看 BOM，再看严格 UTF-8，
- * 最后回落 CP932。
+ * `EncodingHandler.DetectEncoding(string)`（:15-41）的端口移植：先看 BOM，再看严格 UTF-8，
+ * 最后回落 CP932。解码全部经 [TextCodecPort]，不直接碰 JDK Charset。
  *
  * 逐段口径：
- * 1. 前三字节等于 `EF BB BF` ⇒ `UTF8BOMEncoding`（:23-26）。该编码是
- *    `throwOnInvalidBytes: true`（:13）⇒ **严格**解码，坏字节返回 null（原版抛）。
- * 2. 不带 UTF-8 BOM 时，`new StreamReader(path, UTF8Encoding)`（:27）的
- *    `detectEncodingFromByteOrderMarks` 默认为 true ⇒ 嗅探 UTF-16/UTF-32 前导符；
- *    `CurrentEncoding` 变了就返回它（:29-32）。这几支是 `Encoding.Unicode` / 无抛异常编码，
- *    坏字节按替换字符处理，故**宽松**解码。
- * 3. `ReadToEnd()` 通过（:33）⇒ 整文件是合法 UTF-8 ⇒ 用 UTF8Encoding（严格，:35）。
- * 4. 任一步抛异常 ⇒ `shiftjisEncoding`（:37-40）；CP932 在 .NET 侧是
- *    `DecoderFallback.ExceptionFallback`（:70）⇒ 这里同样严格，坏字节 → null。
+ * 1. 前三字节等于 `EF BB BF` ⇒ UTF-8 BOM：跳过 3 字节后**严格**解码，坏字节返回 null。
+ * 2. 不带 UTF-8 BOM 时嗅探 UTF-16/UTF-32 前导符（顺序 UTF-32LE / UTF-16LE / UTF-32BE /
+ *    UTF-16BE）；这几支对应 `Encoding.Unicode` 一类无抛异常编码，坏字节按替换字符**宽松**解码。
+ * 3. 无 BOM 且整份是合法 UTF-8 ⇒ 严格 UTF-8。
+ * 4. UTF-8 严格失败 ⇒ CP932 严格（.NET 侧 `DecoderFallback.ExceptionFallback`，坏字节 → null）。
  *
- * 平台缺字符集（[charsetOrNull] 给 null）时按「这一支不可用」处理并继续往下走，
- * 最坏落回 null = LOADTEXT 的 ""（与原版 catch 同形）。
+ * 任一支解码失败都落回 null = LOADTEXT 的 ""（与原版 catch 同形）。
  */
-private fun decodeWithDetectedEncoding(bytes: ByteArray): String? {
-    val n = bytes.size
-    fun at(i: Int): Int = bytes[i].toInt() and 0xFF
-    if (n >= 3 && at(0) == 0xEF && at(1) == 0xBB && at(2) == 0xBF) {
-        return runCatching { strictDecode(bytes, 3, StandardCharsets.UTF_8) }.getOrNull()
-    }
-    // StreamReader 的嗅探顺序：UTF-32LE / UTF-16LE / UTF-32BE / UTF-16BE
-    if (n >= 2 && at(0) == 0xFF && at(1) == 0xFE) {
-        if (n >= 4 && at(2) == 0 && at(3) == 0) {
-            val cs = UTF32_LE ?: return null
-            return lenientDecode(bytes, 4, cs)
-        }
-        return lenientDecode(bytes, 2, StandardCharsets.UTF_16LE)
-    }
-    if (n >= 2 && at(0) == 0xFE && at(1) == 0xFF) {
-        if (n >= 4 && at(2) == 0 && at(3) == 0) {
-            val cs = UTF32_BE ?: return null
-            return lenientDecode(bytes, 4, cs)
-        }
-        return lenientDecode(bytes, 2, StandardCharsets.UTF_16BE)
-    }
-    runCatching { strictDecode(bytes, 0, StandardCharsets.UTF_8) }.getOrNull()?.let { return it }
-    val sjis = CP932 ?: return null
-    return runCatching { strictDecode(bytes, 0, sjis) }.getOrNull()
+private const val BOM_UTF8_LEN = 3
+private const val BOM_UTF16_LEN = 2
+private const val BOM_UTF32_LEN = 4
+private const val BOM_BYTE_MASK = 0xFF
+private const val BOM_UTF8_0 = 0xEF
+private const val BOM_UTF8_1 = 0xBB
+private const val BOM_UTF8_2 = 0xBF
+private const val BOM_UTF16LE_0 = 0xFF
+private const val BOM_UTF16LE_1 = 0xFE
+private const val BOM_UTF16BE_0 = 0xFE
+private const val BOM_UTF16BE_1 = 0xFF
+private const val BOM_ZERO = 0
+
+/** 嗅探到的 BOM 编码；[strict] = true 走严格解码（坏序列返 null），否则宽松解码。 */
+private enum class DetectedBom(val charset: TextCharset, val offset: Int, val strict: Boolean) {
+    UTF8(TextCharset.UTF8, BOM_UTF8_LEN, true),
+    UTF32_LE(TextCharset.UTF32_LE, BOM_UTF32_LEN, false),
+    UTF16_LE(TextCharset.UTF16_LE, BOM_UTF16_LEN, false),
+    UTF32_BE(TextCharset.UTF32_BE, BOM_UTF32_LEN, false),
+    UTF16_BE(TextCharset.UTF16_BE, BOM_UTF16_LEN, false),
 }
 
-/** 严格解码（对应 .NET 的 `DecoderFallback.ExceptionFallback`）：坏字节抛异常。 */
-private fun strictDecode(bytes: ByteArray, offset: Int, charset: Charset): String =
-    charset.newDecoder()
-        .onMalformedInput(CodingErrorAction.REPORT)
-        .onUnmappableCharacter(CodingErrorAction.REPORT)
-        .decode(ByteBuffer.wrap(bytes, offset, bytes.size - offset))
-        .toString()
+private fun decodeWithDetectedEncoding(bytes: ByteArray, text: TextCodecPort): String? {
+    val bom = detectBom(bytes)
+    if (bom != null) return decodeBom(bytes, text, bom)
+    val utf8 = text.decodeStrict(bytes, 0, TextCharset.UTF8)
+    return utf8 ?: text.decodeStrict(bytes, 0, TextCharset.CP932)
+}
 
-/** 宽松解码（对应 `Encoding.Unicode` 一类的缺省替换回退）：坏字节变 U+FFFD。 */
-private fun lenientDecode(bytes: ByteArray, offset: Int, charset: Charset): String =
-    String(bytes, offset, bytes.size - offset, charset)
+private fun decodeBom(bytes: ByteArray, text: TextCodecPort, bom: DetectedBom): String? =
+    if (bom.strict) {
+        text.decodeStrict(bytes, bom.offset, bom.charset)
+    } else {
+        text.decodeLenient(bytes, bom.offset, bom.charset)
+    }
+
+/** 按 StreamReader 顺序嗅探 BOM：UTF-8 / UTF-32LE / UTF-16LE / UTF-32BE / UTF-16BE。 */
+private fun detectBom(bytes: ByteArray): DetectedBom? = when {
+    hasPrefix(bytes, BOM_UTF8_0, BOM_UTF8_1, BOM_UTF8_2) -> DetectedBom.UTF8
+    hasPrefix(bytes, BOM_UTF16LE_0, BOM_UTF16LE_1) -> detectLeBom(bytes)
+    hasPrefix(bytes, BOM_UTF16BE_0, BOM_UTF16BE_1) -> detectBeBom(bytes)
+    else -> null
+}
+
+/** FF FE 前缀下再看后两字节是否为 00 00，区分 UTF-32LE 与 UTF-16LE。 */
+private fun detectLeBom(bytes: ByteArray): DetectedBom =
+    if (hasPrefix(bytes, BOM_UTF16LE_0, BOM_UTF16LE_1, BOM_ZERO, BOM_ZERO)) DetectedBom.UTF32_LE
+    else DetectedBom.UTF16_LE
+
+/** FE FF 前缀下再看后两字节是否为 00 00，区分 UTF-32BE 与 UTF-16BE。 */
+private fun detectBeBom(bytes: ByteArray): DetectedBom =
+    if (hasPrefix(bytes, BOM_UTF16BE_0, BOM_UTF16BE_1, BOM_ZERO, BOM_ZERO)) DetectedBom.UTF32_BE
+    else DetectedBom.UTF16_BE
+
+/** 字节数组是否以给定 BOM 字节序列开头（长度不足即 false）；比较按无符号字节。 */
+private fun hasPrefix(bytes: ByteArray, vararg prefix: Int): Boolean =
+    bytes.size >= prefix.size &&
+        prefix.indices.all { i -> (bytes[i].toInt() and BOM_BYTE_MASK) == prefix[i] }
 
 /**
  * `RootedBuiltinHost` 的**开局单次读盘快照**（`CONTRACT-RT2-CFG16C`）。
@@ -380,7 +377,7 @@ data class RootedConfigSnapshot(
  */
 @Suppress("LongParameterList")
 class RootedBuiltinHost(
-    root: Path,
+    root: String,
     private val analysisMode: Boolean = false,
     private val debugMode: Boolean = false,
     glyphMaskHost: GlyphMaskHost? = null,
@@ -398,18 +395,24 @@ class RootedBuiltinHost(
      * 的尾随 lambda 会改绑到本参数（理由同 [glyphMaskHost]）。
      */
     private val assetOverlay: com.eratw.port.core.mod.EraA3AssetOverlay.AssetMap? = null,
+    /**
+     * 端口集合（K1-P3 注入链）：装配根默认 [JvmPlatformPorts.create] 一次，沿构造链下传给
+     * [RootedFileOps] 等；生产由 GameSession / app 装配显式传入同一实例。
+     * 位次在 [clock] 之前：clock 保持末位，既有 `RootedBuiltinHost(root) { … }` 尾随 lambda 不改绑。
+     */
+    private val ports: PlatformPorts = JvmPlatformPorts.create(),
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) : BuiltinHost, ConfigChainSource, GlyphMaskHostProvider {
 
     /** 字形掩码宿主透出（见构造参数 KDoc）；透出即注入实例本身，不复制不改写。 */
     override val glyphMaskHost: GlyphMaskHost? = glyphMaskHost
 
-    private val base: Path = root.toAbsolutePath().normalize()
+    private val base: String = ports.files.normalize(root)
 
     private val logger: java.util.logging.Logger =
         java.util.logging.Logger.getLogger(RootedBuiltinHost::class.java.name)
 
-    override val fileOps: FileOps = RootedFileOps(base)
+    override val fileOps: FileOps = RootedFileOps(base, ports.files, ports.text)
 
     /**
      * 开局一次读盘的**三层链**（原版 `ConfigData.LoadConfig`，spec: `ConfigData.cs:479-510`；
@@ -437,8 +440,11 @@ class RootedBuiltinHost(
      * [ConfigLayerPresence.ABSENT]（本宿主实例没有读盘，不冒充别人的读数）。
      */
     override val configChain: ConfigChainLoad =
-        configSnapshot?.let { snapshotChainOf(base, it.store, analysisMode) }
-            ?: EmueraConfigParser.loadChainFromDisk(base, ConfigStore(), analysisMode = analysisMode)
+        configSnapshot?.let { snapshotChainOf(base, it.store, analysisMode, ports.files) }
+            ?: EmueraConfigParser.loadChainFromDisk(
+                base, ConfigStore(), analysisMode = analysisMode,
+                files = ports.files, text = ports.text,
+            )
 
     /**
      * `-debug` 时才有的 `debug.config` 层（spec: `Program.cs:142-144`、
@@ -462,7 +468,7 @@ class RootedBuiltinHost(
         if (configSnapshot != null) {
             null
         } else if (debugMode) {
-            EmueraConfigParser.loadDebugFromDisk(base, ConfigStore())
+            EmueraConfigParser.loadDebugFromDisk(base, ConfigStore(), files = ports.files, text = ports.text)
         } else {
             null
         }
@@ -492,7 +498,7 @@ class RootedBuiltinHost(
      * @see EmueraConfigParser.loadReplaceFromDisk
      */
     val configReplace: ConfigReplaceLoad? =
-        if (configSnapshot != null) null else loadReplaceFor(base, configChain, analysisMode)
+        if (configSnapshot != null) null else loadReplaceFor(base, configChain, analysisMode, ports.files, ports.text)
 
     /**
      * 宿主级配置覆盖表 = **三层链 + `_Replace.csv` 合并后的值快照**（层序即优先级，
@@ -608,7 +614,9 @@ class RootedBuiltinHost(
         // 查不到/不安全 ⇒ overrideFile=null，直接走基础源，一个分支都不变。
         readBytesWithOverrideFallback(
             path = path,
-            overrideFile = assetOverlay?.file(path)?.resolveSafeFile(base.toFile()),
+            // mod 层 resolveSafeFile 仍吃 java.io.File（mod/* 本波禁碰），边界处 FQN 转换；
+            // 取 absolutePath 后在本宿主内一律走 FileSystemPort，不把 File 传进读盘函数。
+            overrideFile = assetOverlay?.file(path)?.resolveSafeFile(java.io.File(base))?.absolutePath,
         )
 
     /**
@@ -618,18 +626,18 @@ class RootedBuiltinHost(
      * [overrideFile]=null（无映射 / 不安全 / 不存在）直接走基础源。抽成 internal 便于用
      * 目录等确定性故障注入测回落，无需权限 hack。
      */
-    internal fun readBytesWithOverrideFallback(path: String, overrideFile: java.io.File?): ByteArray? {
+    internal fun readBytesWithOverrideFallback(path: String, overrideFile: String?): ByteArray? {
         val overrideBytes = overrideFile?.let {
-            runCatching { Files.readAllBytes(it.toPath()) }.getOrNull()
+            runCatching { ports.files.readBytes(it) }.getOrNull()
         }
         if (overrideBytes != null) return overrideBytes
         // 仅在确实尝试过覆盖源但读取失败时留 WARN（overrideFile=null 是无映射，不算失败）。
         if (overrideFile != null) {
-            logger.warning("覆盖素材读取失败，回落基础源：$path -> ${overrideFile.absolutePath}")
+            logger.warning("覆盖素材读取失败，回落基础源：$path -> $overrideFile")
         }
-        val baseFile = resolvePath(base, path)
-        return baseFile?.takeIf { Files.isRegularFile(it) }?.let {
-            runCatching { Files.readAllBytes(it) }.getOrNull()
+        val baseFile = ports.files.resolve(base, path)
+        return baseFile?.takeIf { ports.files.isFile(it) }?.let {
+            runCatching { ports.files.readBytes(it) }.getOrNull()
         }
     }
 
@@ -641,8 +649,8 @@ class RootedBuiltinHost(
         // 另一侧的同名文件不算存在；官方靠 Config.SetConfig 时的 File.Move 迁移旧档
         // （Config.cs:482-485 + :551-590），不靠「两边都读一遍」。
         val found = SaveDataProbe.candidatePaths(this, kind, no, useSaveFolder).any { rel ->
-            val p = resolvePath(base, rel)
-            p != null && Files.isRegularFile(p)
+            val p = ports.files.resolve(base, rel)
+            p != null && ports.files.isFile(p)
         }
         if (!found) return SaveDataCheck(EraDataState.FILENOTFOUND, "----")
         // 命中真实存档：GAME_ERROR / VIRSION_ERROR / OK 三个分支依赖 registry.gameBase，
@@ -652,19 +660,64 @@ class RootedBuiltinHost(
         return null
     }
 
-    override val soundDir: File get() = base.resolve("sound").toFile()
+    // fn/Builtins.kt 的 BuiltinHost.soundDir 仍钉 java.io.File?（fn/* 本波禁碰）；
+    // 这里删 import、体内 FQN 保编译，待音频 lane 把接口根路径改 String + FileSystemPort 后收掉。
+    override val soundDir: java.io.File get() = java.io.File(base, "sound")
 }
 
 /**
- * 路径归一 + 越界拒绝：绝对路径必须仍在 [base] 内，否则返回 null（调用方按「不存在」处理）。
+ * 把端口返回的绝对路径转成相对 [base] 的 '/' 分隔路径（[RootedFileOps.list] 的返回口径）。
+ * 不在 base 下时原样返回（兜底；正常由 [FileSystemPort.resolve] 越界闸保证不会发生）。
  */
-private fun resolvePath(base: Path, path: String): Path? {
-    val rel = path.replace('\\', '/')
-    if (rel.isEmpty()) return null
-    val p = runCatching { Path.of(rel) }.getOrNull() ?: return null
-    val abs = if (p.isAbsolute) p.normalize() else base.resolve(p).normalize()
-    return if (abs.startsWith(base)) abs else null
+private fun relativizeUnderBase(base: String, abs: String): String {
+    val b = base.replace('\\', '/').trimEnd('/')
+    val a = abs.replace('\\', '/')
+    return if (a.startsWith(b)) a.removePrefix(b).trimStart('/') else a
 }
+
+/**
+ * 装配根默认压缩端口（仅 jvmMain）。
+ *
+ * 过渡期兼容：app / platform 的 object 与伴生静态入口（`SidecarSaveBundle.decode`、
+ * `RuntimeSnapshot.encodeWithin`）在集成波尚未显式注入 [PlatformPorts] 前，用本默认值保源码
+ * 兼容；生产装配应经 [RootedBuiltinHost] 的 `ports` 显式下传，app / platform 调用点由组长
+ * 接线（CONTRACT-KMP-IOS-3 §2 规则 3：业务文件禁止 `new Jvm*Port()`，实例化只许在装配根）。
+ * 端口无状态，每次调用新建一套，不做单例（与 [JvmPlatformPorts.create] 口径一致）。
+ */
+fun defaultCompressionPort(): CompressionPort = JvmPlatformPorts.create().compression
+
+/**
+ * 装配根默认哈希端口（仅 jvmMain）。用途与 [defaultCompressionPort] 相同：
+ * object / 顶层函数入口（SignatureExport、BaseSignatureCatalog、LinkFingerprint、
+ * DecisionPipeline、ModRandomApi、ModStorageFingerprint、SaveTransactionIo 等）在集成波
+ * 尚未显式注入 [PlatformPorts] 前，用本默认值保源码兼容；生产装配应经 [RootedBuiltinHost]
+ * 的 `ports` 显式下传。端口无状态，每次调用新建一套，不做单例。
+ */
+fun defaultHashingPort(): HashingPort = JvmPlatformPorts.create().hashing
+
+/**
+ * 装配根默认文本编解码端口（仅 jvmMain）。用途与 [defaultCompressionPort] 相同：
+ * object / 顶层函数入口（DetectedTextDecoder、ManifestCodec、PatchHeader、
+ * EntityRefDeclarationCodec、ErbcFormat 等）在集成波尚未显式注入 [PlatformPorts] 前，
+ * 用本默认值保源码兼容；生产装配应经 [RootedBuiltinHost] 的 `ports` 显式下传。
+ * 端口无状态，每次调用新建一套，不做单例。
+ */
+fun defaultTextCodecPort(): TextCodecPort = JvmPlatformPorts.create().text
+
+/**
+ * 装配根默认文件系统端口（仅 jvmMain）。用途与 [defaultCompressionPort] 相同：
+ * app / platform 直接调用的 object 装载器（CsvLoader / GameDataLoader 等）在集成波尚未显式
+ * 注入 [PlatformPorts] 前，用本默认值保源码兼容；生产装配应经 [RootedBuiltinHost] 的 `ports`
+ * 显式下传。端口无状态，每次调用新建一套，不做单例。
+ */
+fun defaultFileSystemPort(): FileSystemPort = JvmPlatformPorts.create().files
+
+/**
+ * 装配根默认日志端口（仅 jvmMain）。用途与 [defaultFileSystemPort] 相同：object 装载器
+ * （ModPatchLoader 等）在集成波尚未显式注入 [PlatformPorts] 前用本默认值保源码兼容；
+ * 生产装配应经 [RootedBuiltinHost] 的 `ports` 显式下传。端口无状态，每次调用新建一套。
+ */
+fun defaultLogPort(): LogPort = JvmPlatformPorts.create().log
 
 /**
  * `_Replace.csv` 的装载守卫（spec: `Process.cs:240` 的
@@ -674,9 +727,15 @@ private fun resolvePath(base: Path, path: String): Path? {
  * [EmueraConfigParser.loadReplaceFromDisk]（缺失返回 `ABSENT` 读数对象，与 `debug.config`
  * 同形）。`UseReplaceFile` 取链跑完后的条目值（注册默认 true，spec: `ConfigData.cs:47`）。
  */
-private fun loadReplaceFor(base: Path, load: ConfigChainLoad, analysisMode: Boolean): ConfigReplaceLoad? =
+private fun loadReplaceFor(
+    base: String,
+    load: ConfigChainLoad,
+    analysisMode: Boolean,
+    files: FileSystemPort,
+    text: TextCodecPort,
+): ConfigReplaceLoad? =
     if (!analysisMode && load.store.itemOf(ConfigKey.UseReplaceFile).bool()) {
-        EmueraConfigParser.loadReplaceFromDisk(base, load.store, load.csvDir)
+        EmueraConfigParser.loadReplaceFromDisk(base, load.store, load.csvDir, files = files, text = text)
     } else {
         null
     }
@@ -708,8 +767,13 @@ private fun mergedOverrideMap(load: ConfigChainLoad, replace: ConfigReplaceLoad?
  * 不把别人的读取冒充成自己的；`store` 就是快照那一份（同一实例，`fixedKeys` 之类读数照常
  * 从条目表派生），`csvDir` 走字面目录名（不 stat 磁盘，避免这次「不读盘」又夹带一次目录探测）。
  */
-private fun snapshotChainOf(base: Path, store: ConfigStore, analysisMode: Boolean): ConfigChainLoad {
-    val csv = base.resolve(CSV_DIR_NAME)
+private fun snapshotChainOf(
+    base: String,
+    store: ConfigStore,
+    analysisMode: Boolean,
+    files: FileSystemPort,
+): ConfigChainLoad {
+    val csv = files.resolve(base, CSV_DIR_NAME) ?: files.normalize("$base/$CSV_DIR_NAME")
     val layers = listOf(
         ConfigChainLayer(
             ConfigChainRole.DEFAULT, csv, DEFAULT_CONFIG_CANDIDATES,
@@ -738,8 +802,19 @@ private fun snapshotChainOf(base: Path, store: ConfigStore, analysisMode: Boolea
  * 解码口径与切单层时一致：UTF-8（语料三个文件都带 BOM，BOM 由 [ConfigFile.stripBom] 只在
  * 第 0 行剥）。TODO(verify)：原版无 BOM 时还有「UTF-8 嗅探 → Shift-JIS」两级回落
  * （spec: `EncodingHandler.cs:15-41`），那是 `core/loader` 的探测口径、不在本路文件面内。
+ *
+ * 可见性：I1（CONTRACT-KMP-IOS-2）后测试装置抽到独立模块 :core-vm-testkit，BootPlayChain
+ * 需跨模块调用本无宿主覆盖表加载函数，故由 internal 升 public；内容与 [RootedBuiltinHost.configOverrides]
+ * 同源同口径，语义不变。
  */
-internal fun loadConfigOverrides(base: Path): Map<String, String> {
-    val load = EmueraConfigParser.loadChainFromDisk(base, ConfigStore())
-    return mergedOverrideMap(load, loadReplaceFor(base, load, analysisMode = false))
+fun loadConfigOverrides(base: String): Map<String, String> {
+    val files = defaultFileSystemPort()
+    val text = defaultTextCodecPort()
+    val load = EmueraConfigParser.loadChainFromDisk(
+        base, ConfigStore(), files = files, text = text,
+    )
+    return mergedOverrideMap(
+        load,
+        loadReplaceFor(base, load, analysisMode = false, files = files, text = text),
+    )
 }

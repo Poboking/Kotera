@@ -189,7 +189,7 @@ internal class ResidentWalker(val sizer: SizeModel) {
     private fun fieldsOf(c: Class<*>): Array<Field> = fieldsByClass.getOrPut(c) {
         val acc = ArrayList<Field>()
         var cl: Class<*>? = c
-        while (cl != null && cl != Any::class.java) {
+        while (cl != null && cl != Any::class) {
             for (f in cl.declaredFields) {
                 if (Modifier.isStatic(f.modifiers)) continue
                 if (f.type.isPrimitive) continue

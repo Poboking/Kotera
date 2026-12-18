@@ -144,7 +144,7 @@ class UserFunctionWiringTest {
         // 用户函数补丁不能把这一面吃掉。
         val chainHost = object : BuiltinHost, ConfigChainSource {
             override val configChain: ConfigChainLoad =
-                ConfigChainLoad(ConfigStore(), emptyList(), emptyList(), Path.of("."))
+                ConfigChainLoad(ConfigStore(), emptyList(), emptyList(), (Path.of(".")).toString())
 
             override fun applyChainTo(store: ConfigStore): ConfigChainLoad = configChain
         }

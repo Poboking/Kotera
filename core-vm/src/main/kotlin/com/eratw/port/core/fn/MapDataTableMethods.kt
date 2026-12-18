@@ -9,13 +9,13 @@ import com.eratw.port.core.expr.OperandType
 import com.eratw.port.core.expr.StrLiteral
 import com.eratw.port.core.expr.Value
 import com.eratw.port.core.expr.VarRef
+import com.eratw.port.core.host.TextCase
 import com.eratw.port.core.lexer.LangKey
 import com.eratw.port.core.vars.VariableStore
 import com.eratw.port.core.xml.XmlElement
 import com.eratw.port.core.xml.XmlParseException
 import com.eratw.port.core.xml.XmlParser
 import com.eratw.port.core.xml.XmlPool
-import java.util.Locale
 
 /**
  * MAP / DataTable 家族（[registerMapMethods] / [registerDataTableMethods]）。
@@ -477,7 +477,7 @@ private fun isKnownCond(cond: String, allowed: List<String>): Boolean =
  *（本仓同类键折叠口径见 specs/verify-notes.md §16 第 20 条）。
  */
 private fun mapMatch(k: String, v: String, pattern: String, cond: String): Boolean =
-    when (cond.uppercase(Locale.ROOT)) {
+    when (TextCase.upper(cond)) {
         "KEY_CONTAINS" -> k.contains(pattern)
         "KEY_PREFIX" -> k.startsWith(pattern)
         "KEY_SUFFIX" -> k.endsWith(pattern)

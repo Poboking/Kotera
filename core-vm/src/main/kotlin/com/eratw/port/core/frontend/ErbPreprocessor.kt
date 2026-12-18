@@ -1,7 +1,5 @@
 package com.eratw.port.core.frontend
 
-import java.util.Locale
-
 /**
  * 一条装载期告警（level 1 语义：不参与成败判定，但必须可见）。
  *
@@ -61,7 +59,7 @@ internal val IDENT_TERMINATORS: Set<Char> =
  * （scanLabels 消费、CorpusScan 当普通行）——本类按原版口径统一为消费。
  *
  * @param debugMode `Program.DebugMode`（本移植恒 false）
- * @param macroNames `#DEFINE` 宏名集合（大小写不敏感，内部按 [Locale.ROOT] 归一）
+ * @param macroNames `#DEFINE` 宏名集合（大小写不敏感，内部按无参 uppercase() 归一，即 Locale.ROOT 语义）
  * @param file 告警定位用的文件名（调用方给相对路径）
  */
 class ErbPreprocessor(
@@ -83,7 +81,7 @@ class ErbPreprocessor(
     private val doneStack = ArrayList<Boolean>()
 
     /** 宏名大小写不敏感（原版 `Config.StrComper` = OrdinalIgnoreCase，Config.cs:299-308）。 */
-    private val macroKeys: Set<String> = macroNames.mapTo(HashSet()) { it.uppercase(Locale.ROOT) }
+    private val macroKeys: Set<String> = macroNames.mapTo(HashSet()) { it.uppercase() }
 
     /**
      * 处理一条逻辑行（content 需已 trim）。返回 true = 该行被预处理消费（指令或未知
@@ -104,12 +102,12 @@ class ErbPreprocessor(
         // 会把 `[ IF 宏]` 误当有效 IF 开区间，与 core/原版分叉（`PreprocessorParityTest`
         // 的 `leadingSpaceAfterBracketMakesKeywordEmpty` 钉住）。
         val kwRaw = body.takeWhile { it !in IDENT_TERMINATORS }
-        val kw = kwRaw.uppercase(Locale.ROOT)
+        val kw = kwRaw.uppercase()
         // spec: ErbLoader.cs:394-395 —— 只有指令名与 token2 **之间**才 SkipWhiteSpace，
         // 且 token2 只读**一个** identifier。其余文字原版是 InvalidSBrackets /
         // IgnoreAfterPreprosessor 的 level 1 告警，不进状态机（CMP-41：`[IF A B]` 的宏名是 A）。
         val rest = body.substring(kwRaw.length).dropWhile { it == ' ' || it == '\t' }
-        val arg = rest.takeWhile { it !in IDENT_TERMINATORS }.uppercase(Locale.ROOT)
+        val arg = rest.takeWhile { it !in IDENT_TERMINATORS }.uppercase()
         // spec: ErbLoader.cs:390-406 + LexicalAnalyzer.cs:315-328 —— `[IF (A)]` 这类
         // token2 为空 = MissingArguments level 1 告警后不改状态（见 addKeyword 的 IF 分支）。
         addKeyword(kw, arg, lineNo)

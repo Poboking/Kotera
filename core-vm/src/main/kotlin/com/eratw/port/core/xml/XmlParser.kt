@@ -377,10 +377,10 @@ internal fun isInvalidXmlLiteralChar(ch: Char): Boolean =
 internal fun isWhitespaceOnly(text: String): Boolean = text.all { isWhitespace(it) }
 
 private fun isNameStart(ch: Char): Boolean =
-    ch == '_' || ch == ':' || Character.isLetter(ch)
+    ch == '_' || ch == ':' || ch.isLetter()
 
 private fun isNameChar(ch: Char): Boolean =
-    isNameStart(ch) || ch == '-' || ch == '.' || Character.isDigit(ch)
+    isNameStart(ch) || ch == '-' || ch == '.' || ch.isDigit()
 
 /**
  * XML 声明规范化：输出 .NET `XmlDeclaration.OuterXml` 的形状。

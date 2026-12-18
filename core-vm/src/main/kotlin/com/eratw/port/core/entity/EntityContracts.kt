@@ -1,7 +1,5 @@
 package com.eratw.port.core.entity
 
-import java.util.Locale
-
 /**
  * 领域无关实体内核与角色桥契约 —— v6.1-u §7（era-arch-v61u.md）。
  *
@@ -75,13 +73,13 @@ data class ComponentSchema(
         require(name.isNotBlank()) { "组件名不能为空" }
         val seen = HashSet<String>(fields.size * 2)
         for (f in fields) {
-            require(seen.add(f.name.uppercase(Locale.ROOT))) { "组件字段重名: ${f.name}" }
+            require(seen.add(f.name.uppercase())) { "组件字段重名: ${f.name}" }
         }
     }
 
     /** entity-ref 字段名归一集合（跨设备重映射遍历面）。 */
     fun normalizedEntityRefFieldKeys(): Set<String> =
-        fields.filter { it.isEntityRef }.mapTo(HashSet()) { it.name.uppercase(Locale.ROOT) }
+        fields.filter { it.isEntityRef }.mapTo(HashSet()) { it.name.uppercase() }
 }
 
 /**
@@ -102,7 +100,7 @@ data class EntityArchetype(
         val seen = HashSet<String>(components.size * 2)
         for (c in components) {
             require(c.isNotBlank()) { "原型 $name 的组件名不能为空" }
-            require(seen.add(c.uppercase(Locale.ROOT))) { "原型 $name 的组件重复: $c" }
+            require(seen.add(c.uppercase())) { "原型 $name 的组件重复: $c" }
         }
     }
 }

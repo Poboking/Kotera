@@ -138,7 +138,7 @@ object ModHotAppender {
             )
         }.getOrElse { e ->
             return rejection(
-                "链接失败：${e.message ?: e.javaClass.simpleName}",
+                "链接失败：${e.message ?: e::class.simpleName}",
                 HotSafetyReason.LINK_FAILED,
             )
         }

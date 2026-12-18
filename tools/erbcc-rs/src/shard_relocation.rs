@@ -2,7 +2,7 @@
 //!
 //! 容器格式（v2）一个字都不改：分片只存在于**编译期中间表示**里（每 unit 一份局部池 +
 //! 局部下标），归并阶段按 ADR-006 装载序把局部下标翻成全局下标，产出与今天逐字节相同的
-//! `erbc.v1` 四件套。见 `docs/agent/CONTRACT-PERF-12-13.md` §0/§2/§3-W1。
+//! `erbc.v1` 四件套。见 `docs/CONTRACT-PERF-12-13.md` §0/§2/§3-W1。
 //!
 //! ## 归并算法 = **逐条目映射**（不是 `+base`）
 //!
@@ -30,7 +30,7 @@
 //!
 //! ## 单源
 //!
-//! 分类表的唯一权威是 `core-vm/src/main/kotlin/com/eratw/port/core/code/OpcodeRelocation.kt`
+//! 分类表的唯一权威是 `core-vm/src/jvmMain/kotlin/com/eratw/port/core/code/OpcodeRelocation.kt`
 //! （`:12-44` 的 `PoolRef`、`:99-236` 的静态 `TABLE`/`of`）。Kotlin 的 `OpcodeRelocation`
 //! 在 `core-vm`，编译器不能直接调，故本文件是**逐槽移植**；终局判据是双腿四件套逐字节
 //! 相等（`tests/compile_parity.rs`），不另造跨腿表对拍工具。
@@ -750,9 +750,8 @@ impl LocalStmtPool {
 /// **串 vs 节点**的归属按生产侧（`family::build_stmt` / `family::build_arg`）逐字段对照
 /// 得出——`seed_stmt_string` 出来的走 `string` 表，`lower_node` 出来的走 `node` 表。
 ///
-/// 构建路径不可达的变体（只由解码器产出：`Ref` / `Cases` / `SaveVar` / `HtmlLineEnd` /
-/// `If` / `FuncLabel` / `GotoLabel` / `Sharp`）**一律 fail-closed**：
-/// （`VarArray` 自 VARI/VARS 定义腿接线起**可达**：名串 / 长度列 / 尾项按标签 5/6 分别归位。）
+/// 构建路径不可达的变体（只由解码器产出：`VarArray` / `Ref` / `PrintImg` / `SaveVar` /
+/// `HtmlLineEnd` / `Case` / `If` / `FuncLabel` / `GotoLabel` / `Sharp`）**一律 fail-closed**：
 /// 一旦将来有人给它们加了生产点又忘了在这里分类，会当场报错而不是静默留局部下标进产物。
 pub fn relink_stmt_slots(stmts: &mut [Stmt], maps: &StmtMaps<'_>) -> Result<usize, String> {
     for s in stmts.iter_mut() {
@@ -931,34 +930,16 @@ fn relink_arg(a: &mut Arg, maps: &StmtMaps<'_>) -> Result<(), String> {
                 *x = map_slot_node(*x, maps.node, "U32x6")?;
             }
         }
-        // 38 `SP_SORTCHARA`：排序键是 `ref`（表达式节点槽）。
-        A::SortChara { key, .. } => *key = map_slot_node(*key, maps.node, "SortChara.key")?,
-        // 31 `SP_PRINT_IMG`：三名槽 + `mixedList` 参数列（表达式节点槽；px 位原样）。
-        A::PrintImg { name, nameb, namem, parts } => {
-            *name = map_slot_node(*name, maps.node, "PrintImg.name")?;
-            *nameb = map_slot_node(*nameb, maps.node, "PrintImg.nameb")?;
-            *namem = map_slot_node(*namem, maps.node, "PrintImg.namem")?;
-            if let Some(v) = parts.as_mut() {
-                for (x, _) in v.iter_mut() {
-                    *x = map_slot_node(*x, maps.node, "PrintImg.parts")?;
-                }
-            }
+        // 38 `SP_SORTCHARA`：内联 `u32(ref(sortKey))` 是表达式节点槽（`ErbcWriter.kt:1089`）。
+        A::SortChara { key, .. } => {
+            *key = map_slot_node(*key, maps.node, "SortChara.key")?;
         }
-        // 5 `INT_ASIGN` / 6 `STR_ASIGN`（VARI / VARS）：名是语句串池槽；长度列是裸 `i32`、
-        // 不指向任何池；尾项两家不同 —— VARI 的初值是**表达式节点**，VARS 的初值是**语句串**
-        // （`ErbcWriter.kt:954-964` 的 `internOpt(exp)` 与 `strOpt(value)`）。`NONE_REF` 由
-        // `map_slot_*` 原样放行。
-        A::VarArray { name, tail, .. } => {
-            *name = map_slot_str(*name, maps.string, "VarArray.name")?;
-            *tail = match tag {
-                5 => map_slot_node(*tail, maps.node, "VarArray.tail(node)")?,
-                6 => map_slot_str(*tail, maps.string, "VarArray.tail(str)")?,
-                _ => {
-                    return Err(format!("ArgBody::VarArray 的标签 {tag} 无法判定串/节点归属"));
-                }
-            };
-        }
-        A::Ref { .. } | A::Cases(_) | A::SaveVar { .. } | A::HtmlLineEnd { .. } => {
+        A::VarArray { .. }
+        | A::Ref { .. }
+        | A::Cases(_)
+        | A::PrintImg { .. }
+        | A::SaveVar { .. }
+        | A::HtmlLineEnd { .. } => {
             return Err(format!("ArgBody 标签 {tag} 只由解码器产出（构建路径不可达），未登记段 3 归并分类"));
         }
     }

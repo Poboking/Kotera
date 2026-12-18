@@ -1,3 +1,4 @@
+/** commonMain：纯 Kotlin 声明（零 JVM-only 用法、依赖闭包全在 commonMain），由 jvmMain 同包迁入；jvmMain 可见 commonMain，调用点零改动。 */
 package com.eratw.port.render.view
 
 import com.eratw.port.render.displaylist.InlineGraphic
@@ -37,6 +38,18 @@ import com.eratw.port.render.displaylist.InlineGraphic
  *   全部靠 GDI+ 的裁剪区域，没有一条自己做区间夹取。
  */
 object GraphicGeometry {
+
+    /** [sourceRectClipped] 返回数组 `[left, top, right, bottom]` 的下标。 */
+    const val RECT_LEFT = 0
+    const val RECT_TOP = 1
+    const val RECT_RIGHT = 2
+    const val RECT_BOTTOM = 3
+
+    /** [spriteDestRect] 返回数组 `[x, y, width, height]`（相对框）的下标。 */
+    const val PLACE_X = 0
+    const val PLACE_Y = 1
+    const val PLACE_W = 2
+    const val PLACE_H = 3
 
     /**
      * 背景层的摆位框：`(x, y, w, h)`，坐标**相对绘制区域左沿与上沿**

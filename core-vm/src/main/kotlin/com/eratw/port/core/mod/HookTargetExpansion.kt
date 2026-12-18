@@ -5,7 +5,6 @@ import com.eratw.port.core.diag.DiagnosticOutcome
 import com.eratw.port.core.diag.RuntimeDiagnostics
 import com.eratw.port.core.patch.DeclaredHook
 import com.eratw.port.core.patch.HookPhase
-import java.util.TreeSet
 
 /**
  * 装配期展开后的一行「声明 × 函数键」槽（HOOKGLOB1 波次 L4）。
@@ -203,14 +202,10 @@ private class ExpansionSink(private val diagnostics: RuntimeDiagnostics?) {
     }
 
     /** 宇宙归一去重 + 字典序（S2/S5）；全空白键归一后为空串，剔除。 */
-    private fun normalizedCatalog(universe: Set<String>): List<String> {
-        val sorted = TreeSet<String>()
-        for (raw in universe) {
-            val key = HookTargetSelector.canonical(raw)
-            if (key.isNotEmpty()) sorted += key
-        }
-        return sorted.toList()
-    }
+    private fun normalizedCatalog(universe: Set<String>): List<String> =
+        universe.mapNotNull { raw ->
+            HookTargetSelector.canonical(raw).takeIf { it.isNotEmpty() }
+        }.distinct().sorted()
 
     /**
      * 命中集：字面前缀剪枝（selector 前缀对不上必然不匹配，故与全量扫描逐位相同）+ 整键匹配。

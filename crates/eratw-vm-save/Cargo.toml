@@ -1,0 +1,13 @@
+[package]
+name = "eratw-vm-save"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+flate2 = "1.1.11"
+eratw-vm-text = { path = "../eratw-vm-text" }
+
+[lints.rust]
+unsafe_code = "forbid"

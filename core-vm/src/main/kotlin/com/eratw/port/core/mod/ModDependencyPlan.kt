@@ -1,7 +1,6 @@
 package com.eratw.port.core.mod
 
 import com.eratw.port.modapi.EraMod
-import java.util.PriorityQueue
 
 /**
  * mod 依赖声明的装载规划（Lane AS）：稳定拓扑排序 + 缺依赖/成环/依赖未启用时的 fail-closed 拒载。
@@ -46,7 +45,7 @@ class ModDependencyUnavailableException(
     cause: Throwable?,
 ) : IllegalStateException(
     "mod $packageId 依赖的 $dependency 未成功启用" +
-        (cause?.let { "（根因 ${it::class.java.simpleName}: ${it.message}）" } ?: ""),
+        (cause?.let { "（根因 ${it::class.simpleName}: ${it.message}）" } ?: ""),
     cause,
 )
 
@@ -203,11 +202,13 @@ private fun stableTopologicalOrder(
         pendingDependencies[packageId] = dependencies.distinct().size
         for (dependency in dependencies) dependents.getOrPut(dependency) { mutableListOf() } += packageId
     }
-    val ready = PriorityQueue<String>(compareBy { declarationIndex.getValue(it) })
+    // 就绪队列按声明下标取最小（Kahn ready-priority）；mod 数为个位数，ArrayList + minBy 足够。
+    val ready = ArrayList<String>()
     for ((packageId, _) in accepted) if (pendingDependencies.getValue(packageId) == 0) ready += packageId
     val ordered = ArrayList<Pair<String, EraMod>>(accepted.size)
     while (ready.isNotEmpty()) {
-        val packageId = ready.poll()
+        val packageId = ready.minByOrNull { declarationIndex.getValue(it) }!!
+        ready.remove(packageId)
         ordered += byPackage.getValue(packageId)
         for (dependent in dependents[packageId].orEmpty()) {
             val remaining = pendingDependencies.getValue(dependent) - 1

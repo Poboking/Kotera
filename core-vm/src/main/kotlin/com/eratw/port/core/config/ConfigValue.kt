@@ -1,7 +1,5 @@
 package com.eratw.port.core.config
 
-import java.util.Locale
-
 /**
  * 配置条目的**值模型**与类型标签 —— C# 用 `ConfigItem<T>` 的泛型实参区分条目类型
  * （spec: `ConfigItem.cs:10-51`），`T` 的取值集合就是 [ConfigValueType] 的成员；
@@ -194,9 +192,9 @@ enum class ConfigEnumKind(val constants: List<String>) {
 
     companion object {
 
-        /** 常量名（大写）到序号；大小写不敏感比较用 [Locale.ROOT] 口径（C# 是 `ignoreCase: true`）。 */
+        /** 常量名（大写）到序号；枚举名归一用无参 uppercase()（Kotlin 无参 uppercase 即 Locale.ROOT 语义；C# 是 `ignoreCase: true`）。 */
         fun byName(kind: ConfigEnumKind, text: String): Pair<String, Int>? {
-            val upper = text.trim().uppercase(Locale.ROOT)
+            val upper = text.trim().uppercase()
             kind.constants.forEachIndexed { index, constant ->
                 if (constant == upper) {
                     return constant to index

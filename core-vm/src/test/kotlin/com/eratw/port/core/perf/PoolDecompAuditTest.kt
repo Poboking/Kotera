@@ -150,7 +150,7 @@ class PoolDecompAuditTest {
 
         // ---- L1m：侧车（BootMetadata）----
         val tMeta = System.nanoTime()
-        val metadata = BootMetadata.read(art.meta)
+        val metadata = BootMetadata.read((art.meta).toString())
         val metaMs = msSince(tMeta)
         val metaResident = HeapMeter.settled()
         println("[perf-decomp] 侧车装载 ${metaMs}ms：函数 ${metadata.functions.size} / 标签组 ${metadata.labels.size} / 数据节 ${metadata.dataSections.size}")
@@ -454,7 +454,7 @@ class PoolDecompAuditTest {
         dimParseConfig = metadata.dimParseConfig,
         // 装机路径的折叠面来自游戏目录的 `CSV/VariableSize.csv`（与运行期
         // `SystemVariableBootstrap.install` 同一份来源），审计这里照实取。
-        foldSnapshot = DimFoldSnapshot.load(corpus.root.parent?.resolve("CSV")),
+        foldSnapshot = DimFoldSnapshot.load(corpus.root.parent?.resolve("CSV")?.toString()),
         notes = emptyList(),
         // 装机路径没有编译期统计：条数类字段给「不适用」的 0，规模读数列照实填（只占一个对象壳）
         stats = BootStats(

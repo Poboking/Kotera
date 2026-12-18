@@ -1,3 +1,6 @@
+/**
+ * C 档：依赖同模块 jvmMain 兄弟 FamilyMod（samples/family/src/jvmMain/kotlin/com/eratw/port/modfamily/FamilyMod.kt）
+ */
 package com.eratw.port.modfamily
 
 /**

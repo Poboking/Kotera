@@ -1,6 +1,6 @@
 //! R1 演示宿主：开一个 2380×1326 的窗口，清成控制台底色，ESC/关窗退出。
 //!
-//! 契约：`docs/agent/CONTRACT-RENDER-WGPU-1.md` §9。
+//! 契约：`docs/CONTRACT-RENDER-WGPU-1.md` §9。
 //! 本棒**不**接 FlatFrame、**不**画字、**不**接 JNI —— 只证明
 //! 「wgpu 初始化 → surface 配置 → 每帧 clear → present → 干净退出」这条链是通的。
 

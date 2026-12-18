@@ -16,7 +16,9 @@ import com.eratw.port.modapi.CancellationToken
 import com.eratw.port.modapi.GameTime
 import com.eratw.port.modapi.Registration
 import com.eratw.port.modapi.ReservationKey
-import java.security.MessageDigest
+import com.eratw.port.core.proc.defaultHashingPort
+import com.eratw.port.spi.HashingPort
+import com.eratw.port.core.host.typeSimpleName
 
 /**
  * 决策抽取键（§21.3.5 可复现性口径）：同 seed + 同键 ⇒ 同抽取结果。
@@ -61,7 +63,17 @@ object Sha256DecisionRandom : DecisionRandomSource {
     /** 派生材料分段符（U+001F，Unit Separator）。 */
     private const val SEPARATOR = '\u001F'
 
-    override fun draw(seed: Long, key: DecisionDrawKey, bound: Long): Long {
+    /** 接口入口：固定三参签名，经默认哈希端口走 [drawWith]；生产装配可改注入自定义 [DecisionRandomSource]。 */
+    override fun draw(seed: Long, key: DecisionDrawKey, bound: Long): Long =
+        drawWith(seed, key, bound, defaultHashingPort())
+
+    /** 显式注入哈希端口的派生入口（装配根可传 [HashingPort] 实例）。 */
+    fun drawWith(
+        seed: Long,
+        key: DecisionDrawKey,
+        bound: Long,
+        hashing: HashingPort = defaultHashingPort(),
+    ): Long {
         require(bound > 0L) { "决策抽取上界必须为正：$bound" }
         val material = buildString {
             append(seed)
@@ -78,8 +90,7 @@ object Sha256DecisionRandom : DecisionRandomSource {
                 append(candidateKey)
             }
         }
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(material.toByteArray(Charsets.UTF_8))
+        val digest = hashing.sha256(material.encodeToByteArray())
         var seed32 = 0L
         for (i in 0 until 4) seed32 = (seed32 shl 8) or (digest[i].toLong() and 0xFFL)
         // 每次调用新建实例：不得持有或复用（见本对象 KDoc 铁律）。
@@ -250,8 +261,8 @@ class DecisionRestoreReport(
  * 纯函数、无静态可变全局；同一熵必得同一种子（跨存读档可复现）。
  */
 object DecisionSeed {
-    fun derive(entropy: ByteArray): Long {
-        val digest = MessageDigest.getInstance("SHA-256").digest(entropy)
+    fun derive(entropy: ByteArray, hashing: HashingPort = defaultHashingPort()): Long {
+        val digest = hashing.sha256(entropy)
         var seed = 0L
         for (i in 0 until 8) seed = (seed shl 8) or (digest[i].toLong() and 0xFFL)
         return if (seed == 0L) 1L else seed
@@ -1055,7 +1066,7 @@ class DecisionPipeline private constructor(
         }
         val failureDetail = if (outcome == ActionExecutionOutcome.FAILED) {
             failures.lastOrNull { it.phase == DecisionFailurePhase.HANDLER }?.cause?.let {
-                it.javaClass.simpleName.ifEmpty { it.javaClass.name }
+                it.typeSimpleName()
             }
         } else {
             null

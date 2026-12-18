@@ -1,0 +1,13 @@
+[package]
+name = "eratw-kernel-wire"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "eratw Rust 内核 C ABI 1.0 的 wire 编解码（信封 / M0 op / 回复 / KernelStats / 状态码）：零业务、零依赖"
+
+[lib]
+name = "eratw_kernel_wire"
+path = "src/lib.rs"
+
+[dependencies]

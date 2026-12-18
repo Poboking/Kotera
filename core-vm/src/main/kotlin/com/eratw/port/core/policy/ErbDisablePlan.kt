@@ -1,7 +1,5 @@
 package com.eratw.port.core.policy
 
-import java.util.Locale
-
 /**
  * ERB 整体禁载的**两档规则计划**（2026-12-05 立）。
  *
@@ -62,7 +60,7 @@ data class ErbDisablePlan(
                     // 去重口径必须与判定同构：[ErbPatchPolicy.ownerOf] 用 ignoreCase 匹配，
                     // 所以「DLC/X/」与「dlc/x/」是同一条规则；若这里大小写敏感地去重，
                     // 判定表会留两条等价规则、读数虚高，却没人报错——正是最难查的那种静默漂移。
-                    val key = ErbPatchPolicy.normalize(raw).lowercase(Locale.ROOT)
+                    val key = ErbPatchPolicy.normalize(raw).lowercase()
                     if (seen.add(key)) add(raw)
                 }
             }

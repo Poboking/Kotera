@@ -22,6 +22,7 @@ import com.eratw.port.core.expr.toCodeEE
 import com.eratw.port.core.lexer.LangVariant
 import com.eratw.port.core.stmt.Statement
 import com.eratw.port.core.sem.FlatStmtSource
+import kotlin.concurrent.Volatile
 
 /**
  * 缺省的**单调时钟**（毫秒）—— [VmConfig.monotonicMs] 为 null 时用它。
@@ -902,6 +903,21 @@ class VirtualMachine(
         return IntArray(need).also { pageBuf = it }
     }
 
+    /**
+     * 主 VM 私有取指页缓存（H7）：256 槽直接映射、槽内 `IntArray` 复用零分配。
+     *
+     * 为什么放 VM 实例而不是 `CodeSource`：嵌套 VM（表达式位用户方法调用）与外层共用同
+     * 一个 `CodeSource`，共享槽被外层暂停时的 `page` 引用会被内层换页覆写。主 VM 独占
+     * 这批槽（[deriveNestedVm] 给嵌套 VM 关掉开关，它们仍走公共 [CodeSource.page] 的
+     * 不可变页数组），既消除 boot 期 253 MB 跨页新建数组分配，又保持嵌套语义逐位不变。
+     * 字段惰性分配：嵌套 VM 构造次数极多，关闭开关时零分配。
+     */
+    private var privatePageCacheEnabled = true
+    private var privatePageCache: Array<IntArray?>? = null
+    private var privatePageKeys: IntArray? = null
+    private var privatePageLens: IntArray? = null
+    private var privatePageSource: CodeSource? = null
+
     // ---- 调用栈（并行数组，避免每帧一个对象） ----
     private val retPc = IntArray(config.maxCallDepth + 1)
     private val frameBaseStack = IntArray(config.maxCallDepth + 1)
@@ -1490,8 +1506,8 @@ class VirtualMachine(
         if (epoch != stmtMemoEpoch) {
             // 池逐出过块（或首次取用）：整张备忘作废，随后按新纪元重新回填。
             // 只清键与值，不重建数组 —— 64 槽 Arrays.fill 远小于一次物化。
-            java.util.Arrays.fill(stmtMemoKey, -1)
-            java.util.Arrays.fill(stmtMemoVal, null)
+            stmtMemoKey.fill(-1)
+            stmtMemoVal.fill(null)
             stmtMemoEpoch = epoch
         }
         val slot = index and STMT_MEMO_MASK
@@ -1628,8 +1644,8 @@ class VirtualMachine(
         opBaseI[0] = 0
         opBaseS[0] = 0
         ensureFrameSlots(entry.slotCount.toLong())
-        java.util.Arrays.fill(frameInts, 0, entry.slotCount, 0L)
-        java.util.Arrays.fill(frameStrs, 0, entry.slotCount, null)
+        frameInts.fill(0L, 0, entry.slotCount)
+        frameStrs.fill(null, 0, entry.slotCount)
         executedSteps = 0L
         stringResult = null
         floatResult = null
@@ -1711,6 +1727,8 @@ class VirtualMachine(
      */
     internal fun deriveNestedVm(host: VmHost, config: VmConfig): VirtualMachine {
         val nested = VirtualMachine(program, host, config, globalInts to globalStrs)
+        // 嵌套 VM 与外层共享 CodeSource；它不持有私有可复用页缓冲（见 privatePageCacheEnabled）。
+        nested.privatePageCacheEnabled = false
         // TEMP(perf-probe)：表达式方法调用走派生 VM（见 invokeUserMethod），动态归因若只挂
         // 主 VM 就会把 `GETMETH`/`CALLF` 目标整段漏掉。数组按引用共享；打印日志的写索引
         // 不跨 VM 合并（只覆盖主 VM 窗口，口径偏差见交付）。
@@ -1789,10 +1807,40 @@ class VirtualMachine(
         // （每次 `run` 一个 16 KiB），分配量反而爆了 600 倍。字段化之后只在每个 VM
         // 实例上分配一次（嵌套 VM 池复用同一批实例）。
         val pageBuf = pageBufferOf(source)
+        // 主 VM 私有可复用页缓存（H7）：仅在未打开退路开关且来源支持 fillPage 时启用。
+        val privateCache: Array<IntArray?>? =
+            if (privatePageCacheEnabled && !useFillPageFetch && source.supportsFillPage) {
+                privatePageCache ?: arrayOfNulls<IntArray>(PRIVATE_PAGE_SLOTS).also { privatePageCache = it }
+            } else {
+                null
+            }
+        val privateKeys: IntArray? = if (privateCache != null) {
+            privatePageKeys ?: IntArray(PRIVATE_PAGE_SLOTS) { -1 }.also { privatePageKeys = it }
+        } else {
+            null
+        }
+        val privateLens: IntArray? = if (privateCache != null) {
+            privatePageLens ?: IntArray(PRIVATE_PAGE_SLOTS).also { privatePageLens = it }
+        } else {
+            null
+        }
+        if (privateCache != null && privatePageSource !== source) {
+            // 换过程序/热换装：旧页下标可能指向新代码段的其他内容，整表作废。
+            privatePageSource = source
+            privateKeys?.fill(-1)
+        }
         // 当前页的实际字数（尾页可短）。`pageBuf` 恒为满长，因此页内上界不能读 `page.size`。
         var page: IntArray
         var pageLen: Int
-        if (pageBuf != null) {
+        if (privateCache != null && privateKeys != null && privateLens != null) {
+            val need = source.pageWords
+            val first = IntArray(need)
+            privateCache[0] = first
+            privateKeys[0] = 0
+            pageLen = source.fillPage(0, first)
+            privateLens[0] = pageLen
+            page = first
+        } else if (pageBuf != null) {
             pageLen = source.fillPage(0, pageBuf)
             page = pageBuf
         } else {
@@ -1895,8 +1943,27 @@ class VirtualMachine(
             if (off < 0 || off > pageLimit) {
                 // 跨页（页号 = 字下标 / 页字数；页字数恒为 4 的倍数 ⇒ 一条指令不跨页）。
                 val p = w / pageWords
-                if (pageBuf != null) {
+                if (privateCache != null && privateKeys != null && privateLens != null) {
+                    val slot = p and PRIVATE_PAGE_MASK
+                    val arr = privateCache[slot]
+                    if (privateKeys[slot] == p && arr != null) {
+                        page = arr
+                        pageLen = privateLens[slot]
+                    } else {
+                        val need = pageWords
+                        val out = if (arr != null && arr.size >= need) {
+                            arr
+                        } else {
+                            IntArray(need).also { privateCache[slot] = it }
+                        }
+                        pageLen = source.fillPage(p, out)
+                        privateLens[slot] = pageLen
+                        privateKeys[slot] = p
+                        page = out
+                    }
+                } else if (pageBuf != null) {
                     pageLen = source.fillPage(p, pageBuf)
+                    page = pageBuf
                 } else {
                     page = source.page(p)
                     pageLen = page.size
@@ -2253,7 +2320,7 @@ class VirtualMachine(
                                 } else if (arg.isFloat) {
                                     setInt(
                                         SlotAddr.local(bucket),
-                                        java.lang.Double.doubleToRawLongBits(arg.floatValue),
+                                        arg.floatValue.toRawBits(),
                                     )
                                 } else {
                                     setInt(SlotAddr.local(bucket), arg.intValue)
@@ -2503,7 +2570,7 @@ class VirtualMachine(
                     } catch (e: ExprEvalException) {
                         throw errorAt(e, pc)
                     }
-                    setInt(b, java.lang.Double.doubleToRawLongBits(v))
+                    setInt(b, v.toRawBits())
                     pc++
                 }
 
@@ -2642,6 +2709,9 @@ class VirtualMachine(
                     // T2-64：扁平池在（proc 桥构建期 build、且装载期开关允许）时 marker 直通扁平通道；
                     // null（Android 默认关闭 / 纯装置 Program / 裸宿主）保持对象树老路（statementOf + L1 备忘），
                     // 与波次 A 前逐字一致。
+                    // PERF-TURN-PROFILE 第 3 轮：一条结构化语句执行一次就记一笔（宿主的
+                    // turn.end.prof 拿它与物化条数求比，判「首发贵」还是「抖动贵」）。
+                    program.noteStatementExecuted()
                     val flatSource = program.flatStmtSource
                     val outcome = if (flatSource != null) {
                         host.executeStatement(flatSource, a, envAt(pc))
@@ -3843,6 +3913,24 @@ class VirtualMachine(
     }
 
     /**
+     * 当前帧下标的**单次快照**（无帧 / 帧未登记 → -1）。
+     *
+     * 为什么不能沿用「先 `depth < 0` 守卫、再 `funcStack[depth]`」这种两读写法：`depth` 由
+     * VM 线程在 `run()` 收尾（[unwindScopes]）置成 -1，而宿主 UI 线程会在任意时刻轮询
+     * [currentFunctionKey] / [currentFunctionIndex]（混合覆盖层脏检测，每帧一次）。若 UI
+     * 线程在「守卫读到 depth >= 0」与「读 funcStack[depth]」之间撞上 VM 收尾，就会读
+     * `funcStack[-1]` ⇒ `ArrayIndexOutOfBoundsException(length=10001; index=-1)`
+     * （length = [VmConfig.maxCallDepth] + 1；2026-12-09 真机上报的「混合槽位」异常）。
+     * 只读一次 `depth` 再据此读数组，最坏拿到刚弹出帧的残留下标（帧槽不清零），对脏检测
+     * 无害，而越界从根上不可能发生。
+     */
+    private fun currentFrameIndexOrNone(): Int {
+        val d = depth
+        if (d < 0 || d >= funcStack.size) return -1
+        return funcStack[d]
+    }
+
+    /**
      * 当前帧函数的大写键（= [StmtEnv.functionKey] 口径；无帧 = null）。
      *
      * 供宿主在**任意指令**上定位源码位置（当前行通道 FN-05：`_EVAL_*` 等非语句指令
@@ -3852,10 +3940,11 @@ class VirtualMachine(
     val currentFunctionKey: String?
         get() {
             // KDoc 承诺「无帧 = null」：`run()`（含异常退出）的 finally 里 [unwindScopes] 会把
-            // depth 置回 -1，此时 `funcStack[-1]` 会抛 `ArrayIndexOutOfBoundsException`
-            // （非 [CodeEE]，且与承诺相反）。宿主在 run 返回/抛出后读取本属性是合法用法。
-            if (depth < 0) return null
-            return program.functions.getOrNull(funcStack[depth])?.name?.uppercase()
+            // depth 置回 -1；宿主在 run 返回/抛出后、以及运行中从 UI 线程读取本属性都是合法用法，
+            // 帧下标一律经 [currentFrameIndexOrNone] 单次快照取得，不许就地 `funcStack[depth]`。
+            val idx = currentFrameIndexOrNone()
+            if (idx < 0) return null
+            return program.functions.getOrNull(idx)?.name?.uppercase()
         }
 
     /**
@@ -3865,10 +3954,10 @@ class VirtualMachine(
      * `KEY#defIndex` 形（erbcc 切片签名，CorpusCompile.kt:469-477），与 `FunctionTable`
      * 按键查表的**裸大写名**不同形——按 [currentFunctionKey] 反查会对一切事件成员帧落空。
      * 下标与 `FunctionTable.byFunctionIndex` 同一坐标域，直取 meta 即绕开键表。
-     * 守卫与 [currentFunctionKey] 同理：`unwindScopes` 之后 `depth == -1`，不许越界读。
+     * 守卫与 [currentFunctionKey] 同理：帧下标经 [currentFrameIndexOrNone] 单次快照取得。
      */
     val currentFunctionIndex: Int
-        get() = if (depth < 0) -1 else funcStack[depth]
+        get() = currentFrameIndexOrNone()
 
     /**
      * 抛点就地还原的脚本调用链（入口帧 → 当前帧，见 [StepLimitExceeded.callChain]）。
@@ -3884,6 +3973,10 @@ class VirtualMachine(
 
     private companion object {
         const val INITIAL_SLOTS = 64
+
+        /** 主 VM 私有页缓存槽数（256 × 16 KiB = 4 MiB 上限，槽在首次落到时分配）。 */
+        const val PRIVATE_PAGE_SLOTS = 256
+        const val PRIVATE_PAGE_MASK = PRIVATE_PAGE_SLOTS - 1
 
         /**
          * 段落墙钟闸的检查间隔掩码（[VmConfig.maxRunMillis]）：每 65536 步读一次时钟。

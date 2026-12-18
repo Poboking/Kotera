@@ -4,9 +4,9 @@ import com.eratw.port.core.code.ResolverPolicy
 import com.eratw.port.core.entity.ComponentSchema
 import com.eratw.port.core.entity.EntityArchetype
 import com.eratw.port.core.entity.RelationshipSchema
+import com.eratw.port.core.proc.defaultHashingPort
 import com.eratw.port.core.vars.DimSpec
-import java.security.MessageDigest
-import java.util.Locale
+import com.eratw.port.spi.HashingPort
 
 /**
  * 链接产物缓存指纹（ABI-8 候选；era-arch-v61u.md §2/GPT 二审 P1-5）。
@@ -55,10 +55,12 @@ object LinkFingerprint {
     )
 
     /** 计算 SHA-256 指纹（十六进制小写）。 */
-    fun compute(inputs: Inputs): String {
-        val digest = MessageDigest.getInstance("SHA-256")
+    fun compute(inputs: Inputs, hashing: HashingPort = defaultHashingPort()): String {
+        // 逐行累积后一次性哈希：SHA-256 对「各段 UTF-8 字节顺序拼接」与「整串 UTF-8 编码」等价，
+        // 不在 common 侧引入流式摘要 API，产物与旧 MessageDigest 增量 update 逐字节相同。
+        val material = StringBuilder()
         fun line(key: String, value: String) {
-            digest.update("$key=$value\n".toByteArray(Charsets.UTF_8))
+            material.append(key).append('=').append(value).append('\n')
         }
         line("base", inputs.baseProgramSha256)
         line("modules", inputs.moduleArtifactSha256s.joinToString(","))
@@ -74,8 +76,8 @@ object LinkFingerprint {
         for (m in inputs.manifests) {
             line("pkg", m.packageId)
             line("version", m.version)
-            line("requires", m.requires.map { it.uppercase(Locale.ROOT) }.sorted().joinToString(","))
-            line("loadAfter", m.loadAfter.map { it.uppercase(Locale.ROOT) }.sorted().joinToString(","))
+            line("requires", m.requires.map { it.uppercase() }.sorted().joinToString(","))
+            line("loadAfter", m.loadAfter.map { it.uppercase() }.sorted().joinToString(","))
             // 哨兵槽语义：externalCalls 保持列表序。
             line("ext", m.externalCalls.joinToString(","))
             line("override", m.normalizedOverrideKeys().sorted().joinToString(","))
@@ -93,39 +95,39 @@ object LinkFingerprint {
             }
             line("dims", m.globalDims.map { it.render() }.sorted().joinToString("|"))
             line("privateDims", m.privateDims.entries
-                .sortedBy { it.key.uppercase(Locale.ROOT) }
+                .sortedBy { it.key.uppercase() }
                 .joinToString("|") { (k, v) ->
-                    k.uppercase(Locale.ROOT) + ":" + v.map { it.render() }.sorted().joinToString(",")
+                    k.uppercase() + ":" + v.map { it.render() }.sorted().joinToString(",")
                 })
             line("macros", m.exportedMacros.entries
-                .sortedBy { it.key.uppercase(Locale.ROOT) }
-                .joinToString(",") { (k, v) -> k.uppercase(Locale.ROOT) + "=" + v })
+                .sortedBy { it.key.uppercase() }
+                .joinToString(",") { (k, v) -> k.uppercase() + "=" + v })
             line("artifact", m.artifactSha256)
         }
-        return digest.digest().joinToString("") { "%02x".format(it) }
+        return hashing.sha256Hex(material.toString().encodeToByteArray())
     }
 
     // ---- 各声明的稳定渲染（值域上归一；不引入第二套规范化规则） ----
 
     private fun CsvKeywordPatch.render(): String =
-        "${tableName.uppercase(Locale.ROOT)}[$index]${keyword.uppercase(Locale.ROOT)}" + if (isAlias) "@alias" else ""
+        "${tableName.uppercase()}[$index]${keyword.uppercase()}" + if (isAlias) "@alias" else ""
 
     private fun CsvValuePatch.render(): String =
-        "${table.uppercase(Locale.ROOT)}:${row.uppercase(Locale.ROOT)}:${column.uppercase(Locale.ROOT)}" +
+        "${table.uppercase()}:${row.uppercase()}:${column.uppercase()}" +
             ":${op.name}:" + (value ?: "")
 
     private fun ComponentSchema.render(): String =
-        name.uppercase(Locale.ROOT) + "(" + fields.joinToString(",") { f ->
-            f.name.uppercase(Locale.ROOT) + ":" + f.type.name + if (f.isEntityRef) "!ref" else ""
+        name.uppercase() + "(" + fields.joinToString(",") { f ->
+            f.name.uppercase() + ":" + f.type.name + if (f.isEntityRef) "!ref" else ""
         } + ")"
 
     private fun EntityArchetype.render(): String =
-        name.uppercase(Locale.ROOT) + "{" + components.map { it.uppercase(Locale.ROOT) }.sorted().joinToString(",") + "}"
+        name.uppercase() + "{" + components.map { it.uppercase() }.sorted().joinToString(",") + "}"
 
-    private fun RelationshipSchema.render(): String = name.uppercase(Locale.ROOT) +
+    private fun RelationshipSchema.render(): String = name.uppercase() +
         (if (directed) ">" else "<") +
         (if (dedupeEdges) "d" else "") + (if (cascadeOnDestroy) "c" else "") +
-        (if (autoInverse) "->" + inverseName!!.uppercase(Locale.ROOT) else "")
+        (if (autoInverse) "->" + inverseName!!.uppercase() else "")
 
     /**
      * 角色变量路由行（M5-4 刀 1 声明形状的渲染）：族名大写归一 + 格号集合排序
@@ -133,9 +135,9 @@ object LinkFingerprint {
      * 空格集 = 全跨度族级路由，渲染成空方括号）。
      */
     private fun CharaRouteDeclaration.render(): String =
-        variable.uppercase(Locale.ROOT) + "[" + cells.sorted().joinToString(",") + "]"
+        variable.uppercase() + "[" + cells.sorted().joinToString(",") + "]"
 
-    private fun DimSpec.render(): String = name.uppercase(Locale.ROOT) + (if (isStr) "$" else "") +
+    private fun DimSpec.render(): String = name.uppercase() + (if (isStr) "$" else "") +
         "[" + dims.joinToString(",") + "]" + (if (isConst) "c" else "") +
         (if (isRef) "r" else "") + (if (isGlobal) "g" else "")
 }

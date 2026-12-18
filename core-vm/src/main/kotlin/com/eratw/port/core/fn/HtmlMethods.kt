@@ -9,7 +9,9 @@ import com.eratw.port.core.host.CellWidth
 import com.eratw.port.core.host.DisplayDivBlock
 import com.eratw.port.core.host.ImageSizePx
 import com.eratw.port.core.host.LineBufferConsoleSink
-import java.util.Locale
+import com.eratw.port.core.host.PortNumberFormat
+import com.eratw.port.core.host.TextCase
+import com.eratw.port.core.host.PortChars
 
 /**
  * HTML 家族 + GETDISPLAYLINE（[registerHtmlMethods]）。**文件所有者：A1**（M3-B 第二波）。
@@ -810,14 +812,14 @@ private fun htmlTagName(tag: String): String {
     if (s < tag.length && tag[s] == '/') s++
     var e = s
     while (e < tag.length && tag[e] != '>' && tag[e] != ' ' && tag[e] != '\t') e++
-    return tag.substring(s, e).lowercase(Locale.ROOT)
+    return TextCase.lower(tag.substring(s, e))
 }
 
 /** `<p>` 的 `align='left|center|right'`（属性名与值都不区分大小写，值允许单/双引号或裸写）。 */
 private val HTML_ALIGN_ATTR = Regex("(?i)\\balign\\s*=\\s*['\"]?\\s*(left|center|right)")
 
 private fun htmlAlignAttr(tag: String): Alignment? =
-    HTML_ALIGN_ATTR.find(tag)?.groupValues?.get(1)?.lowercase(Locale.ROOT)?.let {
+    HTML_ALIGN_ATTR.find(tag)?.groupValues?.get(1)?.let { TextCase.lower(it) }?.let {
         when (it) {
             "center" -> Alignment.CENTER
             "right" -> Alignment.RIGHT
@@ -924,7 +926,7 @@ private fun styleEndTag(seg: LineBufferConsoleSink.Segment, defaultFontName: Str
  * `0xRRGGBB` → 六位大写十六进制（原版 `(R*65536+G*256+B).ToString("X6")`，
  * HtmlManager.cs:882-884）。用 `Locale.ROOT` 钉住十六进制字母的大小写与数字形。
  */
-private fun hexRgb(rgb: Int): String = String.format(Locale.ROOT, "%06X", rgb and 0xFFFFFF)
+private fun hexRgb(rgb: Int): String = PortNumberFormat.hexUpper6(rgb)
 
 // ---------------------------------------------------------------------------
 // 取参助手（本文件私有；VarMethods/PureMethods 的同名助手可见性不动）
@@ -1032,9 +1034,9 @@ private fun approxTextWidth(s: String, fontSize: Long): Long {
     var width = 0L
     var i = 0
     while (i < s.length) {
-        val cp = s.codePointAt(i)
+        val cp = PortChars.codePointAt(s, i)
         width += if (CellWidth.isFullWidth(cp)) fontSize else fontSize / 2
-        i += Character.charCount(cp)
+        i += PortChars.charCount(cp)
     }
     return width
 }
@@ -1323,7 +1325,7 @@ private fun htmlUnescape(str: String): String {
         }
         val body = str.substring(num + 1, semi)
         num = semi + 1
-        val lower = body.lowercase(Locale.ROOT)
+        val lower = TextCase.lower(body)
         when (lower) {
             "nbsp" -> { sb.append(' '); continue }
             "amp" -> { sb.append('&'); continue }
@@ -1372,6 +1374,82 @@ private fun htmlUnescape(str: String): String {
  * 两个方向都会与原版分叉（语料 `DLC/透视图优化.ERB:11-12` 的 `<font color='#0x696969'>`
  * 在 Kotlin 版下会被误判成「无法被解析为数值」）。
  */
+/**
+ * `HtmlManager.stringToColorInt32` 的 **`0x` 前缀剥离**（HM :1663-1667）：
+ * 剥掉 `#` 之后若以 `0` + `x`/`X` 开头则再去两字符，**剩余位数才是判 RGB/ARGB 的依据**
+ * （HM :1672 `colorvalue.Length <= 6`）。
+ *
+ * 为什么必须单独一步：原版判定用的是**剥完前缀后的长度**。若直接拿含 `0x` 的原串量位数，
+ * `#0x90EE90` 会被算成 8 位而误进 ARGB 支、7 位的 `#0x1000000` 也会绕过 RGB 越界检查。
+ * `netParseInt32` 内部虽然也认 `0x`，但它只影响**取值**、不影响长度判定，两者不能混为一谈。
+ *
+ * 三个调用点共用本函数（`core-vm` 的 `LineBufferConsoleSink.parseColor` / `HtmlStrict.colorToInt`，
+ * 以及 `render` 的 `MiniHtml.stringToColor`）——同一段 `stringToColorInt32` 语义只此一份。
+ *
+ * 语料实测：`#0x` 形态出现在 `<font color>`（`DLC/透视图优化.ERB:11-12`），
+ * `<div color>` 0 处（2026-12-11 全语料扫描）；`ColorNames` 路径不受影响。
+ */
+/** 十六进制基数（`Convert.ToInt32` / `Convert.ToInt64` 的 base 16 实参）。 */
+internal const val HEX_RADIX: Int = 16
+
+/** `0x` 前缀剥离的最小长度：`"0x"` 本身不剥（HM :1663 的 `Length > 2`）。 */
+private const val STRIP_MIN_LENGTH: Int = 2
+
+/**
+ * `Convert.ToInt64(text, 16)`（HM :1684，ARGB 支的取值）的严格口径。
+ *
+ * .NET 实测全表（PowerShell 即 .NET，2026-12-11）：
+ * - `"+41"` = 65、`"+0x41"` = 65 —— 认**一个前导 `+`**，且 `+` 在 `0x` **之前**才合法；
+ * - `"0x41"` = 65、`"0X41"` = 65 —— 基 16 自己就认**一层** `0x` 前缀；
+ * - `"0x+41"` / `"0x-41"` / `"-0x41"` / `"0x0x41"` / `"0x"` / `" +41"` / `"41 "` → 全抛
+ *   （`0x` 之后不许再有符号；只认一层前缀；不许空白）；
+ * - `"-5"` → FormatException —— 基 16 **不认负号**（与基 10 不同）；
+ * - `"FFFFFFFFFFFFFFFF"` = **-1** —— 按 64 位**无符号**累加后 unchecked 成 Int64，
+ *   所以 16 个 `F` 不溢出、而是回绕成负数；
+ * - `"FFFFFFFFFFFFFFFFF"`（17 个 `F`）→ OverflowException —— 超出 64 位无符号即失败。
+ *
+ * 为什么 `0x` 这一层必须照抄：调用方 `stringToColorInt32` 只剥**一层** `0x`（HM :1663-1667），
+ * 剥完仍以 `0x` 开头的串会原样送进 `Convert`，而 `Convert` 再吃一层 —— `#0x0x41` 因此是
+ * 合法颜色 `65`。少了这一层就会把原版接受的值判成解析失败。
+ *
+ * 因此本函数用 `ULong` 累加、只在越过 `ULong` 上限时判失败，最后 `toLong()` 复刻那次截断。
+ * 返回 null 对齐原版 `FormatException` / `OverflowException` 两类失败（HM :1694-1697 的裸 catch）。
+ */
+fun netParseInt64Hex(s: String): Long? {
+    var i = if (s.startsWith("+")) 1 else 0
+    // 基 16 自身认一层 `0x`（.NET 实测 "0x41"=65；"0x0x41" 抛）。顺序是 `+` 在前、`0x` 在后。
+    if (hasHexPrefixAt(s, i)) i += 2
+    var mag = 0uL
+    // 单出口：逐位累积，任一不合法位或越 ULong 上界都只置失败位、不提前 return
+    var failed = i >= s.length
+    while (!failed && i < s.length) {
+        val d = asciiDigit(s[i], HEX_RADIX)
+        if (d < 0) {
+            failed = true // '-'、'x'、空白与任何非 ASCII 十六进制位都在这里失败
+        } else {
+            val du = d.toULong()
+            val base = HEX_RADIX.toULong()
+            if (mag > (ULong.MAX_VALUE - du) / base) {
+                failed = true // 64 位无符号溢出
+            } else {
+                mag = mag * base + du
+                i++
+            }
+        }
+    }
+    return if (failed) null else mag.toLong()
+}
+
+/** 自 [at] 起是否是一层 `0x`/`0X` 前缀（拆出来只为让调用点条件不超复杂度阈值）。 */
+private fun hasHexPrefixAt(s: String, at: Int): Boolean =
+    at + 1 < s.length && s[at] == '0' && (s[at + 1] == 'x' || s[at + 1] == 'X')
+
+/** `0x` 前缀的剥离判据（HM :1663 的 `Length > 2` 门槛含在内：`"0x"` 本身不剥）。 */
+private fun hasHexPrefix(s: String): Boolean =
+    s.length > STRIP_MIN_LENGTH && hasHexPrefixAt(s, 0)
+
+fun stripHtmlColorHexPrefix(s: String): String = if (hasHexPrefix(s)) s.substring(2) else s
+
 internal fun netParseInt32(s: String, radix: Int): Int? {
     if (s.isEmpty()) return null
     if (radix != 10 && radix != 16) return null

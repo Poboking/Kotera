@@ -1,7 +1,7 @@
 package com.eratw.port.core.host.async
 
 import com.eratw.port.core.host.RuntimeAux
-import java.util.concurrent.atomic.AtomicLong
+import kotlin.concurrent.Volatile
 
 /**
  * core-vm 异步运行时的**宿主装配门面**（ASYNC-A 第二期）：把「安装/卸下 dispatcher」与
@@ -29,7 +29,7 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * - [install] / [uninstall] 写 [RuntimeAux] 槽表，而 [RuntimeAux] 非线程安全（VM 单线程）：
  *   必须在**会话装配期（VM 启动前）**或 **VM 线程**调用；禁止在 VM 运行中从 UI 线程并发装拆。
- * - [bumpGeneration] / [currentGeneration] 走 [AtomicLong]，任意线程可读可递增；但语义上应在
+ * - [bumpGeneration] / [currentGeneration] 走内置锁计数器，任意线程可读可递增；但语义上应在
  *   两次 CALLSHARP 之间的会话切换点（读档 / 切场景 / 换会话）调用，避免与在途异步调用竞争。
  *
  * ## 生命周期
@@ -45,7 +45,7 @@ object GameAsyncWiring {
     private var boundAux: RuntimeAux? = null
 
     /** core-vm 侧会话代际；[GenerationBoundDispatcher] 与 [currentGeneration] 共读它。 */
-    private val generation = AtomicLong(0L)
+    private val generation = GenerationCounter()
 
     /**
      * 绑定当前会话 VM 的 aux（不装 dispatcher）。通常由 [install] 内部完成；宿主若想先用
@@ -65,7 +65,7 @@ object GameAsyncWiring {
         aux.slots.remove(ASYNC_DISPATCHER_SLOT)
         installAsyncDispatcher(aux, GenerationBoundDispatcher(dispatcher, generation))
         boundAux = aux
-        generation.set(0L)
+        generation.reset()
     }
 
     /**
@@ -85,12 +85,12 @@ object GameAsyncWiring {
     fun uninstall() {
         boundAux?.slots?.remove(ASYNC_DISPATCHER_SLOT)
         boundAux = null
-        generation.set(0L)
+        generation.reset()
     }
 
     /**
      * 会话代际递增（读档 / 切场景 / 换会话时由宿主调用），返回递增后的新代际。
-     * 线程安全（[AtomicLong]）；宿主须把返回值同步给 core-async 会话作用域（见类 KDoc）。
+     * 线程安全（[GenerationCounter] 内置锁）；宿主须把返回值同步给 core-async 会话作用域（见类 KDoc）。
      * [reason] 仅用于诊断日志，不参与逻辑。
      */
     fun bumpGeneration(reason: String): Long = generation.incrementAndGet()
@@ -99,12 +99,31 @@ object GameAsyncWiring {
     fun currentGeneration(): Long = generation.get()
 
     /**
+     * 会话代际计数器：替代 `java.util.concurrent.atomic.AtomicLong`，自增/读/清零均加内置锁，
+     * 保持「任意线程可读可递增」的原线程安全口径（代际只在会话切换点低频读写）。
+     */
+    private class GenerationCounter {
+        private var value: Long = 0L
+
+        @Synchronized
+        fun incrementAndGet(): Long = ++value
+
+        @Synchronized
+        fun get(): Long = value
+
+        @Synchronized
+        fun reset() {
+            value = 0L
+        }
+    }
+
+    /**
      * 代际绑定包装器：dispatch/pump 委托真实实现，[currentGeneration] 恒读门面计数器，
      * 使语句层经 aux 槽读到的代际与 [bumpGeneration] 严格一致；不改变派发参数与泵语义。
      */
     private class GenerationBoundDispatcher(
         private val delegate: AsyncDispatcher,
-        private val generation: AtomicLong,
+        private val generation: GenerationCounter,
     ) : AsyncDispatcher {
         override fun dispatch(
             generation: Long,

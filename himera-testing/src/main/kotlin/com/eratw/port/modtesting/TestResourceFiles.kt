@@ -1,3 +1,4 @@
+/** C 档：引 core-vm jvmMain 的 core.mod.ModResourceStore，且用 java.io.File（JVM-only）。 */
 package com.eratw.port.modtesting
 
 import com.eratw.port.core.mod.ModResourceStore

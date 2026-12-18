@@ -110,7 +110,7 @@ class CsvDataAuditTest {
                     "相性,200,1\n",              // = 界 → 越界
             )
             val warnings = ArrayList<String>()
-            val list = CharaCsvLoader.load(dir, corpusSizedRegistry(), warnings)
+            val list = CharaCsvLoader.load((dir).toString(), corpusSizedRegistry(), warnings)
             assertEquals(1, list.size, warnings.toString())
             val t = list.single()
             assertEquals(9L, t.no)
@@ -147,7 +147,7 @@ class CsvDataAuditTest {
             dir.resolve("Abl.csv").writeText("7,B\n7,C\n5,A\n2,A\n")
             val warnings = ArrayList<String>()
             val table = CsvNameTable(0, 100)
-            CsvLoader.loadNameTable(dir, "Abl.csv", 0, table, null, warnings)
+            CsvLoader.loadNameTable((dir).toString(), "Abl.csv", 0, table, null, warnings)
             assertEquals("C", table[7])              // 同下标后写覆盖（ConstantData.cs:1802）
             assertEquals("A", table[5])
             assertEquals("A", table[2])
@@ -169,7 +169,7 @@ class CsvDataAuditTest {
             val warnings = ArrayList<String>()
             val table = CsvNameTable(6, 100)
             val prices = LongArray(100)
-            CsvLoader.loadNameTable(dir, "Item.csv", 6, table, prices, warnings)
+            CsvLoader.loadNameTable((dir).toString(), "Item.csv", 6, table, prices, warnings)
             assertEquals(3000L, prices[0])
             assertEquals(0L, prices[1])              // 尾随注释 → 整体解析失败，价格不写
             assertTrue(warnings.any { it.contains("价格列非整数") }, warnings.toString())
@@ -254,7 +254,7 @@ class CsvDataAuditTest {
             )
             assertEquals(
                 listOf("0,甲", "1,乙", "\u3000;全角空白后的注释", "2,丙", "3,丁"),
-                CsvLoader.readEnabledLines(p),
+                CsvLoader.readEnabledLines((p).toString()),
             )
         } finally {
             dir.toFile().deleteRecursively()

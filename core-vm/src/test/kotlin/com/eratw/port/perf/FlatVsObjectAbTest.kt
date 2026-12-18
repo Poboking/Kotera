@@ -143,7 +143,7 @@ class FlatVsObjectAbTest {
         applySave: Boolean = true,
     ): GameSession {
         val program = load(dir, flat)
-        val metadata = BootMetadata.read(dir.resolve("program.meta"))
+        val metadata = BootMetadata.read((dir.resolve("program.meta")).toString())
         val session = GameSession(
             gameRoot = gameRoot,
             program = program,

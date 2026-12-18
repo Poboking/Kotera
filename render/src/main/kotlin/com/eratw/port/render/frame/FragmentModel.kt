@@ -1,3 +1,4 @@
+/** C 档：内联全限定名依赖 core.screen 尚未上移 */
 package com.eratw.port.render.frame
 
 /**

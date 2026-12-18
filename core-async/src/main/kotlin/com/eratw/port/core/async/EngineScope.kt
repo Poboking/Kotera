@@ -1,3 +1,4 @@
+/** C 档：java.util.concurrent.CountDownLatch 与 TimeUnit（JVM 并发原语），commonMain 无等价，待并发端口化。 */
 package com.eratw.port.core.async
 
 import kotlinx.coroutines.CoroutineDispatcher

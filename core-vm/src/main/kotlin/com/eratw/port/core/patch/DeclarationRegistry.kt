@@ -10,8 +10,6 @@ import com.eratw.port.core.vars.DimSpec
 import com.eratw.port.core.vars.SystemLayout
 import com.eratw.port.core.vars.VariableCode
 import com.eratw.port.core.vars.VariableSizes
-import java.util.Locale
-
 /**
  * 声明事务的域（era-arch-v61u.md §5，ABI-5；v6.4-c 收口为「一张 Registry 管所有声明」；
  * v6.6-c §20.4 扩 hook / interaction-hooks / phase-jobs 三域）。
@@ -50,7 +48,7 @@ enum class DeclarationScope { FUNCTION_LOCAL, FILE_PRIVATE, PACKAGE_GLOBAL, BUIL
 /**
  * 声明名的规范形与遮蔽规则（§5「NamePolicy 规范化（Scope, CanonicalName）」）。
  *
- * 规范化 = trim + 大写（[Locale.ROOT]）：原版标识符字典用
+ * 规范化 = trim + 大写（无参 uppercase()，即 Locale.ROOT 语义）：原版标识符字典用
  * `StringComparer.OrdinalIgnoreCase`（reference: Config.cs:33，切换点在 :303/:308），
  * 移植侧既有声明路径（ModuleDescriptor 的覆盖键 / entityRefs / ComponentSchema 字段去重）
  * 一律用大写归一，这里沿用同一口径，不另造第二套大小写语义。
@@ -64,7 +62,7 @@ enum class DeclarationScope { FUNCTION_LOCAL, FILE_PRIVATE, PACKAGE_GLOBAL, BUIL
 object NamePolicy {
 
     /** 标识符规范形：trim + 大写（OrdinalIgnoreCase 的归一表示）。 */
-    fun canonical(raw: String): String = raw.trim().uppercase(Locale.ROOT)
+    fun canonical(raw: String): String = raw.trim().uppercase()
 
     /** [shadow] 是否遮蔽 [target]（内层遮蔽外层）。 */
     fun shadows(shadow: DeclarationScope, target: DeclarationScope): Boolean =

@@ -87,7 +87,7 @@ internal class ErbGlobalDimBinder(
                     failed += spec.name
                     logSink(
                         "[$packageId][ERROR][mod.erb] global-dim 声明失败 name=" + spec.name +
-                            " cause=" + t.javaClass.simpleName + ":" + t.message,
+                            " cause=" + t::class.simpleName + ":" + t.message,
                     )
                 },
             )
@@ -110,7 +110,7 @@ internal class ErbGlobalDimBinder(
  * 文件级函数而非宿主成员：宿主类内函数数已抵 detekt TooManyFunctions 阈值（同
  * [adoptGameStateWrite] 等既有分流口径）。
  */
-internal fun adoptErbGlobalDims(host: ModRuntimeHost, packageId: String) {
+internal fun applyErbGlobalDims(host: ModRuntimeHost, packageId: String) {
     val declarer = host.erbGlobalDimDeclarer
     val binder = host.erbGlobalDimBinder
     if (declarer != null && binder != null && binder.hasDeclarations(packageId)) {

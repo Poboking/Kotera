@@ -345,6 +345,6 @@ class StatementProbeTest {
         assertEquals(0L, rt.execute())
         assertEquals(0L, counter.executions)
         assertEquals(0, counter.distinctStatements())
-        assertTrue(counter.executedPcs.isEmpty)
+        assertTrue(counter.executedPcs.isEmpty())
     }
 }

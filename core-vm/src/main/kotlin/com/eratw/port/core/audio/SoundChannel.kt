@@ -1,5 +1,7 @@
 package com.eratw.port.core.audio
 
+import kotlin.concurrent.Volatile
+
 /**
  * 解码流的时间基 —— 原版 `Sound.stream`（`WaveStream`）里被状态机读到的那部分。
  *

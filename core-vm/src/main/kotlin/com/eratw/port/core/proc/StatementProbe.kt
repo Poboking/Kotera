@@ -3,7 +3,6 @@ package com.eratw.port.core.proc
 import com.eratw.port.core.code.StmtEnv
 import com.eratw.port.core.code.StmtOutcome
 import com.eratw.port.core.stmt.Statement
-import java.util.BitSet
 
 /**
  * 语句级观测口（CONTRACT-DBG1 路1）：每条真实 ERB 语句（op 29..197 的 marker 指令）执行
@@ -101,16 +100,16 @@ class StatementExecutionCounter(
     var executions: Long = 0L
         private set
 
-    /** 执行过的 marker pc 位集（按 pc 去重；pc 即语句身份的稳定键）。 */
-    val executedPcs = BitSet()
+    /** 执行过的 marker pc 集合（按 pc 去重；pc 即语句身份的稳定键）。 */
+    val executedPcs = HashSet<Int>()
 
     override fun onStatement(op: Int, index: Int, env: StmtEnv, outcome: StmtOutcome?, error: Throwable?, elapsedNs: Long) {
         val pc = env.pc
         if (pc < pcFromInclusive || pc >= pcToExclusive) return
         executions++
-        executedPcs.set(pc)
+        executedPcs.add(pc)
     }
 
     /** distinct 语句数（= 至少执行过一次的语句条数）。 */
-    fun distinctStatements(): Int = executedPcs.cardinality()
+    fun distinctStatements(): Int = executedPcs.size
 }

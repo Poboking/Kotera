@@ -1,26 +1,10 @@
+/** C 档：依赖 core.font 尚未上移 commonMain；内联全限定名依赖 java 包，待平台端口 */
 package com.eratw.port.render.glyph
 
 import com.eratw.port.core.font.FontAdvanceTable
 import com.eratw.port.core.font.FontSidecarCatalog
 import com.eratw.port.core.font.FontSidecarReader
 import com.eratw.port.render.Grid
-
-/**
- * 一次串级文本测量的**出处**（契约 §0.5：等宽网格与真实字体度量是两条口径，不许互相冒充，
- * 所以每条读数都必须自己说清是哪一条）。
- *
- * - [ADVANCE_TABLE]：整串每个码位都从 §3 的 advance 表取到了前进量 —— 这是真实度量那条线。
- * - [DEGRADED_GRID]：一条表都没有（成品未接入 / 宿主没给读取口），整串按 [CellMetrics.cellsOf]
- *   的等宽网格给读数 —— 这是**退化**，不是真实度量，[TextMeasurement.reason] 必须带上原因。
- * - [MIXED_TABLE_GRID]：有表但个别码位缺行（§3：cmap 没有的码点不出行），缺的那些按
- *   [CellMetrics.fallbackClassOf] 的缺字分档给确定性 advance（GFX-12）——同样是退化，
- *   计数在 [TextMeasurement.degradedCodePoints]。
- */
-enum class MetricProvenance {
-    ADVANCE_TABLE,
-    MIXED_TABLE_GRID,
-    DEGRADED_GRID,
-}
 
 /**
  * [TextMetrics] 的产物：像素宽 + 半角格宽 + 出处。
@@ -41,27 +25,6 @@ class TextMeasurement(
     val tableFamily: String?,
     val reason: String?,
     val sizePx: Int,
-)
-
-/**
- * 单**码位**的度量读数，显式区分「随包字体有字形」与「无字形，按宽度档给确定性 advance」。
- *
- * 这就是 GFX-12 的那条分界线：`hasGlyph == true` 时 [advancePixels] 来自 §3 度量表；
- * `false` 时来自 [CellMetrics.fallbackAdvancePixels]，**与设备上有没有系统回退字无关**
- * （度量层从不查系统字体，所以 A 设备与 B 设备读到同一序列）。
- *
- * @property codePoint 完整码位（增补平面是一个码位，不是两个代理项）
- * @property hasGlyph 随包字体的回退链里是否有该码位的行（§3：cmap 没有即缺行）
- * @property advancePixels 该码位的前进量（像素，**逐码位**向零截断一次）
- * @property cells 该码位占的半角格（有字形时由 [advancePixels] 量化；缺字形时是档位值）
- * @property fallbackClass 缺字形时命中的档位；有字形时为 null
- */
-class CodePointMetric(
-    val codePoint: Int,
-    val hasGlyph: Boolean,
-    val advancePixels: Int,
-    val cells: Int,
-    val fallbackClass: FallbackWidthClass?,
 )
 
 /**

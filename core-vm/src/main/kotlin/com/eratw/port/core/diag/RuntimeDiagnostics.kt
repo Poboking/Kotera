@@ -1,7 +1,7 @@
 package com.eratw.port.core.diag
 
 import com.eratw.port.modapi.Registration
-import java.util.Collections
+import kotlin.concurrent.Volatile
 
 /**
  * 运行期诊断的**域**：一条记录「说的是哪一类事」。
@@ -325,7 +325,7 @@ class RuntimeDiagnostics(
                 val r = ring[physical(first + i)]
                 if (r != null) out.add(r)
             }
-            Collections.unmodifiableList(out)
+            out.toList()
         }
     }
 
@@ -380,7 +380,7 @@ class RuntimeDiagnostics(
             val r = ring[physical(first + i)]
             if (r != null) out.add(r)
         }
-        return Collections.unmodifiableList(out)
+        return out.toList()
     }
 
     /** 物理下标归一（[first] 可能为负：`head - count`）。 */
@@ -397,7 +397,7 @@ class RuntimeDiagnostics(
         try {
             detail()
         } catch (t: Throwable) {
-            val name = t.javaClass.simpleName.ifEmpty { t.javaClass.name }
+            val name = t::class.simpleName.orEmpty().ifEmpty { t::class.qualifiedName.orEmpty() }
             "<detail failed: $name>"
         }
 

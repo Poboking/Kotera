@@ -33,7 +33,12 @@ object CmdCall {
         val assembled = Assembler.assemble(a, sinkOverride = sinkOverride(a), out = out)
         applyPreState(assembled, a, out)?.let { return it }
         val (intArgs, strArgs) = parseArgs(a.value("--args"))
-        return invokeAndReport(assembled, name, intArgs, strArgs, a, out = out)
+        val code = invokeAndReport(assembled, name, intArgs, strArgs, a, out = out)
+        a.value("--shot")?.takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { Shot.render(assembled, a, Path.of(raw), out) }
+                .onFailure { out.println("shot=failed " + it.javaClass.simpleName + ": " + it.message) }
+        }
+        return code
     }
 
     /**

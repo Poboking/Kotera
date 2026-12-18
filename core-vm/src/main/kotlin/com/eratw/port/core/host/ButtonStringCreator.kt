@@ -1,6 +1,7 @@
 package com.eratw.port.core.host
 
 import com.eratw.port.core.lexer.longFromScaledDouble
+import kotlin.math.pow
 
 /**
  * `PrintStringBuffer` 的**自动按钮**切分器：普通文本里的 `[123]` 会被原版变成可点段。
@@ -263,7 +264,7 @@ internal object ButtonStringCreator {
             val exp = readDigits(raw, i + 1, base) ?: return null
             val e = exp.first.toInt()
             if (e != 0) {
-                val scaled = value.toDouble() * Math.pow(exponentBase.toDouble(), e.toDouble())
+                val scaled = value.toDouble() * exponentBase.toDouble().pow(e.toDouble())
                 if (scaled.isNaN() || scaled.isInfinite() ||
                     scaled > 9.223372036854776E18 || scaled < -9.223372036854776E18
                 ) {

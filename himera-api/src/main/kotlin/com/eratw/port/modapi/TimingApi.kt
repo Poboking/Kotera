@@ -84,6 +84,9 @@ interface TimingApi {
  *
  * scope 命名建议用 `author.<模块>.<动作>` 这类稳定、可读的字符串；不要用运行时拼接结果当 scope
  * （读表会无界增长，到上限后新 scope 只 WARN 并忽略）。
+ *
+ * C 档：measure 内联函数体依赖 java.lang.System.nanoTime()（单调纳秒墙钟）；
+ * iOS 侧需补 kotlin.time.TimeSource.Monotonic 端口（JVM 底层同为 nanoTime，测量口径不变）。
  */
 inline fun <T> TimingApi.measure(scope: String, block: () -> T): T {
     val started = System.nanoTime()

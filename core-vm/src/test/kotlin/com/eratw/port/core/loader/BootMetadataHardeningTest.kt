@@ -53,7 +53,7 @@ class BootMetadataHardeningTest {
         Files.write(path, bytes)
 
         val e = assertFailsWith<BootMetaFormatException> {
-            BootMetadata.read(path)
+            BootMetadata.read((path).toString())
         }
         val message = e.message ?: ""
         assertTrue(
@@ -68,7 +68,7 @@ class BootMetadataHardeningTest {
         val meta = BootMetadata(globalDims = listOf(BootMetadata.RawDim(raw, "正常.ERH", 1)))
         val path = dir.resolve("program.meta")
         Files.write(path, meta.encodeBytes())
-        assertEquals(raw, BootMetadata.read(path).globalDims[0].raw, "合法 UTF-8 不得被改写")
+        assertEquals(raw, BootMetadata.read((path).toString()).globalDims[0].raw, "合法 UTF-8 不得被改写")
     }
 
     // ------------------------------------------------------------------

@@ -14,7 +14,7 @@ import com.eratw.port.core.patch.ManifestSource
 import com.eratw.port.core.patch.ModuleDescriptor
 import com.eratw.port.core.patch.ModuleLinker
 import com.eratw.port.core.proc.FuncMeta
-import java.util.Locale
+import com.eratw.port.core.host.TextCase
 
 /**
  * Mod 链装配器（RT2 波 C 车 C3，对应蓝图第 12.1 节的装配半边）。
@@ -217,8 +217,18 @@ class ModChainTrace {
      */
     var overrideDiagnostics: (String) -> Unit = {}
 
+    /**
+     * 步进监听（2026-12-13）：每打一个 `record` 就回调一次，供宿主把 mod 链的**内部**
+     * 步进接进装载埋点（`load.modchain.<step>`）—— mod 档最重的 314 MiB 分配就在这条链里，
+     * 没有内部打点就只剩「进链前 / 出链后」两个边界可用，等于整段没有回收点。
+     *
+     * 缺省空实现 ⇒ 既有调用点零变化；回调异常就地吞（埋点不许拖死装配）。
+     */
+    var onStep: (String) -> Unit = {}
+
     fun record(step: String) {
         steps += step
+        runCatching { onStep(step) }
     }
 
     /** 覆盖裁决告警的汇接点（链接器 diagnostics 的透传目标）。 */
@@ -254,5 +264,5 @@ private class AssembledModule(
     private val signatures: Map<String, String>,
 ) : LinkableModule {
     override fun signatureHashOf(functionKey: String): String =
-        signatures[functionKey.uppercase(Locale.ROOT)] ?: ""
+        signatures[TextCase.upper(functionKey)] ?: ""
 }

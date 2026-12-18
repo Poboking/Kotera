@@ -242,7 +242,7 @@ class ErbcRuntimeMaterializationTest {
     fun `门关——同一损坏档保持装载层异常形状`() {
         val f = damagedSidecarFile("stmt-damage-gateoff")
         val p = ProgramLoader.loadMapped(f) // 不 releaseStatementRaws
-        val e = assertFailsWith<ErbcFormatException> { p.statement(3) }
+        val e: Throwable = assertFailsWith<ErbcFormatException> { p.statement(3) }
         assertTrue(e !is CodeEE, "门关不得收敛（否则 ErbcStreamEquivalenceTest 的对拍会红）")
     }
 

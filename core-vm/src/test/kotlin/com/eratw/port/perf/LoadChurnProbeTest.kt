@@ -215,14 +215,14 @@ class LoadChurnProbeTest {
         val fileBytes = Files.size(metaPath)
 
         // 预热一次（JIT + 类加载的分配不计入被测段），随后 GC 归零。
-        BootMetadata.read(metaPath)
+        BootMetadata.read((metaPath).toString())
         System.gc()
 
         val sampler = UsedSampler().start()
         val before = HeapMeter.settled()
         val a0 = m.read()
         val t0 = System.nanoTime()
-        val model = BootMetadata.read(metaPath)
+        val model = BootMetadata.read((metaPath).toString())
         val ms = (System.nanoTime() - t0) / 1_000_000L
         val allocated = m.read() - a0
         val retained = HeapMeter.settled() - before   // 模型仍在局部引用上 ⇒ 含模型常驻
@@ -262,7 +262,7 @@ class LoadChurnProbeTest {
         val fileBytes = Files.size(metaPath)
         val reps = System.getenv("ERATW_REPS")?.toIntOrNull()?.coerceIn(1, 9) ?: 3
 
-        BootMetadata.read(metaPath)
+        BootMetadata.read((metaPath).toString())
         System.gc()
 
         val allocs = ArrayList<Long>()
@@ -275,7 +275,7 @@ class LoadChurnProbeTest {
             val before = HeapMeter.settled()
             val a0 = m.read()
             val t0 = System.nanoTime()
-            val model = BootMetadata.read(metaPath)
+            val model = BootMetadata.read((metaPath).toString())
             val ms = (System.nanoTime() - t0) / 1_000_000L
             val allocated = m.read() - a0
             retained = HeapMeter.settled() - before
@@ -339,7 +339,7 @@ class LoadChurnProbeTest {
                 val own = Meter.open()
                 val t = System.nanoTime()
                 val start = own?.read() ?: 0L
-                val parsed = BootMetadata.read(metaPath)
+                val parsed = BootMetadata.read((metaPath).toString())
                 metaMs = (System.nanoTime() - t) / 1_000_000L
                 metaAlloc = (own?.read() ?: 0L) - start
                 synchronized(sink) { sink.add(parsed) }
@@ -384,7 +384,7 @@ class LoadChurnProbeTest {
         }
 
         // 预热（三臂共用同一段 JIT 路径；第一臂的类加载分配不该单边抬高）
-        BootMetadata.read(metaPath)
+        BootMetadata.read((metaPath).toString())
         ProgramLoader.loadMapped(programPath).releaseMmap()
         System.gc()
 
@@ -481,7 +481,7 @@ class LoadChurnProbeTest {
         // ---- 侧车（前置，不属于四窗）----
         val t0 = HeapMeter.settled()
         var metadata: BootMetadata? = null
-        step("前置 meta.read（侧车解析，给四窗喂声明）") { metadata = BootMetadata.read(metaPath!!) }
+        step("前置 meta.read（侧车解析，给四窗喂声明）") { metadata = BootMetadata.read((metaPath!!).toString()) }
         val md = metadata!!
         val afterMeta = HeapMeter.settled()
         println("[vars-churn]   常驻=侧车驻留 ${mib(afterMeta - t0)} MiB（全局声明 ${md.globalDims.size} 条 / 私有 ${md.privateDims.size} 条）")
@@ -554,13 +554,13 @@ class LoadChurnProbeTest {
         println("[vars-churn]   成功 $privOk 条；常驻=私有声明之后 +${mib(r3 - r2)} MiB")
 
         // ---- 5) session.keywords ----
-        var discoverFiles: Map<String, List<Path>> = emptyMap()
+        var discoverFiles: Map<String, List<String>> = emptyMap()
         step("keywords.discover（ERB 递归 + CSV 顶层，第二趟）") {
-            discoverFiles = UserKeywordTables.discover(gameRoot)
+            discoverFiles = UserKeywordTables.discover((gameRoot).toString())
         }
         val warnings = ArrayList<String>()
         val churnKeys = step("keywords.install（逐变量挂 ERD 表）") {
-            UserKeywordTables.install(store, gameRoot, warnings, checkDuplicateIdentifier = true)
+            UserKeywordTables.install(store, (gameRoot).toString(), warnings, checkDuplicateIdentifier = true)
         }
         val r4 = HeapMeter.settled()
         println("[vars-churn]   ERD 组 ${discoverFiles.size} / 告警 ${warnings.size}；常驻=挂表之后 +${mib(r4 - r3)} MiB")

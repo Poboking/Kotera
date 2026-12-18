@@ -1,5 +1,7 @@
 package com.eratw.port.core.host
 
+import kotlin.concurrent.Volatile
+
 /**
  * 鼠标现场状态（MOUSE 族的数据源）——**宿主可写、core 只读**的一份每 VM 状态。
  *

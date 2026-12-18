@@ -1,3 +1,4 @@
+/** commonMain：纯 Kotlin 声明（零 JVM-only 用法、依赖闭包全在 commonMain），由 jvmMain 同包迁入；jvmMain 可见 commonMain，调用点零改动。 */
 package com.eratw.port.render.input
 
 /**
@@ -22,7 +23,7 @@ package com.eratw.port.render.input
  * [record] 拿到的是**已经去掉单键等待前缀**后的文本（`MainWindow.cs:927-931` 先把
  * `last_inputed` 那段切掉再 :933 入历史），本类不做那一步，它属 [InputSession]。
  *
- * 纯 JVM、无时间、无线程；数组顺序即入队顺序，读数确定性（AGENTS.md 铁律 4）。
+ * 纯 Kotlin commonMain、无时间、无线程；数组顺序即入队顺序，读数确定性（AGENTS.md 铁律 4）。
  *
  * @param capacity 原版写死 100（`MainWindow.cs:52`），形参只为单测能把移位看得清而开，
  *   默认值就是官方值；哨兵值随容量走（:945 用的是 `prevInputs.Length` 而非字面量 100，

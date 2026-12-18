@@ -1,3 +1,8 @@
+/**
+ * C 档：引 mod-api jvmMain 的 EraMod（mod-api/src/jvmMain/kotlin/com/eratw/port/modapi/EraMod.kt）；ModCarrier、
+ * ModCarrierDeclaration（mod-api/src/jvmMain/kotlin/com/eratw/port/modapi/ModCarrier.kt）；依赖同模块 jvmMain 兄弟
+ * TemplateCapabilityMod（samples/template/src/jvmMain/kotlin/com/eratw/port/modtemplate/TemplateCapabilityMod.kt）
+ */
 package com.eratw.port.modtemplate
 
 import com.eratw.port.modapi.ArchetypeKey

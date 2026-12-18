@@ -146,14 +146,14 @@ class ParitySemanticsTest {
         val context = world.newContext(Fixtures.PKG)
         val service = ProbeServiceImpl("pong")
 
-        production.publish(ProbeService::class.java, service, Fixtures.PKG)
-        context.services.publish(ProbeService::class.java, service, Fixtures.PKG)
+        production.publish(ProbeService::class, service, Fixtures.PKG)
+        context.services.publish(ProbeService::class, service, Fixtures.PKG)
 
-        assertSame(service, production.find(ProbeService::class.java), "生产同包发布后可查")
-        assertSame(service, context.services.find(ProbeService::class.java), "台架同包发布后可查同一实例")
+        assertSame(service, production.find(ProbeService::class), "生产同包发布后可查")
+        assertSame(service, context.services.find(ProbeService::class), "台架同包发布后可查同一实例")
         assertEquals(
-            production.owners(ProbeService::class.java),
-            context.services.owners(ProbeService::class.java),
+            production.owners(ProbeService::class),
+            context.services.owners(ProbeService::class),
             "owners 一致",
         )
         assertEquals(
@@ -174,14 +174,14 @@ class ParitySemanticsTest {
         val bench = world.newContext(Fixtures.PKG).services
 
         val prodFailure = assertFailsWith<IllegalArgumentException> {
-            production.publish(ProbeService::class.java, ProbeServiceImpl("x"), Fixtures.OTHER_PKG)
+            production.publish(ProbeService::class, ProbeServiceImpl("x"), Fixtures.OTHER_PKG)
         }
         val benchFailure = assertFailsWith<IllegalArgumentException> {
-            bench.publish(ProbeService::class.java, ProbeServiceImpl("x"), Fixtures.OTHER_PKG)
+            bench.publish(ProbeService::class, ProbeServiceImpl("x"), Fixtures.OTHER_PKG)
         }
         assertEquals(prodFailure.message, benchFailure.message, "冒名发布拒绝文案逐字一致")
         assertTrue(prodFailure.message.orEmpty().contains("冒名"), "文案点名冒名：${prodFailure.message}")
-        assertEquals(emptyList(), bench.owners(ProbeService::class.java), "被拒的发布不留痕")
+        assertEquals(emptyList(), bench.owners(ProbeService::class), "被拒的发布不留痕")
     }
 
     @Test
@@ -189,22 +189,22 @@ class ParitySemanticsTest {
         val production = ModServiceRegistryImpl()
         val prodA = production.forPackage(Fixtures.PKG)
         val prodB = production.forPackage(Fixtures.OTHER_PKG)
-        prodA.publish(ProbeService::class.java, ProbeServiceImpl("a"), Fixtures.PKG)
-        prodB.publish(ProbeService::class.java, ProbeServiceImpl("b"), Fixtures.OTHER_PKG)
+        prodA.publish(ProbeService::class, ProbeServiceImpl("a"), Fixtures.PKG)
+        prodB.publish(ProbeService::class, ProbeServiceImpl("b"), Fixtures.OTHER_PKG)
 
         val benchA = world.newContext(Fixtures.PKG).services
         val benchB = world.newContext(Fixtures.OTHER_PKG).services
-        benchA.publish(ProbeService::class.java, ProbeServiceImpl("a"), Fixtures.PKG)
-        benchB.publish(ProbeService::class.java, ProbeServiceImpl("b"), Fixtures.OTHER_PKG)
+        benchA.publish(ProbeService::class, ProbeServiceImpl("a"), Fixtures.PKG)
+        benchB.publish(ProbeService::class, ProbeServiceImpl("b"), Fixtures.OTHER_PKG)
 
-        val prodFailure = assertFailsWith<IllegalStateException> { prodA.find(ProbeService::class.java) }
-        val benchFailure = assertFailsWith<IllegalStateException> { benchA.find(ProbeService::class.java) }
+        val prodFailure = assertFailsWith<IllegalStateException> { prodA.find(ProbeService::class) }
+        val benchFailure = assertFailsWith<IllegalStateException> { benchA.find(ProbeService::class) }
         assertEquals(prodFailure.message, benchFailure.message, "多包冲突裁决文案逐字一致")
         assertTrue(prodFailure.message.orEmpty().contains(Fixtures.PKG), "点名第一方")
         assertTrue(prodFailure.message.orEmpty().contains(Fixtures.OTHER_PKG), "点名第二方")
         assertEquals(
             listOf(Fixtures.PKG, Fixtures.OTHER_PKG),
-            benchA.owners(ProbeService::class.java),
+            benchA.owners(ProbeService::class),
             "owners 按发布序含双方，跨 context 共享同一张表",
         )
     }
@@ -215,11 +215,11 @@ class ParitySemanticsTest {
         val first = ProbeServiceImpl("first")
         val second = ProbeServiceImpl("second")
 
-        bench.publish(ProbeService::class.java, first, Fixtures.PKG)
-        bench.publish(ProbeService::class.java, second, Fixtures.PKG)
+        bench.publish(ProbeService::class, first, Fixtures.PKG)
+        bench.publish(ProbeService::class, second, Fixtures.PKG)
 
-        assertSame(second, bench.find(ProbeService::class.java), "同包同类型重复发布 = 替换（不冲突）")
-        assertEquals(listOf(Fixtures.PKG), bench.owners(ProbeService::class.java), "owners 仍只有本包一条")
+        assertSame(second, bench.find(ProbeService::class), "同包同类型重复发布 = 替换（不冲突）")
+        assertEquals(listOf(Fixtures.PKG), bench.owners(ProbeService::class), "owners 仍只有本包一条")
     }
 
     @Test
@@ -227,17 +227,17 @@ class ParitySemanticsTest {
         val local = TestWorld.ofManifests(Fixtures.manifest())
         val a = local.newContext(Fixtures.PKG)
         val b = local.newContext(Fixtures.OTHER_PKG)
-        a.services.publish(ProbeService::class.java, ProbeServiceImpl("a"), Fixtures.PKG)
-        b.services.publish(MarkerService::class.java, MarkerServiceImpl("b"), Fixtures.OTHER_PKG)
+        a.services.publish(ProbeService::class, ProbeServiceImpl("a"), Fixtures.PKG)
+        b.services.publish(MarkerService::class, MarkerServiceImpl("b"), Fixtures.OTHER_PKG)
         assertEquals(2, local.services.publishedTypes().size, "关闭前两包各发布一条")
 
         local.close()
 
         assertTrue(local.services.publishedTypes().isEmpty(), "close 后 publishedTypes 清空")
-        assertEquals(null, a.services.find(ProbeService::class.java), "close 后本包视角查不到（已撤销）")
-        assertEquals(null, b.services.find(MarkerService::class.java), "close 后另一包视角也查不到")
-        assertTrue(local.services.owners(ProbeService::class.java).isEmpty(), "close 后 owners 为空")
-        assertTrue(local.services.owners(MarkerService::class.java).isEmpty(), "close 后 owners 为空（另一包）")
+        assertEquals(null, a.services.find(ProbeService::class), "close 后本包视角查不到（已撤销）")
+        assertEquals(null, b.services.find(MarkerService::class), "close 后另一包视角也查不到")
+        assertTrue(local.services.owners(ProbeService::class).isEmpty(), "close 后 owners 为空")
+        assertTrue(local.services.owners(MarkerService::class).isEmpty(), "close 后 owners 为空（另一包）")
         local.close()
     }
 

@@ -1,3 +1,7 @@
+/**
+ * C 档：依赖同模块 jvmMain 兄弟 Importance、Provenance、
+ * Visibility（samples/memory/src/jvmMain/kotlin/com/eratw/port/modmemory/MemoryDeclarations.kt）
+ */
 package com.eratw.port.modmemory
 
 import com.eratw.port.modapi.EntityId

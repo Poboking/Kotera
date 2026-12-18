@@ -1,7 +1,7 @@
 package com.eratw.port.core.save
 
-import java.security.MessageDigest
-import java.util.Locale
+import com.eratw.port.core.proc.defaultHashingPort
+import com.eratw.port.spi.HashingPort
 
 /**
  * 存档事务的磁盘能力端口（ERA Runtime 2.0 第 8 节；M1-5 的可注入 I/O 面）。
@@ -76,16 +76,7 @@ interface SaveTransactionIo {
 /**
  * 事务侧 SHA-256 文本，64 位小写十六进制，与 SaveRecovery.normalizeSha 的形态一致。
  *
- * 纯函数、无状态：用 JDK 的 MessageDigest，不引 Android API、不引 kotlin.random。
+ * 纯函数、无状态：经 [HashingPort] 显式 SHA-256，不引 Android API、不引 kotlin.random。
  */
-fun sha256Hex(bytes: ByteArray): String {
-    val hex = "0123456789abcdef".toCharArray()
-    val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-    val sb = StringBuilder(64)
-    for (b in digest) {
-        val v = b.toInt() and 0xff
-        sb.append(hex[(v ushr 4) and 0xf])
-        sb.append(hex[v and 0xf])
-    }
-    return sb.toString().lowercase(Locale.ROOT)
-}
+fun sha256Hex(bytes: ByteArray, hashing: HashingPort = defaultHashingPort()): String =
+    hashing.sha256Hex(bytes)

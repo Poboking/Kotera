@@ -122,7 +122,7 @@ class ModResourceConsumeE2ETest {
         // 真宿主：fileOps / readFileBytes 都以 gameRoot 为根（BootHosts.kt:397、:588-592）。
         // 音频四项覆盖成 store.aux 的同一张声道表（SemConfigHost.kt:61-64 的生产口径），
         // 否则 BuiltinHost 的缺省实现恒说「0 个声道 / 未播放」，ISPLAYINGSOUND 断言无意义。
-        val host = SoundAwareHost(RootedBuiltinHost(gameRoot), store.aux)
+        val host = SoundAwareHost(RootedBuiltinHost((gameRoot).toString()), store.aux)
         ProcessRuntime(
             program,
             store,
@@ -199,9 +199,9 @@ class ModResourceConsumeE2ETest {
         val attempts = ArrayList<Pair<String, String?>>()
 
         override fun resolve(name: String): ChannelDecoder? {
-            val file = SoundResourcePaths.resolveInGameRoot(gameRoot.toFile(), name)
-            attempts += name to file?.let { gameRoot.relativize(it.toPath()).toString().replace('\\', '/') }
-            return if (file != null && file.isFile) FakeChannelDecoder(total = 1.0) else null
+            val file = SoundResourcePaths.resolveInGameRoot(gameRoot.toString(), name)
+            attempts += name to file?.let { gameRoot.relativize(java.nio.file.Path.of(it)).toString().replace('\\', '/') }
+            return if (file != null && java.io.File(file).isFile) FakeChannelDecoder(total = 1.0) else null
         }
     }
 

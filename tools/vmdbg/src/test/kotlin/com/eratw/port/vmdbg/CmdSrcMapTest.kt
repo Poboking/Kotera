@@ -102,7 +102,7 @@ class CmdSrcMapTest {
     @Test
     fun `单pc输出字段齐全且行号口径与 Program lineOf 一致`() {
         val program = ProgramLoader.loadMapped(built.erbcDir.resolve("program.erbc"))
-        val metadata = BootMetadata.read(built.erbcDir.resolve("program.meta"))
+        val metadata = BootMetadata.read((built.erbcDir.resolve("program.meta")).toString())
         val map = SourceMap.of(program, metadata)
         val limit = minOf(program.instructionCount, 6)
         assertTrue(limit > 0, "mini 产物至少一条指令")
@@ -202,7 +202,7 @@ class CmdSrcMapTest {
         val dir = Files.createTempDirectory("vmdbg-srcmap-dup")
         try {
             val erbc = buildDuplicateEventCorpus(dir)
-            val metadata = BootMetadata.read(erbc.resolve("program.meta"))
+            val metadata = BootMetadata.read((erbc.resolve("program.meta")).toString())
             val synthetic = metadata.functions.filter { it.position.startsWith("·") }
             assertTrue(synthetic.isNotEmpty(), "同名双定义事件应产出合成入口 position")
             val program = ProgramLoader.loadMapped(erbc.resolve("program.erbc"))

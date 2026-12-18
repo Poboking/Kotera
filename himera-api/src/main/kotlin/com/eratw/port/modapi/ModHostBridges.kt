@@ -17,7 +17,7 @@ package com.eratw.port.modapi
  * 设置页只经这七个纯 JVM 方法读值与下动作：宿主不认识作者面类型、也不硬编码「哪个包提供继任」
  * 或「哪个模式名算手动」——那两者的业务口径全归实现方。
  */
-interface HeirSelectionBridge {
+interface SuccessionBridge {
 
     /** 本包当前继任模式原文（如 manual / eldest / youngest）；无值 / 未装配返回 null。 */
     fun successionMode(): String?
@@ -42,10 +42,10 @@ interface HeirSelectionBridge {
 }
 
 /** 能提供家督继任桥的载体：宿主按能力探测（不认包名）。 */
-interface HeirSelectionCapable {
+interface SuccessionCapable {
 
     /** 本载体的继任桥；实现方必须保证任何时点调用都不抛（壳层探测先于业务装配）。 */
-    val heirSelectionBridge: HeirSelectionBridge
+    val successionBridge: SuccessionBridge
 }
 
 /**

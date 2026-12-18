@@ -89,7 +89,7 @@ class GameSessionConfigWireInitTest {
             Files.writeString(root.resolve("emuera.config"), emuera)
         }
         if (replace != null) {
-            val csv = EmueraConfigParser.resolveCsvDir(root)
+            val csv = java.nio.file.Paths.get(EmueraConfigParser.resolveCsvDir(root.toString()))
             Files.createDirectories(csv)
             Files.writeString(csv.resolve("_Replace.csv"), replace)
         }

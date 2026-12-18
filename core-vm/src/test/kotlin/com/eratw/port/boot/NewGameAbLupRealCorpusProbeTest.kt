@@ -49,7 +49,7 @@ class NewGameAbLupRealCorpusProbeTest {
             RealCorpusCompile.compile(
                 c,
                 systemSaveInBinary = SystemVariableBootstrap.systemSaveInBinaryFrom(
-                    loadConfigOverrides(c.root.parent ?: c.root),
+                    loadConfigOverrides((c.root.parent ?: c.root).toString()),
                 ),
                 sliceFilter = { p ->
                     val rel = c.root.relativize(p).toString().replace('\\', '/')
@@ -68,7 +68,7 @@ class NewGameAbLupRealCorpusProbeTest {
             val program = requireNotNull(m.program) { "Program 构建失败：${m.buildError}" }
             val gameRoot = c.root.parent ?: c.root
             val console = LineConsoleSink(barWidth = 199, printCLength = 25)
-            val host = ConsoleBuiltinHost(gameRoot, console)
+            val host = ConsoleBuiltinHost((gameRoot).toString(), console)
             val gameData = GameDataLoader.load(gameRoot.resolve("CSV"))
             val st = VariableStore(gameData?.registry ?: VariableRegistry(), VarConfig())
             if (gameData != null) {

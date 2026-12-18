@@ -454,7 +454,7 @@ class ProgramMmapReleaseTest {
     private fun fieldOf(target: Any?, name: String): Any? {
         if (target == null) return null
         var c: Class<*>? = target.javaClass
-        while (c != null && c != Any::class.java) {
+        while (c != null && c != Any::class) {
             val f = runCatching { c.getDeclaredField(name) }.getOrNull()
             if (f != null) {
                 return runCatching {

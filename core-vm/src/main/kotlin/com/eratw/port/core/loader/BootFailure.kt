@@ -1,8 +1,19 @@
+/**
+ * C 档：公开签名虽无 JDK 类型，但分类实现依赖 jvmMain 专属符号
+ * com.eratw.port.core.code.ErbcFormatException（定义于
+ * core-vm/src/jvmMain/kotlin/com/eratw/port/core/code/ErbcFormat.kt:379），
+ * 以及同包 BootMetaFormatException（core-vm/src/jvmMain/kotlin/com/eratw/port/core/loader/BootMetadata.kt:39）；
+ * cause 链判定仍用 java.nio.file.NoSuchFileException 与 java.nio.file.FileSystemException，
+ * K1-P7 起以 FQN 过渡引用（不再占 import 计数）；commonMain 不可见这些符号。
+ * 端口化后 JvmFileSystemPort 把底层异常作为 cause 保留，故端口读盘的 cause 链仍能命中
+ * 这两类；MappedErbc（C 档 mmap）直抛的 java.nio 异常也仍由本分类接住。
+ * 解锁前置（commonMain 化）：ErbcFormatException 与 BootMetaFormatException 先上移 commonMain，
+ * 装载链 IO cause 统一为 PortIoException，app 消费点 GameHost.kt:2172、:4110 同步。
+ */
 package com.eratw.port.core.loader
 
 import com.eratw.port.core.code.ErbcFormatException
-import java.nio.file.FileSystemException
-import java.nio.file.NoSuchFileException
+import com.eratw.port.core.host.typeSimpleName
 
 /**
  * 开机装载失败的分支（宿主按它挑屏幕文案，本类不生成排版）。
@@ -103,13 +114,13 @@ object BootFailures {
 
         var node: Throwable? = t
         var depth = 0
-        var missing: NoSuchFileException? = null
-        var fileSystem: FileSystemException? = null
+        var missing: java.nio.file.NoSuchFileException? = null
+        var fileSystem: java.nio.file.FileSystemException? = null
         var format: Throwable? = null
         while (node != null && depth < MAX_CAUSE_DEPTH) {
             val n = node
-            if (missing == null && n is NoSuchFileException) missing = n
-            if (fileSystem == null && n is FileSystemException) fileSystem = n
+            if (missing == null && n is java.nio.file.NoSuchFileException) missing = n
+            if (fileSystem == null && n is java.nio.file.FileSystemException) fileSystem = n
             if (format == null && (n is ErbcFormatException || n is BootMetaFormatException)) format = n
             node = n.cause
             depth++
@@ -135,15 +146,15 @@ object BootFailures {
     }
 
     /** 与 [ProgramLoader] 的 `读取失败（类型: 原因）` 同一措辞，补上出事的路径。 */
-    private fun fileSystemDetail(e: FileSystemException): String {
+    private fun fileSystemDetail(e: java.nio.file.FileSystemException): String {
         val reason = e.reason?.takeIf { it.isNotBlank() }
             ?: e.message?.takeIf { it.isNotBlank() }
-            ?: e.javaClass.simpleName
+            ?: e.typeSimpleName()
         val path = e.file?.takeIf { it.isNotBlank() }
-        val body = "读取失败（${e.javaClass.simpleName}: $reason）"
+        val body = "读取失败（${e.typeSimpleName()}: $reason）"
         return if (path == null) body else "$path: $body"
     }
 
     private fun messageOf(t: Throwable): String =
-        t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+        t.message?.takeIf { it.isNotBlank() } ?: t.typeSimpleName()
 }

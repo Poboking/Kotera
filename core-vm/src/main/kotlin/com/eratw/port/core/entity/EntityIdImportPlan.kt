@@ -1,7 +1,6 @@
 package com.eratw.port.core.entity
 
-import java.io.ByteArrayOutputStream
-import java.io.DataOutputStream
+import com.eratw.port.spi.ByteWriter
 
 /**
  * 纯跨设备导入计划。目标注册表只读；计划产出后才允许提交。
@@ -107,8 +106,7 @@ class EntityIdImportPlan private constructor(
             nextId: Int,
             locks: Set<Int>,
         ): ByteArray {
-            val buffer = ByteArrayOutputStream()
-            val out = DataOutputStream(buffer)
+            val out = ByteWriter()
             out.writeInt(PackageShortIdRegistry.MAGIC)
             out.writeShort(PackageShortIdRegistry.FORMAT_VERSION)
             out.writeInt(nextId)
@@ -118,10 +116,9 @@ class EntityIdImportPlan private constructor(
                 out.writeInt(id)
                 out.writeByte(if (id in locks) 1 else 0)
                 out.writeInt(bytes.size)
-                out.write(bytes)
+                out.writeBytes(bytes)
             }
-            out.flush()
-            return buffer.toByteArray()
+            return out.toByteArray()
         }
     }
 }

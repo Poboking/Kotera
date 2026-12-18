@@ -1,7 +1,7 @@
 package com.eratw.port.core.vars
 
 import com.eratw.port.core.entity.EntityIdCodec
-import java.util.Locale
+import com.eratw.port.core.host.TextCase
 
 /**
  * 持久化域与载体的**派生规则**（ERA Runtime 2.0 §8 持久化域矩阵；ABI-6 的路由面）。
@@ -201,7 +201,7 @@ object PersistenceDomains {
  */
 object CsvIdentityKeys {
     /** 表名/包名等标识符归一（Config.cs:33 的 OrdinalIgnoreCase 口径）。 */
-    fun normalizeIdentifier(raw: String): String = raw.trim().uppercase(Locale.ROOT)
+    fun normalizeIdentifier(raw: String): String = TextCase.upper(raw.trim())
 
     /**
      * 构造持久化键：表名归一、关键字原样。

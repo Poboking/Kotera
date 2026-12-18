@@ -6,6 +6,9 @@ import com.eratw.port.core.patch.IntSettingDeclaration
 import com.eratw.port.core.patch.SettingDeclaration
 import com.eratw.port.core.patch.StrSettingDeclaration
 import com.eratw.port.modapi.SettingsApi
+import kotlin.concurrent.Volatile
+import kotlin.reflect.KClass
+import kotlin.reflect.safeCast
 
 /**
  * 一个 mod 包的设置快照：**声明清单**（Manifest `settings` 段的翻译结果）加
@@ -62,15 +65,16 @@ class ModSettingsSnapshot(
     }
 
     /** 类型化读取的公共入口：声明类型必须匹配，否则抛（不隐式转）。 */
-    fun <T : SettingDeclaration> declarationAs(key: String, expected: Class<T>): T {
+    fun <T : SettingDeclaration> declarationAs(key: String, expected: KClass<T>): T {
         val decl = declarationOf(key)
-        if (!expected.isInstance(decl)) {
+        val typed = expected.safeCast(decl)
+        if (typed == null) {
             throw IllegalArgumentException(
                 "设置项类型不符：$packageId/$key 声明为 ${decl.type}，" +
                     "读取入口只接受与声明类型匹配的 getter（不隐式转换）",
             )
         }
-        return expected.cast(decl)
+        return typed
     }
 
     /** 单个持久化值是否对声明类型合法（唯一解析口径，见类 KDoc）。 */
@@ -103,22 +107,22 @@ internal class PackageSettingsApi(private val snapshot: ModSettingsSnapshot) : S
     override fun has(key: String): Boolean = snapshot.declares(key)
 
     override fun int(key: String): Long {
-        snapshot.declarationAs(key, IntSettingDeclaration::class.java)
+        snapshot.declarationAs(key, IntSettingDeclaration::class)
         return snapshot.resolveText(key).toLong()
     }
 
     override fun str(key: String): String {
-        snapshot.declarationAs(key, StrSettingDeclaration::class.java)
+        snapshot.declarationAs(key, StrSettingDeclaration::class)
         return snapshot.resolveText(key)
     }
 
     override fun bool(key: String): Boolean {
-        snapshot.declarationAs(key, BoolSettingDeclaration::class.java)
+        snapshot.declarationAs(key, BoolSettingDeclaration::class)
         return snapshot.resolveText(key) == "true"
     }
 
     override fun enumName(key: String): String {
-        snapshot.declarationAs(key, EnumSettingDeclaration::class.java)
+        snapshot.declarationAs(key, EnumSettingDeclaration::class)
         return snapshot.resolveText(key)
     }
 }

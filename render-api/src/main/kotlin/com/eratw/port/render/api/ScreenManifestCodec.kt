@@ -20,6 +20,9 @@ import com.eratw.port.render.frame.LayerKind
  *
  * hud 是预留节点（W4B）：声明 hud 段、screen hud 块或 claim hud 认领的 manifest
  * 一律拒载并点名原因，不做静默忽略、也不降级成空列表。
+ *
+ * C 档：encode/decode 依赖 java.lang.Long.parseUnsignedLong 与 toHexString（16 位无符号十六进制）；
+ * iOS 侧需补 kotlin.ULong 解析/格式化端口（JVM 上为同一无符号语义）。
  */
 object ScreenManifestCodec {
     /** v1：只有 takeover 一个根级属性。 */

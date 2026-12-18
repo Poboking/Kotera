@@ -1,3 +1,12 @@
+/**
+ * C 档：依赖 jvmMain 生成代码 FamilyKeys（samples/family/src/generated/kotlin/com/eratw/port/modfamily/generated/Family.kt；
+ * generated 仅经 jvmMain srcDir 接入）；依赖同模块 jvmMain 兄弟
+ * FamilyDeclarations（samples/family/src/jvmMain/kotlin/com/eratw/port/modfamily/FamilyDeclarations.kt）；
+ * lineageCandidates、
+ * selectHeir（samples/family/src/jvmMain/kotlin/com/eratw/port/modfamily/succession/HeirSelection.kt）；
+ * succeedPendingManualHeir（samples/family/src/jvmMain/kotlin/com/eratw/port/modfamily/succession/ManualHeir.kt）；
+ * SuccessionView（samples/family/src/jvmMain/kotlin/com/eratw/port/modfamily/succession/RosterSnapshot.kt）
+ */
 package com.eratw.port.modfamily.succession
 
 import com.eratw.port.modapi.EntityId

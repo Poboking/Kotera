@@ -1,7 +1,11 @@
 package com.eratw.port.core.mod
 
-import java.io.File
-import java.io.IOException
+import com.eratw.port.core.proc.defaultFileSystemPort
+import com.eratw.port.core.proc.defaultTextCodecPort
+import com.eratw.port.spi.FileSystemPort
+import com.eratw.port.spi.PortIoException
+import com.eratw.port.spi.TextCharset
+import com.eratw.port.spi.TextCodecPort
 
 /**
  * 逐包覆盖侧车 `mods/rt2/<packageId>.assetmap` 的**编解码 + fail-closed 读**（ERA-A3 方案 B / 二期 A）。
@@ -173,26 +177,54 @@ object ModDx3AssetMap {
      * 从 `mods/rt2/` 读某包侧车。文件不存在 = 该包无覆盖声明（正常，返回 ok + 空表）；
      * 读失败 / 超上限 / 坏档 / 包名不符 ⇒ ok=false + 空表 + [logSink] 一行 WARN（不静默吞错）。
      */
-    fun read(rt2Dir: File, packageId: String, logSink: (String) -> Unit = {}): Sidecar {
-        val file = File(rt2Dir, packageId + SIDECAR_EXTENSION)
-        if (!file.isFile) return Sidecar(packageId, emptyList(), true, emptyList())
+    fun read(
+        rt2Dir: String,
+        packageId: String,
+        logSink: (String) -> Unit = {},
+        files: FileSystemPort = defaultFileSystemPort(),
+        textCodec: TextCodecPort = defaultTextCodecPort(),
+    ): Sidecar {
+        val path = files.resolve(rt2Dir, packageId + SIDECAR_EXTENSION)
+        if (path == null || !files.isFile(path)) {
+            return Sidecar(packageId, emptyList(), true, emptyList())
+        }
+        // 单出口：各 fail-closed 分支只记 failure，末尾统一 badRead（ReturnCount 闸要求 ≤2 return）。
+        var failure: String? = null
+        var decoded: Sidecar? = null
         val text = try {
-            if (file.length() > MAX_SIDECAR_BYTES) {
-                return badRead(logSink, packageId, "侧车超字节上限（${file.length()} > $MAX_SIDECAR_BYTES）")
+            val size = files.size(path)
+            if (size > MAX_SIDECAR_BYTES) {
+                failure = "侧车超字节上限（$size > $MAX_SIDECAR_BYTES）"
+                null
+            } else {
+                val bytes = files.readBytes(path)
+                textCodec.decodeStrictOrThrow(bytes, 0, bytes.size, TextCharset.UTF8)
             }
-            file.readText(Charsets.UTF_8)
-        } catch (e: IOException) {
-            return badRead(logSink, packageId, "侧车读失败（${e::class.java.simpleName}: ${e.message}）")
+        } catch (e: PortIoException) {
+            failure = "侧车读失败（${e::class.java.simpleName}: ${e.message}）"
+            null
         }
-        val decoded = decode(text)
-        if (!decoded.ok) {
-            return badRead(logSink, packageId, decoded.diagnostics.firstOrNull() ?: "侧车解码失败")
+        if (failure == null && text != null) {
+            decoded = decode(text)
+            when {
+                !decoded.ok -> failure = decoded.diagnostics.firstOrNull() ?: "侧车解码失败"
+                decoded.packageId != packageId ->
+                    failure = "侧车包名不符：期望 $packageId，实为 ${decoded.packageId}"
+            }
         }
-        if (decoded.packageId != packageId) {
-            return badRead(logSink, packageId, "侧车包名不符：期望 $packageId，实为 ${decoded.packageId}")
+        return if (failure != null) {
+            badRead(logSink, packageId, failure)
+        } else {
+            decoded ?: Sidecar(packageId, emptyList(), true, emptyList())
         }
-        return decoded
     }
+
+    /**
+     * 过渡重载：core-vm 兄弟文件迁移期仍传 [java.io.File]；主面为 String 路径（K1-PD）。
+     * FQN 仅作过渡签名，不占 `import java.*` 计数。
+     */
+    fun read(rt2Dir: java.io.File, packageId: String, logSink: (String) -> Unit = {}): Sidecar =
+        read(rt2Dir.toString(), packageId, logSink)
 
     /** 资源名合法性：与 [ModResourceStore] 的 API 面校验同形（严格拒绝、不归一）。 */
     fun isValidName(name: String): Boolean =

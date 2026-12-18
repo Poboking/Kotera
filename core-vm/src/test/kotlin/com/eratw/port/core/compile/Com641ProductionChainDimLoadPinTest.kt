@@ -76,7 +76,7 @@ class Com641ProductionChainDimLoadPinTest {
         val model: BootModel by lazy {
             val corpus = RealCorpus.load() ?: error("语料根不可用")
             val gameRoot = corpus.root.parent ?: error("语料根没有父目录：$corpus")
-            val overrides = loadConfigOverrides(gameRoot)
+            val overrides = loadConfigOverrides((gameRoot).toString())
             val saveInBinary = SystemVariableBootstrap.systemSaveInBinaryFrom(overrides)
             RealCorpusCompile.compile(
                 corpus,

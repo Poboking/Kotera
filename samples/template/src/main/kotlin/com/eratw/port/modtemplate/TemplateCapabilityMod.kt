@@ -1,3 +1,10 @@
+/**
+ * C 档：引 mod-api jvmMain 的 EraMod（mod-api/src/jvmMain/kotlin/com/eratw/port/modapi/EraMod.kt）；
+ * ModContext（mod-api/src/jvmMain/kotlin/com/eratw/port/modapi/ModContext.kt）；
+ * measure（mod-api/src/jvmMain/kotlin/com/eratw/port/modapi/TimingApi.kt）；依赖同模块 jvmMain 兄弟
+ * TemplateCapabilityDeclarations（samples/template/src/jvmMain/kotlin/com/eratw/port/modtemplate/TemplateCapability
+ * Declarations.kt）
+ */
 package com.eratw.port.modtemplate
 
 import com.eratw.port.modapi.BuiltinPhase
@@ -20,7 +27,7 @@ import com.eratw.port.modapi.Registration
 import com.eratw.port.modapi.measure
 
 /**
- * 能力矩阵示范 mod：一个面一条**真注册**，运行时用 `:himera-testing` 的录制型替身逐面读数。
+ * 能力矩阵示范 mod：一个面一条**真注册**，运行时用 `:mod-testing` 的录制型替身逐面读数。
  *
  * 与 [TemplateDeclarations] 的骨架示范互补：那边只跑五段生命周期 + services/strings/resources，
  * 这边把作者面剩下的 events / hooks / interactions / phases / jobs / ui / rng / timing / settings

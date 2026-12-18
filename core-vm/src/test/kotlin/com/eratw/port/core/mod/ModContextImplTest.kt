@@ -336,9 +336,9 @@ class ModContextImplTest {
     fun `未 adopt 服务注册表时 services 是显式 fail-closed 桩`() {
         val ctx = newContext("modA")
         val operations: List<() -> Any?> = listOf(
-            { ctx.services.find(CharSequence::class.java) },
-            { ctx.services.publish(CharSequence::class.java, "impl", ctx.packageId) },
-            { ctx.services.owners(CharSequence::class.java) },
+            { ctx.services.find(CharSequence::class) },
+            { ctx.services.publish(CharSequence::class, "impl", ctx.packageId) },
+            { ctx.services.owners(CharSequence::class) },
             { ctx.services.publishedTypes() },
         )
         for (operation in operations) {

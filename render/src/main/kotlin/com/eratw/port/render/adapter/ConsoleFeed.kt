@@ -1,3 +1,4 @@
+/** C 档：java.util.IdentityHashMap（对象身份键，commonMain 无等价）+ core.host jvmMain 依赖，待端口化。 */
 package com.eratw.port.render.adapter
 
 import com.eratw.port.core.host.BusyIndicator
@@ -495,6 +496,14 @@ class ConsoleFeed(
     /** 逐行展平 HTML 段；行（runs 与直印 HTML 的 align/noBreak）没变化时**复用同一个 RenderLine 实例**
      *  （幂等判脏要看结构相等，这里省的是拷贝）。 */
     private fun flattenHtml(lines: List<RenderLine>, flat: HtmlRunFlatten): List<RenderLine> {
+        if (!RenderBudget.shared.tryAdmit(
+                RenderBudget.STAGE_FLATTEN,
+                RenderBudget.estimateFlattenBytes(lines),
+            )
+        ) {
+            // 保留线不足且驱逐无果：原样归还输入（零新分配），由计数面记下本次受控拒绝。
+            return lines
+        }
         var result: MutableList<RenderLine>? = null
         for (i in lines.indices) {
             val line = lines[i]

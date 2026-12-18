@@ -25,9 +25,9 @@ class CharaCsvLoaderTest {
         val warnings = ArrayList<String>()
         val registry = VariableRegistry()
         dir.resolve("Base.csv").writeText(baseCsv)
-        CsvLoader.loadNameTable(dir, "Base.csv", 7, registry.csvTables[7], null, warnings)
+        CsvLoader.loadNameTable((dir).toString(), "Base.csv", 7, registry.csvTables[7], null, warnings)
         dir.resolve("Chara9 测试.csv").writeText(chara)
-        val templates = CharaCsvLoader.load(dir, registry, warnings)
+        val templates = CharaCsvLoader.load((dir).toString(), registry, warnings)
         return templates to warnings
     }
 
@@ -125,7 +125,7 @@ class CharaCsvLoaderTest {
      */
     private fun namesOf(dir: Path): List<String> {
         val warnings = ArrayList<String>()
-        return CharaCsvLoader.load(dir, VariableRegistry(), warnings).map { it.name }
+        return CharaCsvLoader.load((dir).toString(), VariableRegistry(), warnings).map { it.name }
     }
 
     /**

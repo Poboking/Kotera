@@ -21,7 +21,7 @@ import org.junit.jupiter.api.io.TempDir
  * 另锁两条不回归：`program-sha256` 配对（判据⑤）与侧车字节确定性。
  *
  * 告警文案/行号口径与 `LoadWarningsGoldenTest`（基准
- * `docs/agent/golden-pc-loadwarnings.txt`）同源：合成语料刻意复刻基准的两类触发点 ——
+ * `docs/golden-pc-loadwarnings.txt`）同源：合成语料刻意复刻基准的两类触发点 ——
  * 非事件 `@` 重名（spec: ErbLoader.cs:441-451）与 INPUTS 参数过多
  * （spec: ArgumentBuilder.cs:30-40，触发点 ArgumentParser.cs:1157）。
  *
@@ -122,7 +122,7 @@ class BootMetaWarningsWriteTest {
             dir.resolve("out"), result.program!!, corpus, result.sourceFiles, result.stats, result.bootMetadata,
         )
         val metaPath = assertNotNull(report.metaPath, "正式调用点必须写侧车")
-        val read = BootMetadata.read(metaPath)
+        val read = BootMetadata.read((metaPath).toString())
 
         // 判据③：设备侧读回的清单 = 编译侧清单（逐条 file/line/message）
         assertEquals(result.warningsAsEntries(), read.loadWarnings, "落盘读回与 CompileResult.warnings 一致")
@@ -159,7 +159,7 @@ class BootMetaWarningsWriteTest {
         val report = ErbcArtifacts.write(
             dir.resolve("out"), result.program!!, corpus, result.sourceFiles, result.stats, result.bootMetadata,
         )
-        val read = BootMetadata.read(report.metaPath!!)
+        val read = BootMetadata.read((report.metaPath!!).toString())
         assertEquals(entries, read.loadWarnings, "空/零清单经落盘读回仍与 null 区分明确")
     }
 

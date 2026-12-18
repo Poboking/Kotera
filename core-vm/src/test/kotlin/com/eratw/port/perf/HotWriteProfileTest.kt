@@ -33,7 +33,7 @@ class HotWriteProfileTest {
         val save = Path.of("..", "fixtures", "saves", "save03.sav").normalize()
         assumeTrue(gameRoot != null && erbcDir != null && Files.exists(save), "缺环境或存档")
         val program = ProgramLoader.loadMapped(erbcDir!!.resolve("program.erbc"), flatStatements = true) { }
-        val metadata = BootMetadata.read(erbcDir.resolve("program.meta"))
+        val metadata = BootMetadata.read((erbcDir.resolve("program.meta")).toString())
         val session = GameSession(
             gameRoot = gameRoot!!,
             program = program,

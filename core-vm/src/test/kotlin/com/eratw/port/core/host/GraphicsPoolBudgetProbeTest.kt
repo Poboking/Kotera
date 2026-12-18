@@ -131,7 +131,7 @@ class GraphicsPoolBudgetProbeTest {
 
         val t0 = System.nanoTime()
         val program = ProgramLoader.loadMapped(erbcDir!!.resolve("program.erbc"))
-        var metadata: BootMetadata? = BootMetadata.read(erbcDir.resolve("program.meta"))
+        var metadata: BootMetadata? = BootMetadata.read((erbcDir.resolve("program.meta")).toString())
         val session = GameSession(
             gameRoot = gameRoot!!,
             program = program,

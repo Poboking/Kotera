@@ -1,5 +1,7 @@
 package com.eratw.port.modapi
 
+import kotlin.jvm.JvmInline
+
 /**
  * 扩展实体的稳定身份（RT2 Kotlin Mod SDK，era-arch-v61u.md §7/§18.3）。
  *

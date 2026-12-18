@@ -1,10 +1,11 @@
 package com.eratw.port.core.data.csv
 
 import com.eratw.port.core.err.CodeEE
+import com.eratw.port.core.proc.defaultFileSystemPort
 import com.eratw.port.core.vars.UserVar
 import com.eratw.port.core.vars.VariableStore
-import java.nio.file.Files
-import java.nio.file.Path
+import com.eratw.port.spi.FileSystemPort
+import com.eratw.port.spi.PortIoException
 
 /**
  * ERD 用户变量关键字表装载（spec: `ErhLoader.cs:342-388 PrepareERDFileNames` +
@@ -92,39 +93,39 @@ import java.nio.file.Path
 object UserKeywordTables {
 
     /** 变量名（大写，含 `@维` 后缀）→ 该名的**全部**表文件（先 erd 后 csv）。 */
-    fun discover(gameRoot: Path): Map<String, List<Path>> {
-        val out = LinkedHashMap<String, MutableList<Path>>()
-        val erbDir = gameRoot.resolve("ERB")
-        if (Files.isDirectory(erbDir)) {
+    fun discover(
+        gameRoot: String,
+        files: FileSystemPort = defaultFileSystemPort(),
+    ): Map<String, List<String>> {
+        val out = LinkedHashMap<String, MutableList<String>>()
+        val erbDir = files.resolve(gameRoot, "ERB")
+        if (erbDir != null && files.isDirectory(erbDir)) {
             runCatching {
-                Files.walk(erbDir).use { s ->
-                    // 先筛后缀候选再 stat：语料 ERB 树有 4,920 条，把 isRegularFile（一次 stat）
-                    // 留到后缀命中之后，省掉绝大多数系统调用。过滤条件与 collect 同形、顺序不变
-                    // （sorted() 仍在 filter 之后 ⇒ 文件序与改前逐项一致）。
-                    s.filter { isCandidate(it, ".erd") }
-                        .sorted()
-                        .forEach { collect(out, it, ".erd") }
-                }
+                // walkFiles 已只返回常规文件并排序；后缀过滤与 collect 同形、顺序不变。
+                files.walkFiles(erbDir)
+                    .filter { files.baseName(it).endsWith(".erd", ignoreCase = true) }
+                    .forEach { collect(out, it, ".erd", files) }
             }
         }
-        val csvDir = gameRoot.resolve("CSV")
-        if (Files.isDirectory(csvDir)) {
+        val csvDir = files.resolve(gameRoot, "CSV")
+        if (csvDir != null && files.isDirectory(csvDir)) {
             runCatching {
-                Files.list(csvDir).use { s ->
-                    s.filter { isCandidate(it, ".csv") }
-                        .sorted()
-                        .forEach { collect(out, it, ".csv") }
-                }
+                // listFiles 只列直接常规文件并排序（原版 Files.list 非递归）。
+                files.listFiles(csvDir)
+                    .filter { files.baseName(it).endsWith(".csv", ignoreCase = true) }
+                    .forEach { collect(out, it, ".csv", files) }
             }
         }
         return out
     }
 
-    private fun isCandidate(path: Path, suffix: String): Boolean =
-        path.fileName.toString().endsWith(suffix, ignoreCase = true) && Files.isRegularFile(path)
-
-    private fun collect(out: MutableMap<String, MutableList<Path>>, path: Path, suffix: String) {
-        val name = path.fileName.toString()
+    private fun collect(
+        out: MutableMap<String, MutableList<String>>,
+        path: String,
+        suffix: String,
+        files: FileSystemPort,
+    ) {
+        val name = files.baseName(path)
         if (!name.endsWith(suffix, ignoreCase = true)) return
         out.getOrPut(baseKey(name)) { ArrayList() }.add(path)
     }
@@ -143,8 +144,11 @@ object UserKeywordTables {
      * `array[num2] = ...` 的无条件写一致；越界行不在此过滤（范围由声明长度决定，
      * 见 [load]）。
      */
-    fun namesByIndex(path: Path): Map<Int, String> {
-        val lines = runCatching { CsvLoader.readEnabledLines(path) }.getOrElse { return emptyMap() }
+    fun namesByIndex(
+        path: String,
+        files: FileSystemPort = defaultFileSystemPort(),
+    ): Map<Int, String> {
+        val lines = runCatching { CsvLoader.readEnabledLines(path, files) }.getOrElse { return emptyMap() }
         val out = LinkedHashMap<Int, String>()
         for (line in lines) {
             val cols = line.split(',')
@@ -164,15 +168,16 @@ object UserKeywordTables {
      * 同一关键字落在两个下标（同文件或跨文件）⇒ CodeEE `DuplicateErdKey`。
      */
     fun load(
-        files: List<Path>,
+        files: List<String>,
         varname: String,
         varlength: Int,
-        cache: MutableMap<Path, Map<Int, String>> = HashMap(),
+        cache: MutableMap<String, Map<Int, String>> = HashMap(),
+        fs: FileSystemPort = defaultFileSystemPort(),
     ): Map<String, Int> {
         val table = LinkedHashMap<String, Int>()
-        val origin = HashMap<String, Path>()
+        val origin = HashMap<String, String>()
         for (file in files) {
-            val byIndex = cache.getOrPut(file) { namesByIndex(file) }
+            val byIndex = cache.getOrPut(file) { namesByIndex(file, fs) }
             for (i in 0 until varlength) {
                 val keyword = byIndex[i]
                 if (keyword.isNullOrEmpty()) continue
@@ -220,31 +225,42 @@ object UserKeywordTables {
      *   「ERD 表」，把本该 -1/失败的形态折出具体下标。
      */
     fun foldSnapshot(
-        gameRoot: Path,
+        gameRoot: String,
         systemNames: Set<String> = emptySet(),
-        discovered: Map<String, List<Path>>? = null,
+        discovered: Map<String, List<String>>? = null,
+        fs: FileSystemPort = defaultFileSystemPort(),
     ): Map<String, Map<String, Int>> {
         // T8：调用侧可复用同一份 [discover] 结果（GameSession 的 tables 与 keywords 两段
-        // 本来就用同源清单），避免对整棵 ERB 树重复 Files.walk。
-        val groups = discovered ?: discover(gameRoot)
+        // 本来就用同源清单），避免对整棵 ERB 树重复遍历。
+        val groups = discovered ?: discover(gameRoot, fs)
         if (groups.isEmpty()) return emptyMap()
-        val cache = HashMap<Path, Map<Int, String>>()
+        val cache = HashMap<String, Map<Int, String>>()
         val out = LinkedHashMap<String, Map<String, Int>>()
         for ((name, files) in groups) {
             if (name.startsWith("_") || name.uppercase() in systemNames) continue
-            val extent = maxExtent(files, cache)
+            val extent = maxExtent(files, cache, fs)
             if (extent <= 0) continue
-            val table = runCatching { load(files, name, extent, cache) }.getOrNull() ?: continue
+            val table = runCatching { load(files, name, extent, cache, fs) }.getOrNull() ?: continue
             if (table.isNotEmpty()) out[name] = table
         }
         return out
     }
 
+    /** 过渡兼容：app / tools / core-vm-testkit 仍传 java.nio.file.Path；收口后删。 */
+    fun foldSnapshot(
+        gameRoot: java.nio.file.Path,
+        systemNames: Set<String> = emptySet(),
+    ): Map<String, Map<String, Int>> = foldSnapshot(gameRoot.toString(), systemNames)
+
     /** 组内各表文件的最大下标 + 1（= 折叠口径的长度上界，见 [foldSnapshot] 的已知差异）。 */
-    private fun maxExtent(files: List<Path>, cache: MutableMap<Path, Map<Int, String>>): Int {
+    private fun maxExtent(
+        files: List<String>,
+        cache: MutableMap<String, Map<Int, String>>,
+        fs: FileSystemPort,
+    ): Int {
         var extent = 0
         for (file in files) {
-            val max = cache.getOrPut(file) { namesByIndex(file) }.keys.maxOrNull() ?: -1
+            val max = cache.getOrPut(file) { namesByIndex(file, fs) }.keys.maxOrNull() ?: -1
             if (max + 1 > extent) extent = max + 1
         }
         return extent
@@ -297,16 +313,17 @@ object UserKeywordTables {
      */
     fun install(
         store: VariableStore,
-        gameRoot: Path,
+        gameRoot: String,
         warnings: MutableList<String> = mutableListOf(),
         checkDuplicateIdentifier: Boolean = false,
-        discovered: Map<String, List<Path>>? = null,
+        discovered: Map<String, List<String>>? = null,
+        fs: FileSystemPort = defaultFileSystemPort(),
     ) {
         // T8：同 [foldSnapshot]，复用调用侧已算好的 [discover] 结果（缺省 null = 自行扫描，
         // 行为与改前逐字一致）。
-        val files = discovered ?: discover(gameRoot)
+        val files = discovered ?: discover(gameRoot, fs)
         if (files.isEmpty()) return
-        val sink = InstallSink(store, files, HashMap(), HashSet(), HashSet(), warnings)
+        val sink = InstallSink(store, files, HashMap(), HashSet(), HashSet(), warnings, fs)
         // 原版 erdNameToIntDics（ConstantData.cs:783-792）：键 = `NAME` / `NAME@n`。
         // 已登记的表（erd 名 → 关键字表）由 [attach] 回填，`isDefinedErd` 的扫描面（ConstantData.cs:795-806）。
         val loaded = ArrayList<Pair<String, Map<String, Int>>>(8)
@@ -319,14 +336,19 @@ object UserKeywordTables {
         }
     }
 
+    /** 过渡兼容：core-vm-testkit（BootPlayChain）仍传 java.nio.file.Path；收口后删。 */
+    fun install(store: VariableStore, gameRoot: java.nio.file.Path): Unit =
+        install(store, gameRoot.toString())
+
     /** [install] 的共享可变状态：表文件清单、解析缓存、去重清单与登记清单。 */
     private class InstallSink(
         val store: VariableStore,
-        val files: Map<String, List<Path>>,
-        val cache: MutableMap<Path, Map<Int, String>>,
+        val files: Map<String, List<String>>,
+        val cache: MutableMap<String, Map<Int, String>>,
         val seen: MutableSet<String>,
         val registered: MutableSet<String>,
         val warnings: MutableList<String>,
+        val fs: FileSystemPort,
     )
 
     /**
@@ -359,7 +381,7 @@ object UserKeywordTables {
         val erdName: String,
         val dim: Int,
         val extent: Int,
-        val group: List<Path>,
+        val group: List<String>,
     )
 
     /**
@@ -404,7 +426,7 @@ object UserKeywordTables {
         // 分隔符用 NUL：路径里不会出现，避免 `A|B` 这种文件名把清单串拼成同一个键。
         val dedupe = "${request.erdName}#${request.dim}\u0000${request.group.joinToString("\u0000")}"
         if (!sink.seen.add(dedupe)) return null
-        val table = load(request.group, request.erdName, request.extent, sink.cache)
+        val table = load(request.group, request.erdName, request.extent, sink.cache, sink.fs)
         // 守卫位置与原版一致：文件循环之后、登记之前（ConstantData.cs:783-786）。
         if (!sink.registered.add(request.erdName)) throw CodeEE(duplicateVariableDefine(request.erdName))
         // 空表**照样登记**：原版 `erdNameToIntDics.Add(varname, dictionary2)` 是无条件执行的
@@ -422,7 +444,7 @@ object UserKeywordTables {
      * lang.emuera-zhs.xml:199）。实参序 = 变量名、关键字、首次定义的文件、当前文件
      * （调用点 ConstantData.cs:773）。
      */
-    private fun duplicateErdKey(varname: String, keyword: String, file1: Path, file2: Path): String =
+    private fun duplicateErdKey(varname: String, keyword: String, file1: String, file2: String): String =
         "变量\"$varname\"的替换名\"$keyword\"的定义重复。（文件1 - $file1）（文件2 - $file2）"
 
     /** 官方文案：`Lang.Error.DuplicateVariableDefine`（Lang.cs:982，中文版 xml:200；调用点 :785）。 */

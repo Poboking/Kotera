@@ -71,7 +71,7 @@ class HostCapabilityWiringTest {
     /** 控制台不是 [LineBufferConsoleSink]（含 null）= 未装配形态 → null → 函数抛「宿主未接线」。 */
     @Test
     fun `无控制台行面时给未装配形态`() = withTempRoot { root ->
-        val noConsole = ConsoleBuiltinHost(root)
+        val noConsole = ConsoleBuiltinHost((root).toString())
         assertNull(noConsole.consoleLines)
         assertNull(noConsole.popPrintingLines)
     }
@@ -84,7 +84,7 @@ class HostCapabilityWiringTest {
     /** 未接池 = 四项维持接口缺省（0 / false / null）：基准 `SOUND-MISSING` 行依赖这个读数。 */
     @Test
     fun `未接音频池时四项走缺省`() = withTempRoot { root ->
-        val host = ConsoleBuiltinHost(root)
+        val host = ConsoleBuiltinHost((root).toString())
         assertEquals(0, host.soundChannels)
         assertEquals(false, host.isPlayingSound(0))
         assertEquals(false, host.isPlayingBgm())
@@ -98,7 +98,7 @@ class HostCapabilityWiringTest {
     @Test
     fun `音频四项取同一张声道表`() = withTempRoot { root ->
         val store = VariableStore()
-        val host = ConsoleBuiltinHost(root, audioStore = store)
+        val host = ConsoleBuiltinHost((root).toString(), audioStore = store)
         val table = soundChannelTable(store.aux)
         assertSame(table, soundChannelTable(store.aux), "声道表按 aux 槽现取，两次都得是同一张（不另建一份）")
         assertEquals(table.channelCount, host.soundChannels)

@@ -1,12 +1,12 @@
 package com.eratw.port.core.mod
 
-import java.util.Locale
+import com.eratw.port.core.host.TextCase
 
 /**
  * 函数 hook 目标键的整键 glob 语法与匹配器（HOOKGLOB1 波次 L1）。
  *
- * 语义口径 = `docs/agent/CONTRACT-HOOKGLOB1.md` 第 1 节：
- * - 先 [canonical]（trim + Locale.ROOT 大写）再判定通配；
+ * 语义口径 = `docs/CONTRACT-HOOKGLOB1.md` 第 1 节：
+ * - 先 [canonical]（trim + ROOT 大写）再判定通配；
  * - 星号 = 任意长度（含 0）的 UTF-16 code unit 序列，问号 = 恰好一个 UTF-16 code unit；
  * - 连续多个星号等价于单个星号；
  * - 不含通配符 = 精确键，走相等比较，与加通配前的既有语义逐位一致；
@@ -27,11 +27,11 @@ object HookTargetSelector {
     private const val QUESTION: Char = '?'
 
     /**
-     * 目标键归一：`trim().uppercase(Locale.ROOT)`。
+     * 目标键归一：`trim()` 后经 [TextCase.upper] 做 ROOT 大写。
      *
      * 与 `HookDeclaration.normalizedTargetKey()` 同一口径；selector 与 universe 两侧都走这里。
      */
-    fun canonical(key: String): String = key.trim().uppercase(Locale.ROOT)
+    fun canonical(key: String): String = TextCase.upper(key.trim())
 
     /**
      * [canonicalKey] 是否含通配符（星号或问号）。

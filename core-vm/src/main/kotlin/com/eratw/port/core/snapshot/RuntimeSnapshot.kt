@@ -1,13 +1,13 @@
 package com.eratw.port.core.snapshot
 
 import com.eratw.port.core.Version
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.IOException
-import java.nio.file.Files
-import java.nio.file.Path
-import java.util.zip.GZIPInputStream
-import java.util.zip.GZIPOutputStream
+import com.eratw.port.core.proc.defaultCompressionPort
+import com.eratw.port.core.proc.defaultFileSystemPort
+import com.eratw.port.spi.ByteOrder
+import com.eratw.port.spi.ByteWriter
+import com.eratw.port.spi.CompressionPort
+import com.eratw.port.spi.FileSystemPort
+import com.eratw.port.spi.PortIoException
 
 /**
  * RuntimeSnapshot v1：诊断快照容器（MODERN-R11-R1SNAP S1）。
@@ -55,6 +55,9 @@ import java.util.zip.GZIPOutputStream
  */
 object RuntimeSnapshot {
 
+    /** 过渡文件系统端口（K1-P7）：object 静态入口无构造注入，用装配根默认工厂。 */
+    private val files: FileSystemPort = defaultFileSystemPort()
+
     /** 容器魔数 `RTSNP1\0`（7 字节，不含 C 字符串结尾的额外 0）。 */
     val MAGIC: ByteArray = byteArrayOf(0x52, 0x54, 0x53, 0x4E, 0x50, 0x31, 0x00)
 
@@ -66,6 +69,16 @@ object RuntimeSnapshot {
 
     /** 解压后上限：防「小文件炸开成大缓冲」（坏档 / 刻意构造的压缩炸弹）。 */
     const val MAX_UNCOMPRESSED_BYTES: Long = 64L * 1024 * 1024
+
+    /** gzip 魔数前两字节（`1f 8b`）与最小探测长度；比较时再 `.toByte()`（const 不做字面量收窄）。 */
+    private const val GZIP_MAGIC_FIRST = 0x1F
+    private const val GZIP_MAGIC_SECOND = 0x8B
+    private const val MIN_GZIP_PROBE_BYTES = 4
+
+    /** gunzip 预分配容量的估算系数 / 上限 / 下限（按压缩比粗估，超容由端口倍增并夹在上限内）。 */
+    private const val GUNZIP_INITIAL_CAPACITY_FACTOR: Long = 2L
+    private const val GUNZIP_INITIAL_CAPACITY_MAX: Int = 1 shl 20
+    private const val GUNZIP_INITIAL_CAPACITY_MIN: Int = 64
 
     /** 头部文本上限：正常只有几个短键，超过即是坏档。 */
     const val MAX_HEADER_BYTES: Int = 64 * 1024
@@ -143,7 +156,7 @@ object RuntimeSnapshot {
     }
 
     /** 快照不可解析（CLI 折成 INVALID / 退出码 3，永远不是崩溃）。 */
-    class SnapshotFormatException(message: String) : Exception(message)
+    class SnapshotFormatException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
     // ------------------------------------------------------------------
     // 编解码
@@ -151,17 +164,23 @@ object RuntimeSnapshot {
 
     /**
      * 编码为落盘字节（外层 GZIP）。**不**施加体积上限 —— 要上限用 [encodeWithin]。
+     *
+     * @param compression GZIP 压缩端口（K1-P3 注入）；缺省回落装配根默认实现，仅供
+     *   app/platform 静态入口源码兼容，生产装配应显式传入（CONTRACT-KMP-IOS-3 §2）。
      */
-    fun encode(snapshot: Snapshot): ByteArray {
-        val body = ByteArrayOutputStream(1 shl 16)
-        body.write(MAGIC)
+    fun encode(
+        snapshot: Snapshot,
+        compression: CompressionPort = defaultCompressionPort(),
+    ): ByteArray {
+        val body = ByteWriter(ByteOrder.LITTLE_ENDIAN)
+        body.writeBytes(MAGIC)
         writeIntLe(body, VERSION)
         val headerBytes = encodeHeader(snapshot.header, snapshot.truncated)
         if (headerBytes.size > MAX_HEADER_BYTES) {
             throw SnapshotFormatException("头部过大（${headerBytes.size} > $MAX_HEADER_BYTES）：项目身份键过多？")
         }
         writeIntLe(body, headerBytes.size)
-        body.write(headerBytes)
+        body.writeBytes(headerBytes)
         for (section in snapshot.sections) {
             val nameBytes = section.name.toByteArray(Charsets.UTF_8)
             if (nameBytes.isEmpty() || nameBytes.size > 0xFFFF) {
@@ -169,12 +188,12 @@ object RuntimeSnapshot {
             }
             val payload = encodeSection(section)
             writeShortLe(body, nameBytes.size)
-            body.write(nameBytes)
+            body.writeBytes(nameBytes)
             writeIntLe(body, payload.size)
-            body.write(payload)
+            body.writeBytes(payload)
         }
         writeShortLe(body, 0)
-        return gzip(body.toByteArray())
+        return gzip(body.toByteArray(), compression)
     }
 
     /**
@@ -184,14 +203,18 @@ object RuntimeSnapshot {
      * 触发点上跑一次）。极端情况下（头部本身超限 / 所有节都摘光仍超）返回最后一次结果，
      * 不抛、也不无限循环。
      */
-    fun encodeWithin(snapshot: Snapshot, maxBytes: Long = DEFAULT_MAX_BYTES): ByteArray {
+    fun encodeWithin(
+        snapshot: Snapshot,
+        maxBytes: Long = DEFAULT_MAX_BYTES,
+        compression: CompressionPort = defaultCompressionPort(),
+    ): ByteArray {
         var current = snapshot
-        var bytes = encode(current)
+        var bytes = encode(current, compression)
         var round = 0
         while (bytes.size.toLong() > maxBytes && round < MAX_TRIM_ROUNDS) {
             val trimmed = trimOnce(current) ?: break
             current = trimmed.copy(truncated = true)
-            bytes = encode(current)
+            bytes = encode(current, compression)
             round++
         }
         return bytes
@@ -232,42 +255,47 @@ object RuntimeSnapshot {
     }
 
     /** 读文件并解析；文件缺失 / 读失败折成 [SnapshotFormatException]。 */
-    fun decodeFile(path: Path): Snapshot = try {
-        decode(Files.readAllBytes(path))
+    fun decodeFile(path: String): Snapshot = try {
+        decode(files.readBytes(path))
     } catch (e: SnapshotFormatException) {
         throw e
-    } catch (e: IOException) {
-        throw SnapshotFormatException("快照读取失败：${path}（${e.message}）")
+    } catch (e: PortIoException) {
+        throw SnapshotFormatException("快照读取失败：${path}（${e.message}）", e)
     }
 
+    /** 过渡重载：调用方仍传 java.nio.file.Path；待跨模块调用点迁 String 后删除。 */
+    fun decodeFile(path: java.nio.file.Path): Snapshot = decodeFile(path.toString())
+
     /** 落盘（目录自动建；先写临时文件再替换，避免半份快照被下一次分析器读到）。 */
-    fun writeFile(path: Path, snapshot: Snapshot, maxBytes: Long = DEFAULT_MAX_BYTES): Long {
+    fun writeFile(path: String, snapshot: Snapshot, maxBytes: Long = DEFAULT_MAX_BYTES): Long {
         val bytes = encodeWithin(snapshot, maxBytes)
-        path.parent?.let { Files.createDirectories(it) }
-        val tmp = path.resolveSibling(path.fileName.toString() + ".tmp")
-        Files.write(tmp, bytes)
-        Files.move(tmp, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        files.parent(path)?.let { files.createDirectories(it) }
+        // 与旧 `resolveSibling(fileName + ".tmp")` 同路径：同目录 `<fileName>.tmp`。
+        val tmp = "$path.tmp"
+        files.writeBytes(tmp, bytes, atomic = false)
+        files.move(tmp, path, replace = true)
         return bytes.size.toLong()
     }
+
+    /** 过渡重载：调用方仍传 java.nio.file.Path；待跨模块调用点迁 String 后删除。 */
+    fun writeFile(path: java.nio.file.Path, snapshot: Snapshot, maxBytes: Long = DEFAULT_MAX_BYTES): Long =
+        writeFile(path.toString(), snapshot, maxBytes)
 
     /**
      * 这份字节是不是 v1 快照（**只探魔数**，不解全文）：
      * GZIP 外壳 + 解压后前 7 字节等于 [MAGIC]。任何异常都返回 false（v0 快照照旧走 sidecar 路径）。
+     *
+     * 头部探测走 [CompressionPort.gzipInflatePrefix]（只读前 N 字节、不校验尾部 CRC/ISIZE），
+     * 避免对大 .sav 候选字节整份解压。
      */
-    fun isSnapshot(bytes: ByteArray): Boolean {
-        if (bytes.size < 4) return false
-        if (bytes[0] != 0x1F.toByte() || bytes[1] != 0x8B.toByte()) return false
+    fun isSnapshot(bytes: ByteArray, compression: CompressionPort = defaultCompressionPort()): Boolean {
+        if (bytes.size < MIN_GZIP_PROBE_BYTES ||
+            bytes[0] != GZIP_MAGIC_FIRST.toByte() || bytes[1] != GZIP_MAGIC_SECOND.toByte()
+        ) {
+            return false
+        }
         return runCatching {
-            GZIPInputStream(ByteArrayInputStream(bytes)).use { input ->
-                val head = ByteArray(MAGIC.size)
-                var read = 0
-                while (read < head.size) {
-                    val n = input.read(head, read, head.size - read)
-                    if (n < 0) return@use false
-                    read += n
-                }
-                head.contentEquals(MAGIC)
-            }
+            compression.gzipInflatePrefix(bytes, 0, MAGIC.size).bytes.contentEquals(MAGIC)
         }.getOrDefault(false)
     }
 
@@ -367,42 +395,42 @@ object RuntimeSnapshot {
     private const val TAG_BLOB: Byte = 0x52 // 'R'
 
     private fun encodeSection(section: Section): ByteArray {
-        val out = ByteArrayOutputStream(1 shl 10)
+        val out = ByteWriter(ByteOrder.LITTLE_ENDIAN)
         writeIntLe(out, section.fields.size)
         for ((name, value) in section.fields) {
             val nameBytes = name.toByteArray(Charsets.UTF_8)
             writeShortLe(out, nameBytes.size)
-            out.write(nameBytes)
+            out.writeBytes(nameBytes)
             when (value) {
                 is Value.Text -> {
-                    out.write(TAG_TEXT.toInt())
+                    out.writeByte(TAG_TEXT.toInt())
                     writeBytes(out, value.value.toByteArray(Charsets.UTF_8))
                 }
 
                 is Value.Int64 -> {
-                    out.write(TAG_INT.toInt())
+                    out.writeByte(TAG_INT.toInt())
                     writeLongLe(out, value.value)
                 }
 
                 is Value.Bool -> {
-                    out.write(TAG_BOOL.toInt())
-                    out.write(if (value.value) 1 else 0)
+                    out.writeByte(TAG_BOOL.toInt())
+                    out.writeByte(if (value.value) 1 else 0)
                 }
 
                 is Value.TextList -> {
-                    out.write(TAG_TEXT_LIST.toInt())
+                    out.writeByte(TAG_TEXT_LIST.toInt())
                     writeIntLe(out, value.items.size)
                     for (item in value.items) writeBytes(out, item.toByteArray(Charsets.UTF_8))
                 }
 
                 is Value.IntList -> {
-                    out.write(TAG_INT_LIST.toInt())
+                    out.writeByte(TAG_INT_LIST.toInt())
                     writeIntLe(out, value.items.size)
                     for (item in value.items) writeLongLe(out, item)
                 }
 
                 is Value.Blob -> {
-                    out.write(TAG_BLOB.toInt())
+                    out.writeByte(TAG_BLOB.toInt())
                     writeBytes(out, value.bytes)
                 }
             }
@@ -608,53 +636,41 @@ object RuntimeSnapshot {
         }
     }
 
-    private fun writeIntLe(out: ByteArrayOutputStream, v: Int) {
-        for (k in 0 until 4) out.write((v ushr (8 * k)) and 0xFF)
+    private fun writeIntLe(out: ByteWriter, v: Int) = out.writeInt(v)
+
+    private fun writeShortLe(out: ByteWriter, v: Int) = out.writeShort(v)
+
+    private fun writeLongLe(out: ByteWriter, v: Long) = out.writeLong(v)
+
+    private fun writeBytes(out: ByteWriter, bytes: ByteArray) {
+        out.writeInt(bytes.size)
+        out.writeBytes(bytes)
     }
 
-    private fun writeShortLe(out: ByteArrayOutputStream, v: Int) {
-        out.write(v and 0xFF)
-        out.write((v ushr 8) and 0xFF)
-    }
+    private fun gzip(raw: ByteArray, compression: CompressionPort): ByteArray =
+        // CompressionPort.gzipDeflate 的 JVM 实现即默认参数 GZIPOutputStream（level=-1、nowrap=false），
+        // 与原调用同构造同参数，压缩产物逐字节一致（反向证明见 M5 交付）。
+        compression.gzipDeflate(raw)
 
-    private fun writeLongLe(out: ByteArrayOutputStream, v: Long) {
-        for (k in 0 until 8) out.write(((v ushr (8 * k)) and 0xFFL).toInt())
-    }
-
-    private fun writeBytes(out: ByteArrayOutputStream, bytes: ByteArray) {
-        writeIntLe(out, bytes.size)
-        out.write(bytes)
-    }
-
-    private fun gzip(raw: ByteArray): ByteArray {
-        val out = ByteArrayOutputStream(maxOf(64, raw.size / 2))
-        GZIPOutputStream(out).use { it.write(raw) }
-        return out.toByteArray()
-    }
-
-    private fun gunzip(bytes: ByteArray): ByteArray {
-        val out = ByteArrayOutputStream(minOf(bytes.size.toLong() * 2L, 1L shl 20).toInt().coerceAtLeast(64))
+    /**
+     * 有界 GZIP 解压：走 [CompressionPort.gzipInflateBounded]（内部熔断 [MAX_UNCOMPRESSED_BYTES]
+     * 并校验尾部 CRC/ISIZE），端口异常统一折成 [SnapshotFormatException]。
+     */
+    private fun gunzip(bytes: ByteArray, compression: CompressionPort = defaultCompressionPort()): ByteArray =
         try {
-            GZIPInputStream(ByteArrayInputStream(bytes)).use { input ->
-                val buf = ByteArray(1 shl 16)
-                var total = 0L
-                while (true) {
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    total += n
-                    if (total > MAX_UNCOMPRESSED_BYTES) {
-                        throw SnapshotFormatException("解压后超过上限 $MAX_UNCOMPRESSED_BYTES 字节（可疑压缩炸弹）")
-                    }
-                    out.write(buf, 0, n)
-                }
-            }
-        } catch (e: SnapshotFormatException) {
-            throw e
-        } catch (e: IOException) {
-            throw SnapshotFormatException("gzip 外壳解不开（截断或不是 GZIP）：${e.message}")
+            val initialCapacity = minOf(
+                bytes.size.toLong() * GUNZIP_INITIAL_CAPACITY_FACTOR,
+                GUNZIP_INITIAL_CAPACITY_MAX.toLong(),
+            ).toInt().coerceAtLeast(GUNZIP_INITIAL_CAPACITY_MIN)
+            compression.gzipInflateBounded(
+                bytes,
+                0,
+                MAX_UNCOMPRESSED_BYTES,
+                initialCapacity,
+            )
+        } catch (e: PortIoException) {
+            throw SnapshotFormatException("gzip 外壳解不开或超过解压上限：${e.message}", e)
         }
-        return out.toByteArray()
-    }
 
     private fun hexPreview(bytes: ByteArray): String =
         bytes.joinToString(" ") { "%02x".format(it) }

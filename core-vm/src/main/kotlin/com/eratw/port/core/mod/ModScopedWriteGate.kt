@@ -100,7 +100,7 @@ class ModScopedWriteGate private constructor(
     }
 
     /** 键的大写归一（与变量层寻址、全局写面同口径：trim + 大写，IGNORE CASE）。 */
-    private fun canonicalKey(key: String): String = key.trim().uppercase(java.util.Locale.ROOT)
+    private fun canonicalKey(key: String): String = key.trim().uppercase()
 
     companion object {
 
@@ -116,7 +116,7 @@ class ModScopedWriteGate private constructor(
             characterGrantsByPackage: Map<String, List<WriteGrantDeclaration>>,
             arrayGrantsByPackage: Map<String, List<WriteGrantDeclaration>>,
             defOf: (String) -> VarDef?,
-            canonicalize: (String) -> String? = { it.trim().uppercase(java.util.Locale.ROOT) },
+            canonicalize: (String) -> String? = { it.trim().uppercase() },
         ): ModScopedWriteGate = ModScopedWriteGate(
             charGrantsByPackage = validate(characterGrantsByPackage, defOf, canonicalize) { packageId, grant, def ->
                 characterGrantRejections(packageId, grant, def)

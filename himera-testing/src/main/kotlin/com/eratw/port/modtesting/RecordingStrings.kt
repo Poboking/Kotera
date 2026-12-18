@@ -1,3 +1,4 @@
+/** C 档：引 core-vm 仍在 jvmMain 的 core.mod.DEFAULT_MOD_LANGUAGE/ModStringsRegistry/apiFor（core.mod 未上移 commonMain）。 */
 package com.eratw.port.modtesting
 
 import com.eratw.port.core.mod.DEFAULT_MOD_LANGUAGE

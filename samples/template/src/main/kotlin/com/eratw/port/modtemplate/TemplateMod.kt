@@ -1,3 +1,10 @@
+/**
+ * C 档：引 mod-api jvmMain 的 EraMod（mod-api/src/jvmMain/kotlin/com/eratw/port/modapi/EraMod.kt）；
+ * ModContext（mod-api/src/jvmMain/kotlin/com/eratw/port/modapi/ModContext.kt）；
+ * TimingSample（mod-api/src/jvmMain/kotlin/com/eratw/port/modapi/TimingApi.kt）；代码含 JVM-only
+ * 服务注册类型键用跨平台 ::class（v37 起为 KClass）；依赖同模块 jvmMain 兄弟
+ * TemplateDeclarations（samples/template/src/jvmMain/kotlin/com/eratw/port/modtemplate/TemplateDeclarations.kt）
+ */
 package com.eratw.port.modtemplate
 
 import com.eratw.port.modapi.EntityId
@@ -34,10 +41,10 @@ import com.eratw.port.modapi.query
  * （「日志超过 1000 条上限…本行之前已抑制 N 条」）。所以日志要写「有信息量的少量行」，不要当
  * 轮询/调试打印通道；玩家可见文案走 [onLoad] 的三语文案面。
  *
- * `:himera-testing` 的日志台架**缺省不硬化**（作者断言看到自己写的原文），要复现生产这三条就调
+ * `:mod-testing` 的日志台架**缺省不硬化**（作者断言看到自己写的原文），要复现生产这三条就调
  * `context.hardenLogger()`（缺省参数 = 生产 1000/1000 口径），写法见台架 `TestContext` 的 KDoc。
  *
- * 台架注意：`:himera-testing` 的 `TestContext.audio` 是**录制型**（`RecordingAudio`），与生产
+ * 台架注意：`:mod-testing` 的 `TestContext.audio` 是**录制型**（`RecordingAudio`），与生产
  * `PackageAudioApi` 同一套降级链（缺资源 / 非法名 ⇒ WARN + `false`，音量夹取）。作者单测先用
  * `world.resource(...)` 把随包音频放进台架资源目录，再断言 `context.audioRecorder.plays` /
  * `stopCount` 即「我播了什么」；写法见 `TemplateShowcaseTest`。
@@ -187,7 +194,7 @@ class TemplateMod : EraMod {
      */
     fun installGreetingService() {
         context.services.publish(
-            TemplateGreetingService::class.java,
+            TemplateGreetingService::class,
             object : TemplateGreetingService {
                 override fun greeting(mode: String): String = "hello from ${context.packageId} ($mode)"
             },
@@ -202,7 +209,7 @@ class TemplateMod : EraMod {
      * 服务是可选能力，消费方请把 null 当「未安装」处理，不要抛给玩家。
      */
     fun greetingFromService(): String? =
-        context.services.find(TemplateGreetingService::class.java)?.greeting("service")
+        context.services.find(TemplateGreetingService::class)?.greeting("service")
 
     /**
      * 按 per-mod 设置产出问候（`context.settings` **每次调用现读**，改设置后下一拍即生效）。
@@ -244,7 +251,7 @@ class TemplateMod : EraMod {
      *
      * 别用运行时拼接的结果当 scope（单包 scope 数上限 256，到顶后新 scope 只记 WARN 并忽略）。
      * 作者自测口径：`context.timing.reset()` → 跑你要测的业务 → `samples()` 看归因；
-     * 台架 `:himera-testing` 的 timing 是录制型替身（`RecordingTiming`）：单测里用
+     * 台架 `:mod-testing` 的 timing 是录制型替身（`RecordingTiming`）：单测里用
      * `context.timingRecorder.record(scope, nanos)` / `measure(scope) { … }` 记账，再读
      * `samples()` 断言；作者不必自己再写替身。
      */
@@ -291,11 +298,11 @@ data class TemplateModState(
 )
 
 /**
- * 演示用跨 mod 服务接口：**接口类型就是服务的身份**（`context.services` 按 `Class<T>` 查）。
+ * 演示用跨 mod 服务接口：**接口类型就是服务的身份**（`context.services` 按 `KClass<T>` 查）。
  *
- * 发布：`context.services.publish(TemplateGreetingService::class.java, 实现, 你的 packageId)`
+ * 发布：`context.services.publish(TemplateGreetingService::class, 实现, 你的 packageId)`
  * （真实 mod 在自己 `onLoad` 末尾做一次，见 [TemplateMod.installGreetingService]）；
- * 消费：`context.services.find(TemplateGreetingService::class.java)`，null = 没人发布或发布方已卸载。
+ * 消费：`context.services.find(TemplateGreetingService::class)`，null = 没人发布或发布方已卸载。
  * 同一接口类型全链只允许一个发布方：第二个包再发布 ⇒ 消费方 `find` 抛 [IllegalStateException]；
  * 同包重复发布只是幂等替换，不抛。
  */

@@ -1,3 +1,4 @@
+/** C 档：内联全限定名依赖 java 包，待平台端口 */
 package com.eratw.port.render.view
 
 /**

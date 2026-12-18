@@ -12,7 +12,7 @@ import com.eratw.port.modapi.HookResult
 import com.eratw.port.modapi.ModCallArg
 import com.eratw.port.modapi.ModValue
 import com.eratw.port.modapi.Registration
-import java.util.Locale
+import com.eratw.port.core.host.TextCase
 import com.eratw.port.modapi.HookPhase as ModHookPhase
 
 /**
@@ -550,7 +550,7 @@ class HookPipeline private constructor(
             )
         }
 
-        private fun canonical(key: String): String = key.trim().uppercase(Locale.ROOT)
+        private fun canonical(key: String): String = TextCase.upper(key.trim())
 
         internal fun toEnginePhase(phase: ModHookPhase): HookPhase = when (phase) {
             ModHookPhase.PREFIX -> HookPhase.PREFIX
@@ -712,7 +712,7 @@ private fun selectorSlotMessage(
 
 /** 失败归因只记异常类名（空名回退全限定名），不拼栈。 */
 private fun exceptionName(t: Throwable): String =
-    t.javaClass.simpleName.ifEmpty { t.javaClass.name }
+    t::class.simpleName.orEmpty().ifEmpty { t::class.qualifiedName.orEmpty() }
 
 /**
  * 展开行 → 本类槽行的唯一映射点（契约 S11：`declaredTargetKey` 逐行带过来）。

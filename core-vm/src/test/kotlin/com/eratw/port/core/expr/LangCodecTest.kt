@@ -24,10 +24,10 @@ import kotlin.test.assertSame
 class LangCodecTest {
 
     @Test
-    fun `出厂默认是 JAPANESE 的 windows-31J`() {
+    fun `出厂默认是 JAPANESE 的 CP932`() {
         assertSame(LangCodec.JAPANESE, LangCodec.DEFAULT)
         assertEquals(932, LangCodec.DEFAULT.codepage)
-        assertEquals("windows-31J", LangCodec.DEFAULT.charsetName)
+        assertEquals(com.eratw.port.spi.TextCharset.CP932, LangCodec.DEFAULT.textCharset)
     }
 
     @Test

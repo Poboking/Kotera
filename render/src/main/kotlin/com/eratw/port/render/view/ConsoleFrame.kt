@@ -1,3 +1,4 @@
+/** C 档：依赖 core.host 尚未上移 commonMain */
 package com.eratw.port.render.view
 
 import com.eratw.port.core.host.CbgLayerSnapshot
@@ -113,6 +114,10 @@ class ConsoleFrame(
      */
     private val cbgAnimeClock: CbgDrawOrder.CbgAnimeClock = CbgDrawOrder.CbgAnimeClock(animeTimeSource)
 
+    /** 最近一帧的 div 覆盖块（[draw] 内算过一次，供 FrameIR 装配复用，避免第二份几何）。 */
+    var lastDivOverlay: DivOverlayFrame = DivOverlayFrame.EMPTY
+        private set
+
     /** 丢掉画布内容（表面重建、尺寸变化、强制重绘）：下一次 [draw] 整屏重绘。 */
     fun invalidate() {
         ready = false
@@ -121,6 +126,16 @@ class ConsoleFrame(
         previousRows = -1
         previousOverlay = false
         stats?.discardFrame()
+    }
+
+    /**
+     * 拷贝最近一次整屏绘制的命令流（只读快照，给 `FrameIrEncoder` 这类别的出口用）。
+     *
+     * 只允许在 `draw` 返回后、下一帧 `invalidate` 之前调用；泵线程独占。
+     */
+    fun copyLastCommandsInto(out: MutableList<DrawCmd>) {
+        out.clear()
+        out.addAll(commands)
     }
 
     /**
@@ -142,6 +157,8 @@ class ConsoleFrame(
         scene: ScreenScene = defaultScene,
         sprites: SpriteTable = defaultSprites,
         pointing: Pair<Int, Int>? = null,
+        /** false = 只产命令（FrameIR 产品路径），不跑参考光栅化；true = 测试参考渲染。 */
+        paint: Boolean = true,
     ): Raster {
         val focused = screen.focusedTarget(pointing)
         val rowCount = screen.visibleRows().size
@@ -150,6 +167,21 @@ class ConsoleFrame(
         // 按行擦背景会把块擦出洞，「不留陈迹」只能整屏（W2 的同一条在真机侧由
         // CanvasConsoleView 的全幅判定兜）。
         val overlay = divOverlayFrame(screen)
+        lastDivOverlay = overlay
+        if (!paint) {
+            // FrameIR 产品路径：只取命令与 div 几何，参考光栅（AwtGlyphRaster/InkPainter）
+            // 一个都不跑。返回 1×1 只作「本帧已产出」的哨兵，尺寸由 FrameIR header 表达。
+            screen.list.renderInto(commands)
+            lastDrawCount = commands.size
+            lastRowsRepainted = 0
+            lastWasFull = true
+            previousScene = scene
+            previousFocus = screen.focusedTarget(pointing)
+            previousRows = rowCount
+            previousOverlay = !overlay.isEmpty
+            ready = true
+            return Raster(1, 1)
+        }
         // div 命中表的同一帧喂参（DIV-WIRE-2 W3）：命中几何必须与这一帧的绘制用**同一份**
         // frame（同一行顶/同一坐标原点），否则 pointer 命中与画出来的块会错位。
         // overlay 为空时该口内部 clearDiv()，避免上一帧的 div 命中残留成幽灵可点区。

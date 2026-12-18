@@ -1,11 +1,10 @@
 package com.eratw.port.core.mod
 
 import com.eratw.port.modapi.EntityId
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
-import java.io.EOFException
+import com.eratw.port.core.host.readBoolean
+import com.eratw.port.core.host.writeBoolean
+import com.eratw.port.spi.ByteReader
+import com.eratw.port.spi.ByteWriter
 
 /**
  * `JobScheduler` 任务态的二进制编解码（§20.2 / §21.1，ABI-10 Candidate；纯 JVM，无静态可变全局）。
@@ -84,8 +83,7 @@ object JobSchedulerStateCodec {
             requireUtf(scope, "任务态序号键")
         }
 
-        val buf = ByteArrayOutputStream()
-        val out = DataOutputStream(buf)
+        val out = ByteWriter()
         out.writeInt(MAGIC)
         out.writeInt(VERSION)
         out.writeInt(staticEntries.size)
@@ -109,19 +107,19 @@ object JobSchedulerStateCodec {
             out.writeUTF(scope)
             out.writeLong(next)
         }
-        out.flush()
-        return buf.toByteArray()
+        return out.toByteArray()
     }
 
     /** 解码任务态；畸形字节一律 fail-closed。 */
     fun decode(bytes: ByteArray): JobSchedulerSnapshot = try {
         decodeInner(bytes)
-    } catch (e: EOFException) {
-        throw IllegalArgumentException("任务态截断", e)
+    } catch (e: IllegalArgumentException) {
+        // ByteReader 截断/非法 UTF-8 与 require 校验同为 IAE；统一包成 fail-closed 解码异常。
+        throw IllegalArgumentException("任务态字节流截断或畸形: ${e.message}", e)
     }
 
     private fun decodeInner(bytes: ByteArray): JobSchedulerSnapshot {
-        val input = DataInputStream(ByteArrayInputStream(bytes))
+        val input = ByteReader(bytes)
         require(input.readInt() == MAGIC) { "任务态魔数不符" }
         val version = input.readInt()
         require(version == VERSION) {
@@ -175,7 +173,7 @@ object JobSchedulerStateCodec {
             require(nextSeq.put(scope, next) == null) { "任务态序号键重复: $scope" }
         }
 
-        require(input.available() == 0) { "任务态尾部多余字节" }
+        require(input.remaining == 0) { "任务态尾部多余字节" }
         return JobSchedulerSnapshot(nextFireDays, instances, nextSeq)
     }
 

@@ -850,7 +850,7 @@ class PatchCompilerTest {
             Charsets.UTF_8,
         )
         // 设备求值器注入 LabelTable.build 的 sizeConsts 参数（Symbols.kt:716 的注入点形态）。
-        val table = LabelTable.build(dir, sizeConsts = ::labelTableSizeConsts)
+        val table = LabelTable.build((dir).toString(), sizeConsts = ::labelTableSizeConsts)
         // 桌面求值器对**同一份收集物**（宏表 + ERH #DIM CONST 原文）求值 → 逐键相等。
         val desktop = desktopSizeConsts(table.config.macros, table.erhDimConsts)
         assertEquals(desktop.keys, table.config.constValues.keys, "注入产出的键集与桌面逐键相等")

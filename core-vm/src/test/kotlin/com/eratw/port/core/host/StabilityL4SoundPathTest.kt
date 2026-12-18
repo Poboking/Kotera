@@ -25,16 +25,16 @@ class StabilityL4SoundPathTest {
     fun `文件名尾随点命中磁盘真名`() {
         val sound = root()
         val hit = File(sound, "x.mp3").apply { writeText("x") }
-        assertEquals(hit.canonicalFile, SoundResourcePaths.resolve(sound, "x.mp3.")?.canonicalFile)
+        assertEquals(hit.canonicalPath, SoundResourcePaths.resolve(sound.toString(), "x.mp3.")?.let { File(it).canonicalPath })
     }
 
     @Test
     fun `文件名尾随空格命中磁盘真名`() {
         val sound = root()
         val hit = File(sound, "x.mp3").apply { writeText("x") }
-        assertEquals(hit.canonicalFile, SoundResourcePaths.resolve(sound, "x.mp3 ")?.canonicalFile)
+        assertEquals(hit.canonicalPath, SoundResourcePaths.resolve(sound.toString(), "x.mp3 ")?.let { File(it).canonicalPath })
         // 点与空格混排：Win32 逐字符从末尾剥，直到不是点/空格为止
-        assertEquals(hit.canonicalFile, SoundResourcePaths.resolve(sound, "x.mp3. . ")?.canonicalFile)
+        assertEquals(hit.canonicalPath, SoundResourcePaths.resolve(sound.toString(), "x.mp3. . ")?.let { File(it).canonicalPath })
     }
 
     @Test
@@ -44,7 +44,7 @@ class StabilityL4SoundPathTest {
             parentFile.mkdirs()
             writeText("x")
         }
-        assertEquals(hit.canonicalFile, SoundResourcePaths.resolve(sound, "library/SFX.OGG. ")?.canonicalFile)
+        assertEquals(hit.canonicalPath, SoundResourcePaths.resolve(sound.toString(), "library/SFX.OGG. ")?.let { File(it).canonicalPath })
     }
 
     @Test
@@ -52,17 +52,17 @@ class StabilityL4SoundPathTest {
         val sound = root()
         File(sound, "x.mp3").writeText("x")
         // "..." 归一后是空分量：Win32 上也不是正常文件名（原版 File.Exists 同样 false）
-        assertNull(SoundResourcePaths.resolve(sound, "..."))
-        assertNull(SoundResourcePaths.resolve(sound, "sub/..."))
+        assertNull(SoundResourcePaths.resolve(sound.toString(), "..."))
+        assertNull(SoundResourcePaths.resolve(sound.toString(), "sub/..."))
     }
 
     @Test
     fun `原名与非存在名读数不变`() {
         val sound = root()
         val hit = File(sound, "y.ogg").apply { writeText("x") }
-        assertEquals(hit.canonicalFile, SoundResourcePaths.resolve(sound, "y.ogg")?.canonicalFile)
-        assertNull(SoundResourcePaths.resolve(sound, "missing.ogg "))
+        assertEquals(hit.canonicalPath, SoundResourcePaths.resolve(sound.toString(), "y.ogg")?.let { File(it).canonicalPath })
+        assertNull(SoundResourcePaths.resolve(sound.toString(), "missing.ogg "))
         // NUL 仍在 normalize 一开始就被拒，不走归一分支
-        assertNull(SoundResourcePaths.resolve(sound, "y.ogg\u0000"))
+        assertNull(SoundResourcePaths.resolve(sound.toString(), "y.ogg\u0000"))
     }
 }

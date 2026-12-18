@@ -1,8 +1,8 @@
 package com.eratw.port.core.fn
 
 import com.eratw.port.core.expr.LangCodec
-import java.text.DecimalFormatSymbols
-import java.util.Locale
+import com.eratw.port.core.host.NumberCulture
+import com.eratw.port.core.host.PortNumberFormat
 
 /**
  * `TOFLOAT` 的字符串实参：`double.TryParse(str, out result)`（fork-src Creator.Method.cs:6161）
@@ -10,8 +10,9 @@ import java.util.Locale
  *
  * 原版**不带** `CultureInfo.InvariantCulture` ⇒ 走 .NET 的当前文化；该重载的默认
  * `NumberStyles` 是 `Float | AllowThousands`（.NET 文档口径：「TryParse(String, Double) uses
- * NumberStyles.Float and NumberStyles.AllowThousands」）。本仓的「当前文化」取
- * [Locale.getDefault]，与存档浮点读写的 `locale` 默认值同口径（`SaveTextFormat.write/read`）。
+ * NumberStyles.Float and NumberStyles.AllowThousands」）。KMP 迁移后 commonMain 无 Locale/
+ * DecimalFormatSymbols，文化符号改由 [NumberCulture] 注入，默认 [NumberCulture.ROOT]
+ * （ROOT/Invariant 一套）；非 ROOT 文化的端口化待后续 lane。
  *
  * 实测口径（本机 dotnet 8.0.425 探针：切 `CultureInfo.CurrentCulture` 后逐条 `TryParse`）：
  * - 前后空白只认 ASCII 集合（空格、`\t`、`\n`、`\u000B`、`\f`、`\r`）：`" 1.5 "` 成立，
@@ -34,79 +35,108 @@ import java.util.Locale
  * 已知残差（TODO(verify)）：文化分组符本身是空白时（fr-FR 的 U+202F），.NET 还额外接受
  * ASCII 空格当分组符（实测 `"1 000"` 成立）——该分支已按 .NET IsWhiteSpace 口径补齐
  * （2026-11-02，见下方分支注释）。ar-SA 一类「负号 = U+061C + `-`」「NaN 符号是本地文字」
- * 的文化只经 [DecimalFormatSymbols] 取符号，未与 .NET 的 `NumberFormatInfo` 逐字段对拍。
+ * 的文化只经 [NumberCulture] 取符号，未与 .NET 的 `NumberFormatInfo` 逐字段对拍。
  *
  * @param s 待解析串（任意长度；空串返回 null，与 .NET 一致）
- * @param locale 当前文化，默认 [Locale.getDefault]
+ * @param culture 数字文化符号集，默认 [NumberCulture.ROOT]
  * @return 解析成功给该值；失败给 null（调用方落 0.0）
  */
-internal fun parseDoubleCurrentCulture(s: String, locale: Locale = Locale.getDefault()): Double? {
-    val t = trimAsciiWhite(s)
-    if (t.isEmpty()) return null
-    val sym = DecimalFormatSymbols.getInstance(locale)
-    specialValueOrNull(t, sym)?.let { return it }
-
-    val dec = sym.decimalSeparator
-    val grp = sym.groupingSeparator
-    val n = t.length
-    var i = 0
-    val sb = StringBuilder(n)
-    // 前导符号（.NET NumberStyles.Float 只带 AllowLeadingSign）；指数段的符号在分支里单独吃
-    if (t[0] == '-' || t[0] == sym.minusSign) {
-        sb.append('-')
-        i++
-    } else if (t[0] == '+') {
-        i++
+internal fun parseDoubleCurrentCulture(s: String, culture: NumberCulture = NumberCulture.ROOT): Double? =
+    trimAsciiWhite(s).takeIf { it.isNotEmpty() }?.let { t ->
+        specialValueOrNull(t, culture) ?: NumericScan(t, culture).scan()?.toDoubleOrNull()
     }
-    var digits = 0
-    var decimalSeen = false
-    var exponentSeen = false
-    while (i < n) {
-        val ch = t[i]
-        when {
-            ch in '0'..'9' -> {
-                sb.append(ch)
-                digits++
-                i++
-            }
-            // 分组符：只在整数段、且必须已经出现过数字；重复与尾随都允许（de-DE "1.2.3" ⇒ 123）
-            !exponentSeen && !decimalSeen && ch == grp && grp != dec -> {
-                if (digits == 0) return null
-                i++
-            }
-            // 分组符本身是空白时（fr-FR 的 U+202F、ru-RU 一类的 U+00A0），.NET 另认 ASCII 空格
-            // （实测 "1 000" 成立）。判「是空白」必须用 .NET IsWhiteSpace 口径：
-            // JVM 的 isWhitespace 对 U+202F/U+00A0 恒 false（它们属 isSpaceChar），
-            // 用它判会让这条分支成死码（2026-11-02 审查修正）。
-            !exponentSeen && !decimalSeen && ch == ' ' && (Character.isSpaceChar(grp) || grp == ' ') && grp != dec -> {
-                if (digits == 0) return null
-                i++
-            }
-            // 小数点：可前导（de-DE ",5" ⇒ 0.5）可尾随（"1," ⇒ 1），只许一次
-            !exponentSeen && ch == dec -> {
-                if (decimalSeen) return null
-                decimalSeen = true
-                sb.append('.')
-                i++
-            }
-            // 指数：只认 e/E，后接可选符号与至少一位 ASCII 数字
-            !exponentSeen && digits > 0 && (ch == 'e' || ch == 'E') -> {
-                exponentSeen = true
-                sb.append('E')
-                i++
-                if (i < n && (t[i] == '-' || t[i] == sym.minusSign)) {
-                    sb.append('-')
-                    i++
-                } else if (i < n && t[i] == '+') {
-                    i++
-                }
-                if (i >= n || t[i] !in '0'..'9') return null
-            }
-            else -> return null
+
+/**
+ * 数字正文扫描器：吃前导符号与逐字符状态机，产出可直接 toDoubleOrNull 的规范化串
+ * （整数/小数/指数，指数统一成大写 E + 可选 '-'）；非法字符、重复小数点、指数缺数字都返回 null。
+ * 拆成独立类以把圈复杂度与 return 数压到 detekt 阈值内，分支语义与原单函数逐支一致。
+ */
+private class NumericScan(
+    private val t: String,
+    culture: NumberCulture,
+) {
+    private val dec: Char = culture.decimalSeparator
+    private val grp: Char = culture.groupingSeparator
+    private val minus: Char = culture.minusSign
+    private val sb = StringBuilder(t.length)
+    private var i = 0
+    private var digits = 0
+    private var decimalSeen = false
+    private var exponentSeen = false
+
+    fun scan(): String? {
+        consumeLeadingSign()
+        while (i < t.length) {
+            if (!consumeOne()) return null
+        }
+        return if (digits == 0) null else sb.toString()
+    }
+
+    // 前导符号（.NET NumberStyles.Float 只带 AllowLeadingSign）；指数段符号在 consumeExponent 单独吃。
+    private fun consumeLeadingSign() {
+        if (t[0] == '-' || t[0] == minus) {
+            sb.append('-')
+            i++
+        } else if (t[0] == '+') {
+            i++
         }
     }
-    if (digits == 0) return null
-    return sb.toString().toDoubleOrNull()
+
+    private fun consumeOne(): Boolean = when {
+        t[i] in '0'..'9' -> consumeDigit()
+        isGroupSeparator(t[i]) -> consumeGroup()
+        isWhitespaceGroup(t[i]) -> consumeGroup()
+        !exponentSeen && t[i] == dec -> consumeDecimal()
+        !exponentSeen && digits > 0 && isExponent(t[i]) -> consumeExponent()
+        else -> false
+    }
+
+    private fun consumeDigit(): Boolean {
+        sb.append(t[i])
+        digits++
+        i++
+        return true
+    }
+
+    private fun consumeGroup(): Boolean {
+        if (digits == 0) return false
+        i++
+        return true
+    }
+
+    private fun consumeDecimal(): Boolean {
+        if (decimalSeen) return false
+        decimalSeen = true
+        sb.append('.')
+        i++
+        return true
+    }
+
+    private fun consumeExponent(): Boolean {
+        exponentSeen = true
+        sb.append('E')
+        i++
+        if (i < t.length && (t[i] == '-' || t[i] == minus)) {
+            sb.append('-')
+            i++
+        } else if (i < t.length && t[i] == '+') {
+            i++
+        }
+        if (i >= t.length || t[i] !in '0'..'9') return false
+        return true
+    }
+
+    // 分组符：只在整数段、且必须已经出现过数字；重复与尾随都允许（de-DE "1.2.3" ⇒ 123）。
+    private fun isGroupSeparator(ch: Char): Boolean =
+        !exponentSeen && !decimalSeen && ch == grp && grp != dec
+
+    // 分组符本身是空白时（fr-FR U+202F、ru-RU U+00A0），.NET 另认 ASCII 空格（实测 "1 000" 成立）。
+    // 必须用 .NET IsWhiteSpace 口径：JVM isWhitespace 对 U+202F/U+00A0 恒 false（它们属 isSpaceChar）。
+    private fun isWhitespaceGroup(ch: Char): Boolean =
+        !exponentSeen && !decimalSeen && ch == ' ' &&
+            (PortNumberFormat.isSpaceSeparator(grp) || grp == ' ') && grp != dec
+
+    private fun isExponent(ch: Char): Boolean = ch == 'e' || ch == 'E'
 }
 
 /**
@@ -117,11 +147,11 @@ internal fun parseDoubleCurrentCulture(s: String, locale: Locale = Locale.getDef
 internal fun toFloatOfString(
     s: String,
     codec: LangCodec,
-    locale: Locale = Locale.getDefault(),
+    culture: NumberCulture = NumberCulture.ROOT,
 ): Double {
     if (s.isEmpty()) return 0.0
     if (s.length < codec.strlen(s)) return 0.0
-    return parseDoubleCurrentCulture(s, locale) ?: 0.0
+    return parseDoubleCurrentCulture(s, culture) ?: 0.0
 }
 
 /** .NET 数字解析的空白集合：`IsWhite` 只认 ASCII 六个字符（U+3000 / U+00A0 都不算）。 */
@@ -140,20 +170,43 @@ private fun isAsciiWhite(c: Char): Boolean =
  * NaN / ±∞ 的符号形态识别。原版是 `double.TryParse` 内置的 `Number.PositiveInfinitySymbol`
  * 分支（.NET Core 3.0 起认 `NaN` 与文化的 `∞`，**不**认文本 `Infinity`），带一个可选前导符号。
  */
-private fun specialValueOrNull(t: String, sym: DecimalFormatSymbols): Double? {
-    var body = t
-    var negative = false
+private fun specialValueOrNull(t: String, sym: NumberCulture): Double? {
+    val negative: Boolean
+    val body: String
     when (t[0]) {
         '-', sym.minusSign -> {
             negative = true
             body = t.substring(1)
         }
-        '+' -> body = t.substring(1)
+        '+' -> {
+            negative = false
+            body = t.substring(1)
+        }
+        else -> {
+            negative = false
+            body = t
+        }
     }
     if (body.isEmpty()) return null
-    if (body.equals(sym.getNaN(), ignoreCase = true)) return Double.NaN
-    if (body == sym.infinity) {
-        return if (negative) Double.NEGATIVE_INFINITY else Double.POSITIVE_INFINITY
+    return when {
+        body.equals(sym.nanSymbol, ignoreCase = true) -> Double.NaN
+        body == sym.infinitySymbol ->
+            if (negative) Double.NEGATIVE_INFINITY else Double.POSITIVE_INFINITY
+        else -> null
     }
-    return null
+}
+
+/** JVM 过渡重载：旧测试以 `java.util.Locale` 传入文化符号集。 */
+internal fun parseDoubleCurrentCulture(s: String, locale: java.util.Locale): Double? {
+    val sym = java.text.DecimalFormatSymbols.getInstance(locale)
+    return parseDoubleCurrentCulture(
+        s,
+        NumberCulture(
+            decimalSeparator = sym.decimalSeparator,
+            groupingSeparator = sym.groupingSeparator,
+            minusSign = sym.minusSign,
+            nanSymbol = sym.getNaN(),
+            infinitySymbol = sym.getInfinity(),
+        ),
+    )
 }

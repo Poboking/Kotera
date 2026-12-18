@@ -175,7 +175,7 @@ class RealCorpusPatchSmokeTest {
             val keywordLookup: ((String, Int, String) -> Long?)? = gameDataForFold?.let { data ->
                 ConstantKeywordResolver(data.registry, foldTables)::resolve
             }
-            val metadata = BootMetadata.read(dir.resolve("program.meta"))
+            val metadata = BootMetadata.read((dir.resolve("program.meta")).toString())
             println(
                 "[r7d3-smoke] base 上下文：sha=$sha instr=${counts.instructionCount} " +
                     "functions=${counts.functionCount} statements=${counts.statementCount} " +

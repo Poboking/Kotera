@@ -1,9 +1,10 @@
 package com.eratw.port.core.patch
 
 import com.eratw.port.core.loader.BootMetadata
-import java.nio.ByteBuffer
-import java.nio.charset.CharacterCodingException
-import java.nio.charset.CodingErrorAction
+import com.eratw.port.core.proc.defaultTextCodecPort
+import com.eratw.port.spi.PortIoException
+import com.eratw.port.spi.TextCharset
+import com.eratw.port.spi.TextCodecPort
 
 /**
  * 补丁产物格式错误（既不是 `CodeEE`，也与 `.erbc` 容器 / `.meta` 侧车的错误分开）。
@@ -1214,17 +1215,14 @@ private fun decodeStrict(
     from: Int,
     to: Int,
     lineNo: Int,
-): String {
-    val decoder = Charsets.UTF_8.newDecoder()
-        .onMalformedInput(CodingErrorAction.REPORT)
-        .onUnmappableCharacter(CodingErrorAction.REPORT)
-    return try {
-        decoder.decode(ByteBuffer.wrap(bytes, from, to - from)).toString()
-    } catch (e: CharacterCodingException) {
+    textCodec: TextCodecPort = defaultTextCodecPort(),
+): String =
+    try {
+        textCodec.decodeStrictOrThrow(bytes, from, to - from, TextCharset.UTF8)
+    } catch (e: PortIoException) {
         throw PatchFormatException(
             "第 $lineNo 行：补丁头不是合法 UTF-8（头必须是 UTF-8 文本，" +
                 "二进制只许出现在 $HEADER_END_MARKER 之后）",
             e,
         )
     }
-}

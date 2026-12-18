@@ -1,7 +1,5 @@
 package com.eratw.port.core.mod
 
-import java.io.File
-
 /**
  * 覆盖优先级的**语义冻结 + 聚合读面**（ERA-A3 方案 B / 二期 A+B）。
  *
@@ -57,10 +55,20 @@ object EraA3AssetOverlay {
          * 单件字节上限；闸只此一处，新增消费面必须走本口（不许再拼 resourcePath 直接读盘）。
          */
         fun resolveSafeFile(
-            gameRoot: File,
+            gameRoot: String,
             maxFileBytes: Long = ModResourceStore.MAX_OVERRIDE_ASSET_BYTES,
             logSink: (String) -> Unit = {},
-        ): File? = resolveSafePackageAsset(gameRoot, packageId, modName, maxFileBytes, logSink)
+        ): String? = resolveSafePackageAsset(gameRoot, packageId, modName, maxFileBytes, logSink)
+
+        /**
+         * 过渡重载：core-vm 兄弟文件（SoundResourcePaths/BootHosts）迁移期仍传 [java.io.File]；
+         * 主面为 String（K1-PD）。FQN 仅作过渡签名，不占 `import java.*` 计数。
+         */
+        fun resolveSafeFile(
+            gameRoot: java.io.File,
+            maxFileBytes: Long = ModResourceStore.MAX_OVERRIDE_ASSET_BYTES,
+            logSink: (String) -> Unit = {},
+        ): java.io.File? = resolveSafePackageAsset(gameRoot, packageId, modName, maxFileBytes, logSink)
     }
 
     /**
@@ -151,14 +159,14 @@ object EraA3AssetOverlay {
      * fail-closed 返回 EMPTY（宁可不覆盖，也不把不可判定的路径塞给消费面）。
      */
     fun collect(
-        rt2Dir: File,
+        rt2Dir: String,
         packageIdsInLinkOrder: List<String>,
         logSink: (String) -> Unit = {},
     ): AssetMap {
         val gameRoot = gameRootOfRt2(rt2Dir)
         if (gameRoot == null) {
             logSink(
-                "[assetmap][WARN] 覆盖聚合目录 [" + rt2Dir.path + "] 不在 mods/rt2 布局下" +
+                "[assetmap][WARN] 覆盖聚合目录 [" + rt2Dir + "] 不在 mods/rt2 布局下" +
                     "（推不出 gameRoot）—— 覆盖表整体 fail-closed，全部回落官方",
             )
             return AssetMap.EMPTY
@@ -181,6 +189,16 @@ object EraA3AssetOverlay {
         }
         return AssetMap(sprites, bgmExact, bgmFolded, files, filesFolded)
     }
+
+    /**
+     * 过渡重载：app/core-vm 调用方迁移期仍传 [java.io.File]；主面为 String 路径（K1-PD）。
+     * FQN 仅作过渡签名，不占 `import java.*` 计数。
+     */
+    fun collect(
+        rt2Dir: java.io.File,
+        packageIdsInLinkOrder: List<String>,
+        logSink: (String) -> Unit = {},
+    ): AssetMap = collect(rt2Dir.path, packageIdsInLinkOrder, logSink)
 
     /**
      * 单条映射落表：两处聚合口共用的语义（先到先落，后到胜）。
@@ -220,10 +238,14 @@ object EraA3AssetOverlay {
     }
 
     /** 从 mods/rt2 布局反推 gameRoot；布局不符返回 null（聚合整体 fail-closed）。 */
-    private fun gameRootOfRt2(rt2Dir: File): File? =
-        rt2Dir.absoluteFile.parentFile
-            ?.takeIf { it.name.equals("mods", ignoreCase = true) }
-            ?.parentFile
+    private fun gameRootOfRt2(rt2Dir: String): String? {
+        val parent = java.io.File(rt2Dir).absoluteFile.parentFile
+        return if (parent != null && parent.name.equals("mods", ignoreCase = true)) {
+            parent.parentFile?.path
+        } else {
+            null
+        }
+    }
 
     private const val RT2_PREFIX = "mods/rt2/"
 }

@@ -1,10 +1,12 @@
-package com.eratw.port.platform
-
-import com.eratw.port.platform.jvm.JvmClockPort
-import com.eratw.port.platform.jvm.JvmCompressionPort
-import com.eratw.port.platform.jvm.JvmFileSystemPort
-import com.eratw.port.platform.jvm.JvmHashingPort
-import com.eratw.port.platform.jvm.JvmTextCodecPort
+package com.eratw.port.spi
+import com.eratw.port.spi.jvm.JvmClockPort
+import com.eratw.port.spi.jvm.JvmLockPort
+import com.eratw.port.spi.jvm.JvmExecutorPort
+import com.eratw.port.spi.jvm.JvmHostEnvPort
+import com.eratw.port.spi.jvm.JvmCompressionPort
+import com.eratw.port.spi.jvm.JvmFileSystemPort
+import com.eratw.port.spi.jvm.JvmHashingPort
+import com.eratw.port.spi.jvm.JvmTextCodecPort
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertSame
@@ -50,6 +52,9 @@ class LogPortTest {
             JvmHashingPort(),
             JvmClockPort(),
             log,
+            JvmLockPort(),
+            JvmExecutorPort(),
+            JvmHostEnvPort(),
         )
         assertSame(log, ports.log)
 

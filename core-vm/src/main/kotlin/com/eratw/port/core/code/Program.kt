@@ -5,6 +5,7 @@ import com.eratw.port.core.host.MemoryTier
 import com.eratw.port.core.loader.RUNTIME_INTERN_FORM_BUDGET
 import com.eratw.port.core.loader.RUNTIME_INTERN_STRING_BUDGET
 import com.eratw.port.core.loader.RUNTIME_NODE_ENTRY_BUDGET
+import com.eratw.port.core.loader.RUNTIME_NODE_ENTRY_BUDGET
 import com.eratw.port.core.loader.RUNTIME_STMT_ENTRY_BUDGET
 import com.eratw.port.core.sem.FlatStmtSource
 import com.eratw.port.core.stmt.ArgInterner
@@ -13,11 +14,9 @@ import com.eratw.port.core.stmt.FunctionCode
 import com.eratw.port.core.stmt.InstructionStmt
 import com.eratw.port.core.stmt.SpCallSharpArgument
 import com.eratw.port.core.stmt.Statement
-import java.util.AbstractMap
-import java.util.AbstractSet
-import java.util.Iterator
-import java.util.NoSuchElementException
-import java.util.concurrent.atomic.AtomicReferenceArray
+import kotlin.concurrent.atomics.AtomicArray
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.concurrent.atomics.atomicArrayOfNulls
 
 /**
  * 调用位的一个实参：被调形参位的定位信息（REF 绑定 + 具名形参写回共用）。
@@ -291,6 +290,36 @@ internal interface LazyStatementPool : StatementCacheHooks {
     fun setRuntimeInternForDiag(enabled: Boolean) {}
 
     /**
+     * 诊断 / A-B 专用：切串表**短串备忘**的条目上界（PERF-STRMEMO，2026-12-12）。
+     *
+     * 存在理由：设备分段计时显示「解码占物化单价的 74~85%」，而串表取值是解码里唯一的
+     * 重复劳动（同一项平均被取 3.65 次）。缺省闸只覆盖池子的前 262,144 项，实际池子
+     * 1,679,631 项；这条接口让探针能按档对照「放宽是否换得回时间」。
+     * `-1` = 缺省常量，`0` = 整条快路关掉。
+     *
+     * 缺省空实现 = 非惰性档（整池已一次性解码并钉住）不必知道这条。
+     */
+    fun setRuntimeShortMemoLimitForDiag(limit: Int) {}
+
+    /**
+     * 诊断 / A-B 专用：切串表**直接映射短串缓存**的槽数（0 = 关；PERF-STRMEMO，2026-12-12）。
+     * 见 `StreamStringTable.shortMemoDirectSlotsForDiag` 的 KDoc。
+     */
+    fun setRuntimeShortMemoDirectSlotsForDiag(slots: Int) {}
+
+    /**
+     * 诊断 / A-B 专用：物化时**跳过源码行（`raw`）解码**（PERF-RAW-LAZY，2026-12-12）。
+     *
+     * 存在理由：`readStatement` 每条语句都要 `str(cur.u32())` 取一次**整行源码**，而这是一条
+     * 长串 —— 短路备忘（≤ 24 B）覆盖不到，所以每条语句的物化都带一次全量 UTF-8 解码 + 分配。
+     * 而 `raw` 只在报错/诊断面被读。这条开关让探针能量出「砍掉 raw 值多少钱」，再决定要不要
+     * 真把它做成按需解码。
+     *
+     * 只在探针里开；缺省 false = 原样解码。游标照常前进（丢的是结果不是字节）。
+     */
+    fun setRuntimeSkipRawForDiag(skip: Boolean) {}
+
+    /**
      * 本回合**触及过**的语句块数（PERF-TURN-PROFILE 第二轮：与驻留块数、逐出数的三角关系
      * 决定「块粒度问题 / 容量问题 / 单价问题」——判据见 loader 侧 `touchedBlocks` 的 KDoc）。
      *
@@ -300,6 +329,20 @@ internal interface LazyStatementPool : StatementCacheHooks {
 
     /** 回合边界清零触及位图（诊断口径；缺省空实现）。 */
     fun resetStatementTouch() {}
+
+    /**
+     * 诊断计时开关（PERF-STMT-SPLIT，2026-12-11）：打开后 [statementAt] 的慢路径按段累计纳秒，
+     * 供设备探针回答「一条 22 µs 的物化里解码占多少、堆准入与写缓存占多少」。
+     *
+     * 缺省空实现 = 非惰性档不必知道这条；关着时热路径只多一次 volatile 读。
+     */
+    fun setRuntimeProfileForDiag(enabled: Boolean) {}
+
+    /**
+     * 读 [setRuntimeProfileForDiag] 的累计读数：`[解码 ns, 堆准入 ns, 写缓存 ns, 慢路径次数]`。
+     * 未武装或未打开时返回 null。
+     */
+    fun runtimeProfileForDiag(): LongArray? = null
 
     /**
      * 装载期规范化去重的种子段：把表达式池根灌进本池的规范表，之后的每次物化都按条去重。
@@ -624,6 +667,15 @@ data class CodeCacheSnapshot(
     val statementBlocks: Int,
     /** 本回合触及过的语句块数（两段合计；宿主读完即调 [Program.resetStatementTouchProfile]）。 */
     val statementTouchedBlocks: Int = 0,
+    /**
+     * VM **执行**过的结构化语句条数累计（PERF-TURN-PROFILE 第 3 轮）。
+     *
+     * 有了它才闭合判读：`materializedStatements` 是「物化了几条」，本条是「执行了几条」。
+     * 两者同量级 ⇒ 每条语句都是首次物化（首发贵：处方是降单价 / 上扁平流）；
+     * 前者远大于后者 ⇒ 工作集被逐出后反复重解（抖动贵：处方是抬预算 / 改聚簇）。
+     * 没有它时这两个结论分不开 —— 0.2.490 的 21 秒就是靠猜。
+     */
+    val executedStatements: Long = 0L,
 )
 
 /**
@@ -1010,6 +1062,41 @@ class ConstantPool(
     fun setRuntimeInternForDiag(enabled: Boolean) {
         lazyStatements?.setRuntimeInternForDiag(enabled)
     }
+
+    /**
+     * 诊断 / A-B 专用：切串表短串备忘上界（见 [LazyStatementPool.setRuntimeShortMemoLimitForDiag]）。
+     * 非惰性档无操作；public 的理由同 [setRuntimeInternForDiag]（探针从测试源集切档）。
+     */
+    fun setRuntimeShortMemoLimitForDiag(limit: Int) {
+        basePool?.setRuntimeShortMemoLimitForDiag(limit)
+        lazyStatements?.setRuntimeShortMemoLimitForDiag(limit)
+    }
+
+    /** 诊断 / A-B 专用：切直接映射短串缓存槽数（见 [LazyStatementPool.setRuntimeShortMemoDirectSlotsForDiag]）。 */
+    fun setRuntimeShortMemoDirectSlotsForDiag(slots: Int) {
+        basePool?.setRuntimeShortMemoDirectSlotsForDiag(slots)
+        lazyStatements?.setRuntimeShortMemoDirectSlotsForDiag(slots)
+    }
+
+    /** 诊断 / A-B 专用：物化时跳过源码行解码（见 [LazyStatementPool.setRuntimeSkipRawForDiag]）。 */
+    fun setRuntimeSkipRawForDiag(skip: Boolean) {
+        basePool?.setRuntimeSkipRawForDiag(skip)
+        lazyStatements?.setRuntimeSkipRawForDiag(skip)
+    }
+
+    /** 诊断计时开关（见 [LazyStatementPool.setRuntimeProfileForDiag]）；非惰性档无操作。
+     *
+     * 组合池的两条供给都要切：`statementAt` 对 `index < base.statementCount` 的段走 base（见
+     * 上面的分派），只切续段会得到一个恒 0 的读数 —— 设备探针第一次跑就是这样静默空转的。
+     */
+    fun setRuntimeProfileForDiag(enabled: Boolean) {
+        basePool?.setRuntimeProfileForDiag(enabled)
+        lazyStatements?.setRuntimeProfileForDiag(enabled)
+    }
+
+    /** 分段计时读数：`[解码 ns, 堆准入 ns, 写缓存 ns, 次数]`；base 段优先（它就是主供给）。 */
+    fun runtimeProfileForDiag(): LongArray? =
+        basePool?.runtimeProfileForDiag() ?: lazyStatements?.runtimeProfileForDiag()
 
     /**
      * 见 [Program.releaseMmap]：非惰性池在装载返回前就由装载层关掉了映射（`keepChannel=false`），
@@ -1888,7 +1975,7 @@ class Program private constructor(
      * 旧 KDoc 写「Android 也默认开」，与 `GameHost` 的哨兵（默认不存在 ⇒ 关）互相矛盾，本刀
      * 就地订正：默认开/关的唯一判据在宿主，core 只提供开关与预算（[FlatPoolBudget]）。
      * 保留这个开关只为「关闭通道做 A/B」与「出问题时退回对象树」两条退路 ——
-     * 见 `docs/agent/CONTRACT-T2-64.md` §10.6/§10.8。
+     * 见 `docs/CONTRACT-T2-64.md` §10.6/§10.8。
      */
     internal var flatStatementsEnabled: Boolean = true
 
@@ -2157,8 +2244,26 @@ class Program private constructor(
             nodeEvictions = c.nodeEvictions.coerceAtLeast(0),
             statementBlocks = c.stmtBlocks.coerceAtLeast(0),
             statementTouchedBlocks = pool.statementTouchedBlocksTotal,
+            executedStatements = statementExecutedTotal,
         )
     }
+
+    /**
+     * VM 执行一条结构化语句时调一次（`Vm` 的语句分派点，PERF-TURN-PROFILE 第 3 轮）。
+     *
+     * 为什么放在 `Program` 而不是 `Vm` 上：宿主拿的是 `program`，回合边界要读的也是它；
+     * 放这里省掉一条「vm → host → program」的取数链。代价是每条语句一次自增
+     * （`@Volatile` 保证宿主线程可见），x86 上是 `lock add`，量级个位数纳秒 —— 相对
+     * VM 一条语句几千纳秒可忽略，但它让「物化 / 执行」这个比值第一次能被读到。
+     */
+    fun noteStatementExecuted() {
+        statementExecutedTotal++
+    }
+
+    /** VM 执行过的结构化语句条数（累计；[codeCacheSnapshot] 的 `executedStatements` 同源）。 */
+    @Volatile
+    var statementExecutedTotal: Long = 0L
+        private set
 
     /**
      * 回合边界清零「触及块」位图（诊断；宿主在读完 [codeCacheSnapshot] 后调用）。
@@ -2197,8 +2302,11 @@ class Program private constructor(
      * 再调会把已分配块当成未分配（计数漂移），所以宿主必须在会话装配完成、VM 起跑前调。
      * 幂等：同值重复调无害。
      */
-    fun applyRuntimeCacheTier(stmtEntries: Int) {
-        armRuntimeCodeCacheBudgets(stmtEntries = stmtEntries)
+    fun applyRuntimeCacheTier(
+        stmtEntries: Int,
+        nodeEntries: Int = RUNTIME_NODE_ENTRY_BUDGET,
+    ) {
+        armRuntimeCodeCacheBudgets(stmtEntries = stmtEntries, nodeEntries = nodeEntries)
     }
 
     /**
@@ -2212,6 +2320,60 @@ class Program private constructor(
     fun setRuntimeInternForDiag(enabled: Boolean) {
         pool.setRuntimeInternForDiag(enabled)
     }
+
+    /**
+     * 诊断 / A-B 专用：切串表短串备忘上界（`-1` = 缺省、`0` = 关），转发
+     * [ConstantPool.setRuntimeShortMemoLimitForDiag]。与 [setRuntimeInternForDiag] 同口径，
+     * public 只为测试 / 探针装置能切。
+     */
+    fun setRuntimeShortMemoLimitForDiag(limit: Int) {
+        pool.setRuntimeShortMemoLimitForDiag(limit)
+    }
+
+    /**
+     * 诊断 / A-B 专用：切直接映射短串缓存槽数（0 = 关），转发
+     * [ConstantPool.setRuntimeShortMemoDirectSlotsForDiag]。
+     */
+    fun setRuntimeShortMemoDirectSlotsForDiag(slots: Int) {
+        pool.setRuntimeShortMemoDirectSlotsForDiag(slots)
+    }
+
+    /**
+     * 诊断 / A-B 专用：物化时跳过源码行解码，转发
+     * [ConstantPool.setRuntimeSkipRawForDiag]。
+     */
+    fun setRuntimeSkipRawForDiag(skip: Boolean) {
+        pool.setRuntimeSkipRawForDiag(skip)
+    }
+
+    /**
+     * **运行期常态**：物化语句时不解码 `raw`（整行源码），转发
+     * [ConstantPool.setRuntimeSkipRawForDiag] 的同一条链。
+     *
+     * 为什么这是语义无损的：[releaseStatementRaws] 一旦被调（`ProcessRuntime` 构造期，
+     * 即「编译 + 落盘 + 装载链自采原文」全部结束之后），[Statement.raw] 对运行期就是
+     * **零读者**、`statement()` 拿到的 raw 一律为 `""`。而惰性池在此之前每条语句都要
+     * `str(rawIdx)` 解一次整行源码（长串，短路备忘的 24 B 覆盖不到），解完立刻被
+     * `releaseRaw()` 丢掉 —— 纯亏。设备实测（ART，200k 条聚簇长页，同一预算档、三轮交错）：
+     * 解码 13.43 min / 19.0 avg µs，跳过 9.91 min / 11.24 avg µs = **−26% / −41%**。
+     *
+     * 调用点必须是 [releaseStatementRaws] 之后，且必须在 `.erbc` 落盘与装载链自采原文之后
+     * （`ErbcWriter` 写语句时读 raw，提前跳过会把产物写坏）。
+     */
+    fun skipRawDecodeForRuntime() {
+        pool.setRuntimeSkipRawForDiag(true)
+    }
+
+    /**
+     * 诊断计时开关（PERF-STMT-SPLIT）：打开后每次语句物化的慢路径按段累计纳秒。
+     * 与 [setRuntimeInternForDiag] 同口径，public 只为测试/探针装置能切。
+     */
+    fun setRuntimeProfileForDiag(enabled: Boolean) {
+        pool.setRuntimeProfileForDiag(enabled)
+    }
+
+    /** 读 [setRuntimeProfileForDiag] 的累计读数：`[解码 ns, 堆准入 ns, 写缓存 ns, 次数]`。 */
+    fun runtimeProfileForDiag(): LongArray? = pool.runtimeProfileForDiag()
 
     /** 种子行：参数整段 = 表达式池（[ConstantPool.exprRootsView]），装载期临时对象。 */
     private fun expressionPoolSeed(): Statement = InstructionStmt(
@@ -2301,12 +2463,13 @@ class Program private constructor(
  * - 「静默退回全数组形态」有正面钉：`ProgramMmapReleaseTest.段6 分块形态：装载后零块、按 pc 取用才灌`
  *   直接断言映射装载出来的表 `isPaged == true` 且 `filledBlocks() == 0`。
  */
+@OptIn(ExperimentalAtomicApi::class)
 internal class LineTable private constructor(
     val count: Int,
     /** 整表形态的 u16 主表；**分块形态为 null**。 */
     private val packed: ShortArray?,
     /** 分块形态的块位表（每块一个 [ShortArray]，未取用 = null）；整表形态为 null。 */
-    private val blocks: AtomicReferenceArray<ShortArray>?,
+    private val blocks: AtomicArray<ShortArray?>?,
     /** 分块形态的原始行号供给（装载侧交出段 6 的映射窗口）；整表形态为 null。 */
     private val source: LineBlockSource?,
     private val overflowPcs: IntArray,
@@ -2390,10 +2553,10 @@ internal class LineTable private constructor(
         } else {
             val table = checkNotNull(blocks) { "LineTable 既无整表也无块位表（构造漏了形态）" }
             val bi = pc ushr BLOCK_SHIFT
-            var b = table.get(bi)
+            var b = table.loadAt(bi)
             if (b == null) {
                 val fresh = fillBlock(bi)
-                b = if (table.compareAndSet(bi, null, fresh)) fresh else table.get(bi) ?: fresh
+                b = if (table.compareAndSetAt(bi, null, fresh)) fresh else table.loadAt(bi) ?: fresh
             }
             b[pc and BLOCK_MASK].toInt() and 0xFFFF
         }
@@ -2429,7 +2592,7 @@ internal class LineTable private constructor(
      *
      * * 整表形态：3 个数组头 + u16 主表 + 两张溢出表 —— **与改造前逐字同一条公式**
      *   （`CodeSourceViewTest` 钉 `3×16 + n×2`）；
-     * * 分块形态：`AtomicReferenceArray` 壳 + 块位表 + **已灌的块** + 两张溢出表
+     * * 分块形态：`AtomicArray` 壳 + 块位表 + **已灌的块** + 两张溢出表
      *   （装载后 = 块位表本体，4,888,249 条 ⇒ 1,193 槽 ≈ 4.8 KiB）；
      * * 组合形态：**两段相加**。它是纯分派视图，自身没有主表/块位表/逃逸表（只有两个
      *   引用字段），所以相加就是真实常驻。绝不能报「拼接后的整表大小」—— 这是装载峰值
@@ -2444,9 +2607,13 @@ internal class LineTable private constructor(
                 overflowPcs.size * 4L + overflowLines.size * 4L
             val overflow = 2 * 16L + overflowPcs.size * 4L + overflowLines.size * 4L
             val table = blocks ?: return overflow
-            // AtomicReferenceArray 壳 16 + 它背衬的 Object[] 头 16 + 块位槽 + 已灌的块
-            var total = 32L + table.length() * 4L + overflow
-            for (i in 0 until table.length()) table.get(i)?.let { total += 16L + it.size * 2L }
+            // AtomicArray 壳 16 + 它背衬的 Object[] 头 16 + 块位槽 + 已灌的块
+            var total = PAGED_ATOMIC_SHELL_BYTES + table.size * PAGED_SLOT_REF_BYTES + overflow
+            for (i in 0 until table.size) {
+                table.loadAt(i)?.let {
+                    total += PAGED_BLOCK_HEADER_BYTES + it.size * PAGED_LINE_ENTRY_BYTES
+                }
+            }
             return total
         }
 
@@ -2462,7 +2629,7 @@ internal class LineTable private constructor(
     fun blockCount(): Int {
         val base = baseTable
         if (base != null) return base.blockCount() + checkNotNull(tailTable).blockCount()
-        return blocks?.length() ?: 0
+        return blocks?.size ?: 0
     }
 
     /**
@@ -2474,7 +2641,7 @@ internal class LineTable private constructor(
         if (base != null) return base.filledBlocks() + checkNotNull(tailTable).filledBlocks()
         val table = blocks ?: return 0
         var n = 0
-        for (i in 0 until table.length()) if (table.get(i) != null) n++
+        for (i in 0 until table.size) if (table.loadAt(i) != null) n++
         return n
     }
 
@@ -2555,6 +2722,12 @@ internal class LineTable private constructor(
         const val BLOCK = 1 shl BLOCK_SHIFT
         const val BLOCK_MASK = BLOCK - 1
 
+        // bytes 常驻估算的宽度常量（分块形态；与整表/溢出公式同口径，提常量以过 MagicNumber 增量闸）。
+        private const val PAGED_ATOMIC_SHELL_BYTES = 32L
+        private const val PAGED_SLOT_REF_BYTES = 4L
+        private const val PAGED_BLOCK_HEADER_BYTES = 16L
+        private const val PAGED_LINE_ENTRY_BYTES = 2L
+
         /** [count] 条行号需要几个块位（0 条 ⇒ 0 个块，块位表是零长数组）。 */
         fun blockCountFor(count: Int): Int = if (count <= 0) 0 else ((count - 1) shr BLOCK_SHIFT) + 1
 
@@ -2611,6 +2784,7 @@ internal class LineTable private constructor(
          * 与 [ofStreaming] 的产物逐条等价（`LineTablePagedTest` 拿含溢出/含 -1/含边界的
          * 合成表对拍；真产物面见 `MmapLoaderTest` 的 `lines` 全量差分）。
          */
+        @OptIn(ExperimentalAtomicApi::class)
         fun ofPaged(count: Int, next: () -> Int, source: LineBlockSource): LineTable {
             var pcs: ArrayList<Int>? = null
             var vals: ArrayList<Int>? = null
@@ -2626,7 +2800,7 @@ internal class LineTable private constructor(
             return LineTable(
                 count,
                 null,
-                AtomicReferenceArray(blockCountFor(count)),
+                atomicArrayOfNulls<ShortArray?>(blockCountFor(count)),
                 source,
                 pcs?.toIntArray() ?: IntArray(0),
                 vals?.toIntArray() ?: IntArray(0),
@@ -3199,7 +3373,7 @@ internal fun canonicalCallArgs(raw: Map<Int, List<CallArg>>): Map<Int, List<Call
  *
  * ## 语义边界（为什么不变行为）
  *
- * - 公开类型仍是 `Map<Int, List<CallArg>>`：本类 [AbstractMap] 的 `equals`/`hashCode`/
+ * - 公开类型仍是 `Map<Int, List<CallArg>>`：本类 [AbstractMutableMap] 的 `equals`/`hashCode`/
  *   `toString`/`keySet`/`values` 全部按**内容**定义，与 `LinkedHashMap` 互相可比 ——
  *   `ErbcStreamEquivalenceTest`/`MmapLoaderTest`/`ProgramLoaderTest` 的
  *   `assertEquals(expected.callArgs, actual.callArgs)` 一条不动照样绿。
@@ -3211,7 +3385,7 @@ internal fun canonicalCallArgs(raw: Map<Int, List<CallArg>>): Map<Int, List<Call
  *   而 [canonicalCallArgs] 自身的「迭代序 = 入参序」契约（`CodeAudit2Test` 钉住）不受影响 ——
  *   本类是它**之后**的一步，不在它的返回值上动刀。
  * - 空表 ⇒ 共享 [EMPTY]（与 `emptyMap()` 内容相等）；[get]/[containsKey] 走二分，
- *   绝不退化成 `AbstractMap` 默认的「遍历全部条目」（那会把 O(log n) 查表变成 O(n)）。
+ *   绝不退化成 `AbstractMutableMap` 默认的「遍历全部条目」（那会把 O(log n) 查表变成 O(n)）。
  * - 值槽的类型是 `Array<List<CallArg>?>`（沿用旧侧车类型），但**每个被登记的槽恒非 null**：
  *   `CodeBuilder.declareCallArgs` 只收非空表、段 7 的 `argCount == 0` 在装载期就抛
  *   「调用点 pc=… 的实参个数为 0（v2 只登记非空表）」⇒ [entries] 取值时的判空只是类型妥协。
@@ -3229,7 +3403,7 @@ internal class CallArgIndex private constructor(
     val pcs: IntArray,
     /** 与 [pcs] 平行的实参表（结构相等的站点共享同一实例）。 */
     val vals: Array<List<CallArg>?>,
-) : AbstractMap<Int, List<CallArg>>() {
+) : AbstractMutableMap<Int, List<CallArg>>() {
 
     override val size: Int get() = pcs.size
 
@@ -3239,6 +3413,10 @@ internal class CallArgIndex private constructor(
     }
 
     override fun containsKey(key: Int): Boolean = indexOf(key) >= 0
+
+    // 只读视图：kotlin.collections.AbstractMutableMap 把 put 声明为抽象，这里显式拒绝写。
+    override fun put(key: Int, value: List<CallArg>): List<CallArg>? =
+        throw UnsupportedOperationException("只读视图：装载产物不可改")
 
     /** 第 [pc] 站的实参表（无则 null）—— [Program.callArgsAt] 的实现，零装箱。 */
     fun at(pc: Int): List<CallArg>? {
@@ -3270,8 +3448,12 @@ internal class CallArgIndex private constructor(
      * 这与 `Program.code`/`Program.lines` 的「兼容视图按需付」是同一条口径。
      */
     override val entries: MutableSet<MutableMap.MutableEntry<Int, List<CallArg>>>
-        get() = object : AbstractSet<MutableMap.MutableEntry<Int, List<CallArg>>>() {
+        get() = object : AbstractMutableSet<MutableMap.MutableEntry<Int, List<CallArg>>>() {
             override val size: Int get() = pcs.size
+            // 只读视图：AbstractMutableSet 把 add 声明为抽象，这里显式拒绝写。
+            override fun add(element: MutableMap.MutableEntry<Int, List<CallArg>>): Boolean =
+                throw UnsupportedOperationException("只读视图：装载产物不可改")
+
             override fun iterator(): MutableIterator<MutableMap.MutableEntry<Int, List<CallArg>>> =
                 object : MutableIterator<MutableMap.MutableEntry<Int, List<CallArg>>> {
                     private var i = 0
@@ -3280,10 +3462,15 @@ internal class CallArgIndex private constructor(
                         val j = i
                         if (j >= pcs.size) throw NoSuchElementException()
                         i = j + 1
-                        return AbstractMap.SimpleEntry(
-                            pcs[j],
-                            requireNotNull(vals[j]) { "调用点 pc=${pcs[j]} 的实参表为空" },
-                        )
+                        return object : MutableMap.MutableEntry<Int, List<CallArg>> {
+                            override val key: Int = pcs[j]
+                            override val value: List<CallArg> =
+                                requireNotNull(vals[j]) { "调用点 pc=${pcs[j]} 的实参表为空" }
+
+                            // 条目是迭代器新建的分离快照；只读视图不允许回写，与迭代器 remove 同口径。
+                            override fun setValue(newValue: List<CallArg>): List<CallArg> =
+                                throw UnsupportedOperationException("只读视图：装载产物不可改")
+                        }
                     }
                     override fun remove() = throw UnsupportedOperationException("只读视图：装载产物不可改")
                 }

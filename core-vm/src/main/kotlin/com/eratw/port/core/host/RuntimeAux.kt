@@ -36,7 +36,7 @@ class RuntimeAux {
         slots[name]?.let {
             if (it !is T) {
                 throw ClassCastException(
-                    "槽 '$name' 已存放 ${it.javaClass.name}，本处要求 ${T::class.java.name}",
+                    "槽 '$name' 已存放 ${it::class.qualifiedName}，本处要求 ${T::class.qualifiedName.orEmpty()}",
                 )
             }
             return it
@@ -51,7 +51,7 @@ class RuntimeAux {
         val value = slots[name] ?: return null
         if (value !is T) {
             throw ClassCastException(
-                "槽 '$name' 已存放 ${value.javaClass.name}，本处要求 ${T::class.java.name}",
+                "槽 '$name' 已存放 ${value::class.qualifiedName}，本处要求 ${T::class.qualifiedName.orEmpty()}",
             )
         }
         return value

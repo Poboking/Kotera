@@ -263,7 +263,7 @@ class FileFamilyAuditTest {
 
     @Test
     fun `SAVETEXT 落盘字节带 UTF-8 BOM 分歧 F1 已修`(@TempDir tmp: Path) {
-        val ops = RootedFileOps(tmp)
+        val ops = RootedFileOps((tmp).toString())
         val ctx = faCtx(ops)
         assertEquals(1L, faI(ctx, "SAVETEXT", "ABC", "out.txt"))
         val bytes = Files.readAllBytes(tmp.resolve("out.txt"))
@@ -284,7 +284,7 @@ class FileFamilyAuditTest {
 
     @Test
     fun `EXISTFILE 对目录返回 0 分歧 F3 已修`(@TempDir tmp: Path) {
-        val ops = RootedFileOps(tmp)
+        val ops = RootedFileOps((tmp).toString())
         Files.createDirectory(tmp.resolve("sav"))
         Files.write(tmp.resolve("sav.txt"), byteArrayOf('x'.code.toByte()))
         val ctx = faCtx(ops)
@@ -315,7 +315,7 @@ class FileFamilyAuditTest {
             tmp.resolve("u16be.txt"),
             byteArrayOf(0xFE.toByte(), 0xFF.toByte()) + "中".toByteArray(Charsets.UTF_16BE),
         )
-        val ctx = faCtx(ops = RootedFileOps(tmp))
+        val ctx = faCtx(ops = RootedFileOps((tmp).toString()))
         assertEquals("あ", faS(ctx, "LOADTEXT", "sjis.txt"))
         assertEquals("中文ABC", faS(ctx, "LOADTEXT", "u8.txt"))
         assertEquals("中文", faS(ctx, "LOADTEXT", "u8bom.txt"))
@@ -333,7 +333,7 @@ class FileFamilyAuditTest {
         Files.createDirectory(tmp.resolve("realdir"))
         Files.write(tmp.resolve("realdir/a.txt"), "a".toByteArray())
         Files.createDirectory(tmp.resolve("emptydir"))
-        val ops = RootedFileOps(tmp)
+        val ops = RootedFileOps((tmp).toString())
         val ctx = faCtx(ops)
         assertEquals(1L, faIRef(ctx, "ENUMFILES", StrLiteral("realdir"), StrLiteral("*.txt")))
         // 原版 Directory.Exists("plain.txt") = false ⇒ -1（:355）
@@ -347,7 +347,7 @@ class FileFamilyAuditTest {
     fun `ENUMFILES 返回相对根且斜杠分隔的路径 分歧 F5`(@TempDir tmp: Path) {
         Files.createDirectory(tmp.resolve("d"))
         Files.write(tmp.resolve("d/a.txt"), "a".toByteArray())
-        val ops = RootedFileOps(tmp)
+        val ops = RootedFileOps((tmp).toString())
         val ctx = faCtx(ops)
         assertEquals(1L, faIRef(ctx, "ENUMFILES", StrLiteral("d"), StrLiteral("*.txt")))
         // 分歧 F5：原版给 "…\\d\\a.txt" 这种含目录前缀的路径（:364-372）；
@@ -367,7 +367,7 @@ class FileFamilyAuditTest {
         Files.createDirectory(tmp.resolve("emptydir"))
         val store = VariableStore()
         val ctx = BuiltinEvalContext(
-            TestEvalContext(store), store, com.eratw.port.core.proc.ConsoleBuiltinHost(tmp),
+            TestEvalContext(store), store, com.eratw.port.core.proc.ConsoleBuiltinHost((tmp).toString()),
         )
         // F3：非空目录 → 0；普通文件 → 1
         assertEquals(0L, faI(ctx, "EXISTFILE", "sav"))
@@ -380,7 +380,7 @@ class FileFamilyAuditTest {
         assertEquals(0L, faI(ctx, "EXISTFILE", "emptydir"))
         assertEquals(0L, faIRef(ctx, "ENUMFILES", StrLiteral("emptydir"), StrLiteral("*.txt")))
         // 直接接 RootedFileOps（能力位在）时同一路径是精确口径
-        val direct = faCtx(RootedFileOps(tmp))
+        val direct = faCtx(RootedFileOps((tmp).toString()))
         assertEquals(0L, faI(direct, "EXISTFILE", "emptydir"))
         assertEquals(0L, faIRef(direct, "ENUMFILES", StrLiteral("emptydir"), StrLiteral("*.txt")))
     }

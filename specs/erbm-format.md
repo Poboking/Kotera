@@ -338,7 +338,7 @@ dex 产物树，永不进包成员枚举（`ModPackageInventory.kt:28-38`、:56-
   `Emuera/Runtime/Config/Config.cs:288`、`Emuera/Runtime/Utils/EvilMask/Lang.cs:1509`）⇒
   原版 Emuera 无 Mod 代码容器/内嵌资源段可比，本文件 §2.3 的判据锚 = 本节 + ERS
   fail-closed（装载期四类闸 + 截断转 IAE + 摘要覆盖段）。语义权威 = 蓝图 era-arch-v61u.md
-  §16.1 / §10 / §12.1 与 `LinkableModule` / `../docs/archive/CONTRACT-RT2-P15R.md`
+  §16.1 / §10 / §12.1 与 `LinkableModule` / `../docs/CONTRACT-RT2-P15R.md`
   （EMC 类 KDoc、`ModChainAssembly.kt:137-138` 自认）。卡点 = 自研面无上游可比对源。
 - **T2（TODO(verify)）**：manifest 语义权威 = 蓝图 §5/§20.4 加两个 core 类的构造期约束
   （ManifestCodec.kt:91-95）。卡点同 T1。

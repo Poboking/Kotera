@@ -37,14 +37,14 @@ internal fun revokeEntry(
     faces.services.revokePackage(entry.context.packageId)
     // 渲染面同步：撤掉本包文案，避免「贡献项没了但旧文案仍出现在别处」的错位。
     faces.render?.revokeAll(entry.context.packageId)
-    entry.context.adoptRender(FailClosedRenderApi(entry.context.packageId))
+    entry.context.applyRender(FailClosedRenderApi(entry.context.packageId))
     faces.strings.clear(entry.context.packageId)
     val pending = entry.registrations.toList()
     entry.registrations.clear()
     revokeRegistrations(pending) { t ->
         entry.context.logger.warn(
             "$reason：单个 unregister 抛错已记录并跳过，继续撤销其余项" +
-                "（${t::class.java.simpleName}: ${t.message}）",
+                "（${t::class.simpleName}: ${t.message}）",
         )
     }
 }
@@ -68,7 +68,7 @@ internal fun notifyEntries(
         runCatching { runMeasured(ledger, entry.context.packageId, "lifecycle.$tag") { call(entry.mod) } }
             .onFailure { t ->
                 entry.context.logger.warn(
-                    "$tag 异常已隔离（不二次抛）：${t::class.java.simpleName}: ${t.message}",
+                    "$tag 异常已隔离（不二次抛）：${t::class.simpleName}: ${t.message}",
                 )
             }
     }
@@ -137,7 +137,7 @@ internal fun enforceVersionGate(
     if (fingerprintFailure != null) {
         logSink(
             "[$packageId][ERROR] 存档指纹不符，本 mod 不进入生命周期 " +
-                "cause=${fingerprintFailure::class.java.simpleName}:${fingerprintFailure.message}",
+                "cause=${fingerprintFailure::class.simpleName}:${fingerprintFailure.message}",
         )
         storage.deactivate(packageId)
         throw fingerprintFailure
@@ -164,7 +164,7 @@ internal fun enforceVersionGate(
     }
     logSink(
         "[$packageId][ERROR] 版本协商失败，本 mod 不进入生命周期 " +
-            "cause=${failure::class.java.simpleName}:${failure.message}",
+            "cause=${failure::class.simpleName}:${failure.message}",
     )
     storage.deactivate(packageId)
     throw failure
@@ -297,19 +297,19 @@ internal fun rejectEntryOnRestore(
     entry.enabled = false
     // 读档拒载同样是「本包不再启用」：服务发布与自带文案一并撤销（渲染侧不许再解析到停用包的键）。
     faces.render?.revokeAll(entry.context.packageId)
-    entry.context.adoptRender(FailClosedRenderApi(entry.context.packageId))
+    entry.context.applyRender(FailClosedRenderApi(entry.context.packageId))
     faces.services.revokePackage(entry.context.packageId)
     faces.strings.clear(entry.context.packageId)
     val pending = entry.registrations.toList()
     entry.registrations.clear()
     revokeRegistrations(pending) { t ->
         entry.context.logger.warn(
-            "读档版本拒载回滚：单个 unregister 抛错已记录并跳过（${t::class.java.simpleName}: ${t.message}）",
+            "读档版本拒载回滚：单个 unregister 抛错已记录并跳过（${t::class.simpleName}: ${t.message}）",
         )
     }
     store.deactivate(entry.context.packageId)
     logSink(
         "mod.install pkg=${entry.context.packageId} active=false failure=" +
-            "${failure::class.java.simpleName}: ${failure.message}",
+            "${failure::class.simpleName}: ${failure.message}",
     )
 }

@@ -247,16 +247,16 @@ class ModTestingParityExtraFacesTest {
         val shared = ModServiceRegistryImpl()
         val production: ModServiceRegistry = PackageServiceRegistry(shared, PKG)
         val impl = ProbeServiceImpl("pong")
-        production.publish(ProbeService::class.java, impl, PKG)
+        production.publish(ProbeService::class, impl, PKG)
 
         val bench = world.newContext(PKG).services
         val benchImpl = ProbeServiceImpl("pong")
-        bench.publish(ProbeService::class.java, benchImpl, PKG)
+        bench.publish(ProbeService::class, benchImpl, PKG)
 
-        assertSame(impl, production.find(ProbeService::class.java), "生产同包发布后可查到同一实例")
-        assertSame(benchImpl, bench.find(ProbeService::class.java), "台架同包发布后可查到同一实例")
-        assertEquals(production.owners(ProbeService::class.java), bench.owners(ProbeService::class.java), "owners 按发布序")
-        assertEquals(listOf(PKG), bench.owners(ProbeService::class.java), "owners = 发布者包名")
+        assertSame(impl, production.find(ProbeService::class), "生产同包发布后可查到同一实例")
+        assertSame(benchImpl, bench.find(ProbeService::class), "台架同包发布后可查到同一实例")
+        assertEquals(production.owners(ProbeService::class), bench.owners(ProbeService::class), "owners 按发布序")
+        assertEquals(listOf(PKG), bench.owners(ProbeService::class), "owners = 发布者包名")
         assertEquals(production.publishedTypes(), bench.publishedTypes(), "publishedTypes 可观测且两面一致")
         assertEquals(setOf(ProbeService::class.java.name), bench.publishedTypes(), "已发布类型集")
     }
@@ -270,29 +270,29 @@ class ModTestingParityExtraFacesTest {
         val shared = ModServiceRegistryImpl()
         val prodA: ModServiceRegistry = PackageServiceRegistry(shared, PKG)
         val prodB: ModServiceRegistry = PackageServiceRegistry(shared, OTHER_PKG)
-        prodA.publish(ProbeService::class.java, ProbeServiceImpl("a"), PKG)
-        prodB.publish(ProbeService::class.java, ProbeServiceImpl("b"), OTHER_PKG)
-        assertEquals(listOf(PKG, OTHER_PKG), prodA.owners(ProbeService::class.java), "owners 按发布序含双方")
+        prodA.publish(ProbeService::class, ProbeServiceImpl("a"), PKG)
+        prodB.publish(ProbeService::class, ProbeServiceImpl("b"), OTHER_PKG)
+        assertEquals(listOf(PKG, OTHER_PKG), prodA.owners(ProbeService::class), "owners 按发布序含双方")
 
-        val conflict = assertFailsWith<IllegalStateException> { prodA.find(ProbeService::class.java) }
+        val conflict = assertFailsWith<IllegalStateException> { prodA.find(ProbeService::class) }
         val conflictMessage = conflict.message.orEmpty()
         assertTrue(conflictMessage.contains(PKG) && conflictMessage.contains(OTHER_PKG), "冲突点名双方：$conflictMessage")
 
         val spoof = assertFailsWith<IllegalArgumentException> {
-            prodA.publish(ProbeService::class.java, ProbeServiceImpl("spoof"), OTHER_PKG)
+            prodA.publish(ProbeService::class, ProbeServiceImpl("spoof"), OTHER_PKG)
         }
         assertTrue(spoof.message.orEmpty().contains("冒名"), "冒名发布被拒：${spoof.message}")
 
         // 台架 = 同一个 registry 实现、同一会话级表 ⇒ 同样能表达多包与冒名。
         val benchA = world.newContext(PKG).services
         val benchB = world.newContext(OTHER_PKG).services
-        benchA.publish(ProbeService::class.java, ProbeServiceImpl("a"), PKG)
-        benchB.publish(ProbeService::class.java, ProbeServiceImpl("b"), OTHER_PKG)
+        benchA.publish(ProbeService::class, ProbeServiceImpl("a"), PKG)
+        benchB.publish(ProbeService::class, ProbeServiceImpl("b"), OTHER_PKG)
 
-        val benchConflict = assertFailsWith<IllegalStateException> { benchA.find(ProbeService::class.java) }
+        val benchConflict = assertFailsWith<IllegalStateException> { benchA.find(ProbeService::class) }
         assertEquals(conflictMessage, benchConflict.message, "多包冲突文案两面逐字一致")
         val benchSpoof = assertFailsWith<IllegalArgumentException> {
-            benchA.publish(ProbeService::class.java, ProbeServiceImpl("spoof"), OTHER_PKG)
+            benchA.publish(ProbeService::class, ProbeServiceImpl("spoof"), OTHER_PKG)
         }
         assertEquals(spoof.message, benchSpoof.message, "冒名发布拒绝文案两面逐字一致")
     }

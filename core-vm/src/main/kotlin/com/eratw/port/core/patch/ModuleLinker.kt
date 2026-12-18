@@ -21,8 +21,6 @@ import com.eratw.port.core.code.SymbolCatalog
 import com.eratw.port.core.code.checkPoolIndexBounds
 import com.eratw.port.core.expr.StrLiteral
 import com.eratw.port.core.proc.FuncMeta
-import java.util.Locale
-
 /**
  * 链接产物（M2-1 单位 C 的出口形状，era-arch-v61u.md §1）。
  *
@@ -468,7 +466,7 @@ object ModuleLinker {
                                 words[w + 3] = 0
                                 continue
                             }
-                            na = requireNotNull(stubIndexByKey[outcome.name.uppercase(Locale.ROOT)]) {
+                            na = requireNotNull(stubIndexByKey[outcome.name.uppercase()]) {
                                 "缺名残桩表没有 ${outcome.name}——残桩合成与改写脱节"
                             }
                         }

@@ -1,9 +1,7 @@
 package com.eratw.port.core.entity
 
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
+import com.eratw.port.spi.ByteReader
+import com.eratw.port.spi.ByteWriter
 
 /**
  * 虚拟角色编号注册表（§16 主方案 D：虚拟 NO ≥ 10000 + 角色下标解析层）。
@@ -131,18 +129,16 @@ class VirtualCharaNoRegistry(
      */
     fun encode(): ByteArray {
         val snap = snapshot()
-        val buf = ByteArrayOutputStream()
-        DataOutputStream(buf).use { out ->
-            out.writeInt(MAGIC)
-            out.writeShort(FORMAT_VERSION)
-            out.writeInt(snap.nextCandidate)
-            out.writeInt(snap.entries.size)
-            for ((no, entityId) in snap.entries) {
-                out.writeInt(no)
-                out.writeLong(entityId)
-            }
+        val out = ByteWriter()
+        out.writeInt(MAGIC)
+        out.writeShort(FORMAT_VERSION)
+        out.writeInt(snap.nextCandidate)
+        out.writeInt(snap.entries.size)
+        for ((no, entityId) in snap.entries) {
+            out.writeInt(no)
+            out.writeLong(entityId)
         }
-        return buf.toByteArray()
+        return out.toByteArray()
     }
 
     /**
@@ -237,7 +233,7 @@ class VirtualCharaNoRegistry(
         ): VirtualCharaNoRegistry {
             fun fail(msg: String): Nothing = throw IllegalArgumentException("虚拟 NO 注册表快照损坏: $msg")
             if (bytes.size < 14) fail("长度不足: ${bytes.size}")
-            val input = DataInputStream(ByteArrayInputStream(bytes))
+            val input = ByteReader(bytes)
             if (input.readInt() != MAGIC) fail("魔数不符")
             val version = input.readUnsignedShort()
             if (version != FORMAT_VERSION) fail("版本 $version 不支持（本引擎 v$FORMAT_VERSION）")
@@ -253,7 +249,7 @@ class VirtualCharaNoRegistry(
                 if (entityId == 0L) fail("虚拟 NO $no 绑定 NULL 实体")
                 if (entries.put(no, entityId) != null) fail("虚拟 NO 重复: $no")
             }
-            if (input.available() != 0) fail("尾部多余字节")
+            if (input.remaining != 0) fail("尾部多余字节")
             return restore(Snapshot(entries, nextCandidate), isNativeCsvNo)
         }
 

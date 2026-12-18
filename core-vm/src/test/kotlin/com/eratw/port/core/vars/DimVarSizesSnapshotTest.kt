@@ -66,7 +66,7 @@ class DimVarSizesSnapshotTest {
 
     @Test
     fun 不读csv时快照是出厂尺寸() {
-        val snap = DimVarSizes.systemSnapshot(null)
+        val snap = DimVarSizes.systemSnapshot(null as String?)
         // VariableSizes.kt:76 charaInt1D = IntArray(84){100}；PALAM/RELATION 都是角色 1 维整数
         assertEquals(listOf(100L), snap["PALAM"]?.toList(), "出厂 PALAM 尺寸")
         assertEquals(listOf(100L), snap["RELATION"]?.toList(), "出厂 RELATION 尺寸")
@@ -113,7 +113,7 @@ class DimVarSizesSnapshotTest {
 
     @Test
     fun ref变量不入册而普通用户变量按dims入册() {
-        val base = DimVarSizes.systemSnapshot(null)
+        val base = DimVarSizes.systemSnapshot(null as String?)
         val ref = DimSpec("REFVAR", isStr = false, dims = intArrayOf(30), isRef = true)
         val plain = DimSpec("USVAR", isStr = false, dims = intArrayOf(42))
         val withUser = DimVarSizes.withUserDecls(base, listOf(ref, plain))
@@ -132,7 +132,7 @@ class DimVarSizesSnapshotTest {
 
     @Test
     fun withUserDecls不修改传入的快照() {
-        val base = DimVarSizes.systemSnapshot(null)
+        val base = DimVarSizes.systemSnapshot(null as String?)
         val before = base.size
         val merged = DimVarSizes.withUserDecls(base, listOf(DimSpec("NEWVAR", false, intArrayOf(7))))
         assertEquals(before, base.size, "withUserDecls 必须返回新表、不动入参")
@@ -222,7 +222,7 @@ class DimVarSizesSnapshotTest {
 
     @Test
     fun 运行期并入后用户全局的varsize引用折得出() {
-        val base = DimVarSizes.systemSnapshot(null)
+        val base = DimVarSizes.systemSnapshot(null as String?)
         val decls = listOf(
             SystemVariableBootstrap.RawDeclaration("#DIM 用户尺寸表, 42", "A.ERH", 1),
             SystemVariableBootstrap.RawDeclaration("#DIM 依赖表, VARSIZE(\"用户尺寸表\")", "A.ERH", 2),

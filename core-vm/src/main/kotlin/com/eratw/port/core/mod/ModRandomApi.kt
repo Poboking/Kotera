@@ -1,9 +1,9 @@
 package com.eratw.port.core.mod
 
+import com.eratw.port.core.proc.defaultHashingPort
 import com.eratw.port.core.rand.Sfmt19937
 import com.eratw.port.modapi.RandomApi
-import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
+import com.eratw.port.spi.HashingPort
 
 /**
  * [RandomApi] 的生产实现：**独立派生流**（不消费引擎那一条 SFMT19937）。
@@ -24,9 +24,10 @@ import java.security.MessageDigest
 class ModRandomApi(
     decisionSeed: Long,
     packageId: String,
+    hashing: HashingPort = defaultHashingPort(),
 ) : RandomApi {
 
-    private val provider = Sfmt19937(deriveSeed(decisionSeed, packageId))
+    private val provider = Sfmt19937(deriveSeed(decisionSeed, packageId, hashing))
 
     override fun nextInt(bound: Int): Int {
         require(bound > 0) { "nextInt(bound) 需要 bound > 0，实参=$bound（fail-closed，不返回 0 兜底）" }
@@ -67,7 +68,6 @@ class ModRandomApi(
 
     companion object {
         private const val DERIVATION_DOMAIN = "eratw.mod.rng"
-        private const val DERIVATION_ALGORITHM = "SHA-256"
         private const val SEPARATOR = '\u001F'
 
         /** `chance` 的百分比刻度：`nextInt(PERCENT_SCALE) < percent`。 */
@@ -86,11 +86,15 @@ class ModRandomApi(
         private const val BYTE_MASK = 0xFFL
 
         /** 派生材料 → SFMT19937 种子（可见以便测试钉住口径）。 */
-        internal fun deriveSeed(decisionSeed: Long, packageId: String): Long {
+        internal fun deriveSeed(
+            decisionSeed: Long,
+            packageId: String,
+            hashing: HashingPort = defaultHashingPort(),
+        ): Long {
             val material =
                 "$DERIVATION_DOMAIN$SEPARATOR$decisionSeed$SEPARATOR$packageId"
-                    .toByteArray(StandardCharsets.UTF_8)
-            val digest = MessageDigest.getInstance(DERIVATION_ALGORITHM).digest(material)
+                    .encodeToByteArray()
+            val digest = hashing.sha256(material)
             var seed = 0L
             for (index in 0 until SEED_BYTES) {
                 seed = (seed shl BYTE_BITS) or (digest[index].toLong() and BYTE_MASK)

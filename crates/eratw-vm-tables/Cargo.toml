@@ -1,0 +1,11 @@
+[package]
+name = "eratw-vm-tables"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Generated cross-language VM tables: opcodes, funcodes, builtins, fold oracle, ISA metadata, error texts, variable codes"
+
+[lib]
+name = "eratw_vm_tables"
+path = "src/lib.rs"

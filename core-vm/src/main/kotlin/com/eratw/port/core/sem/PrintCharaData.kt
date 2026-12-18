@@ -2,6 +2,8 @@ package com.eratw.port.core.sem
 
 import com.eratw.port.core.err.CodeEE
 import com.eratw.port.core.stmt.FunctionCode
+/** 数值字段宽度（原版 `AppendFormatted(num, 6)` 的右对齐宽 6）。 */
+private const val NUM_FIELD_WIDTH = 6
 
 /**
  * PRINT_ABL / PRINT_TALENT / PRINT_MARK / PRINT_EXP / PRINT_PALAM 的角色数据字符串化。
@@ -130,7 +132,7 @@ internal object PrintCharaData {
         // 的 `d` 转换会用该区域的**本地数字**（ar/hi 等零位非 '0' 的区域），屏上会从 ASCII
         // 数字变成阿拉伯-印度数字（本机 JDK 17 实测 `String.format(ar, "%6d", 42)` 得 `٤٢`）。
         // C# 的 AppendFormatted 带 InvariantCulture ⇒ 恒 ASCII 数字。
-        val numText = String.format(java.util.Locale.ROOT, "%6d", num)
+        val numText = num.toString().padStart(NUM_FIELD_WIDTH)
         return "${text}${bar}${numText}"
     }
 

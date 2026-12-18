@@ -556,7 +556,7 @@ class ErrorReportTest {
         // 2026-10-27T12:34:56Z = 1793104496000 ms。
         assertEquals(
             "eratw-report-20261027-123456.txt",
-            ErrorReport.fileNameAt(1_793_104_496_000L, ZoneOffset.UTC),
+            ErrorReport.fileNameAt(1_793_104_496_000L, 0),
         )
     }
 

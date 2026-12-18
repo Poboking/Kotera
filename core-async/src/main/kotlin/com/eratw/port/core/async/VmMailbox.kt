@@ -1,3 +1,4 @@
+/** C 档：java.util.concurrent.atomic.AtomicLong（JVM 并发原语），commonMain 无等价，待并发端口化。 */
 package com.eratw.port.core.async
 
 import com.eratw.port.core.host.async.VmApplyContext

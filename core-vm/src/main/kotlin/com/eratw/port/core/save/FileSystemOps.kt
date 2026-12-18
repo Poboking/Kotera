@@ -1,5 +1,6 @@
 package com.eratw.port.core.save
 
+import com.eratw.port.core.data.save.ByteArraySink
 import com.eratw.port.core.data.save.CharaFileIO
 import com.eratw.port.core.data.save.SaveData
 import com.eratw.port.core.data.save.SaveFormat
@@ -11,6 +12,7 @@ import com.eratw.port.core.fn.EraDataState
 import com.eratw.port.core.fn.EmDataPools
 import com.eratw.port.core.fn.SaveFileKind
 import com.eratw.port.core.host.SaveLoadHandoff
+import com.eratw.port.core.proc.defaultFileSystemPort
 import com.eratw.port.core.sem.SystemOps
 import com.eratw.port.core.update.UpdateCheckDecision
 import com.eratw.port.core.update.UpdateCheckHost
@@ -18,6 +20,7 @@ import com.eratw.port.core.vars.ModCsvValueBag
 import com.eratw.port.core.vars.ModCsvValueBagSink
 import com.eratw.port.core.vars.ModCsvValueRestorer
 import com.eratw.port.core.vars.VariableStore
+import com.eratw.port.spi.ByteSink
 
 /**
  * `SystemOps` 的真文件实现：`SAVEGLOBAL` / `LOADGLOBAL` / `SAVEDATA` / `LOADDATA` / `DELDATA`
@@ -250,7 +253,7 @@ class FileSystemOps(
             SaveDiagnostics.note(
                 if (global) "LOADGLOBAL" else "LOADDATA",
                 path,
-                "未认领键切片未存槽（按原行为丢弃）：${e.javaClass.simpleName}: ${e.message}",
+                "未认领键切片未存槽（按原行为丢弃）：${e::class.simpleName}: ${e.message}",
             )
         }
     }
@@ -300,7 +303,7 @@ class FileSystemOps(
         } catch (e: Throwable) {
             // 原版 catch (Exception) { return false; }（VariableEvaluator.cs:2666-2669）
             SaveDiagnostics.report("SAVEDATA", path, stage, e, saveDirContext())
-            SaveDiagnostics.recordSaveFailure("stage=$stage ${e.javaClass.simpleName}: ${e.message}")
+            SaveDiagnostics.recordSaveFailure("stage=$stage ${e::class.simpleName}: ${e.message}")
             return false
         }
     }
@@ -353,7 +356,7 @@ class FileSystemOps(
         var failure: Throwable? = null
         val ok = io.write(path) { out ->
             try {
-                SaveFormat.writeStreaming(compressed(), StageMarkingOutputStream(out) { mark("write") }) { w ->
+                SaveFormat.writeStreaming(compressed(), StageMarkingSink(out) { mark("write") }) { w ->
                     SaveCapture.emitNormal(store, text, w, emSets.save)
                 }
             } catch (e: Throwable) {
@@ -380,7 +383,7 @@ class FileSystemOps(
         val data = SaveCapture.normal(store, text, compressed = compressed(), emData = emSets.save)
         mark("encode")
         return io.write(path) { out ->
-            SaveCodec.writeTo(data, store.registry, config, StageMarkingOutputStream(out) { mark("write") })
+            SaveCodec.writeTo(data, store.registry, config, StageMarkingSink(out) { mark("write") })
         }
     }
 
@@ -560,7 +563,7 @@ class FileSystemOps(
             if (restored.applied && !restored.csvApplied) applyModCsvValues(sidecar, restored.csv)
         } catch (t: Throwable) {
             sidecar.port.warn(
-                "读档 .rt2 恢复失败：slot=$no path=$rt2Path ${t.javaClass.simpleName}: ${t.message}",
+                "读档 .rt2 恢复失败：slot=$no path=$rt2Path ${t::class.simpleName}: ${t.message}",
             )
         }
     }
@@ -594,10 +597,10 @@ class FileSystemOps(
      * 所以「第一次 write」≈ encode 段结束。丢了这层标记，encode/write 两段会糊成一段，
      * 排障分不清是序列化还是落盘贴顶（`retryAfterOom` 的首差 stage 依赖它）。
      */
-    private class StageMarkingOutputStream(
-        private val out: java.io.OutputStream,
+    private class StageMarkingSink(
+        private val out: ByteSink,
         private val onFirstWrite: () -> Unit,
-    ) : java.io.OutputStream() {
+    ) : ByteSink {
         private var marked = false
 
         private fun beforeWrite() {
@@ -606,17 +609,11 @@ class FileSystemOps(
             onFirstWrite()
         }
 
-        override fun write(b: Int) {
+        override fun write(data: ByteArray, offset: Int, length: Int) {
+            if (length <= 0) return
             beforeWrite()
-            out.write(b)
+            out.write(data, offset, length)
         }
-
-        override fun write(b: ByteArray, off: Int, len: Int) {
-            beforeWrite()
-            out.write(b, off, len)
-        }
-
-        override fun flush() = out.flush()
     }
 
     /**
@@ -674,7 +671,7 @@ class FileSystemOps(
             false
         } catch (e: Throwable) {
             SaveDiagnostics.report("SAVEDATA", path, stage, e, saveDirContext())
-            SaveDiagnostics.recordSaveFailure("stage=$stage ${e.javaClass.simpleName}: ${e.message}")
+            SaveDiagnostics.recordSaveFailure("stage=$stage ${e::class.simpleName}: ${e.message}")
             false
         }
     }
@@ -703,7 +700,7 @@ class FileSystemOps(
      * @return 绝对目录；`io` 不带目录面（内存假体 / 无根的假体）时 null —— 那种场合没有真实
      *   落盘目录，伴生件也无处可放。
      */
-    fun saveSlotDir(): java.nio.file.Path? = saveSlotDirOf(io, config)
+    fun saveSlotDir(): String? = saveSlotDirOf(io, config)
 
     /**
      * [SystemOps.loadData]：成功即把整帧写回变量池；失败按原版抛 [CodeEE]。
@@ -1085,7 +1082,7 @@ class FileSystemOps(
         } catch (t: Throwable) {
             sidecar.port.warn(
                 "读全局档 .rt2 交还失败：path=${sidecarPathOf(config.globalPath())} " +
-                    "${t.javaClass.simpleName}: ${t.message}",
+                    "${t::class.simpleName}: ${t.message}",
             )
         }
     }
@@ -1190,7 +1187,12 @@ class FileSystemOps(
                 bytes, store.registry, SaveFileKind.GLOBAL,
                 SaveReadFilters(::isKnownSaveKey, emAccept::contains), config,
             )
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            // 原版 `LoadFromStreamBinary` 的 catch 同样只吞不抛（VariableEvaluator.cs:2513-2589 的
+            // 失败支折 RESULT 0），语义照旧；这里补一条诊断留痕 —— 否则 LOADGLOBAL 失败与
+            // 「文件不存在」「探针判非法」在语句层长得一模一样，玩家报障无从定案（与
+            // [saveGlobal] 的 `SaveDiagnostics.report` 同一条通道，只诊断不改返回值）。
+            SaveDiagnostics.report("LOADGLOBAL", path, "decode", e, saveDirContext())
             return false
         }
         if (data.fileType != SaveFileKind.GLOBAL) return false
@@ -1209,7 +1211,10 @@ class FileSystemOps(
             // （只警告不改返回值与异常形状，见 [restoreGlobalSidecarIfWired]）。
             restoreGlobalSidecarIfWired(bytes)
             true
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            // 还原段吞异常折 false 是原版口径（同 [saveGlobal] 的 return false 语义），
+            // 这里只补留痕：否则「解码成功但 apply 炸了」与「解码失败」在语句层不可分。
+            SaveDiagnostics.report("LOADGLOBAL", path, "apply", e, saveDirContext())
             false
         }
     }
@@ -1413,7 +1418,7 @@ class FileSystemOps(
          */
         fun rooted(
             store: VariableStore,
-            root: java.nio.file.Path,
+            root: String,
             config: SaveConfig = SaveConfig.DEFAULT,
             ops: com.eratw.port.core.host.FileOps? = null,
         ): FileSystemOps = FileSystemOps(store, RootedSaveFileIo(root, ops), config)
@@ -1491,25 +1496,31 @@ private fun saveDirContextOf(io: SaveFileIo, config: SaveConfig): String = try {
  *
  * @return 绝对目录；`io` 不带目录面（内存假体 / 无根假体）时 null：那种场合没有真实落盘目录。
  */
-fun saveSlotDirOf(io: SaveFileIo, config: SaveConfig): java.nio.file.Path? {
+fun saveSlotDirOf(io: SaveFileIo, config: SaveConfig): String? {
     val rooted = io as? RootedSaveFileIo ?: return null
-    return if (config.useSaveFolder) rooted.rootedPath.resolve(SaveFolderMigration.SAV_FOLDER)
-    else rooted.rootedPath
+    val files = defaultFileSystemPort()
+    return if (config.useSaveFolder) {
+        files.resolve(rooted.rootedPath, SaveFolderMigration.SAV_FOLDER)
+    } else {
+        rooted.rootedPath
+    }
 }
 
 private fun describeSaveDirOf(io: SaveFileIo, config: SaveConfig): String {
-    val dir = saveSlotDirOf(io, config) ?: return "io=${io.javaClass.simpleName}（无目录面）"
+    val dir = saveSlotDirOf(io, config) ?: return "io=${io::class.simpleName}（无目录面）"
     val label = if (config.useSaveFolder) "sav/" else "<root>"
+    val files = defaultFileSystemPort()
     val entries = runCatching {
-        if (!java.nio.file.Files.isDirectory(dir)) emptyList()
-        else java.nio.file.Files.list(dir).use { s ->
-            s.map { p ->
-                val size = runCatching { java.nio.file.Files.size(p) }.getOrNull()
-                "${p.fileName}(${size ?: "?"})"
-            }.sorted().toList()
+        if (!files.isDirectory(dir)) {
+            emptyList()
+        } else {
+            files.listFiles(dir).map { p ->
+                val size = runCatching { files.size(p) }.getOrNull()
+                "${files.baseName(p)}(${size ?: "?"})"
+            }.sorted()
         }
-    }.getOrElse { listOf("<列目录失败 ${it.javaClass.simpleName}>") }
-    return "dir=$label 存在=${java.nio.file.Files.isDirectory(dir)} " +
+    }.getOrElse { listOf("<列目录失败 ${it::class.simpleName}>") }
+    return "dir=$label 存在=${files.isDirectory(dir)} " +
         "binary=${config.systemSaveInBinary} zip=${config.zipSaveData} " +
         "条目=${entries.ifEmpty { listOf("(空)") }}"
 }
@@ -1531,20 +1542,18 @@ private fun encodeSlotBytes(store: VariableStore, text: String, plan: SlotBytesP
     val compressed = config.systemSaveInBinary && config.zipSaveData
     if (config.systemSaveInBinary) {
         plan.mark("capture+encode")
-        return java.io.ByteArrayOutputStream().use { buf ->
-            SaveFormat.writeStreaming(compressed, buf) { w ->
-                SaveCapture.emitNormal(store, text, w, plan.emData, plan.sink)
-            }
-            buf.toByteArray()
+        val sink = ByteArraySink()
+        SaveFormat.writeStreaming(compressed, sink) { w ->
+            SaveCapture.emitNormal(store, text, w, plan.emData, plan.sink)
         }
+        return sink.toByteArray()
     }
     plan.mark("capture")
     val data = SaveCapture.normal(store, text, compressed = compressed, emData = plan.emData, sink = plan.sink)
     plan.mark("encode")
-    return java.io.ByteArrayOutputStream().use { buf ->
-        SaveCodec.writeTo(data, store.registry, config, buf)
-        buf.toByteArray()
-    }
+    val sink = ByteArraySink()
+    SaveCodec.writeTo(data, store.registry, config, sink)
+    return sink.toByteArray()
 }
 
 /** [encodeSlotBytes] 的入参束：口径、EM 名字表、CSV 注入面与阶段留痕回调。 */

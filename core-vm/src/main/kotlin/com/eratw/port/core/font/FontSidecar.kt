@@ -382,11 +382,21 @@ class FontSidecarCatalog(
      * 解析缓存：**有界 LRU**（fix-varcapacity，accessOrder 序，上限 [MAX_RESOLVED_ENTRIES]）。
      * 装配期 [put] 直挂的键在 [pinnedKeys] 里登记，**从不逐出**（见类文档「纯缓存论据」——
      * 读取口为 null 时它们无从重建，逐出会把「可解析」打成「缺失」，那就动了语义）。
+     *
+     * common 侧 `LinkedHashMap` 没有 JVM 的三参 accessOrder 构造器，故「访问即移到队尾」
+     * 由 [touchResolved] 手工维护：命中即 remove + 重插，逐出仍从队首取，
+     * 语义与 `accessOrder = true` 逐条一致。
      */
-    private val resolved: MutableMap<String, FontAdvanceTable?> =
-        object : LinkedHashMap<String, FontAdvanceTable?>(64, 0.75f, true) {}
+    private val resolved: LinkedHashMap<String, FontAdvanceTable?> = LinkedHashMap()
     private val pinnedKeys = HashSet<String>()
     private val missReasons = HashMap<String, String>()
+
+    /** 访问序：把命中项挪到队尾（等价 `LinkedHashMap(..., accessOrder = true)` 的读副作用）。 */
+    private fun touchResolved(family: String) {
+        if (!resolved.containsKey(family)) return
+        val value = resolved.remove(family)
+        resolved[family] = value
+    }
 
     /**
      * 超上限时按 LRU（最久未碰优先）逐出**正表里非钉住**的条目。两类条目刻意不碰：
@@ -525,6 +535,7 @@ class FontSidecarCatalog(
 
     private fun load(family: String): FontAdvanceTable? {
         if (resolved.containsKey(family)) {
+            touchResolved(family)
             return resolved[family]
         }
         val r = reader

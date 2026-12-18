@@ -69,7 +69,7 @@ class ConsoleBuiltinHostMeasureWireTest {
         val console = LineBufferConsoleSink(clientWidth = 199)
         var called = 0
         val host: BuiltinHost = ConsoleBuiltinHost(
-            root,
+            (root).toString(),
             console,
             textMeasureRun = { req ->
                 called++
@@ -82,7 +82,7 @@ class ConsoleBuiltinHostMeasureWireTest {
 
     @Test
     fun `未注入时 measureTextRun 回落委托缺省 null`() = withTempRoot("eratw-measure-wire-null") { root ->
-        val host: BuiltinHost = ConsoleBuiltinHost(root, LineBufferConsoleSink(clientWidth = 199))
+        val host: BuiltinHost = ConsoleBuiltinHost((root).toString(), LineBufferConsoleSink(clientWidth = 199))
         assertNull(host.measureTextRun(TextMeasureRequest("ABC", "", 18L, 0)))
     }
 
@@ -92,7 +92,7 @@ class ConsoleBuiltinHostMeasureWireTest {
         val seen = ArrayList<TextMeasureRequest>()
         // 生产装配形状：字号由 GameSession 喂生效配置字号（scriptFontPixelSize）。
         val host: BuiltinHost = ConsoleBuiltinHost(
-            root,
+            (root).toString(),
             console,
             fontSize = 20L,
             textMeasureRun = { req ->

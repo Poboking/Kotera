@@ -129,7 +129,7 @@ class SaveTextExtendedSegmentTest {
             ),
         )
         val nl = lines(
-            SaveTextFormat.write(data, registry, locale = Locale.US, segments = TextExtensionSegments.FLOAT_9),
+            SaveTextFormat.write(data, registry, locale = com.eratw.port.core.host.NumberCulture.ROOT, segments = TextExtensionSegments.FLOAT_9),
         )
 
         assertEquals(SaveTextFormat.EMU_START, nl[95], "标记行在经典浮点尾段之后")
@@ -179,12 +179,12 @@ class SaveTextExtendedSegmentTest {
         val withFloat = floatless + SaveEntry.FloatArray1("UF", doubleArrayOf(0.0, 1.5, 0.0, -2.25, 0.0))
         val classic = SaveTextFormat.write(
             normal(text = "d", characters = listOf(charaBlock), variables = withFloat),
-            registry, locale = Locale.US,
+            registry, locale = com.eratw.port.core.host.NumberCulture.ROOT,
         )
         assertContentEquals(
             SaveTextFormat.write(
                 normal(text = "d", characters = listOf(charaBlock), variables = floatless),
-                registry, locale = Locale.US,
+                registry, locale = com.eratw.port.core.host.NumberCulture.ROOT,
             ),
             classic,
             "CLASSIC_6 不落浮点条目（4.980 没有承载它的桶）",
@@ -212,7 +212,7 @@ class SaveTextExtendedSegmentTest {
     fun `全局档用户扩展 6 段与 9 段`() {
         val data = globalSave(listOf(SaveEntry.FloatArray1("GF", doubleArrayOf(2.0))))
         val nine = lines(
-            SaveTextFormat.write(data, registry, locale = Locale.US, segments = TextExtensionSegments.FLOAT_9),
+            SaveTextFormat.write(data, registry, locale = com.eratw.port.core.host.NumberCulture.ROOT, segments = TextExtensionSegments.FLOAT_9),
         )
         assertEquals(SaveTextFormat.EMU_START, nine[4], "全局档：2 行头 + 2 行数组 + 标记（没有浮点尾段）")
         assertEquals(
@@ -221,7 +221,7 @@ class SaveTextExtendedSegmentTest {
         )
         assertEquals(18, nine.size)
 
-        val six = lines(SaveTextFormat.write(data, registry, locale = Locale.US))
+        val six = lines(SaveTextFormat.write(data, registry, locale = com.eratw.port.core.host.NumberCulture.ROOT))
         assertEquals(List(6) { S } + "", six.subList(5, six.size), "CLASSIC_6 全局档只写 6 段")
         assertTrue(six.none { it == "GF" }, "4.980 段集没有浮点桶")
         assertEquals(12, six.size)
@@ -244,7 +244,7 @@ class SaveTextExtendedSegmentTest {
                 SaveEntry.IntArray2("U2", 2, 2, longArrayOf(0, 3, 4, 0)),
             ),
         )
-        val first = SaveTextFormat.write(data, registry, locale = Locale.US, segments = TextExtensionSegments.FLOAT_9)
+        val first = SaveTextFormat.write(data, registry, locale = com.eratw.port.core.host.NumberCulture.ROOT, segments = TextExtensionSegments.FLOAT_9)
         val back = SaveTextFormat.read(first, registry, SaveFileKind.NORMAL, Locale.US, TextExtensionSegments.FLOAT_9)
 
         assertEquals("d", back.text)
@@ -268,7 +268,7 @@ class SaveTextExtendedSegmentTest {
         assertEquals(2, u2.dim0); assertEquals(2, u2.dim1)
         assertContentEquals(longArrayOf(0, 3, 4, 0), u2.values, "INT2")
 
-        val second = SaveTextFormat.write(back, registry, locale = Locale.US, segments = TextExtensionSegments.FLOAT_9)
+        val second = SaveTextFormat.write(back, registry, locale = com.eratw.port.core.host.NumberCulture.ROOT, segments = TextExtensionSegments.FLOAT_9)
         assertContentEquals(first, second, "同一份档二次写逐字节相同")
     }
 
@@ -359,7 +359,7 @@ class SaveTextExtendedSegmentTest {
         fun write1d(values: DoubleArray): List<String> = lines(
             SaveTextFormat.write(
                 normal(variables = listOf(SaveEntry.FloatArray1("UF", values))),
-                registry, locale = Locale.US, segments = TextExtensionSegments.FLOAT_9,
+                registry, locale = com.eratw.port.core.host.NumberCulture.ROOT, segments = TextExtensionSegments.FLOAT_9,
             ),
         )
 
@@ -389,7 +389,7 @@ class SaveTextExtendedSegmentTest {
                 SaveEntry.FloatArray3("U3", 2, 1, 2, doubleArrayOf(0.0, 1.25, 0.0, 0.5)),
             ),
         )
-        val bytes = SaveTextFormat.write(data, registry, locale = Locale.US, segments = TextExtensionSegments.FLOAT_9)
+        val bytes = SaveTextFormat.write(data, registry, locale = com.eratw.port.core.host.NumberCulture.ROOT, segments = TextExtensionSegments.FLOAT_9)
         val nl = lines(bytes)
         val i2 = nl.indexOf("U2")
         assertEquals(listOf("U2", "", "0,0,-1.25", F, S), nl.subList(i2, i2 + 5), "2D：整行零落空行")
@@ -497,11 +497,11 @@ class SaveTextExtendedSegmentTest {
         store.writeFloat("UF", longArrayOf(2), -2.25)
         val data = SaveCapture.normal(store, "d", compressed = false)
 
-        val off = SaveCodec.write(data, store.registry, SaveConfig(systemSaveInBinary = false, locale = Locale.US))
+        val off = SaveCodec.write(data, store.registry, SaveConfig(systemSaveInBinary = false, locale = com.eratw.port.core.host.NumberCulture.ROOT))
         assertTrue(String(off, StandardCharsets.UTF_8).lineSequence().none { it == "UF" }, "默认段集不落浮点用户变量")
 
         val onCfg = SaveConfig(
-            systemSaveInBinary = false, locale = Locale.US,
+            systemSaveInBinary = false, locale = com.eratw.port.core.host.NumberCulture.ROOT,
             textExtensionSegments = TextExtensionSegments.FLOAT_9,
         )
         val nl = lines(SaveCodec.write(data, store.registry, onCfg))
@@ -517,7 +517,7 @@ class SaveTextExtendedSegmentTest {
         val explicit = SaveCodec.write(
             data, store.registry,
             SaveConfig(
-                systemSaveInBinary = false, locale = Locale.getDefault(),
+                systemSaveInBinary = false, locale = com.eratw.port.core.host.NumberCulture.ROOT,
                 textExtensionSegments = TextExtensionSegments.FLOAT_9,
             ),
         )
@@ -540,7 +540,7 @@ class SaveTextExtendedSegmentTest {
         for (segments in listOf(TextExtensionSegments.CLASSIC_6, TextExtensionSegments.FLOAT_9)) {
             val cfg = SaveConfig(
                 systemSaveInBinary = false, zipSaveData = false, useSaveFolder = true,
-                locale = Locale.US, textExtensionSegments = segments,
+                locale = com.eratw.port.core.host.NumberCulture.ROOT, textExtensionSegments = segments,
             )
             val src = filledStore()
             val io = MemorySaveIo()
@@ -578,7 +578,7 @@ class SaveTextExtendedSegmentTest {
         for (segments in listOf(TextExtensionSegments.CLASSIC_6, TextExtensionSegments.FLOAT_9)) {
             val cfg = SaveConfig(
                 systemSaveInBinary = false, useSaveFolder = true,
-                locale = Locale.US, textExtensionSegments = segments,
+                locale = com.eratw.port.core.host.NumberCulture.ROOT, textExtensionSegments = segments,
             )
             val io = MemorySaveIo()
             val src = VariableStore().apply {

@@ -11,7 +11,7 @@
 //! - `:914-1204 GetKeywordDictionary`：变量码 → 槽位（详见本文件 `SPEC`）；`CDFLAG` 按
 //!   `index` 选 CDFLAG1/CDFLAG2。
 //!
-//! Kotlin 对偶：`core-vm/src/main/kotlin/com/eratw/port/core/compile/ConstantKeywordResolver.kt:59-88`
+//! Kotlin 对偶：`core-vm/src/jvmMain/kotlin/com/eratw/port/core/compile/ConstantKeywordResolver.kt:59-88`
 //! （空关键字不折、RELATION 不折、其余按 `SystemLayout.keywords` 查系统表）。
 //! 调用点：`core-vm/.../expr/Parser.kt:687-695` —— 字符串下标位在装载期折成 `IntLiteral`，
 //! 折不到才保留 `KeywordIndexArg`（运行期查表）。
@@ -95,14 +95,21 @@ impl KeywordTables {
                 continue;
             }
             let csv = csv_dir.join(format!("{file}.csv"));
-            let mut names: Vec<(i32, String)> = read_pairs(&csv, false);
-            // `loadDataTo`：同 index 后者覆盖（先收集再按 index 升序去重）。
-            names.sort_by_key(|(n, _)| *n);
-            let mut dict: HashMap<String, i32> = HashMap::new();
+            let names: Vec<(i32, String)> = read_pairs(&csv, false);
+            // `loadDataTo`（ConstantData.cs:1796-1802）：同 index 行**后写覆盖** array 槽位
+            // （重复 index 仅告警、不跳过）；随后按 index 升序建 nameToIntDics，同名先到者胜
+            // （ConstantData.cs:711-737）。旧实现先按 index 排序再按 name `or_insert`，
+            // 同 index 不同名会让两个名字都进 dict（F-A-07），与 C# 最终只留最后写入名不符。
+            let mut index_name: std::collections::BTreeMap<i32, String> =
+                std::collections::BTreeMap::new();
             for (n, name) in &names {
                 if name.is_empty() {
                     continue;
                 }
+                index_name.insert(*n, name.clone());
+            }
+            let mut dict: HashMap<String, i32> = HashMap::new();
+            for (n, name) in &index_name {
                 dict.entry(name.clone()).or_insert(*n);
             }
             let als_dir = csv.with_extension("als");
@@ -223,7 +230,7 @@ impl KeywordTables {
         if keyword.is_empty() {
             return None;
         }
-        let up = var_name.to_uppercase();
+        let up = crate::java_unicode_upper::uppercase_str(var_name);
         // `ConstantKeywordResolver.kt:59-88`：RELATION 走 chara 表，编译器不折。
         if up == "RELATION" {
             return None;

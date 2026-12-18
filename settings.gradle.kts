@@ -73,6 +73,7 @@ include(":render")
 // 桌面/工具共用的纯 JVM 渲染配件（AWT 字形光栅、取图、GraphicsSink、真墨后处理）。
 // :desktop 与 :tools:uipreview 共用同一份实现（InkPainter 等已从 uipreview 下沉至此）。
 include(":render-jvm")
+include(":render-ir")
 // 无窗口 JVM 桌面宿主（DS-2/DS-3）：只依赖 :core-vm 的 main API，真实装载与 boot。
 include(":desktop")
 include(":tools:erbcc")

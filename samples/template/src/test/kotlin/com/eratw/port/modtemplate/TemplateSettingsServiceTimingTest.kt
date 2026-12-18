@@ -78,7 +78,7 @@ class TemplateSettingsServiceTimingTest {
     @Test
     fun servicePublishThenFind() {
         val loaded = loadedMod(emptyMap())
-        val type = TemplateGreetingService::class.java
+        val type = TemplateGreetingService::class
 
         assertNull(loaded.mod.greetingFromService(), "没人发布 ⇒ find 返回 null（不抛、不等待）")
 
@@ -91,7 +91,7 @@ class TemplateSettingsServiceTimingTest {
         )
         assertEquals(listOf(TemplateDeclarations.PACKAGE_ID), loaded.context.services.owners(type))
         assertTrue(
-            loaded.context.services.publishedTypes().contains(type.name),
+            loaded.context.services.publishedTypes().contains(type.java.name),
             "publishedTypes 应含已发布接口",
         )
 
@@ -170,24 +170,24 @@ class TemplateSettingsServiceTimingTest {
     /** 内存服务注册表：语义对齐生产（同接口只许一个发布方、同包重复发布替换）。 */
     private class InMemoryServices : ModServiceRegistry {
 
-        private val byType = LinkedHashMap<Class<*>, LinkedHashMap<String, Any>>()
+        private val byType = LinkedHashMap<kotlin.reflect.KClass<*>, LinkedHashMap<String, Any>>()
 
-        override fun <T : Any> publish(type: Class<T>, service: T, owner: String) {
+        override fun <T : Any> publish(type: kotlin.reflect.KClass<out T>, service: T, owner: String) {
             byType.getOrPut(type) { LinkedHashMap() }[owner] = service
         }
 
-        override fun <T : Any> find(type: Class<T>): T? {
+        override fun <T : Any> find(type: kotlin.reflect.KClass<T>): T? {
             val owners = byType[type] ?: return null
             check(owners.size <= 1) {
-                "服务 ${type.name} 有多个发布方：${owners.keys}"
+                "服务 ${type.java.name} 有多个发布方：${owners.keys}"
             }
-            return owners.values.firstOrNull()?.let(type::cast)
+            return owners.values.firstOrNull()?.let(type.java::cast)
         }
 
-        override fun <T : Any> owners(type: Class<T>): List<String> =
+        override fun <T : Any> owners(type: kotlin.reflect.KClass<T>): List<String> =
             byType[type]?.keys?.toList().orEmpty()
 
-        override fun publishedTypes(): Set<String> = byType.keys.map { it.name }.toSet()
+        override fun publishedTypes(): Set<String> = byType.keys.map { it.java.name }.toSet()
     }
 
     private companion object {

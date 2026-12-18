@@ -139,7 +139,7 @@ class ExplvExpnameSizeDerivationTest {
         val rows = (0..119).joinToString("\n") { "$it,e$it" }
         Files.write(dir.resolve("Exp.csv"), rows.toByteArray(Charsets.UTF_8))
         val warnings = ArrayList<String>()
-        CsvLoader.loadNameTable(dir, "Exp.csv", 1, registry.csvTables[1], null, warnings)
+        CsvLoader.loadNameTable((dir).toString(), "Exp.csv", 1, registry.csvTables[1], null, warnings)
         assertEquals(100, registry.csvTables[1].capacity, "容量必须由 MaxDataList 定死，不随行数长")
         assertEquals(listOf(100), dimsOf(registry, "EXPNAME"), "EXPNAME 的 VarDef 维度同样不扩容")
         assertEquals("e0", registry.csvTables[1].get(0), "界内行照常读")
@@ -209,7 +209,7 @@ class ExplvExpnameSizeDerivationTest {
         }
         assertTrue(rejected.isEmpty(), "语料尺寸表里有我们解析不掉的行（会与原版长度表静默分歧）：$rejected")
         // 反向确认：行数与「被认下」的量级对得上（语料该文件共 96 行两列 + 6 行三列）
-        val rows = CsvLoader.readEnabledLines(csv.resolve("VariableSize.csv"))
+        val rows = CsvLoader.readEnabledLines((csv.resolve("VariableSize.csv")).toString())
         assertTrue(rows.size >= 100, "语料 VariableSize.csv 行数异常：${rows.size}")
     }
 }

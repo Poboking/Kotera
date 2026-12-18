@@ -4,13 +4,10 @@ import com.eratw.port.core.code.ErbcReader
 import com.eratw.port.core.code.ErbcWriter
 import com.eratw.port.core.code.Program
 import com.eratw.port.core.proc.FuncMeta
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
-import java.io.File
-import java.security.MessageDigest
-import java.util.Locale
+import com.eratw.port.core.proc.defaultFileSystemPort
+import com.eratw.port.core.proc.defaultHashingPort
+import com.eratw.port.spi.ByteReader
+import com.eratw.port.spi.ByteWriter
 
 /**
  * RT2 G2 波（P1-5 余量二）：ERB Mod 模块容器 `.erbm` v1 的读写。
@@ -120,32 +117,29 @@ object ErbModuleContainer {
     /** 生产写入：先校验模型，再序列化，末尾附全量 SHA-256 摘要。 */
     fun encode(module: ErbModule): ByteArray {
         validateForWrite(module)
-        val body = ByteArrayOutputStream().use { buf ->
-            val out = DataOutputStream(buf)
-            out.write(MAGIC.toByteArray(Charsets.US_ASCII))
-            out.writeShort(VERSION)
-            out.writeShort(if (module.allowSuperCalls) FLAG_ALLOW_SUPER_CALLS else 0)
-            writeString(out, module.packageId)
-            val programBytes = ErbcWriter.encode(module.program)
-            out.writeInt(programBytes.size)
-            out.write(programBytes)
-            out.writeInt(module.functions.size)
-            for (meta in module.functions) writeMeta(out, meta)
-            out.writeInt(module.signatures.size)
-            for ((key, hash) in module.signatures) {
-                writeString(out, key)
-                writeString(out, hash)
-            }
-            // v2 资源段：插在签名记录之后、flush 之前 ⇒ 段字节落在 body 内，sha256(body)
-            // 自动覆盖（D2a 写侧；读侧摘要比对同一覆盖面）。无段（resources null 或空）不写。
-            val resources = module.resources
-            if (resources != null && resources.count > 0) {
-                ErbResourceSection.validateForWrite(resources)
-                ErbResourceSection.write(out, resources, buf.size())
-            }
-            out.flush()
-            buf.toByteArray()
+        val out = ByteWriter()
+        out.writeBytes(MAGIC.toByteArray(Charsets.US_ASCII))
+        out.writeShort(VERSION)
+        out.writeShort(if (module.allowSuperCalls) FLAG_ALLOW_SUPER_CALLS else 0)
+        writeString(out, module.packageId)
+        val programBytes = ErbcWriter.encode(module.program)
+        out.writeInt(programBytes.size)
+        out.writeBytes(programBytes)
+        out.writeInt(module.functions.size)
+        for (meta in module.functions) writeMeta(out, meta)
+        out.writeInt(module.signatures.size)
+        for ((key, hash) in module.signatures) {
+            writeString(out, key)
+            writeString(out, hash)
         }
+        // v2 资源段：插在签名记录之后 ⇒ 段字节落在 body 内，sha256(body)
+        // 自动覆盖（D2a 写侧；读侧摘要比对同一覆盖面）。无段（resources null 或空）不写。
+        val resources = module.resources
+        if (resources != null && resources.count > 0) {
+            ErbResourceSection.validateForWrite(resources)
+            ErbResourceSection.write(out, resources, out.size)
+        }
+        val body = out.toByteArray()
         val digest = sha256(body)
         return body + digest
     }
@@ -188,10 +182,11 @@ object ErbModuleContainer {
         val bodyLen = bytes.size - DIGEST_BYTES
         val expected = bytes.copyOfRange(bodyLen, bytes.size)
         val actual = sha256(bytes.copyOfRange(0, bodyLen))
-        require(MessageDigest.isEqual(expected, actual)) {
+        require(expected.contentEquals(actual)) {
             ".erbm 容器 SHA-256 摘要不符（传输损坏 / 被单独替换过）—— 整包拒绝"
         }
-        val inStream = DataInputStream(ByteArrayInputStream(bytes, 0, bodyLen))
+        // ByteReader 覆盖整份 bytes（含尾部摘要）；游标位置由 bodyLen 收口，绝不读进摘要区。
+        val inStream = ByteReader(bytes)
         val magic = ByteArray(MAGIC.length).also { inStream.readFully(it) }
         require(String(magic, Charsets.US_ASCII) == MAGIC) {
             ".erbm magic 不符（期望 $MAGIC）—— 整包拒绝；注意 legacy `ERBM` 属 M2-4 转码面"
@@ -229,7 +224,7 @@ object ErbModuleContainer {
             val key = readString(inStream)
             val hash = readString(inStream)
             require(key.isNotEmpty() && hash.isNotEmpty()) { ".erbm 签名记录的键或指纹为空 —— 整包拒绝" }
-            val norm = key.uppercase(Locale.ROOT)
+            val norm = key.uppercase()
             require(signatures.put(norm, hash) == null) {
                 ".erbm 签名键重复（$norm）—— 整包拒绝"
             }
@@ -237,11 +232,11 @@ object ErbModuleContainer {
         // v2 资源段：签名记录之后、记录区收口闸之前解析（段后余字节仍是「多余字节」）。
         // v1 旧包不解析段（签名区之后必须空，逐字节现行为）。
         var resources: ErbResourceIndex? = null
-        if (version == VERSION && inStream.available() > 0) {
-            val sectionStart = bodyLen - inStream.available()
+        if (version == VERSION && inStream.position < bodyLen) {
+            val sectionStart = inStream.position
             resources = ErbResourceSection.read(inStream, bytes, bodyLen, sectionStart)
         }
-        require(inStream.available() == 0) { ".erbm 记录区之后有多余字节 —— 整包拒绝" }
+        require(inStream.position == bodyLen) { ".erbm 记录区之后有多余字节 —— 整包拒绝" }
         return ErbModule(
             packageId,
             flags and FLAG_ALLOW_SUPER_CALLS != 0,
@@ -253,17 +248,22 @@ object ErbModuleContainer {
     }
 
     /**
-     * 文件式读取：整读一次建索引（短时峰值 = 容器尺寸），索引建成后取件走 pread
-     * （[ErbResourceIndex.rebindFile]，每次取件新开 FileChannel 即读即关）。
+     * 文件式读取（String 主面）：整读一次建索引（短时峰值 = 容器尺寸），索引建成后取件走
+     * [ErbResourceIndex.rebindFile]（文件 pread 取件路）。
      */
-    fun decodeFile(file: File): ErbModule {
-        require(file.length() <= MAX_CONTAINER_BYTES) {
-            ".erbm 容器超过上界 $MAX_CONTAINER_BYTES 字节（实为 ${file.length()}）—— 整包拒绝"
+    fun decodeFile(path: String): ErbModule {
+        val files = defaultFileSystemPort()
+        val size = files.size(path)
+        require(size <= MAX_CONTAINER_BYTES) {
+            ".erbm 容器超过上界 $MAX_CONTAINER_BYTES 字节（实为 $size）—— 整包拒绝"
         }
-        val module = decode(file.readBytes())
-        module.resources?.rebindFile(file.toPath())
+        val module = decode(files.readBytes(path))
+        module.resources?.rebindFile(path)
         return module
     }
+
+    /** 过渡重载：app 调用方迁移期仍传 [java.io.File]；主面为 String（K1-PD）。 */
+    fun decodeFile(file: java.io.File): ErbModule = decodeFile(file.path)
 
     // ------------------------------------------------------------------
     // 写侧校验
@@ -293,7 +293,7 @@ object ErbModuleContainer {
             require(key.isNotEmpty() && hash.isNotEmpty()) {
                 "模块 [$pkg] 的签名记录键或指纹为空 —— 整包拒绝"
             }
-            require(key == key.uppercase(Locale.ROOT)) {
+            require(key == key.uppercase()) {
                 "模块 [$pkg] 的签名键 [$key] 未大写归一 —— 整包拒绝"
             }
         }
@@ -307,7 +307,7 @@ object ErbModuleContainer {
     // 记录编码
     // ------------------------------------------------------------------
 
-    private fun writeMeta(out: DataOutputStream, m: FuncMeta) {
+    private fun writeMeta(out: ByteWriter, m: FuncMeta) {
         out.writeInt(m.index)
         writeString(out, m.key)
         writeString(out, m.name)
@@ -330,7 +330,7 @@ object ErbModuleContainer {
         writeString(out, m.position)
     }
 
-    private fun readMeta(inStream: DataInputStream): FuncMeta {
+    private fun readMeta(inStream: ByteReader): FuncMeta {
         val index = inStream.readInt()
         require(index >= 0) { ".erbm 的 FuncMeta.index 为负（$index）—— 整包拒绝" }
         val key = readString(inStream)
@@ -367,25 +367,24 @@ object ErbModuleContainer {
         )
     }
 
-    private fun writeString(out: DataOutputStream, value: String) {
+    private fun writeString(out: ByteWriter, value: String) {
         val bytes = value.toByteArray(Charsets.UTF_8)
         require(bytes.size <= MAX_STRING_BYTES) { "字符串超过 $MAX_STRING_BYTES 字节 —— 整包拒绝" }
         out.writeInt(bytes.size)
-        out.write(bytes)
+        out.writeBytes(bytes)
     }
 
-    private fun readString(inStream: DataInputStream): String {
+    private fun readString(inStream: ByteReader): String {
         val len = readCount(inStream, MAX_STRING_BYTES, "字符串长度")
         val bytes = ByteArray(len).also { inStream.readFully(it) }
         return String(bytes, Charsets.UTF_8)
     }
 
-    private fun readCount(inStream: DataInputStream, max: Int, what: String): Int {
+    private fun readCount(inStream: ByteReader, max: Int, what: String): Int {
         val n = inStream.readInt()
         require(n >= 0 && n <= max) { ".erbm 的 $what 越界（$n，上界 $max）—— 整包拒绝" }
         return n
     }
 
-    private fun sha256(bytes: ByteArray): ByteArray =
-        MessageDigest.getInstance("SHA-256").digest(bytes)
+    private fun sha256(bytes: ByteArray): ByteArray = defaultHashingPort().sha256(bytes)
 }

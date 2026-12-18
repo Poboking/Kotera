@@ -1,6 +1,7 @@
 package com.eratw.port.core.proc
 
 import com.eratw.port.core.fn.BuiltinHost
+import kotlin.concurrent.Volatile
 
 /**
  * 会话期**屏幕像素**读数（LIVE-REFLOW）：`CLIENTWIDTH()` / `CLIENTHEIGHT()` 的活数据源。
@@ -130,6 +131,6 @@ internal object ScriptPixels {
         if (deviceFontPixelSize == scriptFontPixelSize) return devicePx
         val numerator = devicePx * scriptFontPixelSize.toLong()
         val denominator = deviceFontPixelSize.toLong()
-        return Math.floorDiv(numerator + denominator - 1L, denominator)
+        return (numerator + denominator - 1L).floorDiv(denominator)
     }
 }

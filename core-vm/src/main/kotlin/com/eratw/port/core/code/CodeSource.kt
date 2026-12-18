@@ -213,6 +213,12 @@ class MappedCodeSource(
 
     override val pageCount: Int get() = maxOf(1, ((wordCount.toLong() + pageWords - 1) / pageWords).toInt())
 
+    /**
+     * 公共 [page] 缓存：保持「返回数组可被调用方长期只读持有」的原契约，驱逐时新建数组
+     * （不覆写旧数组）。槽数从 64 扩到 128（16 KiB/页 ⇒ 2 MiB 上限），降低真实代码
+     * 跨函数跳转与嵌套 VM 的缺页率；VM 主循环改走 `Vm` 自有的多槽可复用页缓存
+     * （见 [Vm] 的 privatePageCache，避免与嵌套 VM 共享同一数组槽）。
+     */
     override fun page(pageIndex: Int): IntArray {
         require(pageIndex >= 0 && pageIndex < pageCount) { "页号越界($pageIndex)，共 $pageCount 页" }
         val slot = pageIndex % PAGE_CACHE_SLOTS
@@ -325,14 +331,14 @@ class MappedCodeSource(
 
     private companion object {
         /**
-         * 页缓存槽数（64 × 16 KiB = 1 MiB 常驻）。
+         * 公共页缓存槽数（128 × 16 KiB = 2 MiB 常驻上限）。
          *
-         * 原为 8 槽（128 KiB）。JFR（`perf3.jfr`）实测 `page()` 占应用采样 **8.9%**
-         * （其中 miss 路径 `page` line 207 占 6.4%）：`CHARA_MOVEMENT` 这类「按角色逐个
-         * 调函数」的循环在几百个函数的首页之间来回跳，8 槽直接映射被冲干净，每次 miss
-         * 都要重搬 16 KiB 再逐字小端解释。槽数抬到 64 后热函数的首页能整批常驻，
-         * 代价是 1 MiB 堆（装载峰值 393 MiB / 576 MiB，余量充足）。
+         * 原为 8 槽，后扩到 64 槽（1 MiB）。JFR（`perf3.jfr`）实测 `page()` 占应用采样 8.9%
+         * （miss 路径占 6.4%）：`CHARA_MOVEMENT` 这类按角色逐个调函数的循环在几百个函数的
+         * 首页间来回跳，8 槽直接映射被冲干净。2026-12 采样仍见 boot 期
+         * `MappedCodeSource.page` 253 MB 分配（跨页 miss 新建 16 KiB 数组），现扩到 128 槽；
+         * VM 主循环另走 `Vm` 私有 256 槽可复用页缓存（不分配新数组、不与嵌套 VM 抢槽）。
          */
-        const val PAGE_CACHE_SLOTS = 64
+        const val PAGE_CACHE_SLOTS = 128
     }
 }

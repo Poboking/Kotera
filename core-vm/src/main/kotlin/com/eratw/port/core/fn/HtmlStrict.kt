@@ -1,7 +1,8 @@
 package com.eratw.port.core.fn
 
 import com.eratw.port.core.err.CodeEE
-import java.util.Locale
+import com.eratw.port.core.host.PortNumberFormat
+import com.eratw.port.core.host.TextCase
 
 /**
  * `HtmlManager.HtmlLength`（HtmlManager.cs:168-182）的**严格**口径解析器。
@@ -535,7 +536,7 @@ internal class HtmlStrictParser(
 
     /** `b/i/u/s/br/nobr` 一旦带任何尾部内容就是「设置了属性」（:1071-1074、:1082-1085、:1089-1092）。 */
     private fun isAttrlessName(raw: String): Boolean {
-        val n = raw.lowercase(Locale.ROOT)
+        val n = TextCase.lower(raw)
         return n == "b" || n == "i" || n == "u" || n == "s" || n == "br" || n == "nobr"
     }
 
@@ -580,7 +581,7 @@ internal class HtmlStrictParser(
     // -----------------------------------------------------------------------
 
     private fun openTag(raw: String, attrs: List<Pair<String, String>>?) {
-        when (raw.lowercase(Locale.ROOT)) {
+        when (TextCase.lower(raw)) {
             "b" -> styleOpen(raw, STYLE_BOLD, attrs)
             "i" -> styleOpen(raw, STYLE_ITALIC, attrs)
             "u" -> styleOpen(raw, STYLE_UNDERLINE, attrs)
@@ -627,7 +628,7 @@ internal class HtmlStrictParser(
         val key = attrs[0].first
         val value = attrs[0].second
         if (!key.equals("align", ignoreCase = true)) throw CodeEE(msgCanNotInterpretPAttr(key))
-        when (unescape(value).lowercase(Locale.ROOT)) {
+        when (TextCase.lower(unescape(value))) {
             "left" -> align = ALIGN_LEFT
             "center" -> align = ALIGN_CENTER
             "right" -> align = ALIGN_RIGHT
@@ -651,7 +652,7 @@ internal class HtmlStrictParser(
         var face: String? = null
         val seen = HashSet<String>()
         for ((k, rawValue) in attrs) {
-            val key = k.lowercase(Locale.ROOT)
+            val key = TextCase.lower(k)
             if (!seen.add(key)) throw CodeEE(msgDuplicateAttr(raw, k))
             val value = unescape(rawValue)
             when (key) {
@@ -701,7 +702,7 @@ internal class HtmlStrictParser(
         var ypos: MixedNum? = null
         val seen = HashSet<String>()
         for ((k, rawValue) in attrs) {
-            val key = k.lowercase(Locale.ROOT)
+            val key = TextCase.lower(k)
             if (!seen.add(key)) throw CodeEE(msgDuplicateAttr(raw, k))
             val value = unescape(rawValue)
             when (key) {
@@ -735,7 +736,7 @@ internal class HtmlStrictParser(
         val seen = HashSet<String>()
         if (attrs != null) {
             for ((k, rawValue) in attrs) {
-                val key = k.lowercase(Locale.ROOT)
+                val key = TextCase.lower(k)
                 if (!seen.add(key)) throw CodeEE(msgDuplicateAttr(raw, k))
                 val value = unescape(rawValue)
                 when (key) {
@@ -859,7 +860,7 @@ internal class HtmlStrictParser(
         var bcolor: Int? = null
         val seen = HashSet<String>()
         for ((k, rawValue) in attrs) {
-            val key = k.lowercase(Locale.ROOT)
+            val key = TextCase.lower(k)
             if (!seen.add(key)) throw CodeEE(msgDuplicateAttr(raw, k))
             val value = unescape(rawValue)
             when (key) {
@@ -873,7 +874,7 @@ internal class HtmlStrictParser(
         if (params == null) throw CodeEE(msgNotSetAttr(raw, "param"))
         if (type == null) throw CodeEE(msgNotSetAttr(raw, "type"))
         flush()
-        val sb = StringBuilder("<shape type='").append(type!!.lowercase(Locale.ROOT))
+        val sb = StringBuilder("<shape type='").append(TextCase.lower(type!!))
         sb.append("' param='")
         params!!.forEachIndexed { i, p ->
             // ConsoleShapePart.cs:20-31：原始 num 原样输出、px 项补 "px" 后缀，
@@ -893,7 +894,7 @@ internal class HtmlStrictParser(
         }
         sb.append('>')
         if (measuring) {
-            group.add(shapeGroupNode(type!!.lowercase(Locale.ROOT), params!!, sb.toString()))
+            group.add(shapeGroupNode(TextCase.lower(type!!), params!!, sb.toString()))
         }
         if (collectRows) runs.add(HtmlPrintRun(HtmlRunKind.SHAPE, sb.toString(), currentStyle(), curButton))
     }
@@ -1030,7 +1031,7 @@ internal class HtmlStrictParser(
         val seen = HashSet<String>()
         if (attrs != null) {
             for ((k, rawValue) in attrs) {
-                val key = k.lowercase(Locale.ROOT)
+                val key = TextCase.lower(k)
                 if (!seen.add(key)) throw CodeEE(msgDuplicateAttr(raw, k))
                 val attrValue = unescape(rawValue)
                 when (key) {
@@ -1071,9 +1072,9 @@ internal class HtmlStrictParser(
         if (flagClearButton) throw CodeEE(msgNestedTag("clearbutton"))
         if (attrs != null) {
             for ((k, rawValue) in attrs) {
-                val key = k.lowercase(Locale.ROOT)
+                val key = TextCase.lower(k)
                 if (key != "notooltip") throw CodeEE(msgCanNotInterpretAttrName(raw, k))
-                val value = unescape(rawValue).lowercase(Locale.ROOT)
+                val value = TextCase.lower(unescape(rawValue))
                 if (value == "true") {
                     flagClearButtonTooltip = true
                 } else if (value != "false") {
@@ -1089,7 +1090,7 @@ internal class HtmlStrictParser(
     // -----------------------------------------------------------------------
 
     private fun closeTag(raw: String) {
-        val name = raw.lowercase(Locale.ROOT)
+        val name = TextCase.lower(raw)
         val styleBit = when (name) {
             "b" -> STYLE_BOLD
             "i" -> STYLE_ITALIC
@@ -1255,7 +1256,9 @@ internal class HtmlStrictParser(
 
     /** `HtmlManager.GetColorToString`（:856-862）：`#RRGGBB` 六位大写。 */
     private fun colorString(rgb: Int): String {
-        val hex = (rgb and 0xFFFFFF).toString(16).uppercase(Locale.ROOT)
+        val hex = TextCase.upper(
+            (rgb and PortNumberFormat.RGB_24BIT_MASK).toString(PortNumberFormat.HEX_RADIX),
+        )
         return "#" + "0".repeat(6 - hex.length) + hex
     }
 
@@ -1296,18 +1299,46 @@ internal class HtmlStrictParser(
     /**
      * [checkColor] 的取值形态：返回 `0xRRGGBB`（`<font color>` / `<div color>` 等要用它建样式帧）。
      * 校验分支与文案口径见 [checkColor] 的 KDoc，两者是同一段代码。
+     *
+     * **位数决定语义**（HM :1663-1688，原版 `stringToColorInt32` 的两支）：
+     * - 剥掉可选 `0x` 后 **≤ 6 位** → RGB 支，上限 `0xFFFFFF`，越界报 `CanNotInterpretNumValue`（HM :1674-1679）；
+     * - **7..8 位** → ARGB 支，原版用 `Convert.ToInt64` 取值、上限 `0xFFFFFFFF`、再 `unchecked((int)val)`（HM :1681-1688）。
+     *
+     * 越界文案是 `OoRColorValue`（HM :1676/:1685）而非 `CanNotInterpretNumValue`：前者是 CodeEE、
+     * 被 :1690-1693 的 `catch (CodeEE) { throw; }` 原样重抛，只有 Format/Overflow 才落到 :1694-1697。
+     *
+     * 本函数此前只有 RGB 支，于是 `#80FF0000` 这类**合法 ARGB** 被 [netParseInt32] 的十六进制支
+     * 回绕成负数（它本就以 `0xFFFFFFFF` 为界并在 :1398 截 32 位），再被 `num < 0` 判成越界 →
+     * **误抛 CodeEE**，而原版接受。这是校验面的缺陷，与 `<div color>` 的半透明能力同源
+     * （解析侧的对应缺陷见 `LineBufferConsoleSink.parseColor`）。
+     *
+     * 返回值仍取 **RGB 部分**：本层的 font / shape 消费点按 RGB 建样式帧，且原版 `SETCOLOR` 无 alpha 实参，
+     * 所以这里剥掉 alpha 不改变任何既有像素。font / shape 若要真吃 alpha 需先确认栅格与
+     * 填充是否留了通道（TODO(verify)：见交付报告「残余」），属另一笔，不在本面内断言。
+     * **div 的半透明不走本函数**——div 色值由 `LineBufferConsoleSink.parseColor` 产出并携带 alpha。
      */
     private fun colorToInt(value: String): Int {
         if (value.isEmpty()) throw CodeEE(ERR_COLOR_REQUIRED)
         if (value[0] == '#') {
-            val digits = value.substring(1)
+            // HM :1663-1667：先剥可选的 "0x"/"0X"，**再**按剩余位数分两支（:1672）。
+            // 剥离走 [stripHtmlColorHexPrefix]（与 LineBufferConsoleSink 同源，不写第二份）。
+            val digits = stripHtmlColorHexPrefix(value.substring(1))
             // :1692 `Convert.ToInt32(text, 16)`：认 `0x` 前缀（`#0x90EE90` 是合法颜色，
             // 语料 DLC/透视图优化.ERB:11-12 就在用），不认空白与十六进制负号。见 htmlUnescape 旁的
             // netParseInt32 实测表。
-            val num = netParseInt32(digits, 16) ?: throw CodeEE(msgBadNumValue(digits))
-            // 原版把 OoRColorValue 抛在 try 内，被同一个裸 catch 吞掉 → 实际报 CanNotInterpretNumValue
-            if (num < 0 || num > 0xFFFFFF) throw CodeEE(msgBadNumValue(digits))
-            return num
+            if (digits.length <= RGB_HEX_DIGITS) {
+                // RGB 支（HM :1672-1680）：`Convert.ToInt32(digits, 16)`。<=6 位恒落 0..0xFFFFFF，
+                // 越界分支实际不可达，仍按原版保留（文案是 OoRColorValue，不是 CanNotInterpret）。
+                val num = netParseInt32(digits, HEX_RADIX) ?: throw CodeEE(msgBadNumValue(digits))
+                if (num < 0 || num > RGB_MAX_VALUE) throw CodeEE(msgOutOfRangeColor(digits))
+                return num
+            }
+            // ARGB 支（HM :1681-1688）：`Convert.ToInt64(digits, 16)` → 越 0xFFFFFFFF 报
+            // OoRColorValue → `unchecked((int)val)` 截 32 位。9 位以上真的会走到越界，
+            // 16 个 F 会回绕成负数（-1 < 0）同样越界，17 位以上才是解析失败。
+            val wide = netParseInt64Hex(digits) ?: throw CodeEE(msgBadNumValue(digits))
+            if (wide < 0L || wide > ARGB_MAX_VALUE) throw CodeEE(msgOutOfRangeColor(digits))
+            return wide.toInt() and RGB_MASK
         }
         ColorNames.rgb(value)?.let { return it } // :1705-1706：FromName 认得（A > 0）即通过
         if (ColorNames.isTransparent(value)) throw CodeEE(ERR_TRANSPARENT) // :1708-1710
@@ -1558,3 +1589,24 @@ private fun msgInvalidColorName2(value: String): String =
 
 /** `Error.CanNotInterpretNumValue`（:821） */
 private fun msgBadNumValue(value: String): String = "${value}无法被解析为数值"
+
+/**
+ * `Error.OoRColorValue`（`lang/emuera-zhs.xml:861`）＝「{0}超出了正常颜色值的范围」。
+ *
+ * HM :1676-1677 / :1685-1686 的越界分支抛的是 **CodeEE**，而 :1690-1693 是
+ * `catch (CodeEE) { throw; }` —— **原样重抛**，只有非 CodeEE（Format/Overflow）才被
+ * :1694-1697 转成 CanNotInterpretNumValue。故越界文案必须用它，而不是后者。
+ */
+private fun msgOutOfRangeColor(value: String): String = "${value}超出了正常颜色值的范围"
+
+/** RGB 写法的十六进制位数上限：<= 此值按 RGB 判越界，> 此值按 ARGB 放行（HM :1672）。 */
+private const val RGB_HEX_DIGITS = 6
+
+/** RGB 上界（HM :1676 的 `i > 0xFFFFFF`）。 */
+private const val RGB_MAX_VALUE = 0xFFFFFF
+
+/** 取 RGB 低 24 位（本层 font / shape 按 RGB 建样式帧，见 colorToInt 的 KDoc）。 */
+private const val RGB_MASK = 0xFFFFFF
+
+/** ARGB 支上界（HM :1685 的 `val > 0xFFFFFFFF`）。 */
+private const val ARGB_MAX_VALUE = 0xFFFFFFFFL

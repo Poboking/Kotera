@@ -149,7 +149,7 @@ class HeapCompositionProbeTest {
     private fun field(target: Any?, name: String): Any? {
         if (target == null) return null
         var c: Class<*>? = target.javaClass
-        while (c != null && c != Any::class.java) {
+        while (c != null && c != Any::class) {
             val f = runCatching { c.getDeclaredField(name) }.getOrNull()
             if (f != null) {
                 return runCatching {
@@ -166,7 +166,7 @@ class HeapCompositionProbeTest {
     private fun fieldByType(target: Any?, type: Class<*>): Any? {
         if (target == null) return null
         var c: Class<*>? = target.javaClass
-        while (c != null && c != Any::class.java) {
+        while (c != null && c != Any::class) {
             for (f in c.declaredFields) {
                 if (f.type == type) {
                     return runCatching {
@@ -648,7 +648,7 @@ class HeapCompositionProbeTest {
             val tMeta = System.nanoTime()
             val p0 = m.procAlloc()
             val mm0 = m.mainAlloc()
-            metadataRef = BootMetadata.read(metaFile)
+            metadataRef = BootMetadata.read((metaFile).toString())
             winsS.add(WinRow("meta.侧车解析", m.procAlloc() - p0, m.mainAlloc() - mm0,
                 (System.nanoTime() - tMeta) / 1_000_000))
             rMeta = HeapMeter.settled()

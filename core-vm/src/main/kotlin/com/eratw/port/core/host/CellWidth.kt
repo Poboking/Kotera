@@ -52,6 +52,21 @@ package com.eratw.port.core.host
  */
 data class ImageSizePx(val widthPx: Int, val heightPx: Int)
 
+/**
+ * `<img src='…'>` 的**文件图**尺寸查询口（`RuntimeAux` 槽 [IMAGE_SIZE_QUERY_SLOT]）。
+ *
+ * 为什么需要它：`<img>` 的 `src` 在原版走 `GameImageFiles`（`ConsoleImagePart.cs:60-70` 查文件），
+ * 与运行时 `SpritePool` 是两套来源。移植侧的控制台折行只接了 `SpritePool`，文件图一律查不到 ⇒
+ * 图明明画得出来，文本层却仍按 AltText 打印 `<img src=…>` 字面标签（2026-12-12 神签页实测）。
+ * 渲染装配（`ScreenAssembly`）在会话构造后把 [JvmImageFrames] 的查询登记进该槽，控制台折行现读。
+ */
+fun interface ImageSizeQuery {
+    fun sizeOf(name: String): ImageSizePx?
+}
+
+/** [ImageSizeQuery] 在 `RuntimeAux` 里的槽名（渲染装配登记，控制台折行现读）。 */
+const val IMAGE_SIZE_QUERY_SLOT = "imgsize"
+
 object CellWidth {
 
     /** 半角字符占格数。 */
@@ -73,13 +88,49 @@ object CellWidth {
      */
     const val TAB_CELLS = 8
 
+    /** 增补平面起始码位（`U+10000`）；达到该值的码位占 2 个 UTF-16 码元。 */
+    private const val SUPPLEMENTARY_CODE_POINT = 0x10000
+
+    /** 代理对编码常量：高代理起点 `0xD800`、低代理起点 `0xDC00`、低位宽 10 bit、偏移 `0x10000`。 */
+    private const val HIGH_SURROGATE_START = 0xD800
+    private const val LOW_SURROGATE_START = 0xDC00
+    private const val SURROGATE_BITS = 10
+
+    /**
+     * 单个码位占几个 UTF-16 码元（纯 Kotlin 等价 `java.lang.Character.charCount`）：
+     * `cp >= [SUPPLEMENTARY_CODE_POINT]`（增补平面）返回 [FULL]，其余（含负数、孤立代理）返回 [HALF]。
+     * 与 JDK 实现逐位等价（`Character.charCount` 本体即 `codePoint >= MIN_SUPPLEMENTARY_CODE_POINT ? 2 : 1`）。
+     */
+    private fun charCount(cp: Int): Int = if (cp >= SUPPLEMENTARY_CODE_POINT) FULL else HALF
+
+    /**
+     * `i` 处的码位（纯 Kotlin 等价 `String.codePointAt`）。
+     *
+     * 不说「直接调 `String.codePointAt`」的原因：那个函数在 common stdlib 里是 **internal**，
+     * iOS/Native 与 common 主源集都编不过（2026-12-12 macOS CI 实测 `Cannot access ...
+     * it is internal in file`）。语义照 JDK：高位代理 + 紧随低位代理才合成增补码位，
+     * 孤立代理按单个码元返回自己的值。
+     */
+    private fun codePointAt(text: String, index: Int): Int {
+        val high = text[index]
+        if (high.isHighSurrogate() && index + 1 < text.length) {
+            val low = text[index + 1]
+            if (low.isLowSurrogate()) {
+                return SUPPLEMENTARY_CODE_POINT +
+                    ((high.code - HIGH_SURROGATE_START) shl SURROGATE_BITS) +
+                    (low.code - LOW_SURROGATE_START)
+            }
+        }
+        return high.code
+    }
+
     /**
      * 单个码位的 **CP932 字节数**占格（[of] 的口径）。
      *
      * 只接受**完整码位**（`String.codePointAt` 的返回值），不接受 UTF-16 代理项：
      * 单独传一个代理项半会落进「其余一律全角」按 2 格计（与 [isFullWidth] 的判据一致）；
      * 把一个增补平面字符按两个代理项分别传入会得到 4 格，按码位传入才是 2 格。
-     * 遍历一律用 `i += Character.charCount(cp)`，见 [of]。
+     * 遍历一律用 `i += charCount(cp)`（纯 Kotlin 等价 `Character.charCount`），见 [of]。
      *
      * **TAB 在这里是 1 格**（CP932 单字节），这是字节数口径的正确读数；显示宽度请用
      * [displayCodePoint]（TAB = [TAB_CELLS] 格）。
@@ -119,9 +170,9 @@ object CellWidth {
         var w = 0
         var i = 0
         while (i < text.length) {
-            val cp = text.codePointAt(i)
+            val cp = codePointAt(text, i)
             w += displayCodePoint(cp)
-            i += Character.charCount(cp)
+            i += charCount(cp)
         }
         return w
     }
@@ -135,9 +186,9 @@ object CellWidth {
         var w = 0
         var i = 0
         while (i < text.length) {
-            val cp = text.codePointAt(i)
+            val cp = codePointAt(text, i)
             w += ofCodePoint(cp)
-            i += Character.charCount(cp)
+            i += charCount(cp)
         }
         return w
     }
@@ -206,9 +257,9 @@ object CellWidth {
                     // 串尾（记 0 格），而 div 锚点游标按文本计 —— 同一个 sink 两把尺。
                     var j = i
                     while (j < s.length) {
-                        val cp = s.codePointAt(j)
+                        val cp = codePointAt(s, j)
                         w += displayCodePoint(cp)
-                        j += Character.charCount(cp)
+                        j += charCount(cp)
                     }
                     break
                 }
@@ -260,9 +311,9 @@ object CellWidth {
                     continue
                 }
             }
-            val cp = s.codePointAt(i)
+            val cp = codePointAt(s, i)
             w += displayCodePoint(cp)
-            i += Character.charCount(cp)
+            i += charCount(cp)
         }
         return w
     }

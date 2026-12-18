@@ -406,7 +406,7 @@ interface ConsoleSink {
     // 因此**样式状态只允许存在于实现方一份**：宿主侧的样式快照必须由这些读数派生
     // （见 `core/fn/Builtins.kt` 的 `consoleStyleOf`），另立一份字段表必然与打印路径分叉
     // ——同一个 sink 写入、另一个对象回答读取，就是 M4-D 收过的那笔债。
-    // 缺省值取原版的**出厂态**（未 SETCOLOR / 未 SETFONT / LEFT / None），不追踪样式的
+    // 缺省值取原版的**出厂态**（未 SETCOLOR / 未 SETFONT / LEFT / Normal），不追踪样式的
     // 宿主照缺省回答即可，不伪造。
     // ------------------------------------------------------------------
 
@@ -436,9 +436,12 @@ interface ConsoleSink {
     /**
      * 当前重绘状态，**已折减成两态**：0 = None、1 = Normal
      * （spec: ConsoleRedraw.cs:6-10 的枚举序；折减规则 EmueraConsole.cs:1693-1707）。
+     * 出厂态 = **Normal(1)**（`EmueraConsole.cs:1762` `ConsoleRedraw redraw = ConsoleRedraw.Normal`），
+     * 不是 None —— 脚本里 `PREV_REDRAW = CURRENTREDRAW()`（如 `DLC/开锁系统.ERB:78`）拿到的是 1，
+     * 收尾 `REDRAW PREV_REDRAW` 才会把 `REDRAW 0` 关掉的发布闸恢复回 Normal。
      * `CURRENTREDRAW` = `redraw != 0 ? 1 : 0`（FunctionMethodCreator.cs:3804）。
      */
-    val redraw: Int get() = 0
+    val redraw: Int get() = 1
 
     /** HTML 片段渲染（HTML_PRINT；option=附加渲染选项）。spec: EmueraConsole.PrintHtml */
     fun printHtml(text: String, option: Boolean)

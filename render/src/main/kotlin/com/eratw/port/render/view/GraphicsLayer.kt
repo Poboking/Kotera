@@ -1,3 +1,4 @@
+/** C 档：java.util.concurrent.ConcurrentLinkedQueue/atomic.AtomicLong（JVM 并发原语）+ core.host jvmMain 依赖，待并发端口化。 */
 package com.eratw.port.render.view
 
 import com.eratw.port.core.host.CbgLayerSnapshot

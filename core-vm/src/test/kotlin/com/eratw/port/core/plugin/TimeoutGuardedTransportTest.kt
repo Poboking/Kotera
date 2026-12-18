@@ -1,7 +1,8 @@
 package com.eratw.port.core.plugin
 
-import java.util.concurrent.Executor
-import java.util.concurrent.RejectedExecutionException
+import com.eratw.port.spi.ExecutorPort
+import com.eratw.port.spi.ExecutorRejectedException
+import com.eratw.port.spi.jvm.JvmExecutorPort
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -24,7 +25,7 @@ import kotlin.test.assertTrue
  */
 class TimeoutGuardedTransportTest {
 
-    private val pool = ChatExecutors.daemonPool("chat-timeout-test")
+    private val pool = JvmExecutorPort(corePoolSize = 2, threadNamePrefix = "chat-timeout-test")
 
     @Test
     fun `快请求原样返回`() {
@@ -90,7 +91,12 @@ class TimeoutGuardedTransportTest {
 
     @Test
     fun `池拒绝给 BUSY 而不是排队`() {
-        val rejecting = Executor { throw RejectedExecutionException("full") }
+                val rejecting = object : ExecutorPort {
+            override fun submit(task: () -> Unit): Long = throw ExecutorRejectedException("full")
+            override fun schedule(delayMillis: Long, task: () -> Unit) = throw ExecutorRejectedException("full")
+            override fun shutdown() {}
+            override fun awaitTermination(timeoutMillis: Long): Boolean = true
+        }
         val transport = TimeoutGuardedTransport({ _, _, _, _ -> "ok" }, timeoutMs = 2_000, executor = rejecting)
         val error = assertFailsWith<ChatTransportException> {
             transport.complete("https://x.example/v1", "k", "m", "p")
