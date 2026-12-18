@@ -27,11 +27,18 @@ class ByteReader(
     private val bytes: ByteArray,
     offset: Int = 0,
     private val order: ByteOrder = ByteOrder.BIG_ENDIAN,
+    private val limit: Int = bytes.size,
 ) {
+    init {
+        require(offset in 0..limit && limit <= bytes.size) {
+            "ByteReader 范围非法: offset=$offset limit=$limit size=${bytes.size}"
+        }
+    }
+
     var position: Int = offset
         private set
 
-    val remaining: Int get() = bytes.size - position
+    val remaining: Int get() = limit - position
 
     fun readUnsignedByte(): Int {
         val value = readUnsignedByteAt(position)
@@ -40,7 +47,7 @@ class ByteReader(
     }
 
     fun readUnsignedShort(): Int {
-        checkRange(bytes, position, SHORT_BYTES)
+        ensureRange(position, SHORT_BYTES)
         val value = if (order == ByteOrder.LITTLE_ENDIAN) {
             (bytes[position].toInt() and MASK_U8) or
                 ((bytes[position + 1].toInt() and MASK_U8) shl SHIFT_8)
@@ -78,12 +85,12 @@ class ByteReader(
     }
 
     fun readUnsignedByteAt(offset: Int): Int {
-        checkRange(bytes, offset, BYTE_BYTES)
+        ensureRange(offset, BYTE_BYTES)
         return bytes[offset].toInt() and MASK_U8
     }
 
     fun readIntAt(offset: Int): Int {
-        checkRange(bytes, offset, INT_BYTES)
+        ensureRange(offset, INT_BYTES)
         return if (order == ByteOrder.LITTLE_ENDIAN) {
             (bytes[offset].toInt() and MASK_U8) or
                 ((bytes[offset + 1].toInt() and MASK_U8) shl SHIFT_8) or
@@ -98,7 +105,7 @@ class ByteReader(
     }
 
     fun readLongAt(offset: Int): Long {
-        checkRange(bytes, offset, LONG_BYTES)
+        ensureRange(offset, LONG_BYTES)
         return if (order == ByteOrder.LITTLE_ENDIAN) {
             var value = 0L
             for (i in 0 until LONG_BYTES) {
@@ -115,8 +122,14 @@ class ByteReader(
     }
 
     fun readBytesAt(offset: Int, length: Int): ByteArray {
-        checkRange(bytes, offset, length)
+        ensureRange(offset, length)
         return bytes.copyOfRange(offset, offset + length)
+    }
+
+        private fun ensureRange(offset: Int, length: Int) {
+        require(offset >= 0 && length >= 0 && offset + length <= limit) {
+            "ByteReader 越界: offset=$offset length=$length size=$limit"
+        }
     }
 
     private companion object {
@@ -130,11 +143,7 @@ class ByteReader(
     }
 }
 
-private fun checkRange(bytes: ByteArray, offset: Int, length: Int) {
-    require(offset >= 0 && length >= 0 && offset + length <= bytes.size) {
-        "ByteReader 越界: offset=$offset length=$length size=${bytes.size}"
-    }
-}
+
 
 /** 解码 DataInput 风格 modified UTF-8（NUL 编码为 0xC0 0x80；代理项各占 3 字节）。 */
 private fun decodeModifiedUtf8(raw: ByteArray): String {

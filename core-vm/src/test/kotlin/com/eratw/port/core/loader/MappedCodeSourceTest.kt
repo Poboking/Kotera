@@ -308,7 +308,7 @@ class MappedCodeSourceTest {
         warmUp(dir)
 
         val file = dir.resolve("big.erbc")
-        Files.write(file, ErbcWriter.encode(bigProgram(200_000)))
+        Files.write(file, ErbcWriter.encode(bigProgram(500_000)))
         val fileBytes = Files.size(file)
 
         // loadFile：整份字节 + code/lines 两个 IntArray 都进堆

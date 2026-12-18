@@ -65,7 +65,7 @@ class ConsoleBridgeReadForwardTest {
         assertNull(bridge.fontName)
         assertNull(bridge.defaultFontName)
         assertEquals(Alignment.LEFT, bridge.alignment)
-        assertEquals(0, bridge.redraw)
+        assertEquals(1, bridge.redraw, "delegate 缺席时按出厂态 Normal=1（EmueraConsole.cs:1762）")
         // 既有四个读成员的历史口径不动（同一回落形态）：
         assertEquals(0L, bridge.lineCount)
         assertEquals(0, bridge.fontStyle)

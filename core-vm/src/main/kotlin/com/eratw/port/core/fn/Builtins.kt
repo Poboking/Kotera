@@ -101,7 +101,8 @@ interface BuiltinHost {
      * MapDataTableMethods.nextRowId 仍消费 java.time.ZoneId），新代码一律用本方法 + PortTime；
      * 待这两个旧消费方迁到偏移秒后，删除 [zoneId] 与其 java.time 依赖（需组长接线）。
      */
-    fun zoneOffsetSeconds(epochMillis: Long): Int = JvmClockPort().zoneOffsetSeconds(epochMillis)
+    fun zoneOffsetSeconds(epochMillis: Long): Int =
+        zoneId().rules.getOffset(java.time.Instant.ofEpochMilli(epochMillis)).totalSeconds
 
     /**
      * 过渡桥：JVM 时区对象注入点，仅供尚未迁到 [zoneOffsetSeconds] 的旧消费方使用

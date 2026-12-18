@@ -110,13 +110,14 @@ object PortChars {
     /**
      * Unicode 类别编号（等价 `Character.getType`）。
      *
-     * [CharCategory] 的枚举从 `UPPERCASE_LETTER` 起排，而 JDK 常量从 1 起排、0 留给
-     * `UNASSIGNED` ⇒ 取 `ordinal + 1`，并把 `UNASSIGNED` 归 0。
+     * Kotlin [CharCategory] 的枚举序（`UNASSIGNED` 起、`ordinal` 0..29）与 JDK
+     * `Character` 常量值同序，`ordinal` 直接就是常量值；不能再 `+ 1`，否则
+     * `OTHER_LETTER`（5）会被误判成 `NON_SPACING_MARK`（6），CJK/假名的步进被归零。
      */
     fun getType(codePoint: Int): Int {
         if (codePoint < 0 || codePoint >= SUPPLEMENTARY_CODE_POINT) return UNASSIGNED
         val category = codePoint.toChar().category
-        return if (category == CharCategory.UNASSIGNED) UNASSIGNED else category.ordinal + 1
+        return if (category == CharCategory.UNASSIGNED) UNASSIGNED else category.ordinal
     }
 
     /**

@@ -110,15 +110,19 @@ class CharacterTableReserveTest {
             a.writeInt("NO", idx(i.toLong()), (i + 1).toLong())
             a.writeInt("CFLAG", idx(i.toLong(), 2), (i * 5).toLong())
         }
-        // 轮 B：同一终态，但多走一段「建 100 只、再删 100 只」的扩容历史（容量被推得更远）。
+        // 轮 B：同一终态，但多走一段「超过 A 当前容量后再删回」的扩容历史（容量被推得更远）。
+        // 16 MiB 字节预算下 stock 列宽可能已经容纳 256 行空尾，固定 +100 不再保证触发扩容；
+        // 按 A 的实际容量动态多建 capA - 129 行即可必然越过 A 的容量。
+        val capA = a.characters.allocatedCapacity
+        val extra = capA - 130 + 1
         val b = VariableStore(initialCharaCapacity = 1)
         repeat(130) { i ->
             b.addPseudoCharacter()
             b.writeInt("NO", idx(i.toLong()), (i + 1).toLong())
             b.writeInt("CFLAG", idx(i.toLong(), 2), (i * 5).toLong())
         }
-        repeat(100) { b.addPseudoCharacter() }
-        repeat(100) { k -> b.deleteCharacter(229L - k) }
+        repeat(extra) { b.addPseudoCharacter() }
+        repeat(extra) { k -> b.deleteCharacter((130 + extra - 1 - k).toLong()) }
 
         // 前提自证：两轮**容量确实不同**，可观测行逐格相同 —— 否则这条哈希对照什么都没测。
         assertNotEquals(a.characters.allocatedCapacity, b.characters.allocatedCapacity,

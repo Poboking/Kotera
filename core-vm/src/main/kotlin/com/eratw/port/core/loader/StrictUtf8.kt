@@ -136,6 +136,63 @@ internal object StrictUtf8 {
         return true
     }
 
+    /**
+     * 首个非法 UTF-8 序列的**起始字节下标**（绝对偏移，`from..from+len` 内）；整段合法返回 -1。
+     * 与 [isWellFormed] 同一套 RFC 3629 判定，供解码失败定位实际坏字节。
+     */
+    fun firstInvalidOffset(
+        src: ByteArray,
+        from: Int,
+        len: Int,
+    ): Int {
+        var i = from
+        val end = from + len
+        while (i < end) {
+            val b0 = src[i].toInt() and 0xFF
+            if (b0 < 0x80) { i++; continue }
+            when (b0) {
+                in 0xC2..0xDF -> {
+                    if (i + 1 >= end || !cont(src[i + 1])) return i
+                    i += 2
+                }
+                0xE0 -> {
+                    if (i + 2 >= end) return i
+                    val b1 = src[i + 1].toInt() and 0xFF
+                    if (b1 < 0xA0 || b1 > 0xBF || !cont(src[i + 2])) return i
+                    i += 3
+                }
+                in 0xE1..0xEC, 0xEE, 0xEF -> {
+                    if (i + 2 >= end || !cont(src[i + 1]) || !cont(src[i + 2])) return i
+                    i += 3
+                }
+                0xED -> {
+                    if (i + 2 >= end) return i
+                    val b1 = src[i + 1].toInt() and 0xFF
+                    if (b1 < 0x80 || b1 > 0x9F || !cont(src[i + 2])) return i
+                    i += 3
+                }
+                0xF0 -> {
+                    if (i + 3 >= end) return i
+                    val b1 = src[i + 1].toInt() and 0xFF
+                    if (b1 < 0x90 || b1 > 0xBF || !cont(src[i + 2]) || !cont(src[i + 3])) return i
+                    i += 4
+                }
+                in 0xF1..0xF3 -> {
+                    if (i + 3 >= end || !cont(src[i + 1]) || !cont(src[i + 2]) || !cont(src[i + 3])) return i
+                    i += 4
+                }
+                0xF4 -> {
+                    if (i + 3 >= end) return i
+                    val b1 = src[i + 1].toInt() and 0xFF
+                    if (b1 < 0x80 || b1 > 0x8F || !cont(src[i + 2]) || !cont(src[i + 3])) return i
+                    i += 4
+                }
+                else -> return i
+            }
+        }
+        return -1
+    }
+
     private fun cont(b: Byte): Boolean {
         val v = b.toInt() and 0xFF
         return v in 0x80..0xBF

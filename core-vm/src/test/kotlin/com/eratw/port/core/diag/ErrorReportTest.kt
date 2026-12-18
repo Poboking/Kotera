@@ -494,7 +494,7 @@ class ErrorReportTest {
         val inner = NoSuchMethodError("android.icu.util.ULocale")
         val mid = ExceptionInInitializerError(inner)
         val outer = RuntimeException("wrapper", mid)
-        assertEquals("java.lang.NoSuchMethodError：android.icu.util.ULocale", ErrorReport.rootCauseOf(outer))
+        assertEquals("NoSuchMethodError：android.icu.util.ULocale", ErrorReport.rootCauseOf(outer))
     }
 
     @Test
@@ -510,7 +510,7 @@ class ErrorReportTest {
         a.initCause(b) // a→b→a 回环
         val root = ErrorReport.rootCauseOf(a)
         // 回环里最远走到 b 即停；不死循环、不抛
-        assertEquals("java.lang.RuntimeException：b", root)
+        assertEquals("RuntimeException：b", root)
     }
 
     @Test
@@ -530,7 +530,7 @@ class ErrorReportTest {
                 "  at core.config.ConfigSpecTable.<clinit>",
             ),
         ).render()
-        assertTrue(report.contains("根因：java.lang.NoSuchMethodError：boot chart failure"), "根因行必须上屏（vivo 排障缺口）")
+        assertTrue(report.contains("根因：NoSuchMethodError：boot chart failure"), "根因行必须上屏（vivo 排障缺口）")
         assertTrue(report.contains("[异常栈（含因果链）]"))
         assertTrue(report.contains("  at core.config.ConfigSpecTable.<clinit>"))
     }

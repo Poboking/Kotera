@@ -159,8 +159,19 @@ private fun absDigits(value: Long): String =
     if (value == Long.MIN_VALUE) "9223372036854775808" else kotlin.math.abs(value).toString()
 
 /** 远离零舍入（非负 floor(x+0.5)、负向 ceil(x-0.5)），等价 BigDecimal HALF_UP 对 tie 的处理。 */
-private fun roundAwayFromZero(d: Double): Double =
-    if (d >= 0.0) kotlin.math.floor(d + HALF_UNIT) else kotlin.math.ceil(d - HALF_UNIT)
+private fun roundAwayFromZero(d: Double): Double {
+    if (d.isNaN() || d.isInfinite()) return d
+    // 不能直接写 floor(d + 0.5)：0.49999999999999994 + 0.5 在 double 下进位成 1.0。
+    // 先取 floor 再比较小数部分，tie 时按正负远离零。
+    val floor = kotlin.math.floor(d)
+    val frac = d - floor
+    return when {
+        frac < 0.5 -> floor
+        frac > 0.5 -> floor + 1.0
+        d >= 0.0 -> floor + 1.0
+        else -> floor
+    }
+}
 
 private fun formatDecimalNumber(value: Long, precision: Int): String {
     val digits = absDigits(value)
@@ -1672,7 +1683,7 @@ internal fun registerPure(r: BuiltinRegistry) {
         when (val v = requiredValueArg(a, 0, "TOFLOAT")) {
             is Value.FloatV -> v.v
             is Value.IntV -> v.v.toDouble()
-            is Value.StrV -> toFloatOfString(v.v, langCodecOf(c))
+            is Value.StrV -> toFloatOfString(v.v, langCodecOf(c), currentNumberCulture())
         }
     }
     // spec: FunctionMethodCreator.cs:5558-5595 StrChangeStyleMethod

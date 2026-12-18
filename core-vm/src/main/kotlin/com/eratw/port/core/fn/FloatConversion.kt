@@ -197,16 +197,20 @@ private fun specialValueOrNull(t: String, sym: NumberCulture): Double? {
 }
 
 /** JVM 过渡重载：旧测试以 `java.util.Locale` 传入文化符号集。 */
-internal fun parseDoubleCurrentCulture(s: String, locale: java.util.Locale): Double? {
+internal fun parseDoubleCurrentCulture(s: String, locale: java.util.Locale): Double? =
+    parseDoubleCurrentCulture(s, numberCultureOf(locale))
+
+/** JVM 当前默认 Locale 对应的数字文化符号（common 层无 Locale，由调用方注入）。 */
+internal fun currentNumberCulture(): NumberCulture = numberCultureOf(java.util.Locale.getDefault())
+
+/** JVM [java.util.Locale] → 端口 [NumberCulture]。 */
+internal fun numberCultureOf(locale: java.util.Locale): NumberCulture {
     val sym = java.text.DecimalFormatSymbols.getInstance(locale)
-    return parseDoubleCurrentCulture(
-        s,
-        NumberCulture(
-            decimalSeparator = sym.decimalSeparator,
-            groupingSeparator = sym.groupingSeparator,
-            minusSign = sym.minusSign,
-            nanSymbol = sym.getNaN(),
-            infinitySymbol = sym.getInfinity(),
-        ),
+    return NumberCulture(
+        decimalSeparator = sym.decimalSeparator,
+        groupingSeparator = sym.groupingSeparator,
+        minusSign = sym.minusSign,
+        nanSymbol = sym.getNaN(),
+        infinitySymbol = sym.getInfinity(),
     )
 }

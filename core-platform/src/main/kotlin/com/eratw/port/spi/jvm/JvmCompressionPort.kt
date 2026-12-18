@@ -174,24 +174,73 @@ class JvmCompressionPort : CompressionPort {
     }
 
     override fun gzipInflatePrefix(data: ByteArray, offset: Int, maxOutputBytes: Int): GzipPrefix {
+        require(maxOutputBytes >= 0) { "maxOutputBytes 不能为负: $maxOutputBytes" }
+        if (maxOutputBytes == 0) return GzipPrefix(ByteArray(0), reachedLimit = true)
+        val headerEnd = gzipHeaderEnd(data, offset)
+        val inflater = Inflater(true)
         try {
-            GZIPInputStream(ByteArrayInputStream(data, offset, data.size - offset)).use { ins ->
-                return readGzipPrefix(ins, maxOutputBytes)
+            inflater.setInput(data, headerEnd, data.size - headerEnd)
+            val out = ByteArray(maxOutputBytes)
+            var total = 0
+            while (total < maxOutputBytes && !inflater.finished()) {
+                val n = try {
+                    inflater.inflate(out, total, maxOutputBytes - total)
+                } catch (e: DataFormatException) {
+                    throw PortIoException("GZip 头解压失败：${e.message}", e)
+                }
+                if (n > 0) {
+                    total += n
+                    continue
+                }
+                if (inflater.needsDictionary()) {
+                    throw PortIoException("GZip 头解压失败：需要预置字典", null)
+                }
+                if (inflater.needsInput()) {
+                    // raw deflate 未到流尾就耗尽输入：截断流按损坏处理（与旧 GZIPInputStream EOF 口径一致）。
+                    throw PortIoException("GZip 头解压失败：压缩流提前结束", null)
+                }
             }
-        } catch (e: IOException) {
-            throw PortIoException("GZip 头解压失败：${e.message}", e)
+            return GzipPrefix(out.copyOf(total), total >= maxOutputBytes)
+        } finally {
+            inflater.end()
         }
     }
 
-    private fun readGzipPrefix(ins: GZIPInputStream, maxOutputBytes: Int): GzipPrefix {
-        val out = ByteArray(maxOutputBytes)
-        var total = 0
-        while (total < maxOutputBytes) {
-            val n = ins.read(out, total, maxOutputBytes - total)
-            if (n < 0) break
-            total += n
+    /**
+     * 跳过 gzip 成员头（RFC 1952：10 字节固定头 + FEXTRA/FNAME/FCOMMENT/FHCRC），
+     * 返回 raw deflate 起点。只解前缀，不要求 deflate 尾与 CRC/ISIZE 完整。
+     */
+    private fun gzipHeaderEnd(data: ByteArray, offset: Int): Int {
+        fun bad(msg: String): Nothing = throw PortIoException("GZip 头解压失败：$msg", null)
+        if (offset < 0 || data.size - offset < 10) bad("gzip 头不足 10 字节")
+        if (data[offset] != 0x1f.toByte() || data[offset + 1] != 0x8b.toByte() || data[offset + 2] != 0x08.toByte()) {
+            bad("gzip 魔数或压缩方法不符")
         }
-        return GzipPrefix(out.copyOf(total), total >= maxOutputBytes)
+        val flags = data[offset + 3].toInt() and 0xFF
+        if (flags and 0xE0 != 0) bad("保留标志位非零: 0x${flags.toString(16)}")
+        var p = offset + 10
+        if (flags and 0x04 != 0) { // FEXTRA
+            if (p + 2 > data.size) bad("FEXTRA 长度缺失")
+            val xlen = (data[p].toInt() and 0xFF) or ((data[p + 1].toInt() and 0xFF) shl 8)
+            p += 2 + xlen
+            if (p > data.size) bad("FEXTRA 越界")
+        }
+        if (flags and 0x08 != 0) { // FNAME
+            while (p < data.size && data[p].toInt() != 0) p++
+            if (p >= data.size) bad("FNAME 未终止")
+            p++
+        }
+        if (flags and 0x10 != 0) { // FCOMMENT
+            while (p < data.size && data[p].toInt() != 0) p++
+            if (p >= data.size) bad("FCOMMENT 未终止")
+            p++
+        }
+        if (flags and 0x02 != 0) { // FHCRC
+            p += 2
+            if (p > data.size) bad("FHCRC 越界")
+        }
+        if (p > data.size) bad("gzip 头越界")
+        return p
     }
 
     override fun gzipDeflateWithHeader(body: ByteArray, header: ByteArray, level: Int): ByteArray {

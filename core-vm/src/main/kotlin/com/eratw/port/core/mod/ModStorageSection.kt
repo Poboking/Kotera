@@ -24,7 +24,8 @@ class ModStorageSection(
         require(dataVersion >= 0) { "dataVersion 不能为负：$dataVersion" }
     }
 
-    val entries: Map<String, ModValue?> = LinkedHashMap(entries).toMap()
+    val entries: Map<String, ModValue?> =
+        java.util.Collections.unmodifiableMap(LinkedHashMap(entries))
 
     fun isTombstone(key: String): Boolean = entries.containsKey(key) && entries[key] == null
 
@@ -191,7 +192,7 @@ object ModStorageSectionCodec {
             sections += ModStorageSection(packageId, entries, packageId !in knownPackages, dataVersion)
         }
         if (input.remaining != 0) fail(ModStorageFormatException.Reason.TRAILING_DATA, input.offset, "Trailing ${input.remaining} bytes")
-        return sections.toList()
+        return java.util.Collections.unmodifiableList(sections)
     }
 
     private fun utf8(text: String, label: String, textCodec: TextCodecPort): ByteArray {
@@ -308,7 +309,13 @@ object ModStorageSectionCodec {
             val text = try {
                 textCodec.decodeStrictOrThrow(slice, 0, size, TextCharset.UTF8)
             } catch (error: PortIoException) {
-                fail(ModStorageFormatException.Reason.INVALID_UTF8, start, "Invalid UTF-8 in $label", error)
+                val bad = com.eratw.port.core.loader.StrictUtf8.firstInvalidOffset(slice, 0, size)
+                fail(
+                    ModStorageFormatException.Reason.INVALID_UTF8,
+                    start + if (bad >= 0) bad else 0,
+                    "Invalid UTF-8 in $label",
+                    error,
+                )
             }
             offset += size
             return text to bytes.copyOfRange(start, offset)

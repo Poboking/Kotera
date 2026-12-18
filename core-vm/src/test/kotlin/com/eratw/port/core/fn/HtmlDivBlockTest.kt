@@ -80,12 +80,12 @@ class HtmlDivBlockTest {
         assertEquals(180, block.widthPx, "width px 原值（CDP :129）")
         assertEquals(50, block.heightPx, "height px 原值（CDP :130）")
         assertEquals(0, block.depth, "depth 缺省 0（HM :1237）")
-        assertEquals(0x363636, block.backgroundColor, "color → 块底色（CDP :70）")
+        assertEquals(0xFF363636.toInt(), block.backgroundColor, "color → 块底色 ARGB（CDP :70）")
         assertEquals(listOf(2, 2, 2, 2), block.border, "border='2px' 1 值展开 CSS 序（Utils.cs:252-256）")
         assertEquals(listOf(10, 10, 10, 10), block.padding)
         assertEquals(listOf(4, 4, 4, 4), block.radius)
         assertEquals(
-            listOf(0xA5A5A5, 0xA5A5A5, 0xA5A5A5, 0xA5A5A5),
+            listOf(0xFFA5A5A5.toInt(), 0xFFA5A5A5.toInt(), 0xFFA5A5A5.toInt(), 0xFFA5A5A5.toInt()),
             block.borderColors,
             "bcolor 单值展开成四值表（HM :1337-1340 → ParseParam4IntNum :336-341）；" +
                 "序列化侧按值相等折回 1 值（Utils.cs:429-432）",
@@ -155,8 +155,8 @@ class HtmlDivBlockTest {
         assertEquals(78, block.heightPx)
         assertEquals(-1, block.depth, "负 depth = 画在正文之后（EmueraConsole.cs:1830 的降序里排最末）")
         assertEquals(listOf(3, 4, 3, 4), block.padding, "padding 2 值展开 [v0,v1,v0,v1]（Utils.cs:258-262）")
-        assertEquals(listOf(0x888888, 0x888888, 0x888888, 0x888888), block.borderColors)
-        assertEquals(0x112233, block.backgroundColor)
+        assertEquals(listOf(0xFF888888.toInt(), 0xFF888888.toInt(), 0xFF888888.toInt(), 0xFF888888.toInt()), block.borderColors)
+        assertEquals(0xFF112233.toInt(), block.backgroundColor)
     }
 
     // ===== D5：SubDivisionWidth 派生（量宽面不可观测 + 几何面在场） =====
@@ -262,7 +262,7 @@ class HtmlDivBlockTest {
         assertEquals(1, rows.size, "缓冲路径整段一行")
         val block = rows[0].divBlocks.single()
         assertEquals(1, block.depth)
-        assertEquals(0x646464, block.backgroundColor)
+        assertEquals(0xFF646464.toInt(), block.backgroundColor)
         assertEquals(-50, block.xOffsetPx)
         assertEquals(0, block.children.size, "空内容 → 无子行")
         assertTrue(block.isEscaped, "Bottom=20 > 行高 19 → 逃逸（有绘制面）")

@@ -255,6 +255,14 @@ class MappedCodeSource(
         private set
 
     /**
+     * VM 私有页缓存（[Vm] 的 privatePageCache）登记命中的入口：私有缓存复用同一页算法但不经过
+     * [page]，若不在这里补记，取证计数会在 H7 路径上恒为 0，掩盖真实的页缓存命中率。
+     */
+    internal fun notePrivatePageAccess(hit: Boolean) {
+        if (hit) cacheHits++ else cacheMisses++
+    }
+
+    /**
      * 原地填充（PERF 2026-10-27 第五批）：与 [page] 同一段读取逻辑，只是不建数组。
      * 供 VM 用它自己的常驻页缓冲调用，见 [CodeSource.supportsFillPage]。
      */

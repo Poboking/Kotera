@@ -76,9 +76,9 @@ class HtmlInputAudit2Test {
         assertEquals("0x无法被解析为数值", h2Error("<font color='#0x'>A</font>"))
         // 十六进制负号在原版是 ArgumentException（实测 "-10" base 16 失败）→ 同一文案
         assertEquals("-1无法被解析为数值", h2Error("<font color='#-1'>A</font>"))
-        // 32 位回绕后为负/超 0xFFFFFF → OoRColorValue 被裸 catch 吞掉 → CanNotInterpretNumValue
-        assertEquals("FFFFFFFF无法被解析为数值", h2Error("<font color='#FFFFFFFF'>A</font>"))
-        assertEquals("1234567无法被解析为数值", h2Error("<font color='#1234567'>A</font>"))
+        // HM :1681-1688：7..8 位走 ARGB 支（Convert.ToInt64 + unchecked int），不再是 RGB 支错误
+        assertEquals(0xFFFFFF, h2Run("<font color='#FFFFFFFF'>A</font>").style.fore)
+        assertEquals(0x234567, h2Run("<font color='#1234567'>A</font>").style.fore)
     }
 
     @Test

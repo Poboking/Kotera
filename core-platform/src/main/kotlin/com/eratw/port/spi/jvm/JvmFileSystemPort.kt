@@ -30,14 +30,19 @@ import java.nio.file.StandardOpenOption
 @Suppress("TooManyFunctions")
 class JvmFileSystemPort : FileSystemPort {
 
-    override fun exists(path: String): Boolean = Files.exists(Path.of(path))
+    // 探针方法（exists/isFile/isDirectory/size/list）对齐 java.io.File 口径：非法路径
+    // （Windows 上尾随空格/点等 InvalidPathException）按「不存在」处理，不向调用方抛。
+    override fun exists(path: String): Boolean =
+        runCatching { Files.exists(Path.of(path)) }.getOrDefault(false)
 
-    override fun isFile(path: String): Boolean = Files.isRegularFile(Path.of(path))
+    override fun isFile(path: String): Boolean =
+        runCatching { Files.isRegularFile(Path.of(path)) }.getOrDefault(false)
 
-    override fun isDirectory(path: String): Boolean = Files.isDirectory(Path.of(path))
+    override fun isDirectory(path: String): Boolean =
+        runCatching { Files.isDirectory(Path.of(path)) }.getOrDefault(false)
 
     override fun size(path: String): Long {
-        val target = Path.of(path)
+        val target = runCatching { Path.of(path) }.getOrNull() ?: return MISSING_SIZE
         if (!Files.exists(target)) return MISSING_SIZE
         return try {
             Files.size(target)
@@ -67,7 +72,7 @@ class JvmFileSystemPort : FileSystemPort {
     }
 
     override fun list(path: String): List<String> {
-        val dir = Path.of(path)
+        val dir = runCatching { Path.of(path) }.getOrNull() ?: return emptyList()
         if (!Files.isDirectory(dir)) return emptyList()
         return try {
             Files.list(dir).use { stream ->

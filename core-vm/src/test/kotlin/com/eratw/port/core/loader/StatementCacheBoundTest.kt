@@ -143,6 +143,10 @@ class StatementCacheBoundTest {
             val pinnedIndex = 4_096 + 3
             val pinnedFirst = program.statement(pinnedIndex)
             program.pinStatementIdentities(intArrayOf(pinnedIndex))
+            // 条目预算按实际物化条数记账：先把第 0/1 块补满，再由 touchBlock2 填满第 2 块，
+            // 总数 12,288 > 预算 8,192 才会触发块级逐出。
+            for (i in 1 until 4_096) program.statement(i)
+            for (i in 4_096 until 8_192) program.statement(i)
 
             touchBlock2(program)
             assertTrue(
@@ -187,14 +191,17 @@ class StatementCacheBoundTest {
     // 装置
     // ==================================================================
 
-    /** 摸进第 1 块（下标 4,096）：块级 LRU 只看块，填 1 条就把 `liveBlocks` 加一。 */
+    /**
+     * 填满第 1 块（下标 4,096..8,191）：条目预算按**实际物化条数**记账
+     * （`StatementBlockLru.runtimeEntryBudget`），只摸每条块首 1 条不会触发逐出。
+     */
     private fun touchBlock1(program: Program) {
-        program.statement(4_096)
+        for (i in 4_096 until 8_192) program.statement(i)
     }
 
-    /** 摸进第 2 块（下标 8,192）⇒ 块数 3 > 预算 2 ⇒ 逐出最冷块。 */
+    /** 填满第 2 块（下标 8,192..12,287）⇒ 3 块全填满共 12,288 条 > 预算 8,192 ⇒ 逐出最冷块。 */
     private fun touchBlock2(program: Program) {
-        program.statement(8_192)
+        for (i in 8_192 until 12_288) program.statement(i)
     }
 
     /**

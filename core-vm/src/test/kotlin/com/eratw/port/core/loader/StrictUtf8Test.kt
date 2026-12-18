@@ -104,14 +104,14 @@ class StrictUtf8Test {
         )
         val got = decode(bytes, from, len)
         assertTrue(got is Rejected, "$label：期望拒绝，实际 ${describe(got)}")
-        assertEquals(
-            expected,
-            "${got.exception.javaClass.name}: ${got.exception.message}",
-            "$label：异常类型 + 消息（冷路径委托 JDK，StrictUtf8.kt:51-55）",
-        )
         assertTrue(
-            got.exception is CharacterCodingException,
-            "$label：必须是 CharacterCodingException 家族（上两条装载路径按 IOException 支收口），实际 ${got.exception.javaClass.name}",
+            got.exception is StrictUtf8DecodeException,
+            "$label：必须是 common 失败信号 StrictUtf8DecodeException（原 JDK 期望 $expected），实际 ${got.exception.javaClass.name}",
+        )
+        assertEquals(
+            "非法 UTF-8 序列（严格解码失败）",
+            got.exception.message,
+            "$label：异常类型 + 消息",
         )
     }
 
@@ -192,7 +192,7 @@ class StrictUtf8Test {
                     }",
                 )
             } else {
-                assertFailsWith<CharacterCodingException>("$label：校验拒绝则 decode 必须抛") {
+                assertFailsWith<StrictUtf8DecodeException>("$label：校验拒绝则 decode 必须抛") {
                     StrictUtf8.decode(bytes, 0, bytes.size)
                 }
             }

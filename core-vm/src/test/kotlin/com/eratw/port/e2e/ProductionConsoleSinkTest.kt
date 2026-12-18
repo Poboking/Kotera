@@ -77,7 +77,7 @@ class ProductionConsoleSinkTest {
         assertEquals(listOf(255, 255, 0), s.focus.toList(), "Config.FocusColor = FromArgb(255,255,0)（ConfigData.cs:70，基准 :266）")
         assertEquals("黑体", s.fontName, "宿主环境字体名（基准 :280）")
         assertEquals(0, s.alignment, "CURRENTALIGN 的编号：0=LEFT（DisplayLineAlignment.cs:5-7）")
-        assertEquals(0, s.redraw, "ConsoleRedraw.None（ConsoleRedraw.cs:8-9）")
+        assertEquals(1, s.redraw, "ConsoleRedraw.Normal（EmueraConsole.cs:1762）")
 
         // 状态只有一份：样式调用落到生产 sink，快照读回来的也是它，门面不留影子
         c.setForeColor(1, 2, 3)

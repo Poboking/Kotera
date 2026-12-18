@@ -186,7 +186,7 @@ object ErbModuleContainer {
             ".erbm 容器 SHA-256 摘要不符（传输损坏 / 被单独替换过）—— 整包拒绝"
         }
         // ByteReader 覆盖整份 bytes（含尾部摘要）；游标位置由 bodyLen 收口，绝不读进摘要区。
-        val inStream = ByteReader(bytes)
+        val inStream = ByteReader(bytes, limit = bodyLen)
         val magic = ByteArray(MAGIC.length).also { inStream.readFully(it) }
         require(String(magic, Charsets.US_ASCII) == MAGIC) {
             ".erbm magic 不符（期望 $MAGIC）—— 整包拒绝；注意 legacy `ERBM` 属 M2-4 转码面"

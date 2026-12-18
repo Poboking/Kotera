@@ -175,14 +175,15 @@ import com.eratw.port.spi.HostEnvPort
  *   本类也不重复回填。
  */
 class GameSession(
-    private val sessionIdentity: SessionIdentity,
-    private val sessionRuntime: SessionRuntime,
-    private val sessionUi: SessionUi,
+    sessionIdentity: SessionIdentity,
+    sessionRuntime: SessionRuntime,
+    sessionUi: SessionUi,
 ) {
     // ---- 会话标识 / Mod 补丁身份面（源自 [SessionIdentity]） ----
+    // 注意：三只装配数据袋只作构造期输入，不作属性保存；尤其 metadata 是装配期输入，
+    // 保存 sessionIdentity 会把整个 BootMetadata 钉到会话生命周期（BootMetadataLazyTest）。
     val gameRoot = sessionIdentity.gameRoot
     val program = sessionIdentity.program
-    private val metadata = sessionIdentity.metadata
     val modsDirectory = sessionIdentity.modsDirectory
     val baseProgramSha256 = sessionIdentity.baseProgramSha256
     private val functionDispatch = sessionIdentity.functionDispatch
@@ -323,7 +324,7 @@ class GameSession(
         // RT2 G2：Mod 链非旁路装配时，配对校验的对象必须同步换成运行期三视图里的
         // metas / program；否则会拿 base 侧车去校验链接产物，出现「校验过了但表是旧的」。
         // 核心层 ModChainRuntimePlan.fromLinked 已自检稠密下标覆盖，这里只复核不重造。
-        val initMetas: List<FuncMeta> = modChain?.functionTable?.all() ?: metadata.functions
+        val initMetas: List<FuncMeta> = modChain?.functionTable?.all() ?: sessionIdentity.metadata.functions
         val initProgram: Program = modChain?.program ?: program
         require(initMetas.isNotEmpty()) {
             "侧车缺少函数元数据（functions 段为空）：没有它 FunctionTable 认不出任何函数，" +
@@ -400,7 +401,7 @@ class GameSession(
      * 只留这一列、不留整份 [BootMetadata]：`fileByKey` / `#DIM` 原文 / 宏表等段在装配后
      * 没有运行期读者（见类注释的处置表），而 `SourceMap` 只需要「函数下标 → position」。
      */
-    private val debugPositions: List<String?> = debugPositionsOf(metadata)
+    private val debugPositions: List<String?> = debugPositionsOf(sessionIdentity.metadata)
 
     private fun debugPositionsOf(meta: BootMetadata): List<String?> {
         val n = program.functions.size
@@ -803,6 +804,7 @@ class GameSession(
     val saveWiring: SaveWiring
 
     init {
+        val metadata = sessionIdentity.metadata
         // 0) mods 补丁装载（R7-C4，CONTRACT-R7-C §2/C4）。必须在 #DIM 注册（第 5 步）、
         //    语句规范化（7b）与 ProcessRuntime（第 8 步）之前：overlay Program 要替换
         //    [program] 进运行期，补丁的私有 #DIM / 标签 / 数据节要拼进各装配段。

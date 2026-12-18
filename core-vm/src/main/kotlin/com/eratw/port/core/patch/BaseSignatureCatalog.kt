@@ -58,7 +58,9 @@ object BaseSignatureCatalog {
 
     /** 段记录行关键字（`signature <KEY> <canonical>`；写侧 = erbcc `SignatureExport.RECORD` 同源）。 */
     const val RECORD = "signature"
-    private val B64_DEC = Base64.UrlSafe
+    // JDK getUrlDecoder 同时接受带/不带 '=' 补齐的 URL-safe Base64；写侧 erbcc 输出无补齐，
+    // 这里必须显式放开补齐可选，否则所有规范串都会解码失败、签名表恒空。
+    private val B64_DEC = Base64.UrlSafe.withPadding(Base64.PaddingOption.PRESENT_OPTIONAL)
 
     /** 一位形参的默认值：kind 为 '-'（无）/ 'L'（字面量）/ 'N'（非字面量原文）。 */
     data class SigDefault(val kind: Char, val text: String)

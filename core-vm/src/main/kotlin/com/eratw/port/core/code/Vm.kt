@@ -1793,6 +1793,7 @@ class VirtualMachine(
         // 的整段就是唯一一页（返回原数组本体），因此与改造前 `val code = program.code`
         // 取到的是同一块内存、同样的值。
         val source = program.codeSource
+        val mappedSource = source as? MappedCodeSource
         val pageWords = source.pageWords
         val instructionCount = program.instructionCount
         // 取指（PERF-PAGEFETCH 2026-10-30）：缺省 `pageBuf == null` ⇒ 跨页时取 [CodeSource.page]，
@@ -1838,6 +1839,7 @@ class VirtualMachine(
             privateCache[0] = first
             privateKeys[0] = 0
             pageLen = source.fillPage(0, first)
+            mappedSource?.notePrivatePageAccess(false)
             privateLens[0] = pageLen
             page = first
         } else if (pageBuf != null) {
@@ -1947,6 +1949,7 @@ class VirtualMachine(
                     val slot = p and PRIVATE_PAGE_MASK
                     val arr = privateCache[slot]
                     if (privateKeys[slot] == p && arr != null) {
+                        mappedSource?.notePrivatePageAccess(true)
                         page = arr
                         pageLen = privateLens[slot]
                     } else {
@@ -1957,6 +1960,7 @@ class VirtualMachine(
                             IntArray(need).also { privateCache[slot] = it }
                         }
                         pageLen = source.fillPage(p, out)
+                        mappedSource?.notePrivatePageAccess(false)
                         privateLens[slot] = pageLen
                         privateKeys[slot] = p
                         page = out

@@ -176,11 +176,19 @@ class LockWatchMountPinTest {
                 "$rel 的进度帧注入钟发数漂了（LineBufferConsoleSink 应恰 2 发 = 缺省实现 1 + " +
                     "KDoc 例文 1；ErbcStream 应 0 发），实读 $progressClock",
             )
+            // ErbcStream 的诊断时钟（`diagTiming` 门控，缺省关）：准入/解码/落账各 1 发 + 落账尾 1 发。
+            val diagClock = if (rel.endsWith("ErbcStream.kt")) {
+                Regex("if \\(timing\\) System\\.nanoTime\\(\\)|diagStoreNs \\+= System\\.nanoTime\\(\\) - decodeEnd")
+                    .findAll(text).count()
+            } else {
+                0
+            }
             val nano = Regex("System\\.nanoTime\\(\\)").findAll(text).count()
             assertEquals(
-                guards + acquired + records + progressClock, nano,
+                guards + acquired + records + progressClock + diagClock, nano,
                 "$rel 的 System.nanoTime() 总数应 = 守卫 $guards + 获锁 $acquired + 记录 $records + " +
-                    "进度帧注入钟 $progressClock = ${guards + acquired + records + progressClock}；实读 $nano —— " +
+                    "进度帧注入钟 $progressClock + 诊断钟 $diagClock = " +
+                    "${guards + acquired + records + progressClock + diagClock}；实读 $nano —— " +
                     "账外的那一发先核属不属于探针（探针必须守卫式，关时不取时钟），" +
                     "合法的功能钟照上行注释补进账本",
             )

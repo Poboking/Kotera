@@ -663,8 +663,9 @@ class ErbcRoundTripTest {
         val e = assertFailsWith<ErbcDecodeException> { ErbcReader.decode(badUtf8Container()) }
         assertTrue(e.message!!.contains("UTF-8"), e.message)
         assertTrue(
-            e.cause is CharacterCodingException,
-            "cause 应保留 JDK 的 CharacterCodingException，实为 ${e.cause}",
+            e.cause is com.eratw.port.spi.PortIoException ||
+                e.cause is com.eratw.port.core.loader.StrictUtf8DecodeException,
+            "cause 应保留严格解码失败信号，实为 ${e.cause}",
         )
     }
 
@@ -679,7 +680,7 @@ class ErbcRoundTripTest {
                 mapped.stringTable(ErbcFormat.SECTION_STRINGS)[0]
             }
             assertTrue(e.message!!.contains("UTF-8"), e.message)
-            assertTrue(e.cause is CharacterCodingException, "实为 ${e.cause}")
+            assertTrue(e.cause is com.eratw.port.core.loader.StrictUtf8DecodeException, "实为 ${e.cause}")
         }
 
         // 第二条路径：ErbcStreamDecoder 的全局串池（生产装载链）。顶层是带路径前缀的

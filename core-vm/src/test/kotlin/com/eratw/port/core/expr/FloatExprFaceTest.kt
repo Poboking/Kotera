@@ -90,18 +90,14 @@ class FloatExprFaceTest {
     }
 
     /**
-     * 整数值浮点字面量进 `{ }`：本仓按 JVM 口径给 `1.0`，fork 的 .NET `ToString()` 给 `1`。
-     *
-     * 这是**格式化面**的差（`TODO(verify)` 已写在 `FormStringTerm.formatCurlyBrace` 的 KDoc），
-     * 不是本契约第 1 条的判据：契约要的是「走浮点通道而不是被拒」。本仓其余浮点→字符串出口
-     * （`fn/XmlMethods.kt:140`、`proc/ProcessRuntime.kt:1713`、`sql/SqlMethods.kt:191`）都按
-     * JVM 形，单独在这一处换成 .NET 形会造成「同一台机器两种浮点文案」，故按现状钉住并写进
-     * 交付回执。断在值上：`前1.0后`。
+     * 整数值浮点字面量进 `{ }`：4.981 起 `FormStringTerm.formatCurlyBrace` 统一走
+     * `.NET` 口径 `DotNetDoubleFormat.format`（整值浮点不带 `.0`），与 fork 的 `ToString()`
+     * 对齐。断在值上：`前1后`。
      */
     @Test
-    fun `花括号内整值浮点按本仓 JVM 口径渲染`() {
+    fun `花括号内整值浮点按 NET 口径渲染`() {
         val e = parseOrThrow(listOf(f("前{1.0}后")))
-        assertEquals("前1.0后", evalStr(e))
+        assertEquals("前1后", evalStr(e))
     }
 
     /**

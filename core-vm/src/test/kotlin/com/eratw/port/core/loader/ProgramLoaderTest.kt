@@ -340,7 +340,7 @@ class ProgramLoaderTest {
                     ProgramLoader.load(bad)
                 }
                 assertSame(
-                    ErbcFormatException::class,
+                    ErbcFormatException::class.java,
                     e.javaClass.superclass,
                     "段 $sec 计数 $v 抛的必须是 Erbc 格式族异常，实际 ${e.javaClass.name}",
                 )

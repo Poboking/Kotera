@@ -366,13 +366,13 @@ class ConsoleStyleWiringTest {
     @Test
     fun `不追踪样式的宿主答出厂态而不是抛错`() {
         // NoopConsoleSink 的读出侧走 ConsoleSink 的接口缺省 = 原版出厂态：
-        // fore/back 未设置（回落 Config 两项）、样式 Regular、对齐 LEFT、REDRAW None。
+        // fore/back 未设置（回落 Config 两项）、样式 Regular、对齐 LEFT、REDRAW Normal=1。
         val h = Harness(NoopConsoleSink)
         assertEquals(PC_FORE, h.i("GETCOLOR"))
         assertEquals(PC_BACK, h.i("GETBGCOLOR"))
         assertEquals(PC_FOCU, h.i("GETFOCUSCOLOR"))
         assertEquals(0L, h.i("GETSTYLE"))
-        assertEquals(0L, h.i("CURRENTREDRAW"))
+        assertEquals(1L, h.i("CURRENTREDRAW"))
         // 字体名出厂值 = ConfigData.cs:65 的「ＭＳ ゴシック」；真机由 emuera.config 覆盖，
         // 走 LineBufferConsoleSink 的 defaultFontName 注入（本类黑体那条用例即该路径）。
         assertEquals(LineBufferConsoleSink.DEFAULT_FONT_NAME, h.s("GETFONT"))

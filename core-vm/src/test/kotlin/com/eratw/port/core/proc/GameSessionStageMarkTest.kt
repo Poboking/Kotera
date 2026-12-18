@@ -87,6 +87,7 @@ class GameSessionStageMarkTest {
                     "session.save",
                     "session.hosts",
                     "session.intern",
+                    "session.scopedVar",
                     "session.runtime",
                     "session.sidecar",
                     "session.tail",

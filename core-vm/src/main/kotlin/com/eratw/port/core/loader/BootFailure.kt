@@ -116,11 +116,20 @@ object BootFailures {
         var depth = 0
         var missing: java.nio.file.NoSuchFileException? = null
         var fileSystem: java.nio.file.FileSystemException? = null
+        var portMissing: com.eratw.port.spi.PortIoException? = null
+        var portIo: com.eratw.port.spi.PortIoException? = null
         var format: Throwable? = null
         while (node != null && depth < MAX_CAUSE_DEPTH) {
             val n = node
             if (missing == null && n is java.nio.file.NoSuchFileException) missing = n
             if (fileSystem == null && n is java.nio.file.FileSystemException) fileSystem = n
+            if (n is com.eratw.port.spi.PortIoException) {
+                if (n.kind == com.eratw.port.spi.PortIoKind.MISSING) {
+                    if (portMissing == null) portMissing = n
+                } else if (n.kind != com.eratw.port.spi.PortIoKind.INVALID_ENCODING && portIo == null) {
+                    portIo = n
+                }
+            }
             if (format == null && (n is ErbcFormatException || n is BootMetaFormatException)) format = n
             node = n.cause
             depth++
@@ -129,11 +138,20 @@ object BootFailures {
         if (missing != null) {
             return BootFailure(BootFailureKind.MISSING_ARTIFACT, missing.file ?: messageOf(missing))
         }
+        if (portMissing != null) {
+            return BootFailure(BootFailureKind.MISSING_ARTIFACT, messageOf(portMissing))
+        }
         if (fileSystem != null) {
             // 外层若是装载器包装（ErbcLoadException），它已经带了产物路径与「打开失败 / 映射 … 失败」；
             // 裸 FileSystemException 才按 ProgramLoader.fileBytes 的「读取失败（类型: 原因）」口径补全。
             val detail = (t as? ErbcFormatException)?.message?.takeIf { it.isNotBlank() }
                 ?: fileSystemDetail(fileSystem)
+            return BootFailure(BootFailureKind.MAPPING_FAILED, detail)
+        }
+        if (portIo != null) {
+            val detail = (t as? ErbcFormatException)?.message?.takeIf { it.isNotBlank() }
+                ?: (t as? BootMetaFormatException)?.message?.takeIf { it.isNotBlank() }
+                ?: messageOf(portIo)
             return BootFailure(BootFailureKind.MAPPING_FAILED, detail)
         }
         if (format != null) {
