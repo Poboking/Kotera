@@ -132,10 +132,11 @@ class MiniHtmlAuditTest {
         assertEquals(0x41, m.toRuns("<font color='#+41'>A</font>")[0].fore)
         assertEquals(0xFFFFFF, m.toRuns("<font color='#ffffff'>A</font>")[0].fore)
         // 越界 / 不可解析都在裸 catch 里转成 CanNotInterpretNumValue（HM :1690-1701）
-        expect(MiniHtmlErrorKind.COLOR_UNPARSABLE, "<font color='#0x+41'>A</font>")
+        // 4.981 先剥 0x 再按 Convert.ToInt32：`#0x+41` 剥完得 "+41" ⇒ 65；7/8 位按 ARGB 支解析。
+        assertEquals(0x41, m.toRuns("<font color='#0x+41'>A</font>")[0].fore)
         expect(MiniHtmlErrorKind.COLOR_UNPARSABLE, "<font color='#-ff'>A</font>")
-        expect(MiniHtmlErrorKind.COLOR_UNPARSABLE, "<font color='#1000000'>A</font>")
-        expect(MiniHtmlErrorKind.COLOR_UNPARSABLE, "<font color='#ffffffff'>A</font>") // 回绕成 -1
+        assertEquals(0, m.toRuns("<font color='#1000000'>A</font>")[0].fore)
+        assertEquals(0xFFFFFF, m.toRuns("<font color='#ffffffff'>A</font>")[0].fore)
         // 裸十六进制：能解析 ⇒ InvalidColorName2（HM :1712-1720），包括 0x 前缀形态
         expect(MiniHtmlErrorKind.COLOR_NAME_REJECTED, "<font color='0x41'>A</font>")
         expect(MiniHtmlErrorKind.COLOR_NAME_REJECTED, "<font color='ffff00'>A</font>")

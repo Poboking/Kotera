@@ -115,8 +115,9 @@ class MiniHtmlParserTest {
     fun `颜色错误分支`() {
         expect(MiniHtmlErrorKind.COLOR_REQUIRED, "<font color=''>A</font>")
         // 官方结构：越界分支在裸 catch 内，OoRColorValue 被转吞为 CanNotInterpretNumValue
-        // （HtmlManager.cs:1690-1701），照抄——COLOR_OUT_OF_RANGE 是原版死代码
-        expect(MiniHtmlErrorKind.COLOR_UNPARSABLE, "<font color='#1000000'>A</font>")
+        // （HtmlManager.cs:1690-1701），照抄——COLOR_OUT_OF_RANGE 是原版死代码；
+        // 7 位十六进制在 4.981 走 ARGB 支（0x01000000 ⇒ RGB 低 24 位 0），不是解析失败。
+        assertEquals(0, m.toRuns("<font color='#1000000'>A</font>")[0].fore)
         expect(MiniHtmlErrorKind.COLOR_UNPARSABLE, "<font color='#GG'>A</font>")
         expect(MiniHtmlErrorKind.COLOR_TRANSPARENT_UNSUPPORTED, "<font color='transparent'>A</font>")
         expect(MiniHtmlErrorKind.COLOR_NAME_REJECTED, "<font color='FFFF00'>A</font>")

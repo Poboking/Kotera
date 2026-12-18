@@ -57,8 +57,8 @@ class ImageLayerGeometryTest {
         )
         assertEquals(18f, box[0], "10 + 3 + 5")
         assertEquals(-178f, box[1], "200 + 20 - 500 + (120-20) + 2")
-        assertEquals(318f, box[2], "x + 宽")
-        assertEquals(-58f, box[3], "y + 高")
+        assertEquals(300f, box[2], "第三项是宽（不是 x + 宽）")
+        assertEquals(120f, box[3], "第四项是高（不是 y + 高）")
     }
 
     // ---------------------------------------------------------------
@@ -117,8 +117,8 @@ class ImageLayerGeometryTest {
         )
         assertEquals(18f, box[0], "10 + 3 + 5")
         assertEquals(62f, box[1], "120 - 20 - 2*20 + 2")
-        assertEquals(318f, box[2], "x + 宽")
-        assertEquals(182f, box[3], "y + 高")
+        assertEquals(300f, box[2], "第三项是宽（不是 x + 宽）")
+        assertEquals(120f, box[3], "第四项是高（不是 y + 高）")
     }
 
     // ---------------------------------------------------------------

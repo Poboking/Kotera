@@ -97,7 +97,8 @@ class MiniHtmlColorNamesTest {
      */
     @Test
     fun `两条原版怪癖未被收口动作改动`() {
-        expect(MiniHtmlErrorKind.COLOR_UNPARSABLE, "<font color='#1000000'>A</font>")
+        // 7 位十六进制按 4.981 的 ARGB 支解析：0x01000000 ⇒ 低 24 位 0。
+        assertEquals(0, m.toRuns("<font color='#1000000'>A</font>")[0].fore)
         expect(MiniHtmlErrorKind.COLOR_UNPARSABLE, "<font color='#GG'>A</font>")
         expect(MiniHtmlErrorKind.COLOR_NAME_REJECTED, "<font color='FFFF00'>A</font>")
         expect(MiniHtmlErrorKind.COLOR_NAME_REJECTED, "<font color='00ff00'>A</font>")

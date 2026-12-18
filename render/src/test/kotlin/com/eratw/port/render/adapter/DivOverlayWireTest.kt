@@ -47,7 +47,7 @@ class DivOverlayWireTest {
         depth: Int = 1,
         escaped: Boolean = true,
         relative: Boolean = true,
-        bg: Int? = 0x191970,
+        bg: Int? = 0xFF191970.toInt(),
         children: List<String> = emptyList(),
         sourceRange: IntRange = IntRange.EMPTY,
         sourceSegment: Int = 0,
@@ -250,7 +250,7 @@ class DivOverlayWireTest {
                 ),
                 divBlocks = listOf(
                     block(xOffsetPx = 200, depth = 1, children = listOf("块子行"), sourceRange = range),
-                    block(depth = -1, pointY = 19, bg = 0xFF0000),
+                    block(depth = -1, pointY = 19, bg = 0xFFFF0000.toInt()),
                 ),
             ),
             LineBufferConsoleSink.DisplayLine(

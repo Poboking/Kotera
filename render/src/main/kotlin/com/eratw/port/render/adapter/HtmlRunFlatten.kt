@@ -144,6 +144,10 @@ class HtmlRunFlatten(
 
     /** 当前这一笔展平的输出槽：单 run 接口指向 [scratch]，[flattenAll] 直接指向整行结果。 */
     private var out: MutableList<TextRun> = ArrayList()
+
+    /** 当前 run 在 [out] 里的起始下标：`flattenAll` 复用整行结果时，前序 run 已占的格只走
+     * [cursorSeed] 计一次，[padForPos] 的本地游标必须从本 run 的第一条输出起算，避免双算。 */
+    private var runStartIndex: Int = 0
     private val scratch = ArrayList<TextRun>()
     private val text = StringBuilder()
     private val fastAttrs = FastAttrs()
@@ -357,6 +361,7 @@ class HtmlRunFlatten(
     private fun flattenCore(run: TextRun, lineCursorCells: Int, target: MutableList<TextRun>) {
         out = target
         val before = target.size
+        runStartIndex = before
         text.setLength(0)
         graphicEmitted = false
         fore = run.fore
@@ -453,9 +458,10 @@ class HtmlRunFlatten(
      * 同一宽度式：图形段取 `InlineGraphic.widthCells`（负 space 照回退），
      * 文本段取 `Grid.cells`（TAB 展开后逐码元累加）。
      */
-    private fun cursorCellsOf(runs: List<TextRun>): Int {
+    private fun cursorCellsOf(runs: List<TextRun>, fromIndex: Int = 0): Int {
         var col = 0
-        for (r in runs) {
+        for (i in fromIndex until runs.size) {
+            val r = runs[i]
             col += r.graphic?.widthCells ?: Grid.cells(r.text)
         }
         return col
@@ -1466,7 +1472,7 @@ class HtmlRunFlatten(
         if (!posPending) return
         posPending = false
         val rel = tagPos ?: return
-        val gap = posTargetCells(rel) - (cursorSeed + cursorCellsOf(out))
+        val gap = posTargetCells(rel) - (cursorSeed + cursorCellsOf(out, runStartIndex))
         if (gap == 0) return
         out.add(
             TextRun(

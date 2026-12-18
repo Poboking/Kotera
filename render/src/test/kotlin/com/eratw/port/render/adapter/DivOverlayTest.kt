@@ -195,11 +195,13 @@ class DivOverlayTest {
     }
 
     @Test
-    fun `背景色补 alpha 透明底不画`() {
-        // CDP :70 的 `| 0xFF000000`；color<0（没写）→ Transparent → DrawBorder :76 跳过填充
+    fun `背景色保留调用方 alpha 透明底不画`() {
+        // HTMLDIV 解析层已按原版把 6 位色补成 0xFFRRGGBB；本层只透传 ARGB，
+        // 不再补 `| 0xFF000000`（否则会抹掉半透明块），color<0（没写）→ Transparent 不画填充。
         val plan = planner().plan(
             blocks = listOf(
                 block(widthPx = 10, heightPx = 38, bg = 0x363636),
+                block(widthPx = 10, heightPx = 38, bg = 0xFF363636.toInt()),
                 block(widthPx = 10, heightPx = 38, bg = null),
             ),
             anchorTopPx = 0,
@@ -209,8 +211,9 @@ class DivOverlayTest {
             visibleBottomLine = 40,
             anchorLineNo = 0,
         )
-        assertEquals(0xFF363636.toInt(), plan.all[0].backgroundArgb)
-        assertNull(plan.all[1].backgroundArgb, "Transparent 块不画底（DrawBorder :76 的判据）")
+        assertEquals(0x363636, plan.all[0].backgroundArgb, "背景色原样透传（含 alpha）")
+        assertEquals(0xFF363636.toInt(), plan.all[1].backgroundArgb)
+        assertNull(plan.all[2].backgroundArgb, "Transparent 块不画底（DrawBorder :76 的判据）")
     }
 
     @Test
