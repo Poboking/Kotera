@@ -1,4 +1,4 @@
-// surface v35
+// surface v37
 // 由 ModApiSurfaceSnapshotTest 反射生成，勿手改；类名/签名/KDoc 版本表三处联动。
 // 刷新：.\gradlew.bat -Deratw.refreshApiSurface=true :himera-api:test，然后按提示 bump VERSION 并补 KDoc。
 // 行格式：<类型> | <kind> 为类型行；成员行为 [static ]fun|val|field，JVM 名原样保留。
@@ -475,22 +475,12 @@ com.eratw.port.modapi.HasRelation | fun toString(): java.lang.String
 com.eratw.port.modapi.HasRelation | val kind: java.lang.String
 com.eratw.port.modapi.HasRelation | val other-NgPTAis: com.eratw.port.modapi.EntityId
 com.eratw.port.modapi.HasRelation | val outgoing: boolean
-com.eratw.port.modapi.HeirSelectionBridge | interface
-com.eratw.port.modapi.HeirSelectionBridge | fun candidates(): java.util.List<com.eratw.port.modapi.EntityId>
-com.eratw.port.modapi.HeirSelectionBridge | fun chooseSuccessor-RlEdmUU(long): boolean
-com.eratw.port.modapi.HeirSelectionBridge | fun clearSuccessor(): boolean
-com.eratw.port.modapi.HeirSelectionBridge | fun displayNames(java.util.Collection<com.eratw.port.modapi.EntityId>): java.util.Map<com.eratw.port.modapi.EntityId, java.lang.String>
-com.eratw.port.modapi.HeirSelectionBridge | fun pendingSuccessor-NgPTAis(): com.eratw.port.modapi.EntityId
-com.eratw.port.modapi.HeirSelectionBridge | fun successionMode(): java.lang.String
-com.eratw.port.modapi.HeirSelectionBridge | val isManualSuccession: boolean
-com.eratw.port.modapi.HeirSelectionCapable | interface
-com.eratw.port.modapi.HeirSelectionCapable | val heirSelectionBridge: com.eratw.port.modapi.HeirSelectionBridge
 com.eratw.port.modapi.HimeraFramework | object
 com.eratw.port.modapi.HimeraFramework | val VERSION: int
-com.eratw.port.modapi.HimeraFramework | static field NAME: java.lang.String = "Himera Mod Framework"
-com.eratw.port.modapi.HimeraFramework | static field PROGRAM: java.lang.String = "HIMERA"
-com.eratw.port.modapi.HimeraFramework | static field TAGLINE_EN: java.lang.String = "Eisei Hime Family Expansion Framework for EraTW"
-com.eratw.port.modapi.HimeraFramework | static field TAGLINE_ZH: java.lang.String = "永世娘Mod框架 — EraTW 家族扩展 Mod 框架"
+com.eratw.port.modapi.HimeraFramework | static field NAME: java.lang.String = "EraTW Mod Framework"
+com.eratw.port.modapi.HimeraFramework | static field PROGRAM: java.lang.String = "ERATW"
+com.eratw.port.modapi.HimeraFramework | static field TAGLINE_EN: java.lang.String = "Engine-level mod framework for the EraTW Android port"
+com.eratw.port.modapi.HimeraFramework | static field TAGLINE_ZH: java.lang.String = "EraTW 引擎级 Mod 框架 — 所有玩法包共用的装载与能力机制"
 com.eratw.port.modapi.HookApi | interface
 com.eratw.port.modapi.HookApi | fun knownFunctionKeys(): java.util.Set<java.lang.String>
 com.eratw.port.modapi.HookApi | fun register(java.lang.String, com.eratw.port.modapi.HookPhase, com.eratw.port.modapi.HookHandler): com.eratw.port.modapi.Registration
@@ -807,7 +797,7 @@ com.eratw.port.modapi.MilestoneHandler | interface
 com.eratw.port.modapi.MilestoneHandler | fun onDaily(com.eratw.port.modapi.MilestoneContext): void
 com.eratw.port.modapi.ModApi | object
 com.eratw.port.modapi.ModApi | val ALL_CAPABILITIES: java.util.Set<com.eratw.port.modapi.ModApiCapability>
-com.eratw.port.modapi.ModApi | static field VERSION: int = 35
+com.eratw.port.modapi.ModApi | static field VERSION: int = 37
 com.eratw.port.modapi.ModApiCapability | enum
 com.eratw.port.modapi.ModApiCapability | static fun valueOf(java.lang.String): com.eratw.port.modapi.ModApiCapability
 com.eratw.port.modapi.ModApiCapability | static fun values(): com.eratw.port.modapi.ModApiCapability[]
@@ -885,6 +875,12 @@ com.eratw.port.modapi.ModDeclarationsKt | class
 com.eratw.port.modapi.ModDeclarationsKt | static fun intField(com.eratw.port.modapi.FieldKey<java.lang.Long>): com.eratw.port.modapi.FieldDecl
 com.eratw.port.modapi.ModDeclarationsKt | static fun refField(com.eratw.port.modapi.FieldKey<com.eratw.port.modapi.EntityId>): com.eratw.port.modapi.FieldDecl
 com.eratw.port.modapi.ModDeclarationsKt | static fun strField(com.eratw.port.modapi.FieldKey<java.lang.String>): com.eratw.port.modapi.FieldDecl
+com.eratw.port.modapi.ModFramework | object
+com.eratw.port.modapi.ModFramework | val VERSION: int
+com.eratw.port.modapi.ModFramework | static field NAME: java.lang.String = "EraTW Mod Framework"
+com.eratw.port.modapi.ModFramework | static field PROGRAM: java.lang.String = "ERATW"
+com.eratw.port.modapi.ModFramework | static field TAGLINE_EN: java.lang.String = "Engine-level mod framework for the EraTW Android port"
+com.eratw.port.modapi.ModFramework | static field TAGLINE_ZH: java.lang.String = "EraTW 引擎级 Mod 框架 — 所有玩法包共用的装载与能力机制"
 com.eratw.port.modapi.ModFunction | interface
 com.eratw.port.modapi.ModFunction | fun call(com.eratw.port.modapi.ModCallArg[]): void
 com.eratw.port.modapi.ModKeysKt | class
@@ -1010,9 +1006,9 @@ com.eratw.port.modapi.ModResourceApi | fun open(java.lang.String): byte[]
 com.eratw.port.modapi.ModResourceApi | fun size(java.lang.String): java.lang.Long
 com.eratw.port.modapi.ModResourceApi | val packageId: java.lang.String
 com.eratw.port.modapi.ModServiceRegistry | interface
-com.eratw.port.modapi.ModServiceRegistry | fun find(java.lang.Class<T>): T
-com.eratw.port.modapi.ModServiceRegistry | fun owners(java.lang.Class<T>): java.util.List<java.lang.String>
-com.eratw.port.modapi.ModServiceRegistry | fun publish(java.lang.Class<T>, T, java.lang.String): void
+com.eratw.port.modapi.ModServiceRegistry | fun find(kotlin.reflect.KClass<T>): T
+com.eratw.port.modapi.ModServiceRegistry | fun owners(kotlin.reflect.KClass<T>): java.util.List<java.lang.String>
+com.eratw.port.modapi.ModServiceRegistry | fun publish(kotlin.reflect.KClass<? extends T>, T, java.lang.String): void
 com.eratw.port.modapi.ModServiceRegistry | fun publishedTypes(): java.util.Set<java.lang.String>
 com.eratw.port.modapi.ModUiElement | interface
 com.eratw.port.modapi.ModUiElement.Image | class
@@ -1178,6 +1174,10 @@ com.eratw.port.modapi.RuntimeScheduler | fun submit(kotlin.jvm.functions.Functio
 com.eratw.port.modapi.RuntimeScheduler | val isOnMainThread: boolean
 com.eratw.port.modapi.SceneSignal | interface
 com.eratw.port.modapi.SceneSignal | fun notifySceneChanged(): void
+com.eratw.port.modapi.ServiceApiJvmKt | class
+com.eratw.port.modapi.ServiceApiJvmKt | static fun find(com.eratw.port.modapi.ModServiceRegistry, java.lang.Class<T>): T
+com.eratw.port.modapi.ServiceApiJvmKt | static fun owners(com.eratw.port.modapi.ModServiceRegistry, java.lang.Class<T>): java.util.List<java.lang.String>
+com.eratw.port.modapi.ServiceApiJvmKt | static fun publish(com.eratw.port.modapi.ModServiceRegistry, java.lang.Class<T>, T, java.lang.String): void
 com.eratw.port.modapi.SettingDecl | class
 com.eratw.port.modapi.SettingDecl | fun defaultText(): java.lang.String
 com.eratw.port.modapi.SettingDecl | val description: java.lang.String
@@ -1255,6 +1255,16 @@ com.eratw.port.modapi.StringsApi | fun of(java.lang.String): java.lang.String
 com.eratw.port.modapi.StringsSpec | object
 com.eratw.port.modapi.StringsSpec | static field MAX_KEY_LENGTH: int = 64
 com.eratw.port.modapi.StringsSpec | static field MAX_TEXT_LENGTH: int = 512
+com.eratw.port.modapi.SuccessionBridge | interface
+com.eratw.port.modapi.SuccessionBridge | fun candidates(): java.util.List<com.eratw.port.modapi.EntityId>
+com.eratw.port.modapi.SuccessionBridge | fun chooseSuccessor-RlEdmUU(long): boolean
+com.eratw.port.modapi.SuccessionBridge | fun clearSuccessor(): boolean
+com.eratw.port.modapi.SuccessionBridge | fun displayNames(java.util.Collection<com.eratw.port.modapi.EntityId>): java.util.Map<com.eratw.port.modapi.EntityId, java.lang.String>
+com.eratw.port.modapi.SuccessionBridge | fun pendingSuccessor-NgPTAis(): com.eratw.port.modapi.EntityId
+com.eratw.port.modapi.SuccessionBridge | fun successionMode(): java.lang.String
+com.eratw.port.modapi.SuccessionBridge | val isManualSuccession: boolean
+com.eratw.port.modapi.SuccessionCapable | interface
+com.eratw.port.modapi.SuccessionCapable | val successionBridge: com.eratw.port.modapi.SuccessionBridge
 com.eratw.port.modapi.TimingApi | interface
 com.eratw.port.modapi.TimingApi | fun record(java.lang.String, long): void
 com.eratw.port.modapi.TimingApi | fun reset(): void
