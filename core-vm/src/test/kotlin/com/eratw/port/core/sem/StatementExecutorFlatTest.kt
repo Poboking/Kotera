@@ -791,6 +791,15 @@ class StatementExecutorFlatTest {
             InstructionStmt(FunctionCode.DOTRAIN, ExpressionArgument(IntLiteral(2)), 1, ""),
             { it.ctx.doTrainHook = { _ -> } },
         )
+        // CALLTRAIN / STOPCALLTRAIN 的 proc 钩子优先（纯 sem 无钩子时仍走 SystemOps）
+        dual(
+            InstructionStmt(FunctionCode.CALLTRAIN, ExpressionArgument(IntLiteral(2)), 1, ""),
+            { it.ctx.callTrainHook = { _ -> } },
+        )
+        dual(
+            InstructionStmt(FunctionCode.STOPCALLTRAIN, VoidArgument(), 1, ""),
+            { it.ctx.stopCallTrainHook = { } },
+        )
     }
 
     // ------------------------------------------------------------------
