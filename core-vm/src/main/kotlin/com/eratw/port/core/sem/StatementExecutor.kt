@@ -1335,10 +1335,17 @@ class StatementExecutor {
                 ctx.variables.writeInt(RESULT, longArrayOf(0), ops(ctx).updateCheck()); ExecResult.Normal
             }
             FunctionCode.CALLTRAIN -> {
-                ops(ctx).callTrain(argTerm(a, code)?.getIntValue(ctx.eval) ?: 0L); ExecResult.Normal
+                // 进程内语句（Process.SetCommnds：SELECTCOM 数组拷入队列 + 置 isCTrain），
+                // proc 层注入钩子优先；纯 sem 装置保留 SystemOps 的「未实现」口径。
+                val no = argTerm(a, code)?.getIntValue(ctx.eval) ?: 0L
+                val hook = ctx.callTrainHook
+                if (hook != null) hook(no) else ops(ctx).callTrain(no)
+                ExecResult.Normal
             }
             FunctionCode.STOPCALLTRAIN -> {
-                ops(ctx).stopCallTrain(); ExecResult.Normal
+                val hook = ctx.stopCallTrainHook
+                if (hook != null) hook() else ops(ctx).stopCallTrain()
+                ExecResult.Normal
             }
             FunctionCode.DOTRAIN -> {
                 // 进程内状态机语句（状态门 + doTrainSelectCom + Train_DoTrain），不是宿主能力：
@@ -4060,10 +4067,17 @@ class StatementExecutor {
             ctx.variables.writeInt(RESULT, longArrayOf(0), ops(ctx).updateCheck()); ExecResult.Normal
         }
         FunctionCode.CALLTRAIN -> {
-            ops(ctx).callTrain(evalIntArg(stmt.args, ctx)); ExecResult.Normal
+            // 进程内语句（Process.SetCommnds：SELECTCOM 数组拷入队列 + 置 isCTrain），
+            // proc 层注入钩子优先；纯 sem 装置保留 SystemOps 的「未实现」口径。
+            val no = evalIntArg(stmt.args, ctx)
+            val hook = ctx.callTrainHook
+            if (hook != null) hook(no) else ops(ctx).callTrain(no)
+            ExecResult.Normal
         }
         FunctionCode.STOPCALLTRAIN -> {
-            ops(ctx).stopCallTrain(); ExecResult.Normal
+            val hook = ctx.stopCallTrainHook
+            if (hook != null) hook() else ops(ctx).stopCallTrain()
+            ExecResult.Normal
         }
         FunctionCode.DOTRAIN -> {
             // 进程内状态机语句（状态门 + doTrainSelectCom + Train_DoTrain），不是宿主能力：

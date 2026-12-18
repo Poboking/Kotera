@@ -238,6 +238,19 @@ class ExecContext(
      * 整条断掉（2026-10-26 实测：日 1 指令菜单点击后只重绘、不执行）。
      */
     var doTrainHook: ((Long) -> Unit)? = null,
+    /**
+     * `CALLTRAIN` / `STOPCALLTRAIN` 的**进程内**实现（原版 `Process.SetCommnds` /
+     * `ClearCommands`，`Process.cs:369-390`、`:1918-1930`）。与 [doTrainHook] 同理：
+     * 队列与 `isCTrain` 状态都在 `BeginFlow` / `ProcessRuntime`，不是宿主能力；
+     * proc 层注入后优先，null = 纯 sem 装置（单测），仍走 [SystemOps] 的「未实现」口径。
+     *
+     * 为什么不能留在 [SystemOps]：`CALLTRAIN <n>` 只做「拷 `SELECTCOM[1..n]` 进进程内
+     * `coms` 队列 + 置 `isCTrain`」，`STOPCALLTRAIN` 只清队列（并调 `CALLTRAINEND`）——
+     * 生产 `FileSystemOps` 与它们无关；放宿主接口会让语料的 `COMSEQ_TRAIN → CALLTRAIN`
+     * 自动调教链在宿主未覆写时整条抛「需要宿主提供训练流程能力（SystemOps）」。
+     */
+    var callTrainHook: ((Long) -> Unit)? = null,
+    var stopCallTrainHook: (() -> Unit)? = null,
     /** PRINTDATA/STRDATA 数据节供给；未注入时这些语句为无输出 no-op（跳转仍由 VM 完成）。 */
     var dataSections: DataSections? = null,
     /**

@@ -6306,23 +6306,77 @@ class ProcessRuntime(
     val pendingBegin: BeginType? get() = pendingBeginType
 
     /**
-     * `CALLTRAIN` 指令队列（原版 `Process.isCTrain` + `coms`，`Process.cs:369-390`）。
-     * BOOT-2 只提供状态位与清空语义；队列填充属 M4 训练层，故没有默认消费方。
+     * `CALLTRAIN` 指令队列（原版 `Process.isCTrain` + `coms` + `count`，`Process.cs:116-120`）：
+     * `callTrainCommands` = `coms`，`callTrainCount` = 已执行的指令数（`Process.count`）。
      */
     private var callTrainActive = false
-    private val callTrainCommands = ArrayDeque<Long>()
+    private val callTrainCommands = ArrayList<Long>()
+    private var callTrainCount = 0
 
-    /** 宿主/CALLTRAIN 接线：进入批量训练。 */
+    /**
+     * `STOPCALLTRAIN` 在脚本执行中清队列后要调 `CALLTRAINEND`（原版 `ClearCommands` 内
+     * `callFunction` 只推帧，等当前语句返回后才真正跑 CALLTRAINEND 函数体）；VM 运行中不可
+     * 重入 `runEntry`，故先记位、下一次系统步边界由 [flushPendingCallTrainEnd] 补调。
+     */
+    private var pendingCallTrainEnd = false
+
+    /**
+     * 宿主/CALLTRAIN 接线：进入批量训练（指令数组版，保持旧宿主 API）。
+     */
     fun startCallTrain(commands: LongArray) {
         callTrainActive = true
         callTrainCommands.clear()
-        for (v in commands) callTrainCommands.addLast(v)
+        callTrainCommands.addAll(commands.toList())
+        callTrainCount = 0
     }
 
     /** 宿主/CALLTRAIN 接线：退出批量训练。 */
     fun stopCallTrain() {
         callTrainActive = false
         callTrainCommands.clear()
+        callTrainCount = 0
+    }
+
+    /** 单测探针：`isCTrain` 与 `coms` 快照（只读拷贝，生产代码不用）。 */
+    internal fun callTrainQueueForTest(): Pair<Boolean, List<Long>> =
+        callTrainActive to callTrainCommands.toList()
+
+    /**
+     * `Process.SetCommnds(count)`（`Process.cs:369-382`）：校验 `count < SELECTCOM.Length`
+     * （zhs 文案「CALLTRAIN命令的参数值超过SELECTCOM的元素数」），把 `SELECTCOM[1..count]`
+     * 拷进 `coms` 并置 `isCTrain`。
+     */
+    private fun setCallTrainFromSelectCom(count: Long) {
+        val length = store.registry.def("SELECTCOM")?.dims?.firstOrNull() ?: 0
+        if (count < 0L || count >= length.toLong()) {
+            throw CodeEE("CALLTRAIN命令的参数值超过SELECTCOM的元素数")
+        }
+        callTrainActive = true
+        callTrainCommands.clear()
+        callTrainCount = 0
+        for (i in 0 until count.toInt()) {
+            callTrainCommands.add(store.readInt("SELECTCOM", longArrayOf((i + 1).toLong())))
+        }
+    }
+
+    /**
+     * `STOPCALLTRAIN`（`Process.cs:1924-1930` + `ClearCommands` `:384-390`）：仅 `isCTrain`
+     * 时清队列（isCTrain=false, count=0）并清 skipPrint，随后补调 `CALLTRAINEND`（force=false）。
+     */
+    private fun onStopCallTrainCommand() {
+        if (!callTrainActive) return
+        callTrainActive = false
+        callTrainCommands.clear()
+        callTrainCount = 0
+        execContext.skipPrint = false
+        pendingCallTrainEnd = true
+    }
+
+    /** 在两次 VM run 边界补调 [onStopCallTrainCommand] 挂起的 `CALLTRAINEND`（force=false）。 */
+    private fun flushPendingCallTrainEnd() {
+        if (!pendingCallTrainEnd) return
+        pendingCallTrainEnd = false
+        callScriptFunction("CALLTRAINEND", false, false)
     }
 
     /**
@@ -6362,7 +6416,20 @@ class ProcessRuntime(
                 val was = callTrainActive
                 callTrainActive = false
                 callTrainCommands.clear()
+                callTrainCount = 0
                 return was
+            }
+
+            override fun callTrainTotal(): Int = callTrainCommands.size
+            override fun callTrainCount(): Int = this@ProcessRuntime.callTrainCount
+            override fun callTrainCommandAt(index: Int): Long =
+                callTrainCommands.getOrNull(index) ?: 0L
+            override fun advanceCallTrainCount() {
+                if (callTrainCount < callTrainCommands.size) callTrainCount++
+            }
+            override fun skipPrint(): Boolean = execContext.skipPrint
+            override fun setSkipPrint(value: Boolean) {
+                execContext.skipPrint = value
             }
 
             /** `VariableEvaluator.UpdateInBeginTrain`（`VariableEvaluator.cs:1668-1718`）。 */
@@ -6463,7 +6530,8 @@ class ProcessRuntime(
             }
 
             /** 原版 `count == coms.Count`（`Process.cs:2437`）：CALLTRAIN 队列已全部执行完。 */
-            override fun commandsConsumed(): Boolean = callTrainCommands.isEmpty()
+            override fun commandsConsumed(): Boolean =
+                this@ProcessRuntime.callTrainCount >= callTrainCommands.size
 
             override fun pendingBegin(): BeginType? = pendingBeginType
             override fun takePendingBegin(): BeginType? =
@@ -6480,6 +6548,10 @@ class ProcessRuntime(
         // Train_DoTrain 都在 [BeginFlow] 里（spec: Process.cs:1931-1954）。
         // 见 [ExecContext.doTrainHook] 的 KDoc（语料 USERCOM → DOTRAIN 999 主链）。
         execContext.doTrainHook = { no -> beginFlow.doTrain(no) }
+        // CALLTRAIN / STOPCALLTRAIN 同属进程内语句（Process.SetCommnds / ClearCommands）：
+        // 语料 COMSEQ_TRAIN:232 的 `CALLTRAIN FLAG:1550` 自动调教链走这里，不能落到宿主 SystemOps。
+        execContext.callTrainHook = { no -> setCallTrainFromSelectCom(no) }
+        execContext.stopCallTrainHook = { onStopCallTrainCommand() }
         // AE 车：把「引擎事件派发」作为 mod 面 `events.trigger` 的派发目标挂进 store.aux。
         // 装配点在 core-vm 内自接线（生产 app 装配不允许本车改动）；ModEventWiring.install 在
         // 装配期把它桥进 EventDispatchRegistry.trigger。无 mod 会话只多一次 aux 槽登记，
@@ -6601,7 +6673,10 @@ class ProcessRuntime(
         // （Process.cs:445-452），而 `state.SystemState` 已是 LoadData_DataLoaded（`:1861`）。
         adoptHandoffState()?.let { return it }
         beginFlow.select(type)
-        return scriptCatchGuarded { beginFlow.step() }
+        return scriptCatchGuarded {
+            flushPendingCallTrainEnd()
+            beginFlow.step()
+        }
     }
 
     /**
@@ -6611,7 +6686,10 @@ class ProcessRuntime(
      */
     fun resumeSystem(): StateStep {
         adoptHandoffState()?.let { return it }
-        return scriptCatchGuarded { beginFlow.step() }
+        return scriptCatchGuarded {
+            flushPendingCallTrainEnd()
+            beginFlow.step()
+        }
     }
 
     /**

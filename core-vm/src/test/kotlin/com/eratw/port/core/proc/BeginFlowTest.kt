@@ -4,6 +4,7 @@ import com.eratw.port.core.err.CodeEE
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -72,7 +73,23 @@ class BeginFlowTest {
         override fun clearCommands(): Boolean {
             val was = ct
             ct = false
+            trainQueue.clear()
+            trainCursor = 0
             return was
+        }
+
+        var skip = false
+        val trainQueue = ArrayList<Long>()
+        var trainCursor = 0
+        override fun callTrainTotal(): Int = trainQueue.size
+        override fun callTrainCount(): Int = trainCursor
+        override fun callTrainCommandAt(index: Int): Long = trainQueue[index]
+        override fun advanceCallTrainCount() {
+            if (trainCursor < trainQueue.size) trainCursor++
+        }
+        override fun skipPrint(): Boolean = skip
+        override fun setSkipPrint(value: Boolean) {
+            skip = value
         }
 
         override fun beginTrainReset() {
@@ -120,6 +137,11 @@ class BeginFlowTest {
 
         /** `awaitUserComInput` 被调到的次数：一条指令只许吃一次提交（`Process.cs:426-430`）。 */
         var userComInputCalls = 0
+
+        val singleLines = ArrayList<String>()
+        override fun printSingleLine(text: String) {
+            singleLines += text
+        }
 
         override fun printDefaultTitle() {
             defaultTitleCount++
@@ -217,19 +239,37 @@ class BeginFlowTest {
         assertEquals(listOf("SYSTEM_TITLE"), calls.called, "复位不打掉派发")
     }
 
-    /** CTrain 早退（`Process.cs:2107-2110`）在复位（`:2112`）**之前** ⇒ 那条分支不复位样式。 */
+    /**
+     * `beginTitle` 的 CTrain 早退（`Process.cs:2107-2110`）：`isCTrain && ClearCommands()`
+     * 调到 `CALLTRAINEND` 则当步返回、STATE 仍在 `Title_Begin`（复位 `:2112` 不发生）；
+     * 下一次 `step()` 时 `isCTrain` 已 false，走 `skipPrint=false` + 复位 + SYSTEM_TITLE。
+     */
     @Test
-    fun `TITLE 的 CTrain 早退不复位样式`() {
-        val calls = FakeCalls().apply { functions += "SYSTEM_TITLE"; ct = true }
+    fun `TITLE 的 CTrain 早退先清队列并派发 CALLTRAINEND`() {
+        val calls = FakeCalls().apply {
+            functions += "SYSTEM_TITLE"
+            functions += "CALLTRAINEND"
+            ct = true
+            skip = false
+        }
         val host = FakeHost()
         val flow = BeginFlow(calls, host)
         flow.select(BeginType.TITLE)
         val step = flow.step()
 
-        assertEquals(StepOutcome.CONTINUE, step.outcome)
+        assertEquals(StepOutcome.CALLED, step.outcome)
+        assertEquals("CALLTRAINEND", step.calledFunction)
         assertEquals("Process.cs:2107-2110", step.evidence)
+        assertEquals(SystemStateCode.Title_Begin, flow.state, "Process.cs:2108 return：状态不动")
+        assertFalse(calls.ct, "ClearCommands 先清 isCTrain")
+        assertTrue(calls.skip, "ClearCommands 置 skipPrint=true 再调 CALLTRAINEND")
         assertEquals(0, host.resetStyleCount, "早退路径不触发 :2112 的复位")
-        assertEquals(emptyList(), calls.called)
+
+        val next = flow.step()
+        assertFalse(calls.skip, "回本状态后 :2111 skipPrint=false")
+        assertEquals("SYSTEM_TITLE", next.calledFunction)
+        assertEquals(SystemStateCode.Normal, flow.state)
+        assertEquals(1, host.resetStyleCount)
     }
 
     @Test
@@ -579,31 +619,44 @@ class BeginFlowTest {
         )
     }
 
-    /** CTrain 那支（`Process.cs:2351-2359`）维持未接：报 BLOCKED 不伪造。 */
+    /**
+     * CTrain 队列消费（`Process.cs:2333-2338` → `:2351-2364`）：`endCallShowUserCom` 从
+     * `coms` 队列取 `systemResult`、`count++`；下一步 `trainWaitInput` 在 `comAble` 里
+     * 反查到「训练码 = systemResult」⇒ `SELECTCOM = systemResult` + `EVENTCOM`，并打进度行。
+     */
     @Test
-    fun `CTrain 时 trainWaitInput 仍报告未接阻塞`() {
+    fun `CTrain 时 showUserCom 消费队列并派发 EVENTCOM`() {
         val calls = FakeCalls().apply {
             functions += "SHOW_STATUS"
             functions += "SHOW_USERCOM"
-            // 给一张有一格的 TrainName 表，让 endCallComAbleXX 真走一遍枚举再落到
-            // SHOW_USERCOM（表空时原版也照样落到那里，见上面的用例；这里要的是枚举那一步）。
+            events += "EVENTCOM"
             trainCount = 1
             trainNames[0] = "前戯"
         }
-        val host = FakeHost().apply { userComInput = 1L }
+        val host = FakeHost()
         val flow = BeginFlow(calls, host)
         flow.select(BeginType.TRAIN)
-        flow.step()
-        flow.step()
-        flow.step()
-        flow.step()
-        // endCallShowUserCom 的 CTrain 说明：这里手动切 CTrain 位（模拟 CALLTRAIN 队列在场）
+        flow.step() // beginTrain
+        flow.step() // SHOW_STATUS
+        flow.step() // endCallShowStatus
+        flow.step() // COM_ABLE0 缺失 → ComAbleDefault 登记 comAble[0]=0 → SHOW_USERCOM
+        // SHOW_USERCOM 执行期间 CALLTRAIN 2? 这里模拟脚本内 CALLTRAIN 已把队列填成 [0]
         calls.ct = true
-        flow.step() // endCallShowUserCom（AWAIT_INPUT，消费 1）
-        val step = flow.step() // Train_WaitInput 的 CTrain 支
-        assertEquals(StepOutcome.BLOCKED, step.outcome)
-        assertNotNull(step.blocker)
-        assertTrue(step.blocker!!.message.contains("CTrain"))
+        calls.skip = true
+        calls.trainQueue += 0L
+        val show = flow.step() // endCallShowUserCom（CTrain 取队列）
+        assertEquals(StepOutcome.CONTINUE, show.outcome)
+        assertEquals(SystemStateCode.Train_WaitInput, flow.state)
+        assertEquals(0L, calls.systemResultValue)
+        assertEquals(1, calls.trainCursor)
+        assertFalse(calls.skip, "Process.cs:2323-2326 showUserCom 开头清 skipPrint")
+
+        val wait = flow.step() // trainWaitInput CTrain 支
+        assertEquals(StepOutcome.CALLED, wait.outcome)
+        assertEquals("EVENTCOM", wait.calledFunction)
+        assertEquals(0L, calls.selectComValue, "SELECTCOM = systemResult（训练码本身）")
+        assertEquals(SystemStateCode.Train_CallEventCom, flow.state)
+        assertEquals(listOf("＜コマンド連続実行：1/1＞"), host.singleLines)
     }
 
     // ------------------------------------------------------------------

@@ -61,6 +61,22 @@ interface BeginCallPort {
     fun isCTrain(): Boolean
     fun clearCommands(): Boolean
 
+    /**
+     * `CALLTRAIN` 队列的只读/消费面（原版 `Process.coms` / `count`，`Process.cs:116-120`）。
+     * 缺省（无队列语义的假体）恒空：CTrain 分支不会命中，既有读数不变。
+     */
+    fun callTrainTotal(): Int = 0
+    fun callTrainCount(): Int = 0
+    fun callTrainCommandAt(index: Int): Long = 0L
+    fun advanceCallTrainCount() {}
+
+    /**
+     * `Process.skipPrint`（`Process.cs:122`；执行 `skipPrint` / `skipPrint = …`）：
+     * CTrain 期间置真抑制普通 PRINT，指令链收尾/切流程时复位。缺省 false = 无 console 假体。
+     */
+    fun skipPrint(): Boolean = false
+    fun setSkipPrint(value: Boolean) {}
+
     /** `VariableEvaluator.UpdateInBeginTrain`（VariableEvaluator.cs:1668-1718）。 */
     fun beginTrainReset()
 
@@ -1025,18 +1041,31 @@ class BeginFlow(
         )
     }
 
+    /**
+     * 原版 `Process.ClearCommands()`（`Process.cs:384-390`）：清空 CALLTRAIN 队列
+     * （`isCTrain=false; count=0`、`skipPrint=true`）后调 `CALLTRAINEND`（force=false），
+     * 返回是否调到该函数。调用方（beginTitle / beginFirst / beginAfterTrain / beginTurnend /
+     * beginAblup / beginShop）按原版「调到则本步直接返回、下一次再进本状态」编排。
+     */
+    private fun clearCommandsAndCallTrainEnd(): Boolean {
+        calls.clearCommands()
+        calls.setSkipPrint(true)
+        return callScript("CALLTRAINEND", false, false)
+    }
+
     // ------------------------------------------------------------------
     // 标题
     // ------------------------------------------------------------------
 
     private fun stepTitle(): StateStep {
         val from = SystemStateCode.Title_Begin
-        if (calls.isCTrain() && calls.clearCommands()) {
-            return done(from, "beginTitle", StepOutcome.CONTINUE, null, "Process.cs:2107-2110")
+        if (calls.isCTrain() && clearCommandsAndCallTrainEnd()) {
+            return done(from, "beginTitle", StepOutcome.CALLED, "CALLTRAINEND", "Process.cs:2107-2110")
         }
+        // Process.cs:2111 `skipPrint = false`（在 CTrain 早退之后、ResetStyle 之前）。
+        calls.setSkipPrint(false)
         // Process.cs:2112 console.ResetStyle() —— 位置照原版：CTrain 早退（:2107-2110）之后、
-        // SYSTEM_TITLE 派发（:2136）之前。原版 :2111 的 `skipPrint = false` 在移植侧无通道
-        // （BeginCallPort 不带 skipPrint），属另行缺口，登记不在此补。
+        // SYSTEM_TITLE 派发（:2136）之前。
         // 另缺 `deleteAllPrevState()`（:2113）＝清存档快照栈 `prevStateList`
         // （:1986-1993）——移植侧**不复刻**快照栈（脚本帧是同步原生调用栈，无数据帧可恢复，
         // 见 SaveLoadGameBegin 的类内说明）⇒ 本处刻意 no-op，不是遗漏。
@@ -1184,13 +1213,14 @@ class BeginFlow(
     private fun stepFirst(): StateStep {
         // 原版先写 Normal 再调用（Process.cs:2203-2207），顺序影响异常后的状态，照抄。
         state = SystemStateCode.Normal
-        // Process.cs:2204 —— CTrain 且队列已空时不派发 EVENTFIRST。
-        if (calls.isCTrain() && calls.clearCommands()) {
+        // Process.cs:2204 —— CTrain 且 ClearCommands() 成功（CALLTRAINEND 已派发）时不派发 EVENTFIRST。
+        if (calls.isCTrain() && clearCommandsAndCallTrainEnd()) {
             return done(
                 SystemStateCode.First_Begin, "beginFirst",
-                StepOutcome.CONTINUE, null, "Process.cs:2203-2208",
+                StepOutcome.CALLED, "CALLTRAINEND", "Process.cs:2203-2208",
             )
         }
+        calls.setSkipPrint(false)
         val called = callScript("EVENTFIRST", true, true)
         val next = if (called) {
             // ProcessState.cs:352-362 —— EVENTFIRST 以 `BEGIN SHOP` 收尾（语料 SYSTEM.ERB:30）
@@ -1247,6 +1277,9 @@ class BeginFlow(
                 "EVENTCOM", "Process.cs:2228-2234",
             )
         } else {
+            // Process.cs:2236-2237 —— CTrain 时在派发 SHOW_STATUS 之前置 skipPrint
+            // （`endCallShowUserCom` 开头再复位，见 stepTrainShowUserCom）。
+            if (calls.isCTrain()) calls.setSkipPrint(true)
             state = SystemStateCode.Train_CallShowStatus
             val called = callScript("SHOW_STATUS", true, false)
             done(
@@ -1306,15 +1339,34 @@ class BeginFlow(
     }
 
     private fun stepTrainShowUserCom(): StateStep {
+        // Process.cs:2323-2326 —— `if (skipPrint) skipPrint = false;` 在 UpdateAfterShowUsercom 之前。
+        if (calls.skipPrint()) calls.setSkipPrint(false)
         // Process.cs:2327 —— `vEvaluator.UpdateAfterShowUsercom()` 在 setWaitInput 之前，
         // 清 UP/DOWN/LOSEBASE 与每角色的 DOWNBASE/CUP/CDOWN（VariableEvaluator.cs:1719-1754）。
         calls.afterShowUserComReset()
+        if (calls.isCTrain()) {
+            // Process.cs:2333-2338 —— CTrain 从 coms 队列取 systemResult、count++，
+            // 随后调用 trainWaitInput（本移植拆成下一步 Train_WaitInput）。
+            if (calls.callTrainCount() < calls.callTrainTotal()) {
+                calls.setSystemResult(calls.callTrainCommandAt(calls.callTrainCount()))
+                calls.advanceCallTrainCount()
+                state = SystemStateCode.Train_WaitInput
+                return done(
+                    SystemStateCode.Train_CallShowUserCom, "endCallShowUserCom",
+                    StepOutcome.CONTINUE, null, "Process.cs:2333-2338",
+                )
+            }
+            // count >= coms.Count：原版 `else if (count < coms.Count)` 不成立 ⇒ 本 handler 无动作
+            // （正常路径下不会再走到这里：队列耗尽由 endCallEventComEnd 先收口）。
+            state = SystemStateCode.Train_CallShowUserCom
+            return done(
+                SystemStateCode.Train_CallShowUserCom, "endCallShowUserCom",
+                StepOutcome.CONTINUE, null, "Process.cs:2321-2339",
+            )
+        }
         // 非 CTrain：setWaitInput + Train_WaitInput（Process.cs:2328-2332）。这里的
         // `awaitUserComInput` 就是原版的 setWaitInput：取到的整数交 `InputSystemInteger`
         // 写进 systemResult（Process.cs:426-430），下一个 handler 直接读它（见 [userComDelivered]）。
-        // CTrain：原版从 coms 队列直接取 systemResult 调 trainWaitInput（:2333-2338），
-        // 队列消费属 CALLTRAIN 簇、未落地；本移植照常落到 Train_WaitInput，
-        // 由 [stepTrainWaitInput] 的 CTrain 支报 BLOCKED，不伪造队列读数。
         val input = host.awaitUserComInput()
         state = SystemStateCode.Train_WaitInput
         if (input != null) {
@@ -1361,8 +1413,12 @@ class BeginFlow(
      *   落 `Process.systemResult` 槽（两槽语义不同，原版也是两个字段，不得合并）。
      *   漏写 `RESULT` 时的真机症状见 [BeginCallPort.setResult] 的 KDoc（红 O）。
      *
-     * CTrain 那支（`:2351-2359` 扫 `comAble[i] == systemResult`）维持未接：`coms` 队列消费属
-     * CALLTRAIN 簇（见 [stepTrainShowUserCom] 的类内说明），照常报 BLOCKED 不伪造。
+     * CTrain 支（`:2351-2359`）：按 `systemResult`（已由 [stepTrainShowUserCom] 从 `coms`
+     * 队列取出并 count++）在 `comAble` 中反查「训练码本身」是否可用（原版扫 `comAble[i] ==
+     * systemResult` 并令 `selectCom = (int)systemResult`，命中即可用）；命中 → `SELECTCOM =
+     * systemResult` + `EVENTCOM`；未命中 → `PrintSingleLine("コマンドを実行できませんでした")` +
+     * `RESULT = systemResult` + `USERCOM`（`:2368-2373`）。两条路都先打进度行
+     * `＜コマンド連続実行：{count}/{coms.Count}＞`（`:2360`）。
      *
      * 交付：输入只在 [stepTrainShowUserCom] 取一次，本函数读闩锁后的 `systemResult`
      * （口径与证据见 [userComDelivered]）。单测 `trainWaitInput 命中登记派发 EVENTCOM 未登记走 USERCOM`
@@ -1371,18 +1427,32 @@ class BeginFlow(
     private fun stepTrainWaitInput(): StateStep {
         val from = SystemStateCode.Train_WaitInput
         if (calls.isCTrain()) {
-            return StateStep(
-                from = from,
-                handler = "trainWaitInput",
-                to = state,
-                outcome = StepOutcome.BLOCKED,
-                calledFunction = null,
-                blocker = FlowBlocker(
-                    BlockerKind.NOT_IMPLEMENTED, "USERCOM", null, -1, -1,
-                    "CTrain 的 coms 队列反查（Process.cs:2351-2359）未接；CALLTRAIN 簇未落地",
-                    "Process.cs:2351-2359",
-                ),
-                evidence = "Process.cs:2341-2375",
+            val sys = calls.systemResult()
+            val available = sys in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() &&
+                comAble.values.any { it.toLong() == sys }
+            // Process.cs:2360 —— `PrintSingleLine(string.Format("＜コマンド連続実行：{0}/{1}＞", count, coms.Count))`。
+            host.printSingleLine("＜コマンド連続実行：${calls.callTrainCount()}/${calls.callTrainTotal()}＞")
+            if (available) {
+                calls.setSelectCom(sys)
+                state = SystemStateCode.Train_CallEventCom
+                calls.afterInputComReset()
+                val called = callScript("EVENTCOM", false, true)
+                return done(
+                    from, "trainWaitInput",
+                    if (called) StepOutcome.CALLED else StepOutcome.NOT_CALLED,
+                    "EVENTCOM", "Process.cs:2351-2364",
+                )
+            }
+            // Process.cs:2368-2373 —— 不可用时打一行提示，交 USERCOM（RESULT=systemResult）。
+            host.printSingleLine("コマンドを実行できませんでした")
+            calls.setResult(sys)
+            calls.setSystemResult(sys)
+            state = SystemStateCode.Train_CallEventComEnd
+            val called = callScript("USERCOM", true, false)
+            return done(
+                from, "trainWaitInput",
+                if (called) StepOutcome.CALLED else StepOutcome.NOT_CALLED,
+                "USERCOM", "Process.cs:2366-2373",
             )
         }
         // 交付口径见 [userComDelivered]：endCallShowUserCom 已把回车值写进 systemResult，
@@ -1581,6 +1651,8 @@ class BeginFlow(
         // ③ Process.cs:2437-2448 —— CALLTRAIN 队列耗尽的收尾派发。
         if (calls.isCTrain() && calls.commandsConsumed()) {
             calls.clearCommands()
+            // Process.cs:2440 —— 原版此处直接清 skipPrint（不走 ClearCommands 的置 true）。
+            calls.setSkipPrint(false)
             if (callScript("CALLTRAINEND", false, false)) {
                 needCheck = false
                 // 状态留在本状态：原版 runSystemProc 循环再进一次 handler，这次
@@ -1631,13 +1703,15 @@ class BeginFlow(
     // ------------------------------------------------------------------
 
     private fun stepAfterTrain(): StateStep {
-        // Process.cs:2460 —— CTrain 且队列非空时什么都不做（状态停在 AfterTrain_Begin）。
-        if (calls.isCTrain() && calls.clearCommands()) {
+        // Process.cs:2460 —— CTrain 且 ClearCommands()（含 CALLTRAINEND）命中时本步早退，
+        // 下一次再进本状态时 isCTrain 已 false。
+        if (calls.isCTrain() && clearCommandsAndCallTrainEnd()) {
             return done(
                 SystemStateCode.AfterTrain_Begin, "beginAfterTrain",
-                StepOutcome.CONTINUE, null, "Process.cs:2458-2465",
+                StepOutcome.CALLED, "CALLTRAINEND", "Process.cs:2458-2465",
             )
         }
+        calls.setSkipPrint(false)
         state = SystemStateCode.Normal
         val called = callScript("EVENTEND", true, true)
         if (called) {
@@ -1655,13 +1729,14 @@ class BeginFlow(
     }
 
     private fun stepTurnend(): StateStep {
-        // Process.cs:2532 —— CTrain 且队列非空时什么都不做。
-        if (calls.isCTrain() && calls.clearCommands()) {
+        // Process.cs:2532 —— CTrain 且 ClearCommands()（含 CALLTRAINEND）命中时本步早退。
+        if (calls.isCTrain() && clearCommandsAndCallTrainEnd()) {
             return done(
                 SystemStateCode.Turnend_Begin, "beginTurnend",
-                StepOutcome.CONTINUE, null, "Process.cs:2530-2537",
+                StepOutcome.CALLED, "CALLTRAINEND", "Process.cs:2530-2537",
             )
         }
+        calls.setSkipPrint(false)
         // Process.cs:2535-2536 —— 原版 `callFunction` 只推帧，`:2536` 的
         // `state.SystemState = Normal` 在 EVENTTURNEND 脚本体执行**之前**落地
         // （同 [stepTitle] 的同步化口径）：EVENTTURNEND 里的 `BEGIN SHOP`
@@ -1683,13 +1758,14 @@ class BeginFlow(
     }
 
     private fun stepAblupBegin(): StateStep {
-        // Process.cs:2470 —— CTrain 且队列非空时什么都不做。
-        if (calls.isCTrain() && calls.clearCommands()) {
+        // Process.cs:2470 —— CTrain 且 ClearCommands()（含 CALLTRAINEND）命中时本步早退。
+        if (calls.isCTrain() && clearCommandsAndCallTrainEnd()) {
             return done(
                 SystemStateCode.Ablup_Begin, "beginAblup",
-                StepOutcome.CONTINUE, null, "Process.cs:2468-2475",
+                StepOutcome.CALLED, "CALLTRAINEND", "Process.cs:2468-2475",
             )
         }
+        calls.setSkipPrint(false)
         state = SystemStateCode.Ablup_CallShowJuel
         val called = callScript("SHOW_JUEL", true, false)
         return done(
@@ -1812,13 +1888,14 @@ class BeginFlow(
     // ------------------------------------------------------------------
 
     private fun stepShopBegin(): StateStep {
-        // Process.cs:2542 —— CTrain 且队列非空时什么都不做。
-        if (calls.isCTrain() && calls.clearCommands()) {
+        // Process.cs:2542 —— CTrain 且 ClearCommands()（含 CALLTRAINEND）命中时本步早退。
+        if (calls.isCTrain() && clearCommandsAndCallTrainEnd()) {
             return done(
                 SystemStateCode.Shop_Begin, "beginShop",
-                StepOutcome.CONTINUE, null, "Process.cs:2540-2550",
+                StepOutcome.CALLED, "CALLTRAINEND", "Process.cs:2540-2550",
             )
         }
+        calls.setSkipPrint(false)
         state = SystemStateCode.Shop_CallEventShop
         val called = callScript("EVENTSHOP", false, true)
         return done(
