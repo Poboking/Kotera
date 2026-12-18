@@ -1356,10 +1356,10 @@ class StatementExecutor {
                 ExecResult.Normal
             }
             FunctionCode.UPCHECK -> {
-                ops(ctx).upcheck(); ExecResult.Normal
+                execUpCheck(ctx); ExecResult.Normal
             }
             FunctionCode.CUPCHECK -> {
-                ops(ctx).cupcheck(argTerm(a, code)?.getIntValue(ctx.eval) ?: 0L); ExecResult.Normal
+                execCupCheck(argTerm(a, code)?.getIntValue(ctx.eval) ?: 0L, ctx); ExecResult.Normal
             }
 
             FunctionCode.PRINT_ITEM -> {
@@ -4088,10 +4088,10 @@ class StatementExecutor {
             ExecResult.Normal
         }
         FunctionCode.UPCHECK -> {
-            ops(ctx).upcheck(); ExecResult.Normal
+            execUpCheck(ctx); ExecResult.Normal
         }
         FunctionCode.CUPCHECK -> {
-            ops(ctx).cupcheck(evalIntArg(stmt.args, ctx)); ExecResult.Normal
+            execCupCheck(evalIntArg(stmt.args, ctx), ctx); ExecResult.Normal
         }
 
         FunctionCode.PRINT_ITEM -> {
@@ -5272,6 +5272,83 @@ class StatementExecutor {
             idx[dim - 1] = i.toLong()
             ctx.variables.writeStr(arg.destVarName, idx.copyOf(), parts[i])
         }
+    }
+
+    // ==================================================================
+    // UPCHECK / CUPCHECK（Process.ScriptProc.cs:246-254 → VariableEvaluator.cs:1528-1625）
+    // ==================================================================
+
+    /**
+     * `UPCHECK`：`vEvaluator.UpdateInUpcheck(window, skipPrint)`。
+     * 按 `TARGET` 指向的角色，把全局 `UP[i]/DOWN[i]` 结算进 `PALAM[target, i]` 并清零
+     * `UP`/`DOWN` 全表；`UP<=0 && DOWN<=0` 的槽跳过；`skipPrint=false` 时逐项打印
+     * `名 旧值+增量=新值`（负增量打印 `-` 形态）。`TARGET` 非法时只清 `UP/DOWN`。
+     */
+    private fun execUpCheck(ctx: ExecContext) {
+        val store = ctx.variables
+        val upLen = store.getLength("UP", 0)
+        val downLen = store.getLength("DOWN", 0)
+        val target = store.readInt("TARGET", longArrayOf(0L))
+        if (target >= 0L && target < store.characters.count.toLong()) {
+            val paramLen = store.getLength("PALAM", 0)
+            val length = minOf(paramLen, upLen, downLen)
+            val names = store.registry.csvTable("PALAM")
+            for (i in 0 until length) {
+                val up = store.readInt("UP", longArrayOf(i.toLong()))
+                val down = store.readInt("DOWN", longArrayOf(i.toLong()))
+                if (up <= 0L && down <= 0L) continue
+                val idx = longArrayOf(target, i.toLong())
+                val old = store.readInt("PALAM", idx)
+                val next = old + up - down
+                val prefix = if (ctx.skipPrint) null else buildString {
+                    append(names[i]).append(' ').append(old)
+                    if (up > 0L) append('+').append(up)
+                    if (down > 0L) append('-').append(down)
+                }
+                store.writeInt("PALAM", idx, next)
+                if (prefix != null) {
+                    ctx.console.print("$prefix=$next")
+                    ctx.console.newLine()
+                }
+            }
+        }
+        for (i in 0 until upLen) store.writeInt("UP", longArrayOf(i.toLong()), 0L)
+        for (i in 0 until downLen) store.writeInt("DOWN", longArrayOf(i.toLong()), 0L)
+    }
+
+    /**
+     * `CUPCHECK <target>`：`vEvaluator.CUpdateInUpcheck(window, target, skipPrint)`。
+     * 同 [execUpCheck]，但使用指定角色的 `CUP[target, i]/CDOWN[target, i]` 结算进
+     * `PALAM[target, i]` 并只清该角色的 `CUP`/`CDOWN`；`target` 越界直接 no-op（不清）。
+     */
+    private fun execCupCheck(target: Long, ctx: ExecContext) {
+        val store = ctx.variables
+        if (target < 0L || target >= store.characters.count.toLong()) return
+        val upLen = store.getLength("CUP", 0)
+        val downLen = store.getLength("CDOWN", 0)
+        val paramLen = store.getLength("PALAM", 0)
+        val length = minOf(paramLen, upLen, downLen)
+        val names = store.registry.csvTable("PALAM")
+        for (i in 0 until length) {
+            val idx = longArrayOf(target, i.toLong())
+            val up = store.readInt("CUP", idx)
+            val down = store.readInt("CDOWN", idx)
+            if (up <= 0L && down <= 0L) continue
+            val old = store.readInt("PALAM", idx)
+            val next = old + up - down
+            val prefix = if (ctx.skipPrint) null else buildString {
+                append(names[i]).append(' ').append(old)
+                if (up > 0L) append('+').append(up)
+                if (down > 0L) append('-').append(down)
+            }
+            store.writeInt("PALAM", idx, next)
+            if (prefix != null) {
+                ctx.console.print("$prefix=$next")
+                ctx.console.newLine()
+            }
+        }
+        for (i in 0 until upLen) store.writeInt("CUP", longArrayOf(target, i.toLong()), 0L)
+        for (i in 0 until downLen) store.writeInt("CDOWN", longArrayOf(target, i.toLong()), 0L)
     }
 
     // ==================================================================

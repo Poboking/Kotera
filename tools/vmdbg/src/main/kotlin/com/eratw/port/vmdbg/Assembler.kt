@@ -396,7 +396,7 @@ object Assembler {
         // 步数闸缺省按子命令分流：sweep 规格 = 2,000,000/函数；call/trace = 20,000,000
         //（与产品 GameSession.DEFAULT_MAX_STEPS_PER_RUN 同口径，GameSession.kt:718）。
         val defaultSteps =
-            if (a.positional.firstOrNull() == "sweep") Cli.DEFAULT_SWEEP_STEPS else Cli.DEFAULT_CALL_STEPS
+            if (a.positional.firstOrNull() in setOf("sweep", "probe")) Cli.DEFAULT_SWEEP_STEPS else Cli.DEFAULT_CALL_STEPS
         val stepWallMs = a.longOr("--step-wall-ms", 0L)
         if (stepWallMs < 0) throw CliError("--step-wall-ms 不得为负: $stepWallMs")
         return Limits(if (steps > 0) steps else defaultSteps, stepWallMs)

@@ -780,8 +780,7 @@ class StatementExecutorFlatTest {
             InstructionStmt(FunctionCode.DOTRAIN, ExpressionArgument(IntLiteral(1)), 1, ""),
             { _, _ -> },
         )
-        dualSys(InstructionStmt(FunctionCode.UPCHECK, VoidArgument(), 1, ""))
-        dualSys(InstructionStmt(FunctionCode.CUPCHECK, ExpressionArgument(IntLiteral(1)), 1, ""))
+        // UPCHECK / CUPCHECK 已是语句层进程内实现（不再走 SystemOps），语义见 UpCheckTest
         // 未注入 SystemOps：两路同一句 CodeEE
         dual(InstructionStmt(FunctionCode.SAVEGLOBAL, VoidArgument(), 1, ""))
         // SAVEGAME 的 __CAN_SAVE__ 门

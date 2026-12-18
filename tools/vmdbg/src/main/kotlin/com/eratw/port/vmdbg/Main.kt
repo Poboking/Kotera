@@ -120,6 +120,9 @@ object Cli {
       funcAbsoluteFile）。退出码 0 正常（含 --audit 报了异常）/ 1 用法或装载失败 /
       2 pc 越界或函数名不存在。
   sweep [--out <目录>] [--only <regex>] [--skip-methods] [--shard i/n] [--resume] [--wall-ms N]
+  probe --out <目录> [--seed-snap <快照>] [--only <regex>] [--skip-methods] [--shard i/n] [--wall-ms N] [--max N]
+      逐函数隔离批跑（每函数前还原基线快照 + 复位进程内瞬态），输出 probe.jsonl / summary.md；
+      「宿主能力缺口」高信号单列，专抓 CALLTRAIN/UPCHECK 这类选项路径才触发的 SystemOps 未接错误。
       全量函数清扫（跳过事件函数与编译器合成入口）。产 sweep.jsonl（每函数一条终态记录，
       字段 fn/key/status/cls/line/pc/msg/steps/elapsedMs + covered/stmts/coverPct =
       语句覆盖率%（分母 = 函数区间语句 marker 数，分子 = distinct 执行 marker pc，
@@ -211,6 +214,7 @@ object Cli {
                 "disasm" -> CmdDisasm.run(parsed, out, err)
                 "srcmap" -> CmdSrcMap.run(parsed, out, err)
                 "sweep" -> CmdSweep.run(parsed, out, err)
+                "probe" -> CmdProbe.run(parsed, out, err)
                 "recheck" -> CmdRecheck.run(parsed, out, err)
                 "ledger" -> CmdLedger.run(parsed, out, err)
                 "set" -> CmdSet.run(parsed, out, err)

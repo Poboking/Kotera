@@ -231,7 +231,7 @@ private val SKIP_CODES: Set<FunctionCode> = setOf(
     FunctionCode.SAVEGLOBAL, FunctionCode.LOADGLOBAL,
     FunctionCode.SAVECHARA, FunctionCode.LOADCHARA,
     FunctionCode.UPDATECHECK, FunctionCode.CALLTRAIN, FunctionCode.STOPCALLTRAIN,
-    FunctionCode.DOTRAIN, FunctionCode.UPCHECK, FunctionCode.CUPCHECK,
+    FunctionCode.DOTRAIN,
     // 变量文件读写
     FunctionCode.LOADVAR, FunctionCode.SAVEVAR,
     // BEGIN 状态机切换

@@ -6342,6 +6342,27 @@ class ProcessRuntime(
         callTrainActive to callTrainCommands.toList()
 
     /**
+     * 桌面批量探针（vmdbg probe）隔离复位：还原进程内瞬态状态，使每个函数调用都从
+     * 同一基线起步（变量池与存档由调用方按快照另行还原）。
+     *
+     * 复位项：`CALLTRAIN` 队列/游标/待补 `CALLTRAINEND`、`quitRequested`、`pendingBeginType`、
+     * `ExecContext.skipPrint/mesSkip/saveSkip`，以及 [BeginFlow.resetTransientForProbe] 的
+     * 状态机锚点与瞬态字段。[anchor] = null 保留当前系统状态。
+     */
+    fun resetTransientForProbe(anchor: SystemStateCode? = null) {
+        callTrainActive = false
+        callTrainCommands.clear()
+        callTrainCount = 0
+        pendingCallTrainEnd = false
+        quitRequested = false
+        pendingBeginType = null
+        execContext.skipPrint = false
+        execContext.mesSkip = false
+        execContext.saveSkip = false
+        beginFlow.resetTransientForProbe(anchor ?: beginFlow.state)
+    }
+
+    /**
      * `Process.SetCommnds(count)`（`Process.cs:369-382`）：校验 `count < SELECTCOM.Length`
      * （zhs 文案「CALLTRAIN命令的参数值超过SELECTCOM的元素数」），把 `SELECTCOM[1..count]`
      * 拷进 `coms` 并置 `isCTrain`。

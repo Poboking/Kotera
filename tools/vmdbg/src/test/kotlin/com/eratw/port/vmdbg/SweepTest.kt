@@ -120,6 +120,7 @@ class SweepTest {
             setOf(
                 "MINI_PASS", "MINI_ARGS", "MINI_CODEEE", "MINI_METHOD", "MINI_INPUTLOOP",
                 "MINI_TOTAL", "MINI_DB_INIT", "MINI_DB_MAX", "MINI_DB_MAX_CALL",
+                "MINI_MUTATE", "MINI_EXPECT_BASE",
             ),
             "分片并集不符",
         )
