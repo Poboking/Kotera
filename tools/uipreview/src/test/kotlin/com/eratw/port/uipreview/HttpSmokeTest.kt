@@ -92,9 +92,8 @@ class HttpSmokeTest {
             rig.waitUntil("SECOND 按钮出现") {
                 rig.renderer.currentUi?.buttons?.any { it.label == "SECOND" } == true
             }
-            val second = rig.renderer.currentUi!!.buttons.first { it.label == "SECOND" }
-            val (tap2Status, _) = httpPost(port, "/tap", """{"x":${second.xPx},"y":${second.yPx}}""")
-            assertEquals(200, tap2Status)
+            // 不再点 SECOND：点它会立刻把按钮值 2 投给第二次 INPUT 并 QUIT，
+            // 与下面 POST /submit "7" 竞态（谁先进队列谁生效）；这里直接等第二次 INPUT 就绪。
             rig.waitUntil("第二次 INPUT 就绪") {
                 val s = rig.session.inputSink
                 s.awaiting != null && s.awaiting?.type == com.eratw.port.core.host.InputRequest.InputType.INT
