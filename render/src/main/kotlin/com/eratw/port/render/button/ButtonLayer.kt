@@ -13,6 +13,7 @@ import com.eratw.port.render.adapter.DivOverlayPlanner
 import com.eratw.port.render.displaylist.InlineGraphic
 import com.eratw.port.render.glyph.CellMetrics
 import com.eratw.port.render.view.GraphicGeometry
+import com.eratw.port.render.view.RowLayout
 
 /**
  * `PRINTBUTTON` 命中区与点击回环（契约 m-button）。
@@ -289,12 +290,14 @@ class ButtonLayer(
      * @property canvasHeightPx 画布高（行顶公式 `canvasHeight - (rowCount - row) * lineHeight` 的基准）
      * @property hitRowOffset 绘制行下标 → 命中行下标 的加数
      *   （`ConsoleScreen.visibleRowBase - hitRowBase`；绘制窗口比命中窗口多一排被裁掉的溢出行）
+     * @property plan 本帧行表；null = 旧等距行带（既有用例口径），非空时行带按 [Plan.tops]/[Plan.heights] 判定
      */
     class DivHitGeometry(
         val metrics: CellMetrics,
         val rowCount: Int,
         val canvasHeightPx: Int,
         val hitRowOffset: Int,
+        val plan: RowLayout.Plan? = null,
     )
 
     /**
@@ -961,6 +964,13 @@ class ButtonLayer(
 
     /** 像素 → 正文行的命中目标（绘制行号换成命中行号后走 [hit]；不在窗口内返回 null）。 */
     private fun rowTargetAt(geometry: DivHitGeometry, xPx: Int, yPx: Int): HitTarget? {
+        val plan = geometry.plan
+        if (plan != null) {
+            val drawRow = plan.rowIndex(yPx.toFloat())
+            if (drawRow < 0) return null
+            val hitRow = drawRow + geometry.hitRowOffset
+            return hit(hitRow, geometry.metrics.pixelsToCells(xPx))
+        }
         val lineHeight = geometry.metrics.lineHeight
         if (lineHeight <= 0 || geometry.rowCount <= 0 || geometry.canvasHeightPx <= 0) return null
         if (yPx >= geometry.canvasHeightPx) return null
@@ -975,6 +985,12 @@ class ButtonLayer(
     /** 像素 → 正文行的长按提示（[rowTargetAt] 的同一条换算；行外返回 null）。 */
     private fun pixelRowTooltip(geometry: DivHitGeometry?, xPx: Int, yPx: Int): String? {
         if (geometry == null) return null
+        val plan = geometry.plan
+        if (plan != null) {
+            val drawRow = plan.rowIndex(yPx.toFloat())
+            if (drawRow < 0) return null
+            return tooltip(drawRow + geometry.hitRowOffset, geometry.metrics.pixelsToCells(xPx))
+        }
         val lineHeight = geometry.metrics.lineHeight
         if (lineHeight <= 0 || geometry.rowCount <= 0 || geometry.canvasHeightPx <= 0) return null
         if (yPx >= geometry.canvasHeightPx) return null

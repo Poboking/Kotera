@@ -240,12 +240,12 @@ class ConsoleFrameTest {
         assertTrue(frame.lastWasFull)
 
         val focused = screen.focusedTarget(0 to 0)
-        val canvas = frame.draw(screen, screen.refresh(), pointing = 0 to 0)
+        val canvas = frame.draw(screen, screen.refresh(), pointing = { 0 to 0 })
         assertTrue(frame.lastWasFull, "焦点态换了颜色，必须整屏")
         assertSamePixels(fullRepaint(screen, composer, focusedButton = focused), canvas, "焦点帧")
 
         // 焦点没变的下一帧回到按行路径（这里没有变化，因此一像素不动）。
-        val again = frame.draw(screen, screen.refresh(), pointing = 0 to 0)
+        val again = frame.draw(screen, screen.refresh(), pointing = { 0 to 0 })
         assertFalse(frame.lastWasFull)
         assertEquals(0, frame.lastRowsRepainted)
         assertSame(canvas, again)

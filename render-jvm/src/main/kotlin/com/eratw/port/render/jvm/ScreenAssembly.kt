@@ -14,6 +14,7 @@ import com.eratw.port.render.Grid
 import com.eratw.port.render.HitTarget
 import com.eratw.port.render.adapter.ConsoleFeed
 import com.eratw.port.render.button.ButtonAcceptance
+import com.eratw.port.render.button.ButtonLayer
 import com.eratw.port.render.displaylist.DrawCmd
 import com.eratw.port.render.displaylist.InlineGraphic
 import com.eratw.port.render.glyph.CellMetrics
@@ -24,7 +25,9 @@ import com.eratw.port.render.ir.FloatRect
 import com.eratw.port.render.ir.FrameImage
 import com.eratw.port.render.ir.FrameIrDirtyConfig
 import com.eratw.port.render.ir.FrameIrSceneSource
+import com.eratw.port.render.ir.FrameInlineScene
 import com.eratw.port.render.ir.FrameSceneInline
+import com.eratw.port.render.ir.SceneText
 import com.eratw.port.render.ir.FrameSceneLayout
 import com.eratw.port.render.ir.FrameSceneProviders
 import com.eratw.port.render.ir.SceneQuad
@@ -91,7 +94,7 @@ class ScreenAssembly(
     densityDpi: Int = ScreenLayout.DENSITY_BASE_DPI,
     wallMs: Long = DEFAULT_WALL_MS,
     glyphRasterOverride: GlyphRaster? = null,
-    substituteFontFamily: String = DEFAULT_SUBSTITUTE_FONT_FAMILY,
+    private val substituteFontFamily: String = DEFAULT_SUBSTITUTE_FONT_FAMILY,
     /**
      * true = 保留参考渲染（InkPainter/AwtGlyphRaster，测试 oracle）；
      * false = 产品路径只产 FrameIR，不跑任何参考光栅。
@@ -244,6 +247,8 @@ class ScreenAssembly(
                 // 焦点通道（S4 §10.5）：命中链的「被指着按钮」→ 场景装配层换字色。
                 // 此前桌面 v4 装配没有这条，指针下的选项永远不换 `ButtonColor`（默认 0xFFFF00）。
                 focusedButton = { focusedButtonNow() },
+                // 输入行回显（W13）：等待数值/字符串时把键入缓冲 + 光标叠到帧底；无输入等待时空表。
+                overlayText = { echoSceneTexts() },
             ),
             dirty = frameIrDirty,
         )
@@ -261,7 +266,8 @@ class ScreenAssembly(
      */
     fun encodeFrameIr(): ByteArray {
         frameIrGeneration += 1
-        return frameIrSource.encode(frameIrGeneration)
+        val bytes = frameIrSource.encode(frameIrGeneration)
+        return bytes
     }
 
     /**
@@ -293,21 +299,23 @@ class ScreenAssembly(
      * 2. 内容原点 = 画布原点（桌面没有内容留白/内边距），故原点只加列游标与 `shapeShift`
      *    （桌面 `shapeShiftPx = ShapePositionShift.of(fontPixelSize)`，与 `SceneTextStyle` 同值）。
      */
-    private fun inlineSceneQuads(commands: List<DrawCmd>, plan: RowLayout.Plan?): List<SceneQuad> {
-        if (plan == null) return emptyList()
+    private fun inlineSceneQuads(commands: List<DrawCmd>, plan: RowLayout.Plan?): FrameInlineScene {
+        if (plan == null) return FrameInlineScene(emptyList())
         val focused = focusedButtonNow()
-        val out = ArrayList<SceneQuad>()
-        for (cmd in commands) addInlineQuads(cmd.graphic as? InlineGraphic.Image, cmd, focused, plan, out)
-        return out
+        val quads = ArrayList<SceneQuad>()
+        val texts = ArrayList<SceneText>()
+        for (cmd in commands) addInlineQuads(cmd.graphic as? InlineGraphic.Image, cmd, focused, plan, quads, texts)
+        return FrameInlineScene(quads = quads, texts = texts)
     }
 
-    /** 一条命令的内联图 → 四边形（非图形段 / 行号越界 ⇒ 什么都不加）。 */
+    /** 一条命令的内联图 → 四边形（非图形段 / 行号越界 ⇒ 什么都不加；缺帧回落 altText 文本）。 */
     private fun addInlineQuads(
         image: InlineGraphic.Image?,
         cmd: DrawCmd,
         focused: HitTarget?,
         plan: RowLayout.Plan,
         out: MutableList<SceneQuad>,
+        texts: MutableList<SceneText>,
     ) {
         val row = cmd.row
         if (image == null || row < 0 || row >= plan.tops.size) return
@@ -318,11 +326,41 @@ class ScreenAssembly(
             // 列区间半开相交、kind 无关），见 [InlineGraphic.graphicPressed]。
             val emphasized = focused != null &&
                 InlineGraphic.graphicPressed(cmd, focused.row, focused.colStart, focused.colEnd)
-            singleInlineQuad(image, emphasized, originLeft, row, plan)?.let { out.add(it) }
+            val quad = singleInlineQuad(image, emphasized, originLeft, row, plan)
+            if (quad != null) {
+                out.add(quad)
+            } else {
+                // 缺帧回落：与 div 子行 `<img>`、Canvas `drawImageAltText` 同一条官方语义
+                // （`ConsoleImagePart.cs:168,177,181`）；无 altText 时保持静默不画。
+                inlineAltText(cmd, image, originLeft, row, plan)?.let { texts.add(it) }
+            }
         } else {
             bandInlineQuads(image, bands, originLeft, row, plan, out)
         }
     }
+
+    /**
+     * 单张内联图缺帧回落的 altText 文本：委托 [InlineAltTextScene]（与 div 子行
+     * `DivScenePlanner.altItem`、Canvas `drawImageAltText` 同一口径）。altText 为 null / 空
+     * 时返回 null（生产侧没给，保持静默不画）。
+     */
+    private fun inlineAltText(
+        cmd: DrawCmd,
+        image: InlineGraphic.Image,
+        originLeft: Float,
+        row: Int,
+        plan: RowLayout.Plan,
+    ): SceneText? =
+        InlineAltTextScene.sceneText(
+            cmd = cmd,
+            image = image,
+            layout = InlineAltTextScene.AltTextLayout(
+                originLeft = originLeft,
+                rowTop = plan.tops[row],
+                shapeShiftPx = shapeShiftPx.toFloat(),
+                z = INLINE_Z_SCENE,
+            ),
+        )
 
     /** 单张内联图（缺帧 / 尺寸非正 / 源矩形被裁空 ⇒ null：交给缺帧回落，不在场景里造项）。 */
     private fun singleInlineQuad(
@@ -553,6 +591,16 @@ class ScreenAssembly(
         requestQueues.pointer(x, y)
     }
 
+    /** 提交一次指针抬起（`POINTER_UP`）：装配层把 div/按钮按下态清回 hover。 */
+    fun requestPointerUp(x: Int, y: Int) {
+        requestQueues.pointerUp(x, y)
+    }
+
+    /** 指针离开客户区：清 div 指针与 MouseState 的客户区标记（不再保留陈旧坐标）。 */
+    fun requestPointerExit() {
+        requestQueues.pointerExit()
+    }
+
     /** 提交一次文本（桌面键盘 Enter / Esc；`mesSkip=true` 对应 Esc 的跳过提交）。 */
     fun requestText(text: String, mesSkip: Boolean = false) {
         session.inputSink.submit(text, mesSkip)
@@ -561,6 +609,48 @@ class ScreenAssembly(
     /** 提交一次滚动：正 = 向下翻（贴底方向），负 = 向上翻历史。 */
     fun requestScroll(rows: Int) {
         requestQueues.scroll(rows)
+    }
+
+    /**
+     * 桌面壳层输入缓冲（窗口接线后注入；回显只读，不把可变缓冲外泄）。
+     *
+     * 等待数值/字符串输入时，[frameIrSource] 的 `overlayText` 缝把当前键入缓冲 + 光标画到帧底；
+     * 输入提交或切换到任意键等待后自然清空。
+     */
+    @Volatile
+    private var echoInput: HostInput? = null
+
+    /** 接线桌面输入缓冲（回显源）。窗口在装配之后构造，故由装配方回挂。 */
+    fun attachHostInput(input: HostInput?) {
+        echoInput = input
+    }
+
+    /**
+     * 输入行回显文本：等待 `INT`/`STR` 输入时返回落在帧底的 [SceneText]（构件见 [InputEchoScene]）；
+     * 其余等待形态（任意键 / 纯按钮）返回空表。
+     */
+    private fun echoSceneTexts(): List<SceneText> {
+        val input = echoInput ?: return emptyList()
+        val lastRow = (heightLines - 1).coerceAtLeast(0)
+        val rowTop = metrics.lineHeight.toFloat() * lastRow
+        val awaiting = session.inputSink.awaiting
+        val list = InputEchoScene.sceneTexts(
+            typed = input.typedText,
+            cursor = input.cursorPos,
+            awaiting = awaiting,
+            fontFamily = substituteFontFamily,
+            rowTop = rowTop,
+        )
+        if (probeEnabled && (awaiting != null || input.typedText.isNotEmpty())) {
+            val id = System.identityHashCode(input)
+            val awaitingType = awaiting?.type
+            val anyKey = session.inputSink.awaitingAnyKey
+            emitProbe(
+                "echo id=$id awaiting=$awaitingType anyKey=$anyKey " +
+                    "typed=[${input.typedText}] cursor=${input.cursorPos} n=${list.size}",
+            )
+        }
+        return list
     }
 
     private var scrollDirty = false
@@ -581,47 +671,155 @@ class ScreenAssembly(
     var stageProbe: ((String, Long) -> Unit)? = null
 
     private fun drainRequests() {
-        requestQueues.drain(::handleTap, ::handlePointer, ::handleScroll)
+        requestQueues.drain(
+            ::handleTap,
+            ::handlePointer,
+            ::handleScroll,
+            ::handlePointerUp,
+            ::handlePointerExit,
+        )
     }
 
     /**
      * 命中链（与真机同代码，只有坐标换算是本路的）：
-     * 画布像素 → 半角格列（`CellMetrics.pixelsToCells`）→ 底对齐行式
-     * （`ScreenComposer.rowTopPx` 的逆）→ 按 `hitRowBase - visibleRowBase` 换到命中口径
-     * → `ConsoleScreen.click(row, col, acceptance)`。
+     * 画布像素 → 先 div 覆盖块（`ConsoleScreen.divHitAt`）→ 正文行格（行内矩形口径
+     * `hitInline`/`clickInline`，节点纵门 + 压缩行 k）→ 未命中空白点击。
+     * 顺序与 Android `CanvasConsoleView.tapFallback`（`CanvasConsoleView.kt:6642-6668`）同口径：
+     * div 优先于正文行；类型筛选（[acceptance]）在命中层收口。
      *
-     * 命中 → `selectedString` 进 `QueueInputSink.submit(text, false)`；未命中 → 空白点击口径。
+     * 命中 → `submitButtonClick`（含按钮语义，不是普通文本 submit）；提交前按**被点中的目标**
+     * 回写中心（div 取矩形中点，行带取行带中点 + 列区间中点），不留「同值取 last」歧义。
      */
     private fun handleTap(x: Int, y: Int, button: Int) {
         if (x < 0 || y < 0 || y >= composer.canvasHeightPx) {
+            probeTap(x, y, button, divValue = null, rowValue = null, result = "blank", pointing = null)
+            probeHitDump(x, y)
             blankTap(button)
             return
         }
         pointerAt(x, y)
-// 像素 → 命中口径（行, 列）：与焦点/悬停链、对拍夹具同一份换算。
-        val pointing = screen.hitPointingAt(x, y, metrics, composer.canvasHeightPx)
-        if (pointing == null) {
-            blankTap(button)
-            return
+        screen.setDivPointer(x, y, pressed = true)
+
+        // 第一优先：div 覆盖块按钮（HTML 面板 / 浮岛里的按钮不在行列表里）。
+        val div = screen.divHitAt(x, y)
+        val divValue = div?.let {
+            screen.buttons.selectedString(HitTarget(-1, it.colStart, it.colEnd, it.value, it.label), acceptance())
         }
-        val text = screen.click(pointing.first, pointing.second, acceptance())
-        if (text != null) {
-            // 与 GameHost.submitButton 的下半程同一条按钮通道：鼠标命中走 submitButtonClick
-            // （含按钮语义），不是普通文本 submit。提交前先按 Android 的口径把指针**回写到
-            // 该选项中心**（GameHost.kt:3093 的 updatePointerToOption）：脚本侧弹窗普遍锚在
-            // MOUSEX()/MOUSEY() 上（QOL_USERCOM.ERB:260-261 的 X_POS=MOUSEX()+20），
-            // 只留在点击落点会让「点按钮边缘 → 弹窗偏半个按钮」。屏上没有同值按钮时保留点击现场。
-            updatePointerToOption(text)
-            // 按钮位照原版分派：右键 = mesSkip（`MainWindow.cs:814-817`、`:840-843`），
-            // 左键/中键不跳（`:835-839`、`:845-848`）。
-            session.inputSink.submitButtonClick(
-                text,
-                mouseButton = button,
-                mesSkip = button == MOUSE_BUTTON_RIGHT,
-            )
+        if (divValue != null) {
+            writebackDiv(div)
+            probeTap(x, y, button, divValue = divValue, rowValue = null, result = divValue, pointing = div)
+            submitButtonClick(divValue, button)
         } else {
-            blankTap(button)
+            // 第二优先：正文行格，走行内矩形口径（节点纵盒判 yInRowPx；压缩行 k 的行表接线
+            // 说明见 [rowHitTarget]）。
+            val pointing = screen.hitPointingAt(
+                x,
+                y,
+                metrics,
+                composer.canvasHeightPx,
+                rowPlan = frame.lastRowPlan,
+            )
+            if (pointing != null) {
+                val rowTarget = rowHitTarget(y, pointing.first, pointing.second)
+                val rowValue = rowTarget?.let { screen.buttons.selectedString(it, acceptance()) }
+                if (rowValue != null) {
+                    writebackTarget(rowTarget)
+                    probeTap(
+                        x, y, button,
+                        divValue = null, rowValue = rowValue, result = rowValue, pointing = rowTarget,
+                    )
+                    submitButtonClick(rowValue, button)
+                } else {
+                    probeTap(x, y, button, divValue = null, rowValue = null, result = "blank", pointing = null)
+                    probeHitDump(x, y)
+                    blankTap(button)
+                }
+            } else {
+                probeTap(x, y, button, divValue = null, rowValue = null, result = "blank", pointing = null)
+                probeHitDump(x, y)
+                blankTap(button)
+            }
         }
+        // 命中目标已按贴底前视图取好；贴底动作无论是否命中都执行（见 [snapViewportForTap]）。
+        snapViewportForTap()
+    }
+
+    /**
+     * 点击后的贴底半边（原版 `MainWindow.cs:799-805`；Android `CanvasConsoleView.kt:1617-1627`）：
+     * 命中目标先按贴底前的当前视图取好，未贴底时任何点击（含未命中）都回最新行。
+     * `snapToBottomForTap()` 返回 true = 确实回贴底了，调 [ConsoleScreen.refresh] 重算取行窗口/
+     * 命中表并置脏（同 [handleScroll] 的 `scrollDirty`）；已贴底返回 false 不动。
+     *
+     * 4.981 NF 闸（`IsWaitInputNoFocusState`：TINPUTNF/TINPUTSNF 动画轮询等待里上翻看历史，
+     * 点一下不该被拽回底部）：桌面装配层暂无对应等待态口径，按 false 处理 —— 即不抑制贴底；
+     * 待等待态接线后在此补闸。
+     */
+    private fun snapViewportForTap() {
+        // 4.981 NF 闸（`IsWaitInputNoFocusState`：TINPUTNF/TINPUTSNF 无焦点等待里，玩家上翻
+        // 历史后点击/空白点击都不该被拽回底部；原版 `MainWindow.cs:949` 同闸）。
+        if (session.inputSink.awaiting?.noFocus == true) return
+        if (screen.viewport.snapToBottomForTap()) {
+            screen.refresh()
+            scrollDirty = true
+        }
+    }
+
+    /** 按钮位照原版分派：右键 = mesSkip；左键/中键不跳（`MainWindow.cs:814-817`、`:840-843`）。 */
+    private fun submitButtonClick(value: String, button: Int) {
+        session.inputSink.submitButtonClick(
+            value,
+            mouseButton = button,
+            mesSkip = button == MOUSE_BUTTON_RIGHT,
+        )
+    }
+
+    /**
+     * 正文行格的行内命中目标（[ConsoleScreen.hitInline] 的装配层接线）。
+     *
+     * 行几何吃本帧同一份行表（`ConsoleFrame.lastRowPlan` 的 tops / heights / artOnly），
+     * 与文本绘制、div 覆盖块、内联图四边同源；行表未就绪（首帧前）才退回等距公式。
+     * 纵门参数与 Android `CanvasConsoleView.kt:2048-2056` 同口径。
+     */
+    private fun rowHitTarget(y: Int, hitRow: Int, col: Int): HitTarget? {
+        val rowCount = screen.visibleRows().size
+        val drawRow = hitRow + (screen.hitRowBase - screen.visibleRowBase)
+        if (rowCount <= 0 || drawRow < 0 || drawRow >= rowCount) return null
+        val plan = frame.lastRowPlan
+        // plan=null 回退对齐 Android `CanvasConsoleView.kt:2051-2055`（layout 缺行时
+        // top 退 paddingTop=0、rowHeight 0f、pureArtRow true）：桌面不再用等距公式/
+        // 整行高冒充真实行表；该回退只在首帧前无 plan 的窗口出现。
+        val rowTop = plan?.topOf(drawRow)?.toInt() ?: 0
+        val yInRowPx = (y - rowTop).toFloat()
+        return screen.hitInline(
+            row = hitRow,
+            col = col,
+            yInRowPx = yInRowPx,
+            fontSizePx = session.scriptFontPixelSize,
+            acceptance = acceptance(),
+            rowHeightPx = plan?.heightOf(drawRow) ?: 0f,
+            lineHeightPx = metrics.lineHeight.toFloat(),
+            pureArtRow = plan?.artOnlyOf(drawRow) ?: true,
+        )
+    }
+
+    /** div 命中目标的中心回写：矩形 x+w/2、y+h/2（画布像素），写 MouseState 现场。 */
+    private fun writebackDiv(div: ButtonLayer.DivHit) {
+        val cx = (div.xPx + div.widthPx / 2f).toInt()
+        val cy = (div.yPx + div.heightPx / 2f).toInt()
+        pointerAt(cx, cy)
+        probeWriteback("div", div.value.toString(), cx, cy)
+    }
+
+    /** 正文行按钮的中心回写：行带中点 + 列区间中点（与 [buttonCenterOfTarget] 同式）。 */
+    private fun writebackTarget(target: HitTarget) {
+        val center = screen.buttonCenterOfTarget(
+            target,
+            cellPixelWidth = metrics.cellPixelWidth,
+            rowTopPx = ::rowTop,
+            canvasHeightPx = composer.canvasHeightPx,
+        ) ?: return
+        pointerAt(center.first, center.second)
+        probeWriteback("target", target.value.toString(), center.first, center.second)
     }
 
     /**
@@ -633,8 +831,18 @@ class ScreenAssembly(
     private fun pointingNow(): Pair<Int, Int>? {
         val mouse = mouseStateOf(session.store.aux)
         if (!mouse.windowCreated || !mouse.isPointerInClientArea()) return null
-        return screen.hitPointingAt(mouse.positionX, mouse.positionY, metrics, composer.canvasHeightPx)
+        return screen.hitPointingAt(
+            mouse.positionX,
+            mouse.positionY,
+            metrics,
+            composer.canvasHeightPx,
+            rowPlan = frame.lastRowPlan,
+        )
     }
+
+    /** 行顶像素：本帧行表优先（与绘制/div/内联同源），未就绪时退回等距公式。 */
+    private fun rowTop(row: Int, rowCount: Int): Int =
+        frame.lastRowPlan?.topOf(row)?.toInt() ?: composer.rowTopPx(row, rowCount)
 
     /**
      * 本帧焦点按钮（**绘制口径**）：指针现场 → 命中口径 → [ConsoleScreen.focusedTarget]。
@@ -642,9 +850,8 @@ class ScreenAssembly(
      * 与点击命中同一条换算，只是不提交输入 —— 旧 Java2D 路径把这个值当
      * `ScreenComposer` 的 `focusedButton`，FrameIR 装配（S4 §10.5）现在吃同一个值。
      *
-     * 指针来源 = [MouseState]（宿主写、泵线程读）。桌面壳当前只在**点击/写回选项中心**时
-     * 写指针（[pointerAt]），所以「点过的按钮保持高亮」；真·悬停要桌面侧补
-     * `mouseMoved → setPointerPosition`（`desktop` 模块不在本 lane 文件面）。
+     * 指针来源 = [MouseState]（宿主写、泵线程读）：鼠标移动经 `POINTER_MOVE` →
+     * [requestPointer] → [handlePointer] 同步写现场，点击经 [requestTap] 写按下现场。
      */
     private fun focusedButtonNow(): HitTarget? = screen.focusedTarget(pointingNow())
 
@@ -662,6 +869,7 @@ class ScreenAssembly(
     fun updatePointerToOption(value: String): Boolean {
         val center = optionCenterPx(value) ?: return false
         pointerAt(center.first, center.second)
+        probeWriteback("value", value, center.first, center.second)
         return true
     }
 
@@ -669,13 +877,105 @@ class ScreenAssembly(
     fun optionCenterPx(value: String): Pair<Int, Int>? = screen.buttonCenterOf(
         value,
         cellPixelWidth = metrics.cellPixelWidth,
-        rowTopPx = composer::rowTopPx,
+        rowTopPx = ::rowTop,
         canvasHeightPx = composer.canvasHeightPx,
     )
 
-    /** 指针移动的现场写入：与 [handleTap] 的点击位置同一口径（客户区 + 画布像素）。 */
+    /**
+     * 指针移动的现场写入：与 [handleTap] 的点击位置同一口径（客户区 + 画布像素）。
+     * 同步把像素指针交给 div 命中层（hover 焦点 / 提示用），按下态恒 false。
+     */
     private fun handlePointer(x: Int, y: Int) {
+        val mouse = mouseStateOf(session.store.aux)
+        if (!mouse.windowCreated || mouse.positionX != x || mouse.positionY != y) pointerDirty = true
         pointerAt(x, y)
+        screen.setDivPointer(x, y, pressed = false)
+        probePointer(x, y, screen.divHitAt(x, y))
+    }
+
+    /** 指针抬起：div/按钮按下态清回 hover（坐标不变，仍在客户区内）。 */
+    private fun handlePointerUp(x: Int, y: Int) {
+        screen.setDivPointer(x, y, pressed = false)
+        pointerDirty = true
+    }
+
+    /** 指针离开客户区：清 div 指针与 MouseState 客户区标记（-1,-1 使 `isPointerInClientArea` 为 false）。 */
+    private fun handlePointerExit() {
+        screen.clearDivPointer()
+        val mouse = mouseStateOf(session.store.aux)
+        if (mouse.windowCreated || mouse.positionX != -1 || mouse.positionY != -1) pointerDirty = true
+        mouse.setPointerPosition(-1, -1)
+        probePointerExit()
+    }
+
+    // ------------------------------------------------------------------
+    // 探针（契约 §2.1）：环境变量开时向 stdout 打固定格式行并 flush；关闭时热路径只多一次布尔判空。
+    // ------------------------------------------------------------------
+
+    private val probeEnabled: Boolean = probeEnvEnabled()
+
+    private fun probeTap(
+        x: Int,
+        y: Int,
+        button: Int,
+        divValue: String?,
+        rowValue: String?,
+        result: String,
+        pointing: Any?,
+    ) {
+        if (!probeEnabled) return
+        val pointingText = when (pointing) {
+            is ButtonLayer.DivHit -> "-:${pointing.colStart}"
+            is HitTarget -> "${pointing.row}:${pointing.colStart}"
+            else -> "-"
+        }
+        emitProbe(
+            "tap x=$x y=$y button=$button div=${divValue ?: "-"} row=${rowValue ?: "-"} " +
+                "result=$result pointing=$pointingText",
+        )
+    }
+
+    private fun probePointer(x: Int, y: Int, div: ButtonLayer.DivHit?) {
+        if (!probeEnabled) return
+        emitProbe("pointer x=$x y=$y div=${div?.value?.toString() ?: "-"}")
+    }
+
+    private fun probePointerExit() {
+        if (!probeEnabled) return
+        emitProbe("pointer-exit")
+    }
+
+    private fun probeWriteback(source: String, value: String, x: Int, y: Int) {
+        if (!probeEnabled) return
+        emitProbe("writeback source=$source value=$value x=$x y=$y")
+    }
+
+    /**
+     * 命中未命中时的运行期快照（`ERATW_WGPU_PROBE` 开才打）：按钮命中表、可视行窗口、
+     * 本帧行表 tops/heights 与解析出的行/列，供区分「按钮段没进表」与「行几何错位」。
+     * 只读装配体状态，不改动命中决策。
+     */
+    private fun probeHitDump(x: Int, y: Int) {
+        if (!probeEnabled) return
+        val targets = screen.buttons.all()
+        val tgt = targets.joinToString(";") { "${it.row}:${it.colStart}-${it.colEnd}=${it.value}" }
+        val plan = frame.lastRowPlan
+        val planDesc = if (plan == null) {
+            "null"
+        } else {
+            "tops=" + plan.tops.joinToString(",") + " heights=" + plan.heights.joinToString(",")
+        }
+        val pointing = screen.hitPointingAt(x, y, metrics, composer.canvasHeightPx, plan)
+        val hit = pointing?.let { "${it.first}:${it.second}" } ?: "-"
+        emitProbe(
+            "hitdump x=$x y=$y targets=${targets.size} [$tgt] rows=${screen.visibleRows().size} " +
+                "vBase=${screen.visibleRowBase} hBase=${screen.hitRowBase} plan=$planDesc hit=$hit",
+        )
+    }
+
+    private fun emitProbe(line: String) {
+        println("[desk-probe] $line")
+        System.out.flush()
     }
 
     /** 桌面点击的指针现场：与 Android `updatePointer` 同一写入口径（客户区 + 画布像素）。 */
@@ -684,6 +984,17 @@ class ScreenAssembly(
         mouse.setClientSize(composer.canvasWidthPx, composer.canvasHeightPx)
         mouse.setPointerPosition(x, y)
         mouse.windowCreated = true
+    }
+
+    /** 指针现场变化后需要一帧来刷新焦点高亮（泵线程写、drainRequests 同线程）。 */
+    private var pointerDirty = false
+
+    /** 输入行缓冲/光标变更后需要一帧来回显重绘（桌面键盘编辑落点置脏）。 */
+    private var inputDirty = false
+
+    /** 行缓冲/光标被桌面输入改动后置脏：下一个泵节拍重绘回显覆盖层。 */
+    fun markInputDirty() {
+        inputDirty = true
     }
 
     /**
@@ -744,8 +1055,12 @@ class ScreenAssembly(
         val layerRev = graphicsLayer.revision.get()
         val layerChanged = layerRev != lastPaintedLayerRev
         lastPaintedLayerRev = layerRev
-        val dirty = rects.isNotEmpty() || scrollDirty || layerChanged
+        // 指针移动/离开同样要触发一帧：焦点高亮由 FrameIR 的 fore 改写表达，不置脏就会
+        // 沿用旧帧（悬停亮不起来）。pointerDirty 在 pointerAt/handlePointerExit 置位。
+        val dirty = rects.isNotEmpty() || scrollDirty || layerChanged || pointerDirty || inputDirty
         scrollDirty = false
+        pointerDirty = false
+        inputDirty = false
         if (hasPublished && !dirty) {
             if (probe != null) {
                 val now = System.nanoTime()
@@ -758,7 +1073,8 @@ class ScreenAssembly(
         // 指（按）位置一并交给参考路：旧 Java2D 的焦点换色（`ScreenComposer.glyphFore`）与
         // FrameIR 场景装配（`providers.focusedButton`）从此吃同一份指针现场 —— 两边分叉
         // 时「参考图没有焦点、wgpu 有」这类对拍噪声才不会再出现。
-        val pointing = pointingNow()
+        // 指（按）位置在 frame.draw 内**行表构建之后**才求值（惰性 lambda）：命中口径吃
+        // 本帧 plan，不再吃上一帧 lastRowPlan（指针报红的一帧时序滞后）。
         val tDraw0 = if (probe != null) System.nanoTime() else 0L
         frame.invalidate()
         val raster = frame.draw(
@@ -766,8 +1082,16 @@ class ScreenAssembly(
             rects,
             sceneOf(),
             cbgSprites,
-            pointing = pointing,
+            pointing = ::pointingNow,
             paint = referenceRender,
+        )
+        // div 命中表每帧必喂：`!paint` 早退路径此前跳过了 updateDivOverlay，buttons.divTargets()
+        // 恒空（RECON §5.1）；与绘制侧同一帧同一份 overlay（paint=true 路径 draw 内已喂，重复调用幂等）。
+        screen.updateDivOverlay(
+            frame.lastDivOverlay,
+            metrics,
+            composer.canvasHeightPx,
+            rowPlan = frame.lastRowPlan,
         )
         val tDraw1 = if (probe != null) System.nanoTime() else 0L
         if (referenceRender) inkPainter.paint(raster, screen, graphicsLayer.background)
@@ -813,6 +1137,15 @@ class ScreenAssembly(
 
         /** 鼠标按钮位：中键（`MainWindow.cs:835-839`）。 */
         const val MOUSE_BUTTON_MIDDLE: Int = 3
+
+        /** 探针开关的环境变量名：`ERATW_WGPU_PROBE=1|true|yes|on` 开；未设置/空串/其余值 = 关。 */
+        private const val PROBE_ENV: String = "ERATW_WGPU_PROBE"
+
+        /** 探针「开」的取值白名单（小写比较，前后空白已剥）。 */
+        private val PROBE_ON_TOKENS: Set<String> = setOf("1", "true", "yes", "on")
+
+        private fun probeEnvEnabled(): Boolean =
+            System.getenv(PROBE_ENV)?.trim()?.lowercase() in PROBE_ON_TOKENS
     }
 }
 
@@ -837,6 +1170,8 @@ internal fun blankTapMesSkip(awaitingAnyKey: Boolean, button: Int): Boolean? = w
 internal class ScreenRequestQueues {
     private val tapQueue = ConcurrentLinkedQueue<Triple<Int, Int, Int>>()
     private val pointerQueue = ConcurrentLinkedQueue<Pair<Int, Int>>()
+    private val pointerUpQueue = ConcurrentLinkedQueue<Pair<Int, Int>>()
+    private val pointerExitQueue = ConcurrentLinkedQueue<Unit>()
     private val scrollQueue = ConcurrentLinkedQueue<Int>()
 
     fun tap(x: Int, y: Int, button: Int) {
@@ -847,14 +1182,31 @@ internal class ScreenRequestQueues {
         pointerQueue.add(x to y)
     }
 
+    fun pointerUp(x: Int, y: Int) {
+        pointerUpQueue.add(x to y)
+    }
+
+    fun pointerExit() {
+        pointerExitQueue.add(Unit)
+    }
+
     fun scroll(rows: Int) {
         if (rows != 0) scrollQueue.add(rows)
     }
+
+    /** 既有三路回调的兼容入口：指针抬起 / 离开客户区按空操作处理。 */
+    fun drain(
+        onTap: (Int, Int, Int) -> Unit,
+        onPointer: (Int, Int) -> Unit,
+        onScroll: (Int) -> Unit,
+    ) = drain(onTap, onPointer, onScroll, { _, _ -> }, {})
 
     fun drain(
         onTap: (Int, Int, Int) -> Unit,
         onPointer: (Int, Int) -> Unit,
         onScroll: (Int) -> Unit,
+        onPointerUp: (Int, Int) -> Unit,
+        onPointerExit: () -> Unit,
     ) {
         while (true) {
             val tap = tapQueue.poll() ?: break
@@ -863,6 +1215,13 @@ internal class ScreenRequestQueues {
         while (true) {
             val p = pointerQueue.poll() ?: break
             onPointer(p.first, p.second)
+        }
+        while (true) {
+            val p = pointerUpQueue.poll() ?: break
+            onPointerUp(p.first, p.second)
+        }
+        while (pointerExitQueue.poll() != null) {
+            onPointerExit()
         }
         while (true) {
             val rows = scrollQueue.poll() ?: break
@@ -926,13 +1285,21 @@ fun ConsoleScreen.hitPointingAt(
     yPx: Int,
     metrics: CellMetrics,
     canvasHeightPx: Int,
+    rowPlan: RowLayout.Plan? = null,
 ): Pair<Int, Int>? {
     val rowCount = visibleRows().size
     val inside = xPx >= 0 && yPx >= 0 && yPx < canvasHeightPx
-    val drawRow = if (inside && rowCount > 0 && metrics.lineHeight > 0) {
-        val fromBottom = canvasHeightPx - yPx
-        val idxFromBottom = ceil(fromBottom / metrics.lineHeight.toDouble()).toInt().coerceAtLeast(1)
-        rowCount - idxFromBottom
+    val drawRow = if (inside && rowCount > 0) {
+        if (rowPlan != null) {
+            // 行表单源：压缩纯图行后行高不再等距，像素 → 行必须走 plan 的同一份 tops/heights。
+            rowPlan.rowIndex(yPx.toFloat())
+        } else if (metrics.lineHeight > 0) {
+            val fromBottom = canvasHeightPx - yPx
+            val idxFromBottom = ceil(fromBottom / metrics.lineHeight.toDouble()).toInt().coerceAtLeast(1)
+            rowCount - idxFromBottom
+        } else {
+            -1
+        }
     } else {
         -1
     }
@@ -961,4 +1328,27 @@ private fun ConsoleScreen.textButtonCenterOf(
         val bottom = if (row + 1 < rowCount) rowTopPx(row + 1, rowCount) else canvasHeightPx
         ((target.colStart + target.colEnd) / 2f * cellPixelWidth).toInt() to ((top + bottom) / 2f).toInt()
     }
+}
+
+/**
+ * 被点中的正文行按钮中心（画布坐标）：**按 [target] 自身的行带 + 列区间中点**，不再按值找
+ * last 一条（同值多按钮时写回被点中的那一条，避免光标落到另一行）。几何与 [textButtonCenterOf]
+ * 同式，只是定位键从值换成命中目标。
+ *
+ * @return null = 目标行落在可见区之外（调用方保持指针现场不动）
+ */
+internal fun ConsoleScreen.buttonCenterOfTarget(
+    target: HitTarget,
+    cellPixelWidth: Float,
+    rowTopPx: (Int, Int) -> Int,
+    canvasHeightPx: Int,
+): Pair<Int, Int>? {
+    val rowCount = visibleRows().size
+    val row = target.row + (hitRowBase - visibleRowBase)
+    if (rowCount <= 0 || row < 0 || row >= rowCount) return null
+    val top = rowTopPx(row, rowCount)
+    val bottom = if (row + 1 < rowCount) rowTopPx(row + 1, rowCount) else canvasHeightPx
+    val x = ((target.colStart + target.colEnd) / 2f * cellPixelWidth).toInt()
+    val y = ((top + bottom) / 2f).toInt()
+    return x to y
 }

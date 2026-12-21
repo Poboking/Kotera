@@ -89,6 +89,12 @@ class HostInput(
     private val scroll: (rows: Int) -> Unit = {},
     /** Esc 取消提交：文本按 `PressEnterKey(mesSkip:true, inputsByMouse:false)` 交出。 */
     private val skip: (String) -> Unit = {},
+    /** 指针抬起（`POINTER_UP`）：按下态在装配层清回 hover；缺省空操作，不破坏既有构造点。 */
+    private val pointerUp: (canvasX: Int, canvasY: Int) -> Unit = { _, _ -> },
+    /** 指针离开客户区：清 div 指针与 MouseState 客户区标记；缺省空操作。 */
+    private val pointerExit: () -> Unit = {},
+    /** 行缓冲/光标变更回调：编辑落点后通知装配层置脏，触发一次回显重绘；缺省空操作。 */
+    private val onEdit: () -> Unit = {},
 ) {
     /** 窗口点击；返回是否落在画布内容区（false = letterbox/空白，按空白点击处理）。 */
     fun click(windowX: Int, windowY: Int, button: Int = BUTTON_LEFT): Boolean {
@@ -111,6 +117,18 @@ class HostInput(
         val p = framing().toCanvas(windowX.toFloat(), windowY.toFloat()) ?: return
         pointer(p.intX, p.intY)
     }
+
+    /**
+     * 指针抬起（AWT `mouseReleased` → `POINTER_UP`）：逆变换后交装配层清按下态。
+     * letterbox 外不回调：与 [move] 同一越界口径，不把陈旧坐标写进指针现场。
+     */
+    fun pointerRelease(windowX: Int, windowY: Int) {
+        val p = framing().toCanvas(windowX.toFloat(), windowY.toFloat()) ?: return
+        pointerUp(p.intX, p.intY)
+    }
+
+    /** 指针离开客户区（AWT `mouseExited`）：清 div 指针与 MouseState 的客户区标记。 */
+    fun exitPointer() = pointerExit()
 
     /**
      * 滚轮：每格折 [WHEEL_ROWS_PER_NOTCH] 行，方向照原版符号式。
@@ -158,6 +176,7 @@ class HostInput(
             // Insert：原版只 SuppressKeyPress（MainWindow.cs:1448-1451），无插入/覆盖语义要搬。
             KeyEvent.VK_INSERT -> Unit
         }
+        onEdit()
     }
 
     /** 输入缓冲（单行，`Multiline=false`；`MainWindow.cs:1923`）。 */
@@ -165,6 +184,12 @@ class HostInput(
 
     /** 光标：0..[typed].length。 */
     private var cursor = 0
+
+    /** 当前键入缓冲的只读快照（供桌面壳层输入行回显；不暴露可变缓冲）。 */
+    val typedText: String get() = typed.toString()
+
+    /** 光标位置（0..[typed].length）。 */
+    val cursorPos: Int get() = cursor
 
     /** 历史回填后原版全选（`MainWindow.cs:1000-1001`）：下一次可编辑键整体替换。 */
     private var selectionAll = false
@@ -174,7 +199,13 @@ class HostInput(
     private var selectedInputs = HISTORY_CAPACITY
     private var lastSelected = HISTORY_CAPACITY
 
-    /** 键盘字符（窗口 keyTyped 经 C ABI 回送）：Enter 提交整行，Backspace 退一格，余按光标插入。 */
+    /**
+     * 键盘字符（窗口 keyTyped 经 C ABI 回送）：Enter 提交整行，Backspace 退一格，余按光标插入。
+     *
+     * 增补字符（代理对）经 AWT 拆成两个 surrogate 事件先后到达，缓冲按 UTF-16 原样保留成对；
+     * 本路不做归一化、不补全代理对，IME 组合串的整段提交由窗口侧 `TEXT` 事件成串带回
+     * （`EratwInputEvent.text` 走 UTF-8 往返，代理对不解体）。
+     */
     fun keyChar(ch: Char) {
         when (ch) {
             '\n', '\r' -> {
@@ -201,6 +232,7 @@ class HostInput(
         }
         typed.insert(cursor, ch)
         cursor += 1
+        onEdit()
     }
 
     private fun deleteBackward() {
@@ -213,6 +245,7 @@ class HostInput(
         if (cursor > 0) {
             typed.deleteCharAt(cursor - 1)
             cursor -= 1
+            onEdit()
         }
     }
 
@@ -223,7 +256,10 @@ class HostInput(
             selectionAll = false
             return
         }
-        if (cursor < typed.length) typed.deleteCharAt(cursor)
+        if (cursor < typed.length) {
+            typed.deleteCharAt(cursor)
+            onEdit()
+        }
     }
 
     private fun collapseSelectionTo(edge: Int) {

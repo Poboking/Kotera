@@ -118,6 +118,13 @@ class ConsoleFrame(
     var lastDivOverlay: DivOverlayFrame = DivOverlayFrame.EMPTY
         private set
 
+    /**
+     * 最近一帧的行表（[draw] 每次、`paint` 真假都构造）：文本行顶、div 块行顶、内联图四边、
+     * 命中纵门与 FrameIR 编码共用这一份。null 只可能出现在首次 [draw] 之前。
+     */
+    var lastRowPlan: RowLayout.Plan? = null
+        private set
+
     /** 丢掉画布内容（表面重建、尺寸变化、强制重绘）：下一次 [draw] 整屏重绘。 */
     fun invalidate() {
         ready = false
@@ -156,27 +163,40 @@ class ConsoleFrame(
         rects: List<DirtyRect>,
         scene: ScreenScene = defaultScene,
         sprites: SpriteTable = defaultSprites,
-        pointing: Pair<Int, Int>? = null,
+        pointing: () -> Pair<Int, Int>? = { null },
         /** false = 只产命令（FrameIR 产品路径），不跑参考光栅化；true = 测试参考渲染。 */
         paint: Boolean = true,
     ): Raster {
-        val focused = screen.focusedTarget(pointing)
         val rowCount = screen.visibleRows().size
+        // 同一份命令先展平：行表、div 覆盖帧、参考光栅与 FrameIR 编码都吃这一份 commands，
+        // 不许在各自路径上重建第二份行顶（旧缺陷：内联图在装配层另算 RowLayout.plan）。
+        screen.list.renderInto(commands)
+        val plan = RowLayout.plan(
+            cmds = commands,
+            windowRows = rowCount,
+            contentTop = 0f,
+            contentBottom = composer.canvasHeightPx.toFloat(),
+            lineHeightPx = composer.metrics.lineHeight.toFloat(),
+            minArtRowHeightPx = RowLayout.MIN_ART_ROW_HEIGHT_PX,
+        )
+        lastRowPlan = plan
+        // 命中口径吃本帧 plan：指针在行表构建之后求值，避免上一帧行表造成一帧滞后。
+        val pointingCell = pointing()
+        val focused = screen.focusedTarget(pointingCell)
         // div 覆盖块帧（CONTRACT-DIV-WIRE W1）：窗口 + 一屏 margin 行里扫块、按行顶表
         // 规划。在场（或上一帧在场而这一帧退场）都走整屏 —— 块的像素横跨行带，
         // 按行擦背景会把块擦出洞，「不留陈迹」只能整屏（W2 的同一条在真机侧由
         // CanvasConsoleView 的全幅判定兜）。
-        val overlay = divOverlayFrame(screen)
+        val overlay = divOverlayFrame(screen, plan)
         lastDivOverlay = overlay
         if (!paint) {
             // FrameIR 产品路径：只取命令与 div 几何，参考光栅（AwtGlyphRaster/InkPainter）
             // 一个都不跑。返回 1×1 只作「本帧已产出」的哨兵，尺寸由 FrameIR header 表达。
-            screen.list.renderInto(commands)
             lastDrawCount = commands.size
             lastRowsRepainted = 0
             lastWasFull = true
             previousScene = scene
-            previousFocus = screen.focusedTarget(pointing)
+            previousFocus = focused
             previousRows = rowCount
             previousOverlay = !overlay.isEmpty
             ready = true
@@ -185,7 +205,7 @@ class ConsoleFrame(
         // div 命中表的同一帧喂参（DIV-WIRE-2 W3）：命中几何必须与这一帧的绘制用**同一份**
         // frame（同一行顶/同一坐标原点），否则 pointer 命中与画出来的块会错位。
         // overlay 为空时该口内部 clearDiv()，避免上一帧的 div 命中残留成幽灵可点区。
-        screen.updateDivOverlay(overlay, composer.metrics, composer.canvasHeightPx)
+        screen.updateDivOverlay(overlay, composer.metrics, composer.canvasHeightPx, rowPlan = plan)
         val target = canvas
         val full = !ready || target == null || previousRows != rowCount ||
             previousScene != scene || previousFocus != focused ||
@@ -199,7 +219,6 @@ class ConsoleFrame(
             target
         }
         if (full) {
-            screen.list.renderInto(commands)
             // 动画 CBG 的层内时钟：只在真的有动画帧时才取时间（静态 CBG 零代价）。
             // retainOnly 先剪掉已消失的层，避免起点表随会话无限增长。
             var animeProvider: ((CbgLayerSnapshot) -> Long)? = null
@@ -216,6 +235,7 @@ class ConsoleFrame(
                 focusedDiv = screen.focusedDiv(),
                 pressedDiv = screen.pressedDiv(),
                 cbgAnimeNowMs = animeProvider,
+                rowPlan = plan,
             )
             lastDrawCount = commands.size
             lastRowsRepainted = rowCount
@@ -235,7 +255,6 @@ class ConsoleFrame(
                 stats?.endFrame(0, 0)
                 return raster
             }
-            screen.list.renderInto(commands)
             lastRowsRepainted = composer.repaintRows(
                 target = raster,
                 commands = commands,
@@ -244,6 +263,7 @@ class ConsoleFrame(
                 backgroundArgb = scene.backgroundArgb,
                 focusedButton = focused,
                 sprites = sprites,
+                rowPlan = plan,
             )
             lastDrawCount = countDrawn(commands, strips)
             lastWasFull = false
@@ -254,25 +274,25 @@ class ConsoleFrame(
 
     /**
      * 本帧的 div 覆盖帧（CONTRACT-DIV-WIRE W1）：[ConsoleScreen.divOverlayScan] 扫
-     * 「窗口 + 一屏 margin」的块行，行条顶用 [ScreenComposer.rowTopPx] 折算 —— 窗口外的
-     * margin 行按行号公式外推（可为负，与正文行的溢出行同一条公式）。
+     * 「窗口 + 一屏 margin」的块行，行条顶取本帧行表 plan（窗口外的 margin 行退回
+     * 行号公式外推，可为负，与正文行的溢出行同一条公式）。
      * 可见行区间取 [ConsoleScreen.visibleRowBase] 起的绝对行号（原版 `num3`/`num2`，
      * EmueraConsole.cs:1805-1807 + GetPartsInRange 的 shift 已由 firstIndex 口径吸收）。
      */
-    private fun divOverlayFrame(screen: ConsoleScreen): DivOverlayFrame {
+    private fun divOverlayFrame(screen: ConsoleScreen, plan: RowLayout.Plan?): DivOverlayFrame {
         val rowCount = screen.visibleRows().size
-        if (rowCount <= 0) return DivOverlayFrame.EMPTY
         val lineHeight = composer.metrics.lineHeight
-        if (lineHeight <= 0) return DivOverlayFrame.EMPTY
+        if (rowCount <= 0 || lineHeight <= 0) return DivOverlayFrame.EMPTY
         val scan = screen.divOverlayScan(composer.canvasHeightPx / lineHeight + 1)
-        if (scan.isEmpty()) return DivOverlayFrame.EMPTY
         val base = screen.visibleRowBase
         val firstIndex = screen.log.firstIndex
         val rows = ArrayList<DivOverlayRow>(scan.size)
         for (r in scan) {
-            // windowRow 可为负（窗口上沿外的 margin 行）：rowTopPx 对它是线性外推，
-            // 与「正文第 0 排被画布裁掉」的同一套几何。
-            rows.add(DivOverlayRow(r.blocks, composer.rowTopPx(r.retainedIndex - base, rowCount), r.lineNo))
+            // windowRow 可为负（窗口上沿外的 margin 行）：plan 只覆盖可见行，越界行退回
+            // rowTopPx 的线性外推，与「正文第 0 排被画布裁掉」的同一套几何。
+            val windowRow = r.retainedIndex - base
+            val top = plan?.topOf(windowRow)?.toInt() ?: composer.rowTopPx(windowRow, rowCount)
+            rows.add(DivOverlayRow(r.blocks, top, r.lineNo))
         }
         return composer.divPlanner.planFrame(
             rows = rows,

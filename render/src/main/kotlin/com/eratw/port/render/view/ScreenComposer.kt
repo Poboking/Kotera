@@ -233,6 +233,14 @@ class ScreenComposer(
     /** 第 [row] 行（0 基，[rowCount] 行窗口内）的顶边像素 y；可为负（绘制口径的溢出行）。 */
     fun rowTopPx(row: Int, rowCount: Int): Int = canvasHeightPx - (rowCount - row) * metrics.lineHeight
 
+    /** 行顶：给了 [rowPlan] 吃同一份行表，否则退回旧等距公式（既有用例零变化）。 */
+    private fun planTop(row: Int, rowCount: Int, rowPlan: RowLayout.Plan?): Int =
+        rowPlan?.topOf(row)?.toInt() ?: rowTopPx(row, rowCount)
+
+    /** 行高：给了 [rowPlan] 吃行表，否则退回版面行高。 */
+    private fun planHeight(row: Int, rowPlan: RowLayout.Plan?): Int =
+        rowPlan?.heightOf(row)?.toInt() ?: metrics.lineHeight
+
     /**
      * 合成一屏（每次新建一张 [Raster]）。
      *
@@ -265,6 +273,7 @@ class ScreenComposer(
         focusedDiv: ButtonLayer.DivFocus? = null,
         pressedDiv: ButtonLayer.DivFocus? = null,
         cbgAnimeNowMs: ((CbgLayerSnapshot) -> Long)? = null,
+        rowPlan: RowLayout.Plan? = null,
     ): Raster = composeInto(
         target = Raster(canvasWidthPx, canvasHeightPx),
         commands = commands,
@@ -276,6 +285,7 @@ class ScreenComposer(
         focusedDiv = focusedDiv,
         pressedDiv = pressedDiv,
         cbgAnimeNowMs = cbgAnimeNowMs,
+        rowPlan = rowPlan,
     )
 
     /**
@@ -308,6 +318,7 @@ class ScreenComposer(
         focusedDiv: ButtonLayer.DivFocus? = null,
         pressedDiv: ButtonLayer.DivFocus? = null,
         cbgAnimeNowMs: ((CbgLayerSnapshot) -> Long)? = null,
+        rowPlan: RowLayout.Plan? = null,
     ): Raster {
         requireCanvas(target)
         target.fillRect(0, 0, canvasWidthPx, canvasHeightPx, scene.backgroundArgb)
@@ -315,7 +326,7 @@ class ScreenComposer(
         if (overlay.isEmpty && scene.sprites.isEmpty() && scene.cbgLayers.isEmpty()) {
             var i = 0
             while (i < commands.size) {
-                drawRun(target, commands[i], rowCount, focusedButton, sprites)
+                drawRun(target, commands[i], rowCount, focusedButton, sprites, rowPlan = rowPlan)
                 i++
             }
             return target
@@ -350,7 +361,7 @@ class ScreenComposer(
                 is CbgDrawOrder.Step.Text -> {
                     var i = 0
                     while (i < commands.size) {
-                        drawRun(target, commands[i], rowCount, focusedButton, sprites)
+                        drawRun(target, commands[i], rowCount, focusedButton, sprites, rowPlan = rowPlan)
                         i++
                     }
                 }
@@ -976,6 +987,7 @@ class ScreenComposer(
         focusedDiv: ButtonLayer.DivFocus? = null,
         pressedDiv: ButtonLayer.DivFocus? = null,
         sprites: SpriteTable = SpriteTable(),
+        rowPlan: RowLayout.Plan? = null,
     ): Int {
         requireCanvas(target)
         require(backgroundArgb ushr 24 == 255) {
@@ -1000,11 +1012,17 @@ class ScreenComposer(
             if (x1 > x0) {
                 var row = strip.rowStart
                 while (row < strip.rowEnd) {
-                    target.fillRect(x0, rowTopPx(row, rowCount), x1 - x0, metrics.lineHeight, backgroundArgb)
+                    target.fillRect(
+                        x0,
+                        planTop(row, rowCount, rowPlan),
+                        x1 - x0,
+                        planHeight(row, rowPlan),
+                        backgroundArgb,
+                    )
                     row++
                 }
                 while (cursor < commands.size && commands[cursor].row < strip.rowEnd) {
-                    drawRun(target, commands[cursor], rowCount, focusedButton, sprites, x0, x1)
+                    drawRun(target, commands[cursor], rowCount, focusedButton, sprites, x0, x1, rowPlan)
                     cursor++
                 }
             } else {
@@ -1082,15 +1100,16 @@ class ScreenComposer(
         sprites: SpriteTable,
         clipX0: Int = 0,
         clipX1: Int = canvas.width,
+        rowPlan: RowLayout.Plan? = null,
     ) {
         val graphic = cmd.graphic
         if (graphic != null) {
-            drawInlineGraphic(canvas, cmd, graphic, rowCount, focusedButton, sprites, clipX0, clipX1)
+            drawInlineGraphic(canvas, cmd, graphic, rowCount, focusedButton, sprites, clipX0, clipX1, rowPlan)
             return
         }
-        val top = rowTopPx(cmd.row, rowCount)
+        val top = planTop(cmd.row, rowCount, rowPlan)
         val boxTop = top + GLYPH_INSET_PX
-        val boxHeight = metrics.lineHeight - 2 * GLYPH_INSET_PX
+        val boxHeight = planHeight(cmd.row, rowPlan) - 2 * GLYPH_INSET_PX
         if (boxHeight <= 0) {
             return
         }
@@ -1138,8 +1157,9 @@ class ScreenComposer(
         sprites: SpriteTable,
         clipX0: Int,
         clipX1: Int,
+        rowPlan: RowLayout.Plan? = null,
     ) {
-        val top = rowTopPx(cmd.row, rowCount)
+        val top = planTop(cmd.row, rowCount, rowPlan)
         val originLeft = metrics.cellsToPixels(cmd.colStart) + divShapeShift
         when (graphic) {
             is InlineGraphic.Space -> Unit
@@ -1153,6 +1173,7 @@ class ScreenComposer(
                 sprites = sprites,
                 clipX0 = clipX0,
                 clipX1 = clipX1,
+                rowPlan = rowPlan,
             )
             is InlineGraphic.Rect -> {
                 if (graphic.widthPx <= 0 || graphic.heightPx <= 0) return
@@ -1189,6 +1210,7 @@ class ScreenComposer(
         sprites: SpriteTable,
         clipX0: Int,
         clipX1: Int,
+        rowPlan: RowLayout.Plan? = null,
     ) {
         if (image.bandResources != null) {
             drawInlineBandStack(canvas, image, originLeft, top, sprites, clipX0, clipX1)
@@ -1203,7 +1225,7 @@ class ScreenComposer(
             entry = sprites.find(image.resource)
         }
         if (entry == null || !entry.isCreated) {
-            drawInlineImageAltText(canvas, cmd, image, top, clipX0, clipX1)
+            drawInlineImageAltText(canvas, cmd, image, top, clipX0, clipX1, rowPlan)
             return
         }
         val raster = entry.raster
@@ -1230,7 +1252,7 @@ class ScreenComposer(
             anime = false,
         )
         if (place[2] <= 0 || place[3] <= 0) {
-            drawInlineImageAltText(canvas, cmd, image, top, clipX0, clipX1)
+            drawInlineImageAltText(canvas, cmd, image, top, clipX0, clipX1, rowPlan)
             return
         }
         blitChildImage(
@@ -1259,11 +1281,12 @@ class ScreenComposer(
         top: Int,
         clipX0: Int,
         clipX1: Int,
+        rowPlan: RowLayout.Plan? = null,
     ) {
         val alt = image.altText ?: return
         if (alt.isEmpty()) return
         val boxTop = top + GLYPH_INSET_PX
-        val boxHeight = metrics.lineHeight - 2 * GLYPH_INSET_PX
+        val boxHeight = planHeight(cmd.row, rowPlan) - 2 * GLYPH_INSET_PX
         if (boxHeight <= 0) return
         val originLeft = metrics.cellsToPixels(cmd.colStart)
         val fore = opaque(cmd.fore)

@@ -75,12 +75,24 @@ class FrameImagePlacement(
  *
  * 契约：
  * - 按 `commands` 序返回四边形（同 z 稳定序 ⇒ 上屏次序 = 命令序，与 Canvas 逐命令落笔同序）；
- * - 行号越界 / 图未就绪的段直接不返回（缺帧回落由视图侧各自处理，不在本缝里造项）；
+ * - 行号越界 / 图未就绪的段：四边形不返回；缺帧且带 altText 时由 [FrameInlineScene.texts]
+ *   回落（与 div 子行 `<img>` 同一条官方语义，`ConsoleImagePart.cs:168,177,181`）；
  * - `layout` 是本帧行表（可能为 null：装配器只在真出现内联图命令时出行表）。
  */
 fun interface FrameSceneInline {
-    fun quads(commands: List<DrawCmd>, layout: RowLayout.Plan?): List<SceneQuad>
+    fun inlineScene(commands: List<DrawCmd>, layout: RowLayout.Plan?): FrameInlineScene
 }
+
+/**
+ * 内联 `<img>` 一帧的落表结果：四边形 + 缺帧回落的 altText 文本。
+ *
+ * 与 div 子行 `<img>` 同一回落口径：帧解析不出来（或缺注册/尺寸非正/源矩形裁空）时，
+ * 视图侧把 altText 整串拆成字形序列交给 [FrameImages.texts]，编码器按同一套笔位铺装。
+ */
+data class FrameInlineScene(
+    val quads: List<SceneQuad> = emptyList(),
+    val texts: List<SceneText> = emptyList(),
+)
 
 /** 客户端像素内容区；桌面通常整画面，Android 由 ContentArea 给出。 */
 data class PixelArea(
@@ -128,6 +140,12 @@ class FrameIrSceneAssembler(
     private val images: FrameSceneImageResolver,
     /** 内联 `<img>` 几何缝（null = 老行为：内联图只由平台壳层自己补）。 */
     private val inline: FrameSceneInline? = null,
+    /**
+     * 平台层覆盖文本缝（null = 无覆盖文本）：每帧现取一组 SceneText 追加到文本层。
+     * 桌面输入行回显（等待输入时把当前键入缓冲 + 光标画到帧底）走这条；与正文命令流、
+     * div/内联回落分层落表，不在平台壳层散副本。
+     */
+    private val overlayText: (() -> List<SceneText>)? = null,
 ) {
     private val widthPx: Int get() = geometry.widthPx
     private val heightPx: Int get() = geometry.heightPx
@@ -160,7 +178,8 @@ class FrameIrSceneAssembler(
         addBackground(sink.quads, request.background)
         addSceneLayers(sink, request, nowMs)
         addImageLayers(sink.quads, request.imageLayers, request.screen, layout, request.commands)
-        addInline(sink.quads, request, layout)
+        addInline(sink, request, layout)
+        overlayText?.invoke()?.let { sink.texts.addAll(it) }
         return if (sink.quads.isEmpty() && sink.solids.isEmpty() && sink.texts.isEmpty()) {
             FrameImages.EMPTY
         } else {
@@ -175,7 +194,7 @@ class FrameIrSceneAssembler(
      * 行表只在**真有内联图命令**时才出（纯文本帧多算一遍 `RowLayout.plan` 是纯浪费）。
      */
     private fun addInline(
-        quads: MutableList<SceneQuad>,
+        sink: Sink,
         request: FrameSceneRequest,
         layout: RowLayout.Plan?,
     ) {
@@ -189,9 +208,11 @@ class FrameIrSceneAssembler(
             contentTop = areaTop,
             contentBottom = areaBottom,
             lineHeightPx = metrics.lineHeight.toFloat(),
-            minArtRowHeightPx = MIN_ART_ROW_HEIGHT,
+            minArtRowHeightPx = RowLayout.MIN_ART_ROW_HEIGHT_PX,
         )
-        quads.addAll(provider.quads(request.commands, plan))
+        val scene = provider.inlineScene(request.commands, plan)
+        sink.quads.addAll(scene.quads)
+        sink.texts.addAll(scene.texts)
     }
 
     /** 背景层：清屏色之上、一切之下；逐层 alpha 叠，与 Canvas `bakedBackground` 同序。 */
@@ -465,7 +486,7 @@ class FrameIrSceneAssembler(
             contentTop = areaTop,
             contentBottom = areaBottom,
             lineHeightPx = metrics.lineHeight.toFloat(),
-            minArtRowHeightPx = MIN_ART_ROW_HEIGHT,
+            minArtRowHeightPx = RowLayout.MIN_ART_ROW_HEIGHT_PX,
         )
         for (i in layers.indices) {
             val snap = layers[i]
@@ -537,7 +558,6 @@ class FrameIrSceneAssembler(
     private companion object {
         const val NANOS_PER_MILLI = 1_000_000L
         const val WHITE_RGB = 0xFFFFFF
-        const val MIN_ART_ROW_HEIGHT = 6f
         const val UNDER_START = -2000
         const val OVER_START = 1000
         const val IMAGE_LAYER_Z_START = 2000

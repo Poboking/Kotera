@@ -97,7 +97,24 @@ object RowLayout {
             }
             return -1
         }
+
+        /** 安全取行顶：行号越界返回 null（命中/div/图层消费方不许直接按下标取）。 */
+        fun topOf(row: Int): Float? = tops.getOrNull(row)
+
+        /** 安全取行高：行号越界返回 null。 */
+        fun heightOf(row: Int): Float? = heights.getOrNull(row)
+
+        /** 安全取纯图行标记：行号越界返回 null。 */
+        fun artOnlyOf(row: Int): Boolean? = artOnly.getOrNull(row)
     }
+
+    /**
+     * 纯图行压缩的下限（像素）。
+     *
+     * 单源：旧值私有在 `FrameIrSceneAssembler` / Android `CanvasConsoleView.MIN_ART_ROW_HEIGHT`，
+     * 桌面路径曾因此与内联图各算一份行高；本常量是行表构造的唯一下限来源。
+     */
+    const val MIN_ART_ROW_HEIGHT_PX: Float = 6f
 
     /**
      * 出行表。

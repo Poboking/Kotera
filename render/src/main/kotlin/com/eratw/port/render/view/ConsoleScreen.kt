@@ -438,8 +438,14 @@ class ConsoleScreen(
      * @param overlay 本帧覆盖帧（`view/ConsoleFrame.divOverlayFrame` 的输出）
      * @param metrics 像素 ↔ 半角格换算器（与绘制侧同一份）
      * @param canvasHeightPx 画布高（行顶公式基准，绘制侧同值）
+     * @param rowPlan 本帧行表（`ConsoleFrame.lastRowPlan`）；null = 旧等距行带，既有用例不变
      */
-    fun updateDivOverlay(overlay: DivOverlayFrame, metrics: CellMetrics, canvasHeightPx: Int) {
+    fun updateDivOverlay(
+        overlay: DivOverlayFrame,
+        metrics: CellMetrics,
+        canvasHeightPx: Int,
+        rowPlan: RowLayout.Plan? = null,
+    ) {
         if (overlay.isEmpty) {
             buttons.clearDiv()
             return
@@ -455,6 +461,7 @@ class ConsoleScreen(
                 canvasHeightPx = canvasHeightPx,
                 // 绘制行下标 → 命中行下标：绘制窗口比命中窗口多一排被画布裁掉的溢出行。
                 hitRowOffset = visibleRowBaseCached - hitRowBaseCached,
+                plan = rowPlan,
             ),
         )
     }

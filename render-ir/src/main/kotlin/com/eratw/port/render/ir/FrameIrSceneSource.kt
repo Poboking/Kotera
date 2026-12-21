@@ -9,6 +9,7 @@ import com.eratw.port.render.glyph.GlyphEntry
 import com.eratw.port.render.view.ConsoleFrame
 import com.eratw.port.render.view.ConsoleScreen
 import com.eratw.port.render.view.GraphicsLayer
+import com.eratw.port.render.view.RowLayout
 import com.eratw.port.render.view.ScreenComposer
 import com.eratw.port.render.view.ScreenScene
 
@@ -53,6 +54,8 @@ class FrameSceneProviders(
      * 每帧现取才不会把首帧的焦点冻住。缺省 `{ null }` = 老行为（无焦点换色）。
      */
     val focusedButton: () -> HitTarget? = { null },
+    /** 平台层覆盖文本缝：每帧现取追加到文本层（桌面输入行回显用；null = 无覆盖文本）。 */
+    val overlayText: () -> List<SceneText> = { emptyList() },
 )
 
 /** 纯文本/纯色块场景的默认取图口：没有图片输入（测试与纯命令帧用）。 */
@@ -94,14 +97,26 @@ class FrameIrSceneSource(
         ),
         images = providers.images ?: NoImageResolver,
         inline = providers.inline,
+        overlayText = providers.overlayText,
     )
+
+    /** 最近一次 [encode] 构造的行表；null 只可能在首次 encode 之前。 */
+    private var lastRowPlanBacking: RowLayout.Plan? = null
+
+    /**
+     * 最近一帧的行表（文本 run y、div/图形/图层行顶、内联图四边共用这一份）。
+     * 供组长在 `ScreenAssembly` 接线命中纵门与 `buttonCenterOf`：命中与绘制必须吃同一份 plan。
+     */
+    val lastRowPlan: RowLayout.Plan? get() = lastRowPlanBacking
 
     init {
         encoder = FrameIrEncoder(
             widthPx = layout.widthPx,
             heightPx = layout.heightPx,
             metrics = metrics,
-            rowTopPx = { row -> layout.rowTopPx(row, screen.visibleRows().size) },
+            rowTopPx = { row ->
+                lastRowPlanBacking?.topOf(row)?.toInt() ?: layout.rowTopPx(row, screen.visibleRows().size)
+            },
             entryOf = entryOf,
             dirty = dirty,
         )
@@ -121,6 +136,18 @@ class FrameIrSceneSource(
         // 焦点换色发生在**装配层**（v4 文本 run 自带颜色，编码器不回查命中表）：
         // 与旧 Java2D 路径 `ScreenComposer.glyphFore` 共用同一条规则。
         applyFocusedFore(commands, providers.focusedButton())
+        // 一帧只构造一份行表：ConsoleFrame.draw 已按同一组参数算出并挂到 frame.lastRowPlan，
+        // 这里直接复用（唯一构建点），文本 run、div 块、图形段、图层与内联图四边全部吃这一份。
+        // 只有调用方没走 ConsoleFrame.draw 的纯编码测试（lastRowPlan=null）才临时补一份。
+        val plan = frame.lastRowPlan ?: RowLayout.plan(
+            cmds = commands,
+            windowRows = screen.visibleRows().size,
+            contentTop = 0f,
+            contentBottom = layout.heightPx.toFloat(),
+            lineHeightPx = metrics.lineHeight.toFloat(),
+            minArtRowHeightPx = RowLayout.MIN_ART_ROW_HEIGHT_PX,
+        )
+        lastRowPlanBacking = plan
         val frameImages = assembler.build(
             FrameSceneRequest(
                 scene = providers.scene(),
@@ -130,6 +157,7 @@ class FrameIrSceneSource(
                 commands = commands,
                 screen = screen,
             ),
+            layout = plan,
         )
         return encoder.encode(
             commands = commands,
