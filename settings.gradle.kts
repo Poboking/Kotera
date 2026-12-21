@@ -14,6 +14,8 @@
 //   :samples:livingworld    Mod 参考实现：NPC 生活世界（原 :mod-livingworld）
 //   :samples:template       Mod 作者模板（给人抄的骨架，不装进生产注册表；原 :mod-template）
 //   :himera-testing         Mod 作者单测台架（内存能力面 + runMod 装配；原 :mod-testing）
+//   :render-ir              帧图 IR：场景装配与字节编码
+//   :render-wgpu            wgpu 渲染层门面（JNI 出口 + 门面语义；Android View 绑定留在壳层仓）
 //   :desktop                无窗口 JVM 桌面宿主（真实装载同一份 erbc.v1，跑到 boot 与回合）
 //   :tools:erbcc            ERB → erbc 字节码容器编译器
 //   :tools:freshness-parity erbc 新鲜度判定内核（buildSrc 与 vmdbg 共用同一份源码）
@@ -21,6 +23,7 @@
 //   :tools:modgen-accessors Mod 访问器生成器
 //   :tools:vmdbg            面向 agent 的无交互 VM 调试 CLI
 //   :tools:uipreview        桌面渲染预览（浏览器贴帧）
+//   :tools:wgpu-parity      wgpu 渲染层对拍工具（Java2D 参考 vs FrameIR 几何）
 //   :tools:fontsubset       字体子集再生成（纯 Python 工具目录，不是 Gradle 模块）
 //   :tools:erbcc-rs         erbcc 的 Rust 侧（Cargo 工程，由 Gradle 对拍脚本接线）
 //
@@ -74,6 +77,8 @@ include(":render")
 // :desktop 与 :tools:uipreview 共用同一份实现（InkPainter 等已从 uipreview 下沉至此）。
 include(":render-jvm")
 include(":render-ir")
+// wgpu 渲染核心门面：FrameIR v1 字节 → 原生 wgpu（纯 JVM，零 Android）；Android SurfaceView 归壳层仓 :app。
+include(":render-wgpu")
 // 无窗口 JVM 桌面宿主（DS-2/DS-3）：只依赖 :core-vm 的 main API，真实装载与 boot。
 include(":desktop")
 include(":tools:erbcc")
@@ -83,3 +88,5 @@ include(":tools:modgen")
 include(":tools:modgen-accessors")
 include(":tools:vmdbg")
 include(":tools:uipreview")
+// wgpu 渲染对拍：Java2D 参考图与 FrameIR 几何/渲染的自包含取证工具（纯 JVM）。
+include(":tools:wgpu-parity")
