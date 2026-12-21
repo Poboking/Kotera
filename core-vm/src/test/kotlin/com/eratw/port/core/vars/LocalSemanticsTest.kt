@@ -41,7 +41,7 @@ class LocalSemanticsTest {
     private fun at(i: Long) = longArrayOf(i)
 
     @Test
-    fun `LOCAL 跨 CALL 持久`() {
+    fun `LOCAL 按调用帧独立`() {
         val store = store()
         store.enterFunction("F")
         try {
@@ -51,19 +51,14 @@ class LocalSemanticsTest {
         }
         store.enterFunction("F")
         try {
-            assertEquals(
-                5L,
-                store.readInt("LOCAL", at(0)),
-                "局部实例按函数名缓存、返回不清零（reference VariableLocal.cs:15,26-33；" +
-                    "skia IdentifierDictionary.cs:453-475）",
-            )
+            assertEquals(0L, store.readInt("LOCAL", at(0)), "新调用帧的局部从零起步，不继承上次调用的值")
         } finally {
             store.leaveFunction()
         }
     }
 
     @Test
-    fun `LOCALS 跨 CALL 持久`() {
+    fun `LOCALS 按调用帧独立`() {
         val store = store()
         store.enterFunction("F")
         try {
@@ -73,14 +68,14 @@ class LocalSemanticsTest {
         }
         store.enterFunction("F")
         try {
-            assertEquals("keep", store.readStr("LOCALS", at(1)), "字符串局部与整数局部同一条生命周期")
+            assertEquals("", store.readStr("LOCALS", at(1)), "字符串局部与整数局部同一条帧生命周期")
         } finally {
             store.leaveFunction()
         }
     }
 
     @Test
-    fun `LOCALF 跨 CALL 持久`() {
+    fun `LOCALF 按调用帧独立`() {
         val store = store()
         store.enterFunction("F")
         try {
@@ -90,30 +85,29 @@ class LocalSemanticsTest {
         }
         store.enterFunction("F")
         try {
-            assertEquals(1.75, store.readFloat("LOCALF", at(2)), "浮点局部同样按函数一份、跨 CALL 存活")
+            assertEquals(0.0, store.readFloat("LOCALF", at(2)), "浮点局部同样随调用帧重建")
         } finally {
             store.leaveFunction()
         }
     }
 
     /**
-     * 递归：内层与外层是**同一个实例**（原版只有「函数名 → token」这一层表，没有帧表）。
-     * 所以内层写的值在外层返回后仍看得见 —— 既不归零，也不回滚外层。
+     * 递归：每个调用帧各有一份局部数组，内层写入不影响外层，返回后外层保留自己的值。
      */
     @Test
-    fun `递归帧共享同一份局部实例，返回后不回滚`() {
+    fun `递归帧各自持有局部实例`() {
         val store = store()
         store.enterFunction("F")
         try {
             store.writeInt("LOCAL", at(0), 5L)
-            store.enterFunction("F") // 同名递归：官方取到的是同一份实例
+            store.enterFunction("F")
             try {
-                assertEquals(5L, store.readInt("LOCAL", at(0)), "递归不新建零值上下文")
+                assertEquals(0L, store.readInt("LOCAL", at(0)), "递归新帧从零开始")
                 store.writeInt("LOCAL", at(0), 7L)
             } finally {
                 store.leaveFunction()
             }
-            assertEquals(7L, store.readInt("LOCAL", at(0)), "内层写的是外层那一份，返回后不回滚")
+            assertEquals(5L, store.readInt("LOCAL", at(0)), "内层写入不回滚/不覆盖外层帧")
         } finally {
             store.leaveFunction()
         }

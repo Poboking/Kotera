@@ -866,6 +866,39 @@ class SaveRoundTripTest {
     }
 
     /**
+     * 桌面真窗口把可写存档根隔离到 `work/save`（[RootedBuiltinHost] 的 saveRoot）时：
+     * `CHKDATA` 的槽位探测与 `LOADDATA` 的文件存在/读取必须同根。
+     *
+     * 回归两个实测缺陷：① `SaveDataProbe` 走宿主 fileOps（语料根）→ 重启后存档列表全空；
+     * ② `RootedSaveFileIo.exists` 优先委托 ops → SAVEDATA 写到 saveRoot 后 LOADDATA 仍报
+     * `MES_LOAD_CORRUPTED`（「尝试载入数据错误的文件」）。判据：同根后探测 OK 且能读回。
+     */
+    @Test
+    fun `saveRoot隔离时CHKDATA探测与LOADDATA读档同源`(@TempDir tmp: Path) {
+        val gameRoot = tmp.resolve("game").also { Files.createDirectories(it) }
+        val saveRoot = tmp.resolve("save").also { Files.createDirectories(it) }
+        val cfg = SaveConfig.ERATW
+        val src = store()
+        src.writeInt("DAY", idx(0), 12L)
+        assertTrue(FileSystemOps.rooted(src, saveRoot.toString(), cfg).saveData(0, "隔离根存档"), "应写入 saveRoot")
+        assertTrue(Files.isRegularFile(saveRoot.resolve("sav/save00.sav")), "档应在 <saveRoot>/sav")
+        assertTrue(!Files.exists(gameRoot.resolve("sav/save00.sav")), "语料根不得出现存档")
+
+        // ① CHKDATA 链：宿主 saveRoot 覆盖后 SaveDataProbe.check 能看见 saveRoot 的档；
+        //    普通 fileOps 仍按语料根（不把只读语料根误当存档根）。
+        val host = RootedBuiltinHost(gameRoot.toString(), saveRoot = saveRoot.toString())
+        val check = SaveDataProbe.check(host, SaveFileKind.NORMAL, 0, src.registry.gameBase, useSaveFolder = true)
+        assertNotNull(check)
+        assertEquals(EraDataState.OK, check.state, "宿主 saveRoot 下 CHKDATA 应判 OK")
+        assertTrue(host.fileOps?.exists(cfg.normalPath(0)) != true, "普通 fileOps 仍按语料根")
+
+        // ② LOADDATA 链：桌面装配 RootedSaveFileIo(saveRoot, ops=null)（ops 传语料根会把 exists 判 false）。
+        val dst = store()
+        FileSystemOps(dst, RootedSaveFileIo(saveRoot.toString(), null), cfg).loadData(0)
+        assertEquals(12L, dst.readInt("DAY", idx(0)), "LOADDATA 应读回 saveRoot 里的 DAY")
+    }
+
+    /**
      * `SAVECHARA` 的容器压缩标志 = `SystemSaveInBinary && ZipSaveData`
      * （`EraBinaryDataWriter..ctor`，EraBinaryDataWriter.cs:22-32；SaveChara 用它，:2259）。
      *

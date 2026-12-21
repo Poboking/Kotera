@@ -7,7 +7,9 @@ import com.eratw.port.core.expr.Value
 import com.eratw.port.core.host.Alignment
 import com.eratw.port.core.host.CellWidth
 import com.eratw.port.core.host.DisplayDivBlock
+import com.eratw.port.core.host.FontDisplayWidth
 import com.eratw.port.core.host.ImageSizePx
+import com.eratw.port.core.host.StaticFontDisplayWidth
 import com.eratw.port.core.host.LineBufferConsoleSink
 import com.eratw.port.core.host.PortNumberFormat
 import com.eratw.port.core.host.TextCase
@@ -315,6 +317,9 @@ data class ConsolePrintedLine(
  * @param focusColor 回读链的**配置焦点色**（`Config.FocusColor`，`ConfigData.cs:70` 缺省
  *   0xFFFF00）：`<font bcolor>` / `<shape bcolor>` 的省略判据（值比较）。缺省 = 出厂
  *   0xFFFF00（同上）。
+ * @param fontWidth 非 HTML 段的列宽尺（[LineBufferConsoleSink.fontWidth]）：必须与 sink
+ *   排版 `Button.startCol` / `endCol` 用同一只实例，否则列坐标错位会把相邻 PLAIN 文本
+ *   包进按钮。缺省 [StaticFontDisplayWidth] = 接线前读数（逐位不变）。
  *
  * 两个配置项与 [graphicFontPx] 的关系见 [consolePrintedLine] 的「配置注入面」节：
  * [graphicFontPx] 管**列坐标**（0 = 不接图形），这两个管**回读文案**（永远有值）。
@@ -327,6 +332,7 @@ internal fun consolePrintedLines(
     fontSize: Long = BuiltinHost.DEFAULT_FONT_SIZE,
     focusColor: Int = LineBufferConsoleSink.DEFAULT_FOCUS_COLOR,
     frameAvailableOf: ((String) -> Boolean)? = null,
+    fontWidth: FontDisplayWidth = StaticFontDisplayWidth,
 ): List<ConsolePrintedLine> = object : AbstractList<ConsolePrintedLine>() {
     override val size: Int get() = lines.size
     override fun get(index: Int): ConsolePrintedLine = consolePrintedLine(
@@ -337,6 +343,7 @@ internal fun consolePrintedLines(
         fontSize,
         focusColor,
         frameAvailableOf,
+        fontWidth,
     )
 }
 
@@ -431,7 +438,7 @@ internal fun consolePrintedLines(
  * 落不进本段或落错段，HTML_GETPRINTEDSTR / GETDISPLAYLINE 回读的 `<button>` 包裹位置
  * 就与屏上不一致（GFX 段最典型：`<img width='40px'>` 后接 PRINTBUTTON）。
  * 现在 HTML 段直接走 [CellWidth.visibleHtmlCells]（图形感知、与 sink / 渲染侧同尺），
- * 非 HTML 段仍是 [CellWidth.of]。
+ * 非 HTML 段走 [fontWidth] 的逐码位推进（与 sink 的 `layoutRows` 同尺）。
  *
  * [graphicFontPx] = 0（缺省，纯 JVM 装置 / 未接线的构造点）时 [CellWidth.visibleHtmlCells]
  * 只算文本，读数与本收口前**逐值一致**（标签照旧 0 宽）。生产装配点
@@ -444,6 +451,22 @@ internal fun consolePrintedLines(
  * 生产 sink 已接（`GameSession` 现读 aux 的 SpritePool），headless 装置与
  * `consolePrintedLines` 的缺省调用点没有尺寸源 ⇒ 这类行在纯 JVM 下的回读列坐标照旧偏小，
  * 单测只能靠注入尺寸源钉纵横比支（见 `HtmlPrintedWidthGraphicsTest`）。
+ *
+ * 非 HTML 段的列宽走 [fontWidth]（缺省 [StaticFontDisplayWidth]，与接线前逐值相同），
+ * 逐码位 `codePointCells(cp, seg.fontName)` 累加，与 sink 的 `layoutRows`
+ * 排 `Button.startCol` / `endCol` 的算法同尺；注入真机字体尺后（`SETFONT "Saitamaar"`
+ * 等比例字体，`FontWidthRuler.asDisplayWidth()`）两边的列坐标才一致。原版也是同一把尺：
+ * `ConsoleStyledString.SetWidth` 与 `ConsoleButtonString.CalcWidth` 都用
+ * `StringMeasure.GetDisplayLength(text, font)`（ConsoleStyledString.cs:75-82、
+ * ConsoleButtonString.cs:257-270），`DisplayLine2Html` 再逐颗 `ConsoleButtonString`
+ * 输出（HtmlManager.cs:381-476）。只对准非 HTML 段：HTML 段仍走
+ * [CellWidth.visibleHtmlCells]（sink 的 `visibleHtmlWidth` 同源）。
+ *
+ * 按钮包裹按列逐字推进，而不是「一段最多一颗按钮」：同一段里可以有相邻同色按钮
+ * （`RowBuilder.put` 按 kind/样式/字符合并相邻 span），原版每颗
+ * `AppendButton` 都是独立的 `ConsoleButtonString`（PrintStringBuffer.cs:103-123），
+ * `DisplayLine2Html` 逐颗开闭 `<button>`（HtmlManager.cs:411-476）；旧写法把第二颗
+ * 按钮的标签吞进第一颗并丢掉它的值，且列坐标一偏就会把 PLAIN 片段 `=` 包成按钮。
  */
 internal fun consolePrintedLine(
     line: LineBufferConsoleSink.DisplayLine,
@@ -453,6 +476,7 @@ internal fun consolePrintedLine(
     fontSize: Long = BuiltinHost.DEFAULT_FONT_SIZE,
     focusColor: Int = LineBufferConsoleSink.DEFAULT_FOCUS_COLOR,
     frameAvailableOf: ((String) -> Boolean)? = null,
+    fontWidth: FontDisplayWidth = StaticFontDisplayWidth,
 ): ConsolePrintedLine {
     val segments = line.segments
     // 两套口径分开算，别混用（混用会把按钮列坐标算坏）：
@@ -485,9 +509,10 @@ internal fun consolePrintedLine(
         visible.add(plain)
         readback.add(divSplicedReadback(seg.text, blocksBySegment[i], htmlParts, fontSize, focusColor))
     }
-    // 列坐标必须与 sink 的 DisplayLine.buttons 同一坐标系（CellWidth 网格，见 segmentsOf）：
-    // HTML 段走 [CellWidth.visibleHtmlCells]（图形感知；[graphicFontPx] 为 0 时只算文本），
-    // 非 HTML 段仍是 [CellWidth.of]。旧写法对 HTML 段量 `visible[i]`（剥标签后的文本），
+    // 列坐标必须与 sink 的 DisplayLine.buttons 同一坐标系：HTML 段走
+    // [CellWidth.visibleHtmlCells]（图形感知；[graphicFontPx] 为 0 时只算文本），
+    // 非 HTML 段走 [fontWidth] 的逐码位推进（与 sink 的 `layoutRows` 同尺）。
+    // 旧写法对 HTML 段量 `visible[i]`（剥标签后的文本），
     // `<img>`/`<shape>` 记 0 格 ⇒ 段列偏小、按钮开在错段（见函数 KDoc 的「段列坐标」节）。
     // [frameAvailableOf] 与折行/游标同一数据源喂入（MODERN-R12-WIRE）：缺帧面在回读列坐标
     // 与 sink 排版两侧同尺 —— 漏喂这参，回读列保持图宽而 sink 折行按 AltText 文本宽，
@@ -497,7 +522,7 @@ internal fun consolePrintedLine(
         if (seg.kind == LineBufferConsoleSink.Kind.HTML) {
             CellWidth.visibleHtmlCells(seg.text, graphicFontPx, imageSizeOf, frameAvailableOf)
         } else {
-            CellWidth.displayCells(seg.text)
+            segmentCells(visible[i], seg.fontName, fontWidth)
         }
     }
     val starts = IntArray(segments.size)
@@ -518,24 +543,19 @@ internal fun consolePrintedLine(
         val seg = segments[i]
         val start = starts[i]
         val end = start + widths[i]
-        // 上一条按钮在本段之前结束 → 先闭合。
-        if (openButtonEnd >= 0 && start >= openButtonEnd) {
-            html.append("</button>")
-            openButtonEnd = -1
-        }
-        // 本段覆盖到一条尚未打开的按钮区间 → 打开（按钮边界与段边界同源，见 buildRows）。
-        while (openButtonEnd < 0 && buttonIndex < line.buttons.size) {
-            val button = line.buttons[buttonIndex]
-            if (button.endCol <= start) {
-                buttonIndex++
-                continue
-            }
-            if (button.startCol >= end) break
-            html.append("<button value='").append(htmlEscape(button.value.toString())).append("'>")
-            openButtonEnd = button.endCol
-            buttonIndex++
-        }
         if (seg.kind == LineBufferConsoleSink.Kind.HTML) {
+            if (openButtonEnd >= 0 && start >= openButtonEnd) {
+                html.append("</button>")
+                openButtonEnd = -1
+            }
+            buttonIndex = skipEndedButtons(line.buttons, buttonIndex, start)
+            while (openButtonEnd < 0 && buttonIndex < line.buttons.size) {
+                val button = line.buttons[buttonIndex]
+                if (button.startCol >= end) break
+                html.append("<button value='").append(htmlEscape(button.value.toString())).append("'>")
+                openButtonEnd = button.endCol
+                buttonIndex++
+            }
             // 原文已是 HTML；内部样式/按钮由原文自身表达（见上方 KDoc）。
             // 但**行级外壳**（p/nobr）必须剥掉 —— 原版行体是逐节点重建，里面永远没有
             // p/nobr（它们被 html2DisplayLine 折成行级标志 Align/FlagNobr，HtmlManager.cs:700-710），
@@ -552,15 +572,65 @@ internal fun consolePrintedLine(
             if (rowAlign != null) shellAlign = rowAlign
             text.append(readback[i])
             html.append(rowBody)
+            if (openButtonEnd >= 0 && end >= openButtonEnd) {
+                html.append("</button>")
+                openButtonEnd = -1
+            }
         } else {
             text.append(readback[i])
-            html.append(styleStartTag(seg, defaultFontName))
-            html.append(htmlEscape(visible[i]))
-            html.append(styleEndTag(seg, defaultFontName))
-        }
-        if (openButtonEnd >= 0 && end >= openButtonEnd) {
-            html.append("</button>")
-            openButtonEnd = -1
+            val openTag = styleStartTag(seg, defaultFontName)
+            val closeTag = styleEndTag(seg, defaultFontName)
+            var styleOpen = false
+            var c = start
+            var p = 0
+            val raw = visible[i]
+            while (p < raw.length) {
+                val cp = PortChars.codePointAt(raw, p)
+                val n = PortChars.charCount(cp)
+                val w = fontWidth.codePointCells(cp, seg.fontName)
+                val charEnd = c + w
+                // 上一条按钮在本字符之前结束 → 先闭合样式再闭按钮（样式标签在 button 内）。
+                if (openButtonEnd >= 0 && c >= openButtonEnd) {
+                    if (styleOpen) {
+                        html.append(closeTag)
+                        styleOpen = false
+                    }
+                    html.append("</button>")
+                    openButtonEnd = -1
+                }
+                // 字符落进一条尚未打开的按钮区间 → 闭样式、开按钮，随后重开本段样式。
+                if (openButtonEnd < 0) {
+                    buttonIndex = skipEndedButtons(line.buttons, buttonIndex, c)
+                    if (buttonIndex < line.buttons.size) {
+                        val button = line.buttons[buttonIndex]
+                        if (button.startCol < charEnd) {
+                            if (styleOpen) {
+                                html.append(closeTag)
+                                styleOpen = false
+                            }
+                            html.append("<button value='").append(htmlEscape(button.value.toString())).append("'>")
+                            openButtonEnd = button.endCol
+                            buttonIndex++
+                        }
+                    }
+                }
+                if (!styleOpen && openTag.isNotEmpty()) {
+                    html.append(openTag)
+                    styleOpen = true
+                }
+                html.append(htmlEscape(raw.substring(p, p + n)))
+                c = charEnd
+                p += n
+                if (openButtonEnd >= 0 && c >= openButtonEnd) {
+                    if (styleOpen) {
+                        html.append(closeTag)
+                        styleOpen = false
+                    }
+                    html.append("</button>")
+                    openButtonEnd = -1
+                }
+            }
+            if (styleOpen) html.append(closeTag)
         }
     }
     if (openButtonEnd >= 0) html.append("</button>")
@@ -584,6 +654,32 @@ internal fun consolePrintedLine(
         htmlParts,
         htmlBuilt = true,
     )
+}
+
+/**
+ * 一段非 HTML 文本按 [fontWidth] 量宽的列数：逐码位 `codePointCells(cp, fontName)` 累加。
+ * 与 [LineBufferConsoleSink] 的 `layoutRows` 排按钮列坐标同尺（[consolePrintedLine] 的 KDoc）。
+ */
+/** 跳过已在本列之前结束的按钮区间，返回首个 `endCol > col` 的按钮下标（同 [LineBufferConsoleSink.Button] 的列坐标尺）。 */
+private fun skipEndedButtons(
+    buttons: List<LineBufferConsoleSink.Button>,
+    fromIndex: Int,
+    col: Int,
+): Int {
+    var index = fromIndex
+    while (index < buttons.size && buttons[index].endCol <= col) index++
+    return index
+}
+
+private fun segmentCells(text: String, fontName: String, fontWidth: FontDisplayWidth): Int {
+    var w = 0
+    var i = 0
+    while (i < text.length) {
+        val cp = PortChars.codePointAt(text, i)
+        w += fontWidth.codePointCells(cp, fontName)
+        i += PortChars.charCount(cp)
+    }
+    return w
 }
 
 /**

@@ -236,17 +236,19 @@ class FloatVarLocalLengthTest {
             try {
                 assertEquals(25, store.getLength("ARGF"))
                 store.writeFloat("ARGF", longArrayOf(24), 7.0)
+                assertEquals(7.0, store.readFloat("ARGF", longArrayOf(24)), "同帧内读写一致")
             } finally {
                 store.leaveFunction()
             }
         }
         store.enterFunction("T")
         try {
-            assertEquals(7.0, store.readFloat("ARGF", longArrayOf(24)), "递归共用同一份（fork VariableLocal.cs:21 的 per-subKey 字典）")
+            assertEquals(25, store.getLength("ARGF"), "新帧仍复用同一长度配置")
+            assertEquals(0.0, store.readFloat("ARGF", longArrayOf(24)), "局部数据按帧独立重建")
         } finally {
             store.leaveFunction()
         }
-        // 1.824 对照：整型 ARG 同判据
+        // 1.824 对照：整型 ARG 同样按帧重建
         val i = storeWith(arg = 1200)
         i.enterFunction("T")
         try {
@@ -256,7 +258,7 @@ class FloatVarLocalLengthTest {
         }
         i.enterFunction("T")
         try {
-            assertEquals(3L, i.readInt("ARG", longArrayOf(1199)))
+            assertEquals(0L, i.readInt("ARG", longArrayOf(1199)))
         } finally {
             i.leaveFunction()
         }

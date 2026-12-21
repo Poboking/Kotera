@@ -48,14 +48,14 @@ integer_arrays:
   - {name: SELECTCOM, index: 17, size: 1000, saved: true,  global: false, source: "VariableData.cs:3031"}
   - {name: ASSIPLAY,  index: 18, size: 1000, saved: true,  global: false, source: "VariableData.cs:3032"}
   - {name: PREVCOM,   index: 19, size: 1000, saved: true,  global: false, source: "VariableData.cs:3033"}
-  - {name: TIME,      index: 20, size: 1000, saved: true,  global: false, source: "VariableData.cs:3034"}
-  - {name: ITEMSALES, index: 21, size: 1000, saved: true,  global: false, source: "VariableData.cs:3035"}
-  - {name: PLAYER,    index: 22, size: 1000, saved: true,  global: false, source: "VariableData.cs:3036", note: "角色索引"}
-  - {name: NEXTCOM,   index: 23, size: 1000, saved: true,  global: false, source: "VariableData.cs:3037"}
-  - {name: PBAND,     index: 24, size: 1000, saved: true,  global: false, source: "VariableData.cs:3038", note: "[0] 默认 Config.PbandDef (VariableData.cs:3501-3505)"}
-  - {name: BOUGHT,    index: 25, size: 1000, saved: true,  global: false, source: "VariableData.cs:3039"}
-  # A..Z: index 26..51 (VariableCode.cs:54-79), 各 1000, saved: true
-  - {name: "A..Z",    index: "26-51", size: 1000, saved: true, global: false, source: "VariableData.cs:3040-3065; VariableCode.cs:54-79", note: "26 个单字母数组"}
+  - {name: TIME,      index: 22, size: 1000, saved: true,  global: false, source: "VariableData.cs:3034"}
+  - {name: ITEMSALES, index: 23, size: 1000, saved: true,  global: false, source: "VariableData.cs:3035"}
+  - {name: PLAYER,    index: 24, size: 1000, saved: true,  global: false, source: "VariableData.cs:3036", note: "角色索引"}
+  - {name: NEXTCOM,   index: 25, size: 1000, saved: true,  global: false, source: "VariableData.cs:3037"}
+  - {name: PBAND,     index: 26, size: 1000, saved: true,  global: false, source: "VariableData.cs:3038", note: "[0] 默认 Config.PbandDef (VariableData.cs:3501-3505)"}
+  - {name: BOUGHT,    index: 27, size: 1000, saved: true,  global: false, source: "VariableData.cs:3039"}
+  # A..Z: index 30..55 (VariableCode.cs:54-79), 各 1000, saved: true（20/21=NOTUSE_14/15、28/29=NOTUSE_1C/1D 占位，VariableCode.cs:43-52）
+  - {name: "A..Z",    index: "30-55", size: 1000, saved: true, global: false, source: "VariableData.cs:3040-3065; VariableCode.cs:54-79", note: "26 个单字母数组"}
   - {name: GLOBAL,    index: 63, size: 1000, saved: true, global: true, source: "VariableData.cs:3066; VariableData.cs:3804-3814", note: "全局存档单列: SaveGlobalToStream 写 dataIntegerArray[63]"}
   - {name: RANDDATA,  index: 64, size: 625, saved: true, global: false, source: "VariableData.cs:3067; ConstantData.cs:218", note: "随机数状态; VariableSize.CSV 中禁止改尺寸 (ConstantData.cs:328-332)"}
   - {name: ITEMPRICE, index: 60, size: 1000, saved: false, global: false, source: "VariableData.cs:3111; ConstantData.cs:451-455", note: "常量数组 (Int1DConstantToken), 数据来自 ITEM.CSV 第 3 列 (ConstantData.cs:1803-1813); 赋值抛错 (VariableData.cs:610-628)"}
@@ -116,7 +116,7 @@ float_vars:
 
 # 伪变量/常量（不可赋值: PseudoVariableToken/ConstantToken 赋值抛错, VariableData.cs:602-634, 789-836）
 pseudo_vars:
-  - {name: RAND,     kind: int, source: "VariableData.cs:3153-3155", note: "RandToken: GetNextRand(上界); CompatiRAND 时取 32768 随机 % n (VariableData.cs:838-876)"}
+  - {name: RAND,     kind: int, rank: 1, source: "VariableData.cs:3153-3155", note: "RandToken: GetNextRand(上界); CompatiRAND 时取 32768 随机 % n (VariableData.cs:838-876)"}
   - {name: CHARANUM, kind: int, source: "VariableData.cs:3156", note: "= CharacterList.Count (VariableData.cs:878-889)"}
   - {name: LASTLOAD_TEXT, kind: str, source: "VariableData.cs:3157; VariableData.cs:2898-2902"}
   - {name: LASTLOAD_VERSION, kind: int, source: "VariableData.cs:3158", note: "默认 -1"}
@@ -245,7 +245,7 @@ default_sizes:
   chara_int_1d: "全部 100; TALENT=1000; CFLAG=1000; JUEL=200; GOTJUEL=200"
   chara_str_1d: "CSTR=100"
   chara_int_2d: "CDFLAG=(1,1)"
-  csv_maxdata: "ABL/EXP/MARK/BASE/EX=100, PALAM=200, TALENT/TRAIN/ITEM/EQUIP/TEQUIP/TFLAG=1000, FLAG=10000, STR/STRNAME=20000, 其余见 ConstantData.cs:173-201"
+  csv_maxdata: "ABL/EXP/MARK/BASE/EX=100, PALAM=200, TALENT/TRAIN/ITEM/TFLAG=1000, EQUIP/TEQUIP=100, FLAG=10000, STR/STRNAME=20000, 其余见 ConstantData.cs:173-201"
   float_1d: "fork-src 全部 10 (LOCALF/ARGF, VariableFloatArrayLength, ConstantData.cs:211,216-217); 可由 VARIABLESIZE.CSV 改名目长度 (ConstantData.cs:532-533); 2D/3D/角色浮点长度数组均为空容器 (ConstantData.cs:212-215)"
 
 # 存档归类摘要

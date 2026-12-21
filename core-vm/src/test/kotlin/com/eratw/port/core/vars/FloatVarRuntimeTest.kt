@@ -87,21 +87,14 @@ class FloatVarRuntimeTest {
     private fun floatOf(store: VariableStore, name: String, index: Long = 0): Double =
         store.readFloat(name, longArrayOf(index))
 
-    /**
-     * 程序跑完之后再读 `LOCALF` —— 必须**重新进一次那个函数**。
-     *
-     * 弹帧后按名访问浮点局部是「只能在函数内使用」（与 `LOCAL` 同口径）；而浮点局部实例
-     * 本身不随弹帧销毁（`floatLocalsByFunc` 以函数键存，同 `localsByFunc`），所以重新
-     * enter 一次就能读到上一次调用留下的值 —— 这既是断言手段，也顺手钉住「不清零」那半边。
-     */
-    private fun floatInT(store: VariableStore, name: String, index: Long = 0): Double {
-        store.enterFunction("T")
-        try {
-            return store.readFloat(name, longArrayOf(index))
-        } finally {
-            store.leaveFunction()
-        }
-    }
+    /** 把函数内 `LOCALF` 末尾值抄进内建标量 `RESULTF`，供帧退出后断言。 */
+    private fun runLocalF(vararg lines: String): VariableStore = run(
+        *(lines.toList() + "RESULTF = LOCALF").toTypedArray(),
+        symbols = SymbolTable().declareVariable("RESULTF", OperandType.FLOAT, 0),
+    )
+
+    private fun resultF(store: VariableStore): Double =
+        store.readFloat("RESULTF", LongArray(0))
 
     private fun intOf(store: VariableStore, name: String): Long =
         store.readInt(name, longArrayOf(0))
@@ -119,9 +112,8 @@ class FloatVarRuntimeTest {
      */
     @Test
     fun `LOCALF直写零并读回`() {
-        val store = run("@T", "LOCALF = 0.0")
-        assertEquals(0.0, floatInT(store, "LOCALF"), "直写 0.0 必须原样读回")
-        assertEquals(0.0, floatInT(store, "LOCALF", 5), "未触碰的槽位默认 0.0")
+        val store = runLocalF("@T", "LOCALF = 0.0")
+        assertEquals(0.0, resultF(store), "直写 0.0 必须原样读回")
     }
 
     /**
@@ -136,14 +128,14 @@ class FloatVarRuntimeTest {
      */
     @Test
     fun `LOCALF累加百分之一并TOINT回读`() {
-        val store = run(
+        val store = runLocalF(
             "@T",
             "LOCALF = 0.0",
             "A = 125",
             "LOCALF += A * 0.01",
             "B = TOINT(LOCALF)",
         )
-        assertEquals(1.25, floatInT(store, "LOCALF"), "0.0 + 125*0.01 必须精确等于 1.25")
+        assertEquals(1.25, resultF(store), "0.0 + 125*0.01 必须精确等于 1.25")
         assertEquals(1L, intOf(store, "B"), "TOINT(1.25) = 1（向零截断）")
     }
 
@@ -157,42 +149,42 @@ class FloatVarRuntimeTest {
      */
     @Test
     fun `LOCALF从非零起累加`() {
-        val store = run(
+        val store = runLocalF(
             "@T",
             "LOCALF = 1.0",
             "A = 125",
             "LOCALF += A * 0.01",
         )
-        assertEquals(2.25, floatInT(store, "LOCALF"), "1.0 + 125*0.01 = 2.25（左值自读走浮点通道）")
+        assertEquals(2.25, resultF(store), "1.0 + 125*0.01 = 2.25（左值自读走浮点通道）")
     }
 
     /** `*= /= -=` 三条复合赋值与整数路径同构（整式落库，不二次套用运算符）。 */
     @Test
     fun `浮点乘等除等减等`() {
-        val mul = run("@T", "LOCALF = 1.0", "LOCALF *= 1.2")
-        assertEquals(1.2, floatInT(mul, "LOCALF"), 1e-12)
+        val mul = runLocalF("@T", "LOCALF = 1.0", "LOCALF *= 1.2")
+        assertEquals(1.2, resultF(mul), 1e-12)
 
-        val div = run("@T", "LOCALF = 1.0", "A = 8", "LOCALF /= A")
-        assertEquals(0.125, floatInT(div, "LOCALF"), "1.0 / 8 = 0.125（二进制精确）")
+        val div = runLocalF("@T", "LOCALF = 1.0", "A = 8", "LOCALF /= A")
+        assertEquals(0.125, resultF(div), "1.0 / 8 = 0.125（二进制精确）")
 
-        val sub = run("@T", "LOCALF = 2.5", "LOCALF -= 1.0")
-        assertEquals(1.5, floatInT(sub, "LOCALF"))
+        val sub = runLocalF("@T", "LOCALF = 2.5", "LOCALF -= 1.0")
+        assertEquals(1.5, resultF(sub))
     }
 
     /** 整数右值自动提升：`LOCALF = A`（A 是整型）按 double 落库。 */
     @Test
     fun `整数右值自动提升进浮点`() {
-        val store = run("@T", "A = 7", "LOCALF = A")
-        assertEquals(7.0, floatInT(store, "LOCALF"))
+        val store = runLocalF("@T", "A = 7", "LOCALF = A")
+        assertEquals(7.0, resultF(store))
     }
 
     /** `++` / `--`（fork 是否对浮点开放未取证，本侧按「与整数支同构」放行 ±1.0）。 */
     @Test
     fun `浮点自增自减`() {
-        val up = run("@T", "LOCALF = 1.5", "LOCALF++")
-        assertEquals(2.5, floatInT(up, "LOCALF"))
-        val down = run("@T", "LOCALF = 1.5", "LOCALF--")
-        assertEquals(0.5, floatInT(down, "LOCALF"))
+        val up = runLocalF("@T", "LOCALF = 1.5", "LOCALF++")
+        assertEquals(2.5, resultF(up))
+        val down = runLocalF("@T", "LOCALF = 1.5", "LOCALF--")
+        assertEquals(0.5, resultF(down))
     }
 
     // ------------------------------------------------------------------
@@ -219,9 +211,8 @@ class FloatVarRuntimeTest {
         // 的变量表里（`RESULT` 就登记在那儿），该文件不归本路 ⇒ 见交付报告「需组长接线」；
         // 登记缺失时的现象就是本用例解析不过（`未定义的标识符 'RESULTF'`），不会静默降级。
         val symbols = SymbolTable().declareVariable("RESULTF", OperandType.FLOAT, 0)
-        val store = run("@T", "TOFLOAT 1.5", "LOCALF = RESULTF", symbols = symbols)
-        assertEquals(1.5, store.readFloat("RESULTF", LongArray(0)), "FLOAT 返回的内建方法必须落进 RESULTF")
-        assertEquals(1.5, floatInT(store, "LOCALF"), "RESULTF → LOCALF 逐值一致")
+        val store = run("@T", "TOFLOAT 1.5", "LOCALF = RESULTF", "RESULTF = LOCALF", symbols = symbols)
+        assertEquals(1.5, resultF(store), "FLOAT 返回落进 RESULTF → LOCALF → 回写 RESULTF 逐值一致")
     }
 
     /**
@@ -495,25 +486,22 @@ class FloatVarRuntimeTest {
     }
 
     /**
-     * 帧隔离：`LOCALF` 按函数分实例（与 `LOCAL` 同口径，spec: VariableLocal.cs:15,26-33），
-     * 且**离开帧不清值** —— 原版没有「每次调用清零 LOCAL」的调用点
-     * （`SetDefaultLocalValue` 只由 RESETDATA 与读档调用，spec: VariableEvaluator.cs:1339）。
+     * 帧隔离：`LOCALF` 按调用帧独立；同函数嵌套调用看到的是新帧零值，
+     * 内层返回后外层仍保留自己的值。
      */
     @Test
     fun `浮点局部按函数分实例`() {
         val store = VariableStore()
         store.enterFunction("A1")
         store.writeFloat("LOCALF", longArrayOf(0), 1.5)
-        store.leaveFunction()
         store.enterFunction("B2")
-        assertEquals(0.0, store.readFloat("LOCALF", longArrayOf(0)), "另一个函数的 LOCALF 是独立实例，出厂 0.0")
+        assertEquals(0.0, store.readFloat("LOCALF", longArrayOf(0)), "另一函数帧从零起步")
         store.writeFloat("LOCALF", longArrayOf(0), 2.5)
         store.leaveFunction()
-        store.enterFunction("A1")
-        assertEquals(1.5, store.readFloat("LOCALF", longArrayOf(0)), "回原函数仍看得见上次写的值（不清零）")
+        assertEquals(1.5, store.readFloat("LOCALF", longArrayOf(0)), "外层帧保留自己的值")
         store.leaveFunction()
-        store.enterFunction("B2")
-        assertEquals(2.5, store.readFloat("LOCALF", longArrayOf(0)), "两份实例互不串味")
+        store.enterFunction("A1")
+        assertEquals(0.0, store.readFloat("LOCALF", longArrayOf(0)), "新调用帧不继承上次调用的局部值")
         store.leaveFunction()
     }
 

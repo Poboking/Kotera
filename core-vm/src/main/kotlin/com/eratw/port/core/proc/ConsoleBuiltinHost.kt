@@ -21,6 +21,7 @@ import com.eratw.port.core.host.ConsoleSink
 import com.eratw.port.core.host.FileOps
 import com.eratw.port.core.host.GlyphMaskHostProvider
 import com.eratw.port.core.host.LineBufferConsoleSink
+import com.eratw.port.core.host.StaticFontDisplayWidth
 import com.eratw.port.core.sql.SqlDriver
 
 /**
@@ -343,6 +344,7 @@ class ConsoleBuiltinHost(
             frameAvailableOf = sink?.frameAvailableOf,
             fontSize = if (scriptPx > 0) scriptPx else fontSize,
             focusColor = sink?.focusColor ?: LineBufferConsoleSink.DEFAULT_FOCUS_COLOR,
+            fontWidth = sink?.fontWidth ?: StaticFontDisplayWidth,
         )
     }
 

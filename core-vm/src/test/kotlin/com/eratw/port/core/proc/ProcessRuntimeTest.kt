@@ -177,9 +177,9 @@ class ProcessRuntimeTest {
     }
 
     @Test
-    fun `零实参调用不按形参个数回读调用方槽且保留 ARG 旧值`() {
+    fun `零实参调用不按形参个数回读调用方槽且被调 ARG 从零起步`() {
         val store = VariableStore()
-        // 原版对省略实参位不写值（ProcessState.cs:437），被调 ARG 保留上一次的 42。
+        // 原版对省略实参位不写值（ProcessState.cs:437），被调帧局部从零初始化。
         store.enterFunction("F")
         store.writeInt("ARG", longArrayOf(0), 42)
         store.leaveFunction()
@@ -203,7 +203,7 @@ class ProcessRuntimeTest {
         val rt = runtime(program, store = store, metas = listOf(meta(program, "F", argInt = 2)))
         // 旧实现按 argInt=2 读调用方 R0/R1：R1 越界直接抛「槽越界」；即使不越界也会把 77 写进 ARG。
         rt.execute()
-        assertEquals("42\n0\n", rt.output.toString())
+        assertEquals("0\n0\n", rt.output.toString())
         assertEquals(0, store.callDepth())
     }
 
@@ -1194,10 +1194,9 @@ class ProcessRuntimeTest {
     // ------------------------------------------------------------------
 
     @Test
-    fun `递归时 LOCAL 按函数共享 子层写入上层可见`() {
-        // C# 的 LOCAL 是「每个函数一份实例」（VariableLocal.cs:15,26-33、LocalVariableToken.cs:7-58、
-        // IdentifierDictionary.cs:454-471），递归进出不清零、也不按调用帧分层；
-        // 因此 rec(1) 把 LOCAL:0 从 1 写到 2 后，rec(2) 继续读到 2。
+    fun `递归时 LOCAL 按帧隔离 子层写入不影响上层`() {
+        // 每个调用帧各有一份 LOCAL；rec(2) 把 LOCAL:0 从 0 写到 1 后递归 rec(1)，
+        // rec(1) 的 LOCAL:0 同样从 0 开始写 1，返回后 rec(2) 仍读到自己的 1。
         val store = VariableStore()
         val exprs = listOf(
             eArg(store, 0),      // $0: ARG:0
@@ -1228,8 +1227,8 @@ class ProcessRuntimeTest {
         )
         val rt = runtime(program, store = store, metas = listOf(meta(program, "REC", argInt = 1)))
         rt.execute()
-        // rec(1) 把共享的 LOCAL:0 写到 2；rec(2) 返回后读到同一份实例 == 2
-        assertEquals("2\n", rt.output.toString())
+        // rec(2) 与 rec(1) 各自持有一份 LOCAL:0 == 1，互不覆盖
+        assertEquals("1\n", rt.output.toString())
         assertEquals(0, store.callDepth())
     }
 

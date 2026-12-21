@@ -335,6 +335,16 @@ interface BuiltinHost {
     fun readFileBytes(path: String): ByteArray? = null
 
     /**
+     * 存档槽相对路径存在性（CHKDATA/LOADDATA 前置探测）。默认与 [fileOps] 同根；
+     * 可写存档根覆盖的宿主（[com.eratw.port.core.proc.RootedBuiltinHost.saveRoot]）覆写本口，
+     * 保证与 SAVEDATA 落盘根一致（否则列表全空 / 读档找不到）。
+     */
+    fun saveSlotExists(path: String): Boolean = fileOps?.exists(path) == true
+
+    /** 存档槽字节读取（默认与 [readFileBytes] 同根；存档根覆盖时覆写）。 */
+    fun readSaveSlotBytes(path: String): ByteArray? = readFileBytes(path)
+
+    /**
      * 已安装字体名集合（CHKFONT）。
      *
      * 原版 = `new InstalledFontCollection().Families[].Name`（FunctionMethodCreator.cs:3488-3497），

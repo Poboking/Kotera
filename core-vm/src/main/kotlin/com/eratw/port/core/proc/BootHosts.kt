@@ -401,6 +401,12 @@ class RootedBuiltinHost(
      * 位次在 [clock] 之前：clock 保持末位，既有 `RootedBuiltinHost(root) { … }` 尾随 lambda 不改绑。
      */
     private val ports: PlatformPorts = JvmPlatformPorts.create(),
+    /**
+     * 可写存档根覆盖（null = 与 [root] 同根，原版 `Program.ExeDir` 口径）。
+     * 桌面真窗口/真机把语料放在只读目录时，SAVEDATA 的落盘根（FileSystemOps）与
+     * CHKDATA 的探测根（本类 [checkSaveData]）必须同源，否则「存进去但列表全空」。
+     */
+    private val saveRoot: String? = null,
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) : BuiltinHost, ConfigChainSource, GlyphMaskHostProvider {
 
@@ -408,6 +414,7 @@ class RootedBuiltinHost(
     override val glyphMaskHost: GlyphMaskHost? = glyphMaskHost
 
     private val base: String = ports.files.normalize(root)
+    private val saveBase: String = saveRoot?.let { ports.files.normalize(it) } ?: base
 
     private val logger: java.util.logging.Logger =
         java.util.logging.Logger.getLogger(RootedBuiltinHost::class.java.name)
@@ -619,6 +626,17 @@ class RootedBuiltinHost(
             overrideFile = assetOverlay?.file(path)?.resolveSafeFile(java.io.File(base))?.absolutePath,
         )
 
+    /** 存档槽探测按 [saveBase] 解析（与 SAVEDATA 的 RootedSaveFileIo 同根；普通 [fileOps] 仍按语料根）。 */
+    override fun saveSlotExists(path: String): Boolean {
+        val p = ports.files.resolve(saveBase, path)
+        return p != null && ports.files.isFile(p)
+    }
+
+    override fun readSaveSlotBytes(path: String): ByteArray? {
+        val p = ports.files.resolve(saveBase, path)?.takeIf { ports.files.isFile(it) } ?: return null
+        return runCatching { ports.files.readBytes(p) }.getOrNull()
+    }
+
     /**
      * 覆盖源读取 + 基础源回落（F-I-05）：[overrideFile] 非空时先读覆盖字节；读取失败
      * （IO 异常 / 目标是目录 / 权限）WARN 后**继续**走基础源，而不是把 `null` 当结果直接返回
@@ -649,7 +667,7 @@ class RootedBuiltinHost(
         // 另一侧的同名文件不算存在；官方靠 Config.SetConfig 时的 File.Move 迁移旧档
         // （Config.cs:482-485 + :551-590），不靠「两边都读一遍」。
         val found = SaveDataProbe.candidatePaths(this, kind, no, useSaveFolder).any { rel ->
-            val p = ports.files.resolve(base, rel)
+            val p = ports.files.resolve(saveBase, rel)
             p != null && ports.files.isFile(p)
         }
         if (!found) return SaveDataCheck(EraDataState.FILENOTFOUND, "----")

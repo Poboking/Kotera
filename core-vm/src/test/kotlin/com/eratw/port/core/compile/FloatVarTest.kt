@@ -312,17 +312,19 @@ class FloatVarTest {
      * 编译全绿而执行语义错；现在断言落进 [VariableStore] 的是 `1.25` 这个 double，
      * 且 `TOINT` 从表达式链拿到的是 `FloatV(1.25)` 而截成 1。
      *
-     * 出程序后再读 `LOCALF` 必须重新进一次那个函数（局部变量在函数外不可访问，
-     * 与 `LOCAL` 同口径）；实例本身不随弹帧销毁。
+     * 局部随调用帧退出；把 `LOCALF` 在帧内抄进内建标量 `RESULTF` 供事后断言。
      */
     @Test
     fun `浮点左值可执行`() {
-        val (program, _) = compileProgram(
+        val symbols = SymbolTable().declareVariable("RESULTF", OperandType.FLOAT, 0)
+        val (program, _) = compileProgramWith(
+            symbols,
             "@T",
             "LOCALF = 0.0",
             "A = 125",
             "LOCALF += A * 0.01",
             "B = TOINT(LOCALF)",
+            "RESULTF = LOCALF",
         )
         val store = VariableStore()
         ProcessRuntime(
@@ -332,9 +334,7 @@ class FloatVarTest {
             VmConfig(maxStepsPerRun = 50_000L),
         ).execute()
 
-        store.enterFunction("T")
-        val localF = store.readFloat("LOCALF", longArrayOf(0))
-        store.leaveFunction()
+        val localF = store.readFloat("RESULTF", LongArray(0))
         assertEquals(1.25, localF, "0.0 + 125*0.01 必须精确落进浮点列（不是 1.0、不是 1）")
         assertEquals(1L, store.readInt("B", longArrayOf(0)), "TOINT 经表达式链读到的是 FloatV(1.25) ⇒ 截断为 1")
     }

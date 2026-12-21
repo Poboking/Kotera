@@ -202,10 +202,11 @@ object SaveDataProbe {
         scriptVersionDefined: Boolean? = null,
         headerOnly: Boolean = false,
     ): SaveDataCheck? {
-        val ops = host.fileOps ?: return null
-        val path = candidatePaths(host, kind, no, useSaveFolder).firstOrNull { ops.exists(it) }
+        // 能力位仍看 fileOps：完全无文件能力的宿主 = 未接线，返回 null 由调用方抛 CodeEE。
+        if (host.fileOps == null) return null
+        val path = candidatePaths(host, kind, no, useSaveFolder).firstOrNull { host.saveSlotExists(it) }
             ?: return SaveDataCheck(EraDataState.FILENOTFOUND, MES_NOT_FOUND) // :2162-2166
-        val bytes = host.readFileBytes(path)
+        val bytes = host.readSaveSlotBytes(path)
             ?: return SaveDataCheck(EraDataState.ETC_ERROR, MES_LOAD_ERROR) // :2219-2228
         return checkBytes(bytes, kind, gameBase, scriptVersionDefined, headerOnly)
     }

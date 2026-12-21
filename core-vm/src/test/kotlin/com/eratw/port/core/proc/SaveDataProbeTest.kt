@@ -150,13 +150,13 @@ class SaveDataProbeTest {
     fun `CHKDATA 槽位存在但读不出时返回 4 与加载错误`() {
         // VariableEvaluator.cs:2219-2228：CheckDataByFilename 的 catch 分支一律 ETC_ERROR，
         // 描述取 LoadError（zhs :329 =「加载时发生错误」）。模拟「File.Exists 为真、Open 失败」：
-        // 委托宿主的 exists/isRegularFile 照常，只让 readFileBytes 返回 null。
+        // 委托宿主的槽位存在检查照常，只让 readSaveSlotBytes 返回 null。
         val root = tempRoot()
         val file = root.resolve(SaveDataProbe.saveName(9))
         Files.write(file, ByteArray(32))
         val rooted = RootedBuiltinHost((root).toString())
         val host = object : BuiltinHost by rooted {
-            override fun readFileBytes(path: String): ByteArray? = null
+            override fun readSaveSlotBytes(path: String): ByteArray? = null
         }
         val ctx = fnCtx(host, useSaveFolder = false)
         assertEquals(4L, (ctx.callFunction("CHKDATA", listOf(Value.IntV(9))) as Value.IntV).v)

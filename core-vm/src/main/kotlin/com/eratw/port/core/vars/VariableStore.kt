@@ -404,10 +404,11 @@ class VariableStore(
     //   `dataFloatArray/2D/3D` 在 fork 里是「系统 1D/2D/3D 浮点数组列」，而 4.981 语料里
     //   唯一的系统浮点只有标量 `RESULTF` 与函数局部 `LOCALF`/`ARGF` ⇒ 移植侧不建那三张
     //   空表（建了也没有槽名可指），改为下面按需的浮点局部实例 + 用户 `#DIMF` 列。
-    // - `LOCALF`/`ARGF` 不是「一列系统数组」而是**每函数一份**的 1 维实例，与
-    //   `LOCAL`/`ARG`（[Storage.L_INT]）同形；复用 [Local1D] 那套密集槽位镜像会把
-    //   热路径的作废判据牵进来，而浮点访问在语料里只有两条触发点 ⇒ 单开一张冷表
-    //   [floatLocalsByFunc]，语义与 `localsByFunc` 相同（以函数键分实例、递归共用）。
+    // - `LOCALF`/`ARGF` 不是「一列系统数组」而是**每帧一份**的 1 维实例，与
+    //   `LOCAL`/`ARG`（[Storage.L_INT]）同形：原版数组挂在 ExecutionContext 上
+    //   （spec: 4.981 ExecutionContext.cs:10-15，每次 CALL 新建），不是按函数共享。
+    //   复用 [Local1D] 那套密集槽位镜像会把热路径的作废判据牵进来，而浮点访问在语料里
+    //   只有两条触发点 ⇒ 单开一张挂帧上的冷表（[Frame.floatLocals]）。
     // - 三名的名字/code/维度/出厂档位归 [VariableRegistry]（[Storage.L_FLOAT] /
     //   [Storage.G_FLOAT0]），本层只按 `storage` 分派数据落点；`LOCALF`/`ARGF` 的
     //   **默认长度**取注册表 `dims[0]` = [VariableSizes.float1D] 那一格
@@ -416,15 +417,6 @@ class VariableStore(
     //   再按函数由 `#LOCALFSIZE` / 形参声明拉长（[LocalLengths.floatLocal] /
     //   [LocalLengths.floatArg]，见 [resolveFloatLocalSize]）。
     private val floatScalars: DoubleArray = DoubleArray(FLOAT_SCALAR_SLOTS)
-
-    /**
-     * 每函数的浮点局部实例（`LOCALF`/`ARGF`），键 = 大写函数键 → 大写变量名 → 实例。
-     *
-     * 与 [localsByFunc] 的 `Local1D` 分家而不合并，理由见上面「移植形态的取舍」第 2 条。
-     * 实例的数组**懒分配**（与 `Local1D.ints` 同口径）：从没写过也没读过 ⇒ 不占格子，
-     * 读它等价于读一条全 `0.0` 的数组（默认值 0.0 的依据 = fork-src `:668-669`）。
-     */
-    private val floatLocalsByFunc = HashMap<String, HashMap<String, FloatLocal>>()
 
     /** 浮点局部/标量的一次解析结果（句柄式的轻壳，只为让读写共用同一个函数体）。 */
     private class FloatLocal(val name: String, val size: Int) {
@@ -545,7 +537,7 @@ class VariableStore(
     }
 
     /**
-     * 一帧的局部作用域快照：`(函数键, 名字表, 私有变量表)`。
+     * 一帧的局部作用域快照：`(函数键, 本帧局部表, 私有变量表)`。
      *
      * ## 为什么字段全是 `var`（PERF 2026-10-27 第三批）
      *
@@ -558,17 +550,21 @@ class VariableStore(
      * [frames] 栈上的时间」——全类内 `Frame` 只有两种持有方式：栈内（`frames`）与
      * 方法内的临时参数（`localForBind` / `localSizeOf`），没有任何字段或闭包跨
      * `enterFunction`/`leaveFunction` 边界持有它。
+     *
+     * ## 局部表按帧（语义修正）
+     *
+     * 原版局部数组挂在 ExecutionContext 上，每次 CALL 新建一份（spec: 4.981
+     * `ExecutionContext.cs:10-15`、`Process.State.cs:650-651`）；旧实现按函数键共享
+     * 一份（`localsByFunc`），递归或嵌套同函数调用共用 ARG/LOCAL，返回后外层值被改写
+     * （`call_recursive_factorial` Kotlin=1 / C#=120）。现在 [locals]、[bySlot]、
+     * [floatLocals] 全部挂在帧上：归还池时清空实例，下一次 `bind` 零值起步。
      */
     private class Frame {
         /** 该函数的键（已过 [upperOf]）；归还池时清成空串，避免池钉住字符串。 */
         var funcKey: String = ""
 
-        /**
-         * 该函数的局部实例表 —— 与 [localsByFunc] 里的是**同一个实例**（跨递归帧共享，
-         * 见 [localsByFunc] 的 KDoc）。建帧时取一次，之后每访问一次局部变量都省掉
-         * `localsByFunc[funcKey]` 这次哈希。
-         */
-        var locals: LinkedHashMap<String, Local1D> = EMPTY_LOCALS
+        /** 本帧的局部实例表（按帧独立，每次 CALL 零值起步，见类 KDoc）。 */
+        var locals: LinkedHashMap<String, Local1D> = LinkedHashMap()
 
         /**
          * 该函数的私有用户变量表（`privateVars[funcKey]`，没有就是 null）。
@@ -583,61 +579,34 @@ class VariableStore(
         var privMap: MutableMap<String, UserVar>? = null
 
         /**
-         * 该函数的局部状态（名字表 + 槽位镜像）。
-         *
-         * 镜像改挂在这里而不是帧上（PERF 2026-10-27 第二批）：`Frame` 每次 `_CALL` 都新建，
-         * 而镜像的内容只跟「函数」有关。见 [LocalState] 的 KDoc。
-         *
-         * 归还池时置 null —— [bySlot] 的转发因此在池里是安全的（读到的就是 null）。
-         */
-        var state: LocalState? = null
-
-        /** 复用：把这一帧指向一次新调用。 */
-        fun bind(
-            funcKey: String,
-            locals: LinkedHashMap<String, Local1D>,
-            privMap: MutableMap<String, UserVar>?,
-            state: LocalState,
-        ) {
-            this.funcKey = funcKey
-            this.locals = locals
-            this.privMap = privMap
-            this.state = state
-        }
-
-        /** 归还池前断开所有引用（否则池会把名字表/私有表钉到进程结束）。 */
-        fun release() {
-            funcKey = ""
-            locals = EMPTY_LOCALS
-            privMap = null
-            state = null
-        }
-
-        private companion object {
-            /**
-             * 池里占位用的空名字表。
-             *
-             * 归还的帧 `state` 也置 null，所以这个实例**永不被读**；它只是为了满足
-             * 非空类型，避免给 `locals` 声明成可空而让热路径多一次空判。
-             */
-            val EMPTY_LOCALS = LinkedHashMap<String, Local1D>()
-        }
-
-        /**
          * 按 [VarDef.localSlot] 直取的**密集镜像**；元素恒与 [locals] 里同一实例。
          *
-         * 只是缓存，不是权威：未命中时回落 [locals]（`localFor` 的 `localForBind`）。
+         * 只是缓存，不是权威：未命中时回落 [locals]（`localForBind` 现建并写回）。
          * 取用侧必须再用 `v.def === def` 验身份 —— 槽位号是全局单调分配的，
          * 跨 `VariableStore` 实例复用同一批 `VarDef` 时可能撞号。
-         *
-         * 存储实际在 [LocalState.bySlot]（按函数一份，见那里的 KDoc）；这里只是转发，
-         * 让热路径的写法保持 `f.bySlot`（JIT 内联后就是两次字段读）。
+         * 按帧一份：每次 CALL 的镜像与名字表同生共死。
          */
-        var bySlot: Array<Local1D?>?
-            get() = state?.bySlot
-            set(value) {
-                state?.bySlot = value
-            }
+        var bySlot: Array<Local1D?>? = null
+
+        /** 本帧的浮点局部实例（`LOCALF`/`ARGF`），懒建；数组同样懒分配。 */
+        var floatLocals: HashMap<String, FloatLocal>? = null
+
+        /** 复用：把这一帧指向一次新调用（[locals] 由上次 [release] 清空）。 */
+        fun bind(funcKey: String, privMap: MutableMap<String, UserVar>?) {
+            this.funcKey = funcKey
+            this.privMap = privMap
+            this.bySlot = null
+            this.floatLocals = null
+        }
+
+        /** 归还池前清空本帧的局部数据并断开所有引用（否则池会钉住名字表/私有表）。 */
+        fun release() {
+            funcKey = ""
+            locals.clear()
+            privMap = null
+            bySlot = null
+            floatLocals = null
+        }
     }
 
     private val frames = ArrayList<Frame>()
@@ -668,40 +637,6 @@ class VariableStore(
      */
     private fun topFrame(): Frame? = if (frames.isEmpty()) null else frames[frames.size - 1]
     private var localLengths = HashMap<String, LocalLengths>()
-
-    /**
-     * 局部变量按**函数**存一份，不按调用帧。
-     *
-     * 原版 `VariableLocal.localVarTokens` 以 subKey（`ParentLabelLine.LabelName`，
-     * spec: IdentifierDictionary.cs:454-471）为键，`LocalVariableToken` 本身没有
-     * ScopeIn/ScopeOut（spec: LocalVariableToken.cs:7-58）⇒ 递归调用共享同一份
-     * LOCAL/ARG 数组、返回值后**不回滚**外层值。本层旧实现把 locals 挂在调用帧上，
-     * 递归时会自动恢复外层值，与原版不一致。
-     */
-    private val localsByFunc = LinkedHashMap<String, LocalState>()
-
-    /**
-     * 一个函数的局部变量**状态**：名字表 + 槽位镜像，同生共死。
-     *
-     * PERF（2026-10-27 第二批）：`bySlot` 原本挂在 [Frame] 上 ⇒ **每次 `_CALL` 一份**。
-     * 而 `Frame` 每次进函数都新建（一轮 69.8 万次），于是这张 4 槽的 `Array<Local1D?>`
-     * 也跟着每次分配一份 —— JFR 分配采样里 `VariableStore$Local1D[]` 占执行循环内
-     * 分配的 **10.8%**（111.9 MiB），比它缓存的那点 CPU 省下来的还贵。
-     *
-     * 关键观察：这张镜像的元素是**名字表里那些 `Local1D` 实例的引用**，而名字表本来就
-     * 按函数复用（[localsByFunc]，递归帧共享同一份，spec: VariableLocal.cs:15,26-33）。
-     * 所以镜像的正确生命周期就是「按函数」，不是「按帧」—— 跟名字表一起建、一起清即可。
-     *
-     * 递归：同一个函数的多个在栈帧共享同一张镜像，与它们共享名字表完全同构，不引入新语义。
-     * 扩容时把新数组写回本对象，其他在栈帧要么已经拿到（同一次 `localForBind`），
-     * 要么下次未命中时回落名字表再取新数组 —— 镜像**永远只是缓存**，落后只会变慢不会变错。
-     */
-    private class LocalState {
-        val locals: LinkedHashMap<String, Local1D> = LinkedHashMap()
-
-        /** 按 [VarDef.localSlot] 直取的密集镜像；元素恒与 [locals] 里同一实例。 */
-        var bySlot: Array<Local1D?>? = null
-    }
 
     /**
      * 「局部变量实例按 [VarDef.localSlot] 直取」的开关（缺省开）。
@@ -801,7 +736,7 @@ class VariableStore(
      * 解析序与 [readInt] **不同**，且这是有意的：原版 `IdentifierDictionary.GetVariableToken`
      * 的优先序是「私有 → 局部 → 系统」，而 `LOCALF`/`ARGF` 落在 `localvarTokenDic`
      * （spec: fork-src VariableData.cs:376-379）、`RESULTF` 落在 `varTokenDic`（spec: 同文件 :182），
-     * 三者都**每函数/每格一份**地按当前帧就地取实例（理由见 [floatLocalsByFunc] 的 KDoc），
+     * 三者都**每帧/每格一份**地按当前帧就地取实例（理由见 [Frame.floatLocals] 的 KDoc），
      * 不能复用 `resolveEntry` 那条「先用户变量再系统表」的整型/字符串通道。
      * 优先序本身与 [readInt] 同构：先看用户变量（含同名 `#DIMF`），再看系统表，见
      * [resolveFloatEntry]。
@@ -838,9 +773,11 @@ class VariableStore(
     /**
      * 注册表里那条浮点定义 → 运行期条目。
      *
-     * - [Storage.L_FLOAT]（`LOCALF`/`ARGF`）：**每函数一份**，需要当前有帧；原版局部变量
+     * - [Storage.L_FLOAT]（`LOCALF`/`ARGF`）：**每帧一份**（原版数组挂在 ExecutionContext 上，
+     *   每次 CALL 新建，spec: 4.981 VariableToken.cs:1694-1728），需要当前有帧；原版局部变量
      *   在函数外访问是装载期就禁止的形态，移植侧的等价报错与 `Local1D` 路径同文案方向
-     *   （「只能在函数内使用」）。实例按 [resolveFloatLocalSize] 定长并缓存（同函数递归共用）。
+     *   （「只能在函数内使用」）。实例按 [resolveFloatLocalSize] 定长并缓存在本帧的
+     *   [Frame.floatLocals]（递归各帧独立，返回值后外层值保留）。
      * - [Storage.G_FLOAT0]（`RESULTF`）：内建浮点标量列的第 `def.index` 格
      *   （spec: fork-src VariableEvaluator.cs:3105-3108 的
      *   `DataFloat[(int)(VariableCode.RESULTF & __LOWERCASE__)]` —— 槽位号就是 code 的低 16 位）。
@@ -848,8 +785,8 @@ class VariableStore(
     private fun builtinFloatEntry(def: VarDef): Any = when (def.storage) {
         Storage.L_FLOAT -> {
             val f = topFrame() ?: throw CodeEE("变量 ${def.upperName} 只能在函数内使用")
-            floatLocalsByFunc.getOrPut(f.funcKey) { HashMap() }
-                .getOrPut(def.upperName) { FloatLocal(def.upperName, resolveFloatLocalSize(f.funcKey, def)) }
+            val floats = f.floatLocals ?: HashMap<String, FloatLocal>().also { f.floatLocals = it }
+            floats.getOrPut(def.upperName) { FloatLocal(def.upperName, resolveFloatLocalSize(f.funcKey, def)) }
         }
         Storage.G_FLOAT0 -> FloatScalar(def.index)
         else -> throw CodeEE("变量 ${def.name} 不是浮点变量")
@@ -3066,10 +3003,11 @@ class VariableStore(
     /**
      * REF 绑定用：按名字解析**系统 / 局部**变量的底层数组（别名）。
      *
-     * @param functionKey 实参所在的**调用方**函数键。REF 绑定发生在被调已 enter 之后
-     *   （见 `ProcessRuntime.onFunctionEnter`），[topFrame] 此刻已是被调方，不能拿来取
-     *   调用方的 LOCAL 实例 —— 原版实参 token 的 subKey 就是调用方函数名
-     *   （spec: IdentifierDictionary.cs:448-473）。
+     * @param functionKey 实参所在的**调用方**函数键。REF 源在进被调帧**之前**解析
+     *   （见 `ProcessRuntime.onFunctionEnter` 的 `resolveRefArgsBeforeEnter` / `buildPendingRefBindings`）；
+     *   局部数组按帧独立（每次 CALL 一份），不按函数共享，所以这里必须用 [frameByKey]
+     *   从栈顶向下找**最内层** `funcKey == functionKey` 的帧 —— 在进帧前调用时它就是调用方帧；
+     *   同一函数递归时也得到了调用方那一帧，而不是被调方或外层帧。
      *   null = 调用方函数未知（根级帧）⇒ 局部变量不解析。
      * @return null = 既不是局部也不是系统变量（名字不存在 / 用户变量，后者由调用方先查 [userVar]）。
      *
@@ -3088,13 +3026,13 @@ class VariableStore(
             // 局部 1 维：惰性分配口径同原版（`GetArray()` 在 null 时现分配，
             // spec: VariableData.cs:1202-1209 整数 / :1279-1285 字符串）
             Storage.L_INT -> {
-                val key = functionKey ?: return null
-                val lv = localFor(def, key)
+                val f = frameByKey(functionKey) ?: return null
+                val lv = localFor(f, def)
                 RefBindTarget(def, lv.ints ?: LongArray(lv.size).also { lv.ints = it }, null, intArrayOf(lv.size))
             }
             Storage.L_STR -> {
-                val key = functionKey ?: return null
-                val lv = localFor(def, key)
+                val f = frameByKey(functionKey) ?: return null
+                val lv = localFor(f, def)
                 RefBindTarget(def, null, lv.strs ?: IntArray(lv.size).also { lv.strs = it }, intArrayOf(lv.size))
             }
             // 用户变量只在**调用方作用域**下有效（私有优先、其次全局）：这里拿到的是别的函数的
@@ -3326,28 +3264,27 @@ class VariableStore(
      * skia 魔改引擎（4.981 实跑的 Emuera_skia）同一口径：全树 `SetDefaultLocalValue`
      * 也只有这三处调用点、`ClearLocalValue` 只在 `Dispose()`
      * （unpacked/skia-decompiled: VariableData.cs:3362,3374,4212；
-     * VariableEvaluator.cs:1339,2441,2626）⇒ LOCAL 生命周期只有「跨 CALL 持久」一条。
+     * VariableEvaluator.cs:1339,2441,2626）。
+     * 但 4.981 的 `LocalVariableToken.GetArrayLocal` 返回的是**当前** ExecutionContext 的
+     * `LocalIntegers/ArgIntegers`（`VariableToken.cs:1694-1728`，ctx 每次 CALL 新建，
+     * `Process.State.cs:650-651`），`SetDefault()` 只清当前帧的数组（:1737-1742）——
+     * 「不清零」≠「跨调用持久」：每次调用天然拿一份新的零值数组。[resetLocals] 的清零
+     * 因此对新帧是空操作，保留只服务 CLEARL/RESETDATA 的显式语义。
      */
     fun enterFunction(funcKey: String, resetLocals: Boolean = false) {
         // PERF（2026-10-26）：走 [upperOf] 名字大写记忆表，替代每次 `_CALL` 一次的
         // `funcKey.uppercase()`（ART/ICU 逐字符分配）。命中路径零分配；输入的键即便
         // 已是大写（FuncMeta.key）也只有首次一次 uppercase，之后恒命中。语义不变。
         val key = upperOf(funcKey)
-        // 建帧时把「该函数的局部实例表」与「私有变量表」各取一次挂到帧上（PERF 2026-10-27）：
-        // 旧实现这两次哈希摊在**每次局部变量访问**（`localFor` 两次 + `checkElement` 两次）
-        // 与**每次进/出函数**（`refreshPrivMap`）上；一次取好之后热路径只剩字段读。
-        // 语义不变：`localsByFunc.getOrPut` 的实例与 `privateVars[key]` 的引用原样搬进帧。
+        // 建帧时把该函数的私有变量表取一次挂到帧上：热路径只剩字段读。
+        // 局部表（LOCAL/ARG/LOCALF/ARGF）按帧独立：原版数组挂在 ExecutionContext 上，
+        // 每次 CALL 新建一份（spec: 4.981 ExecutionContext.cs:10-15、Process.State.cs:650-651）。
+        // 旧实现按函数键共享 localsByFunc，导致递归调用共用 ARG/LOCAL、返回后外层值被改写
+        // （call_recursive_factorial Kotlin=1 / C#=120）。帧从池里取出时已由 release() 清空。
         val privMap = privateVars[key]
-        // 局部状态按函数一份：跨 CALL 持久、递归帧共享（spec: VariableLocal.cs:15,26-33；
-        // skia 同构：IdentifierDictionary.cs:453-475 先 GetExistLocalVariableToken、
-        // 只有缺席才新建 ⇒ 归零只发生在 ResetData/读档/Dispose，见本函数 KDoc）。
-        val state = localsByFunc.getOrPut(key) { LocalState() }
-        // 槽位镜像按函数复用（见 [LocalState]）：首次进这个函数时建一次，之后每次
-        // `_CALL` 只是把同一份数组挂到新帧上，**零分配**。
-        if (useLocalSlots && state.bySlot == null) state.bySlot = arrayOfNulls(LOCAL_SLOT_INITIAL)
         // 帧从池里取（见 [framePool]）：稳态零分配。
         val frame = if (framePool.isEmpty()) Frame() else framePool.removeAt(framePool.size - 1)
-        frame.bind(key, state.locals, privMap, state)
+        frame.bind(key, privMap)
         frames.add(frame)
         // 作用域换了 ⇒ userVar 的私有变量优先序变了（见 invalidateUserVarMemo）。
         invalidateUserVarMemo()
@@ -3480,12 +3417,12 @@ class VariableStore(
         val out = ArrayList<String>(frames.size * 2)
         for (i in frames.indices) {
             val key = frames[i].funcKey
-            val locals = localsByFunc[key]?.locals
+            val locals = frames[i].locals
             out += buildString {
                 append('#').append(i).append(' ').append(key)
                 for (name in LOCAL_NAME_ORDER) {
                     append(' ').append(name)
-                    val lv = locals?.get(name)
+                    val lv = locals[name]
                     if (lv == null) {
                         append("=-")
                         continue
@@ -3633,7 +3570,7 @@ class VariableStore(
 
     /** 该帧真用过的浮点局部（`LOCALF`/`ARGF`；没用过就一条不报）。 */
     private fun floatLocalViews(f: Frame): List<LocalVarView> {
-        val floats = floatLocalsByFunc[f.funcKey] ?: return emptyList()
+        val floats = f.floatLocals ?: return emptyList()
         val out = ArrayList<LocalVarView>(floatLocalNameOrder.size)
         for (name in floatLocalNameOrder) {
             val fl = floats[name] ?: continue
@@ -3742,7 +3679,7 @@ class VariableStore(
 
     /** `LOCALF`/`ARGF`（真用过的浮点槽）；没用过返回 null，交给私有变量通道再试。 */
     private fun floatSlotElems(f: Frame, key: String, offset: Int, limit: Int): LocalElemPage? {
-        val fl = floatLocalsByFunc[f.funcKey]?.get(key) ?: return null
+        val fl = f.floatLocals?.get(key) ?: return null
         val (from, to) = clampRange(offset, limit, fl.size)
         val src = fl.data
         val out = DoubleArray(to - from) { i -> src?.get(from + i) ?: 0.0 }
@@ -3779,24 +3716,35 @@ class VariableStore(
         return from to minOf(from + limit, total)
     }
 
-    private fun resetLocalsFor(funcKey: String) {
-        localsByFunc[funcKey]?.locals?.values?.forEach {
-            it.ints?.fill(0)
-            it.strs?.fill(0)
+    /** 把一帧里已分配的局部数组就地清零（保留实例与长度，与 C# `Array.Clear` 同口径）。 */
+    private fun zeroFrameLocals(f: Frame) {
+        for (lv in f.locals.values) {
+            lv.ints?.fill(0)
+            lv.strs?.fill(0)
         }
         // 浮点局部（`LOCALF`/`ARGF`）随同一条 `#LOCALFSIZE`/RESETDATA 面复位；
         // 默认值 0.0 的依据 = fork-src VariableData.cs:668-669（dataFloat 全清 0.0）。
-        floatLocalsByFunc[funcKey]?.values?.forEach { it.data?.fill(0.0) }
+        f.floatLocals?.values?.forEach { it.data?.fill(0.0) }
+    }
+
+    /**
+     * `enterFunction(resetLocals = true)` 用：只清**当前帧**（刚进入的那一帧）。
+     * 新帧刚由零值起步，这里等价空操作；保留给「同帧内重入」的显式调用口径。
+     */
+    private fun resetLocalsFor(funcKey: String) {
+        val f = topFrame() ?: return
+        if (f.funcKey != funcKey) return
+        zeroFrameLocals(f)
     }
 
     private fun currentLocal(name: String): Local1D? =
-        topFrame()?.funcKey?.let { localsByFunc[it] }?.locals?.get(name.uppercase())
+        topFrame()?.locals?.get(name.uppercase())
 
     /**
      * 当前帧的局部实例（**热路径**）。
      *
      * PERF（2026-10-27）：旧实现每次访问要付**四次哈希查表** —— 这里
-     * `localsByFunc[funcKey]` + `[upperName]` 两次，[checkElement] 的局部支再两次。
+     * 名字哈希（函数表 + `[upperName]`）两次，[checkElement] 的局部支再两次。
      * JFR 运行期归因（1863 条 app 叶采样，已按栈滤掉装载期）实测
      * `HashMap.getNode` 14.49% + `hashCode` 11.38% = **25.87%**，其中
      * `localFor` 占 23%、`checkElement` 占 39%。
@@ -3807,6 +3755,11 @@ class VariableStore(
      */
     private fun localFor(def: VarDef): Local1D {
         val f = topFrame() ?: throw CodeEE("变量 ${def.name} 只能在函数内使用")
+        return localFor(f, def)
+    }
+
+    /** 指定帧的局部实例（热路径的同体；REF 绑定用它取调用方帧，见 [frameByKey]）。 */
+    private fun localFor(f: Frame, def: VarDef): Local1D {
         if (useLocalSlots) {
             val slot = def.localSlot
             if (slot >= 0) {
@@ -3823,9 +3776,9 @@ class VariableStore(
     /**
      * [localFor] 的未命中路径：从 [Frame.locals]（**权威表**）取或建实例，再回填 [Frame.bySlot]。
      *
-     * 权威表就是 `localsByFunc[funcKey]` 那一份（跨递归帧共享，
-     * spec: VariableLocal.cs:15,26-33），[Frame.bySlot] 只是它的密集镜像 ——
-     * 元素恒为同一实例，所以「镜像有、权威表没有」这种不一致不可能发生。
+     * 权威表就是本帧的 [Frame.locals]（每次 CALL 独立一份；原版数组挂在 ExecutionContext 上，
+     * spec: 4.981 ExecutionContext.cs:10-15、VariableToken.cs:1694-1728），[Frame.bySlot] 只是
+     * 它的密集镜像 —— 元素恒为同一实例，所以「镜像有、权威表没有」这种不一致不可能发生。
      */
     private fun localForBind(f: Frame, def: VarDef): Local1D {
         val key = f.funcKey
@@ -3857,7 +3810,7 @@ class VariableStore(
      * 是两种不同的显示，所以这里**不许**走 `getOrPut`。
      *
      * 因此命中 [Frame.bySlot] 时零哈希；未命中回落 [Frame.locals] 的 `get`（一次哈希，
-     * 比旧实现的 `localsByFunc[funcKey]` + `[name]` 少一次），再不行才现算
+     * 一次哈希），再不行才现算
      * [resolveLocalSize]（纯算术，无副作用）。
      */
     private fun localSizeOf(f: Frame, def: VarDef): Int {
@@ -3876,24 +3829,21 @@ class VariableStore(
     }
 
     /**
-     * [functionKey] 非 null 时取**该函数**的局部实例（REF 绑定要给调用方的 LOCAL，
-     * 而绑定点上 [topFrame] 已是被调方，spec: IdentifierDictionary.cs:448-473）；
-     * null 时沿用当前帧。
+     * 按函数键找**在栈上最内层**的那一帧（调用方帧）。
+     *
+     * 局部数组按帧独立（原版挂在 ExecutionContext 上，每次 CALL 新建一份），所以 REF
+     * 绑定不能按函数共享查表。REF 源在进帧前解析（见 `ProcessRuntime.onFunctionEnter`），
+     * 此时栈顶就是调用方；同一函数递归时「最内层同键帧」也正是这层调用方。
+     * 返回 null = 没有该函数的在栈帧（根级/调用方未知）⇒ 局部 REF 不解析。
      */
-    private fun localFor(def: VarDef, functionKey: String?): Local1D {
-        // PERF（2026-10-27）：`functionKey == null` 就是「当前帧」，直接复用热路径
-        // （[localFor] 的 bySlot 直取），不再自己走一遍 `localsByFunc.getOrPut`。
-        if (functionKey == null) return localFor(def)
-        // PERF（2026-10-26）：两处 `uppercase()` 换成 `upperOf` 记忆与 [VarDef.upperName]
-        // 预计算 —— 局部变量取实例在 `FOR LOCAL` 环体里是每迭代一次的高频路径，
-        // ART 上的 ICU 大写逐字符分配在这里纯属白付（真机采样 1.7% + 逐次垃圾）。
+    private fun frameByKey(functionKey: String?): Frame? {
+        if (functionKey == null) return null
         val key = upperOf(functionKey)
-        val name = def.upperName
-        // spec: VariableLocal.cs:15,26-33 —— 局部变量以 subKey（函数名）为键，递归共用同一份。
-        val map = localsByFunc.getOrPut(key) { LocalState() }.locals
-        return map.getOrPut(name) {
-            Local1D(def, resolveLocalSize(key, name, def))
+        for (i in frames.size - 1 downTo 0) {
+            val f = frames[i]
+            if (f.funcKey == key) return f
         }
+        return null
     }
 
     /**
@@ -4460,15 +4410,15 @@ class VariableStore(
      * `userDefinedGlobalVarList`（:3265-3268），都不由本方法复位。
      */
     fun resetLocalValues() {
-        for (st in localsByFunc.values) {
-            for (lv in st.locals.values) {
-                lv.ints?.fill(0)
-                lv.strs?.fill(0)
-            }
-        }
-        // 浮点局部与 LOCAL/ARG 同族（RESETDATA 复位函数局部），清零而非丢实例。
-        for (byName in floatLocalsByFunc.values) {
-            for (fl in byName.values) fl.data?.fill(0.0)
+        // 每个函数的局部 token 只有一份，`SetDefault()` 调 `GetArrayLocal()`
+        // （VariableToken.cs:1694-1728、:1737-1742）：当前 ctx 与 token 的 subID 同名时
+        // 清当前帧；否则 `FindContextByLabel(subID)`（Process.State.cs:119-131，按栈顶到栈底
+        // 逐层找第一帧）清**栈上最内层**的那个同名帧。因此同函数递归时只清最内层帧，
+        // 外层同名帧保留原值；数组对象与长度保留（REF 别名不断）。
+        val cleared = HashSet<String>()
+        for (i in frames.size - 1 downTo 0) {
+            val f = frames[i]
+            if (cleared.add(f.funcKey)) zeroFrameLocals(f)
         }
         for (v in userVars.values) {
             if (v.spec.isStatic && !v.spec.isConst && !v.spec.isGlobal && !v.def.isCharacterData) {
@@ -4482,8 +4432,14 @@ class VariableStore(
 
     /** 丢弃所有局部变量实例（换文件时）。spec: VariableData.cs:3377-3383 */
     fun clearLocalValues() {
-        localsByFunc.clear()
-        floatLocalsByFunc.clear()
+        // 丢掉所有活帧的局部实例：下一次访问按 localLengths 重建一份零值数组（与
+        // VariableLocal.Clear → localVarTokens.Clear 后 GetArrayLocal 走 Fallback/新建同向）。
+        // 正在执行的帧对象本身不弹出（调用栈不变）；只清它的局部表/镜像/浮点表。
+        for (f in frames) {
+            f.locals.clear()
+            f.bySlot = null
+            f.floatLocals = null
+        }
     }
 
     /**
@@ -4530,7 +4486,7 @@ class VariableStore(
      * |---|---|---|
      * | 系统 1 维串列 `gStr1[*]`（含 GLOBALS(5) / STR / RESULTS…） | GLOBALS **存活**（[resetValues] 跳过），其余被 `fill(0)` ⇒ 只剩 0 | 本文件 :2831-2834；spec: VariableData.cs:3417-3418 |
      * | 系统 0 维串 `gStr0[0]` | 被清 ⇒ 不存活（登记一次只为「只剩 0」） | :2835 |
-     * | 函数局部 `Local1D.strs`（LOCAL/LOCALS/ARG/ARGS 实例） | 数组**对象**存活（`localsByFunc` 不被复位清掉），内容被 `fill(0)` ⇒ 只剩 0 | [resetLocalValues] :2931-2936；spec: VariableData.cs:3365-3375 |
+     * | 函数局部 `Local1D.strs`（LOCAL/LOCALS/ARG/ARGS 实例，每帧一份） | 活帧的数组**对象**保留，内容被 `fill(0)` ⇒ 只剩 0；已弹出帧的数组随 release 丢弃（不在池里保留），故复位时不在存活集 | [resetLocalValues]；spec: VariableData.cs:3365-3375、4.981 VariableToken.cs:1737-1742 |
      * | 用户串变量：`StaticStrUserVar.data` + **`defaults` 初值下标缓存** | GLOBAL / const / static 各自的处置见 [resetLocalValues] 与 [resetGlobalValues]；`defaults` 永远跨复位存活（它只由 [StringTable.intern] 现算一次） | UserVariables.kt:1617-1653、:1626-1630 |
      * | 私有动态串：`DynamicStrUserVar.data` + `stack`（作用域栈上未丢弃的实例） | 非 static 私有**不**由复位链 `setDefault` ⇒ 数组与内容整体存活 | UserVariables.kt:1686-1714；spec: VariableData.cs:3365-3375 |
      * | REF：`RefUserVar.targetStr` + `saved` 栈里的串目标 | 绑定关系跨复位存活（复位链不 unbind）；目标数组本体另由上面各面登记 | UserVariables.kt:1733-1846；spec: ReferenceToken.cs:125-128 |
@@ -4614,9 +4570,10 @@ class VariableStore(
         // ① 系统串列：整列都在可达面内（复位后只有 GLOBALS 会留下非 0 值）。
         for (col in gStr1) sink(col)
         sink(gStr0)
-        // ② 函数局部实例（数组对象跨复位存活，内容已被 resetLocalValues 清成 0）。
-        for (st in localsByFunc.values) {
-            for (lv in st.locals.values) lv.strs?.let { sink(it) }
+        // ② 活帧的函数局部实例（数组对象跨复位存活，内容已被 resetLocalValues 清成 0）。
+        //    已弹出帧的局部数组已随 release() 丢弃，池里的帧 locals 为空。
+        for (f in frames) {
+            for (lv in f.locals.values) lv.strs?.let { sink(it) }
         }
         // ③ 用户变量（全局 + 私有；globalUserVars/savedUserVars 是 userVars 的子集，
         //    同一批实例，靠身份去重不会重复计）。

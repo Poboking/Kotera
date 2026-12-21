@@ -160,7 +160,7 @@ class ExprCallRefBindingTest {
     @Test
     fun `表达式位 REF 实参可以是调用方的 LOCALS`() {
         val h = harness(
-            mainLines = listOf("@MAIN", "#LOCALSSIZE 8", "GLOBAL:0 = WS(LOCALS)"),
+            mainLines = listOf("@MAIN", "#LOCALSSIZE 8", "GLOBAL:0 = WS(LOCALS)", "GLOBAL:1 = STRLENS(LOCALS:0)"),
             methodName = "WS",
             methodLines = listOf("@WS(_RS)", "#DIMS REF _RS", "_RS:0 '= \"abc\"", "RETURNF 1"),
             params = listOf("_RS"),
@@ -172,12 +172,10 @@ class ExprCallRefBindingTest {
 
         h.rt.execute()
 
-        h.store.enterFunction("MAIN")
         assertEquals(
-            "abc", h.store.readStr("LOCALS", longArrayOf(0)),
-            "LocalVariableToken.GetArray() 的数组本体被写回（spec: LocalVariableToken.cs:17-37）",
+            3L, h.store.readInt("GLOBAL", longArrayOf(1)),
+            "调用方帧内 LOCALS:0 被 REF 别名写入 \"abc\"（长度 3，LocalVariableToken.cs:17-37）",
         )
-        h.store.leaveFunction()
     }
 
     // ------------------------------------------------------------------

@@ -118,6 +118,9 @@ class BootMetaFormatException(
  * 以及 `fileByKey` 的值（源文件路径）与 `globalDims` 的 `file`，都经由解析期的同一张
  * 驻留池归一成**同一个 `String` 实例**（池不驻留）。这是身份层面的优化：内容、等值语义、
  * [encodeText] 的输出都逐字节不变，只让「同一批 110,072 个函数键」不再各解一份。
+ * 空 `labelset`（全量语料约 12.1 万条）的内层表共享同一个不可变空表（`emptyMap()`），
+ * 不再每条分配一个 `LinkedHashMap`；所有消费方只读（装配期 `SidecarTables.pruneLabels`
+ * 也会剪掉空表），值类型是 `Map`，不存在写回语义。
  *
  * ## 读侧的流式形态（mem4）
  *
@@ -1932,11 +1935,16 @@ private object BootMetaCodec {
          */
         fun closeLabelset() {
             val key = currentKey ?: return
-            if (labels.put(key, currentTable) != null) {
+            // 空 labelset 共享同一个不可变空表：全量语料约 12.1 万条空 labelset，JVM 上
+            // 每个空 LinkedHashMap 占 56 B，逐条物化纯属常驻浪费（内存直方图实测）。
+            // 不重置 currentTable（isEmpty 时它本来就是空表），下一条非空 labelset 直接复用。
+            val isEmpty = currentTable.isEmpty()
+            val table: Map<String, Int> = if (isEmpty) emptyMap() else currentTable
+            if (labels.put(key, table) != null) {
                 throw failAt(currentKeyLine, "labelset 函数键重复: $key")
             }
             currentKey = null
-            currentTable = LinkedHashMap()
+            if (!isEmpty) currentTable = LinkedHashMap()
         }
         repeat(labelCount) {
             val head = next("labelset")

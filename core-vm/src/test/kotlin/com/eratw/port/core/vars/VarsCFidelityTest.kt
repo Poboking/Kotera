@@ -122,27 +122,24 @@ class VarsCFidelityTest {
     // ------------------------------------------------------------------
 
     /**
-     * 局部变量以函数名为 subKey、单份实例，没有 ScopeIn/ScopeOut ⇒
-     * 递归调用共享同一数组、返回后不回滚。
-     * spec: VariableLocal.cs:15,26-33,40-90；LocalVariableToken.cs:7-58；
-     * IdentifierDictionary.cs:454-471（subKey = ParentLabelLine.LabelName）。
+     * 每个调用帧各自持有局部数组；递归新帧从零开始，返回后外层保留自己的值。
      */
     @Test
-    fun `LOCAL 在递归调用间共享同一份`() {
+    fun `LOCAL 在递归调用间按帧隔离`() {
         val s = VariableStore()
         s.enterFunction("F")
         s.writeInt("LOCAL", idx(0), 1)
 
         s.enterFunction("F") // 递归
-        assertEquals(1L, s.readInt("LOCAL", idx(0))) // 旧实现会给新帧一片零数组
+        assertEquals(0L, s.readInt("LOCAL", idx(0))) // 新帧从零开始
         s.writeInt("LOCAL", idx(0), 2)
         s.leaveFunction()
 
-        assertEquals(2L, s.readInt("LOCAL", idx(0))) // 旧实现会恢复成 1
+        assertEquals(1L, s.readInt("LOCAL", idx(0))) // 外层不受内层影响
         s.leaveFunction()
 
         s.enterFunction("F")
-        assertEquals(2L, s.readInt("LOCAL", idx(0))) // 值随函数实例保留
+        assertEquals(0L, s.readInt("LOCAL", idx(0))) // 新调用不继承上次的值
         s.leaveFunction()
     }
 

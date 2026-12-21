@@ -149,7 +149,7 @@ class RefArgSystemArrayBindingTest {
     @Test
     fun `REF 形参绑到调用方局部字符串数组 LOCALS - 写入穿透`() {
         val pb = compile(
-            Fn("MAIN_LOC", 1, arrayOf("@MAIN_LOC(ANCHOR)", "CALL LOC_WRITER(LOCALS)", "RETURN")),
+            Fn("MAIN_LOC", 1, arrayOf("@MAIN_LOC(ANCHOR)", "CALL LOC_WRITER(LOCALS)", "GLOBAL:0 = STRLENS(LOCALS:2)", "RETURN")),
             Fn(
                 "LOC_WRITER", 1,
                 arrayOf("@LOC_WRITER(REF_STRS)", "#DIMS REF REF_STRS", "REF_STRS:2 = \"yy\"", "RETURN"),
@@ -158,17 +158,11 @@ class RefArgSystemArrayBindingTest {
         )
         val store = VariableStore()
         store.declareUserVar(refVar("REF_STRS"), "LOC_WRITER")
-        // 预置调用方 MAIN_LOC 的 LOCALS 实例（绑定点必须复用同一份，不能取被调帧的 LOCALS）
-        store.enterFunction("MAIN_LOC")
-        store.writeStr("LOCALS", longArrayOf(2), "old")
-        store.leaveFunction()
         run(pb, store)
         assertEquals(0, store.callDepth(), "帧必须全部退出（enter/leave 配对）")
-        store.enterFunction("MAIN_LOC")
         assertEquals(
-            "yy", store.readStr("LOCALS", longArrayOf(2)).trim('"'),
-            "REF 形参必须绑到调用方 MAIN_LOC 的 LOCALS（真机红 L① 的 SPLIT_F ← LOCALS）",
+            4L, store.readInt("GLOBAL", longArrayOf(0)),
+            "调用方 MAIN_LOC 帧内 LOCALS:2 被 REF 别名写入；该夹具保留字面量引号（\"yy\"）长度 4",
         )
-        store.leaveFunction()
     }
 }

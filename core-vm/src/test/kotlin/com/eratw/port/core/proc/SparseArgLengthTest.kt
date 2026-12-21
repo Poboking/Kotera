@@ -186,17 +186,11 @@ class SparseArgLengthTest {
     fun `稀疏ARGS下标同样按max下标加一开长`() {
         val pb = compile(
             "MAIN" to arrayOf("@MAIN", "CALL H(\"abc\")", "RETURN"),
-            "H" to arrayOf("@H(ARGS:5)", "RETURN"),
+            "H" to arrayOf("@H(ARGS:5)", "GLOBAL:0 = STRLENS(ARGS:5)", "RETURN"),
         )
         val store = smallStore()
         run(pb, store)
-        store.enterFunction("H")
-        try {
-            assertEquals(6, store.getLength("ARGS"), "下标 5 ⇒ 长 6（不是形参个数 1）")
-            assertEquals("abc", store.readStr("ARGS", longArrayOf(5)), "实参逐位落到 ARGS[5]（不是 ARGS[0]）")
-        } finally {
-            store.leaveFunction()
-        }
+        assertEquals(3L, store.readInt("GLOBAL", longArrayOf(0)), "实参逐位落到 ARGS[5]（不是 ARGS[0]）")
     }
 
     /**

@@ -917,6 +917,8 @@ class GameSession(
             sqlDriver = sqlDriver,
             // ASSET-OWN-1 L2：路径级覆盖表与绘制侧同一实例（见构造参数 KDoc）。
             assetOverlay = assetOverlay,
+            // 可写存档根覆盖：CHKDATA 探测与 SAVEDATA 落盘必须同一根（null = gameRoot 原口径）。
+            saveRoot = sessionIdentity.saveRoot,
         )
         val config = bootConfig?.rawEntries ?: rooted.configOverrides
         // 会话条目表在这里一次定死（原版 ConfigData.Instance 只在进程启动时装载一次，
@@ -1360,7 +1362,15 @@ class GameSession(
         val sessionSystemOps = systemOps
             ?: FileSystemOps(
                 store,
-                RootedSaveFileIo(gameRoot, rooted.fileOps),
+                // 与 RootedBuiltinHost.saveRoot 同一根：否则 SAVEDATA 写 workDir/save 而
+                // CHKDATA 查语料根，存档列表/读档全空。
+                // ops 仅在 saveRoot 与 gameRoot 同根时透传：RootedSaveFileIo.exists 优先走 ops，
+                // 若 saveRoot 隔离还传语料根的 rooted.fileOps，LOADDATA 的 io.exists("sav/saveNN.sav")
+                // 会查语料根返回 false → MES_LOAD_CORRUPTED（SAVEDATA 写对了却读不回来）。
+                RootedSaveFileIo(
+                    sessionIdentity.saveRoot ?: gameRoot,
+                    if (sessionIdentity.saveRoot == null) rooted.fileOps else null,
+                ),
                 saveConfig,
                 saveMigrationPrompt = saveMigrationPrompt ?: SaveFolderMigration.AUTO_ACCEPT,
             )
@@ -2021,7 +2031,13 @@ data class SessionIdentity(
     val modLinkOrderIds: List<String> = emptyList(),
     val modCsvContext: ModCsvLoadContext? = null,
     val bootViewMetrics: BootViewMetrics? = null,
-    val assetOverlay: com.eratw.port.core.mod.EraA3AssetOverlay.AssetMap? = null
+    val assetOverlay: com.eratw.port.core.mod.EraA3AssetOverlay.AssetMap? = null,
+    /**
+     * 可写存档根覆盖（null = 与 [gameRoot] 同根）。桌面真窗口把语料目录保持只读时，
+     * 用它把存档隔离到 workDir/save；RootedBuiltinHost 的 CHKDATA 探测与默认
+     * FileSystemOps 的 SAVEDATA/LOADDATA 共用这一根，禁止只改一侧。
+     */
+    val saveRoot: String? = null,
 ) {
     /**
      * 过渡重载：desktop / tools / app 测试 / androidTest 等跨模块调用方仍传 `java.nio.file.Path`；
@@ -2032,11 +2048,13 @@ data class SessionIdentity(
         program: Program,
         metadata: BootMetadata,
         modsDirectory: java.nio.file.Path? = null,
+        saveRoot: String? = null,
     ) : this(
         gameRoot = gameRoot.toString(),
         program = program,
         metadata = metadata,
         modsDirectory = modsDirectory?.toString(),
+        saveRoot = saveRoot,
     )
 }
 

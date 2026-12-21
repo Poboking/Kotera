@@ -97,7 +97,7 @@ class FrameSnapshotProbeTest {
     @Test
     fun `被调方 VARSET LOCAL 不清调用方的 FOR 计数器`() {
         val fns = arrayOf(
-            Fn("CALLER", arrayOf("@CALLER", "FOR LOCAL:1, 0, 3", "CALL CALLEE", "NEXT", "RETURN")),
+            Fn("CALLER", arrayOf("@CALLER", "FOR LOCAL:1, 0, 3", "CALL CALLEE", "NEXT", "A = LOCAL:1", "RETURN")),
             Fn("CALLEE", arrayOf("@CALLEE", "VARSET LOCAL", "RETURN")),
         )
         val (c, program) = compile(*fns)
@@ -106,11 +106,9 @@ class FrameSnapshotProbeTest {
         store.defineLocalLengths("CALLEE", VariableStore.LocalLengths(local = 4))
         run(c, program, store, fns.toList(), maxSteps = 10_000)
         assertEquals(0, store.callDepth(), "帧必须全部退出（enter/leave 配对）")
-        store.enterFunction("CALLER")
         assertEquals(
-            3L, store.readInt("LOCAL", longArrayOf(1)),
-            "LOCAL 按函数名分实例（IdentifierDictionary.cs:454-471）⇒ 被调 VARSET LOCAL 不得清调用方计数器",
+            3L, store.readInt("A", longArrayOf(0)),
+            "调用方帧的 FOR 计数器不被被调方 VARSET LOCAL 清掉，结束时应为 3",
         )
-        store.leaveFunction()
     }
 }

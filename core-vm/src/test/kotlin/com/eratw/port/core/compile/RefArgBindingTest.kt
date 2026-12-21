@@ -228,7 +228,7 @@ class RefArgBindingTest {
     @Test
     fun `REF 形参可以绑到调用方的 LOCALS`() {
         val pb = compile(
-            Fn("MAINLOC", 0, arrayOf("@MAINLOC", "#LOCALSSIZE 8", "CALL S_WRITER2(LOCALS)", "RETURN")),
+            Fn("MAINLOC", 0, arrayOf("@MAINLOC", "#LOCALSSIZE 8", "CALL S_WRITER2(LOCALS)", "GLOBAL:0 = STRLENS(LOCALS:0)", "RETURN")),
             Fn(
                 "S_WRITER2", 1,
                 arrayOf("@S_WRITER2(REF_TGTS)", "#DIMS REF REF_TGTS", "REF_TGTS:0 '= \"hi\"", "RETURN"),
@@ -238,13 +238,10 @@ class RefArgBindingTest {
         val store = VariableStore()
         store.declareUserVar(refVar("REF_TGTS", isStr = true), "S_WRITER2")
         run(pb, store)
-
-        store.enterFunction("MAINLOC")
         assertEquals(
-            "hi", store.readStr("LOCALS", longArrayOf(0)),
-            "LOCALS 的数组本体必须被别名写入（LocalVariableToken.cs:17-37）",
+            2L, store.readInt("GLOBAL", longArrayOf(0)),
+            "调用方帧内的 LOCALS:0 被 REF 别名写入 \"hi\"（长度 2，LocalVariableToken.cs:17-37）",
         )
-        store.leaveFunction()
     }
 
     /**
