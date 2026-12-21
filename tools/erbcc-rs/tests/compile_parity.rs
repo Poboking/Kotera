@@ -217,10 +217,22 @@ fn 同一语料_rust编排与纯kotlin路径_四件套sha256全等() {
 
     let a = four_piece_digest(&out_kotlin);
     let b = four_piece_digest(&out_rust);
-    // 差异原样贴两侧，方便组长直接看是哪一件、哪一列不对
-    for (i, name) in FOUR.iter().enumerate() {
+    // M7 转正后生产 compiler-digest 覆盖 Rust 源码，manifest 的 compiler-digest /
+    // compiler-sources 两行与旧 Kotlin 腿必然不同；其余三件与 manifest 的其它行仍须逐字节相等。
+    for (i, name) in FOUR.iter().enumerate().take(3) {
         assert_eq!(a[i], b[i], "第 {} 件（{name}）两侧不等 —— 期望(腿 A) vs 实际(腿 B)", i + 1);
     }
+    let strip = |dir: &Path| -> String {
+        let text = std::fs::read_to_string(dir.join("erbc.v1/manifest.txt")).expect("读 manifest");
+        text.lines()
+            .filter(|l| !l.starts_with("compiler-digest ") && !l.starts_with("compiler-sources "))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(
+        strip(&out_kotlin), strip(&out_rust),
+        "manifest 除 compiler-digest/compiler-sources 外必须逐字节一致"
+    );
 
     // 附带读数（写进交付）：四件套各自的字节数 + sha256
     println!("语料 = {}", corpus.to_string_lossy());

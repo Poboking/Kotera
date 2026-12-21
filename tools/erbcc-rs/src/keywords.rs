@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// 槽位顺序 = `ConstantData.cs:672-756` 的 `loadDataTo` 调用序（下标即槽位号）。
-const SLOTS: [&str; 29] = [
+pub(crate) const SLOTS: [&str; 29] = [
     "ABL", "EXP", "TALENT", "PALAM", "TRAIN", "MARK", "ITEM", "BASE", "SOURCE", "EX", "STR",
     "EQUIP", "TEQUIP", "FLAG", "TFLAG", "CFLAG", "TCVAR", "CSTR", "STAIN", "CDFLAG1", "CDFLAG2",
     "STRNAME", "TSTR", "SAVESTR", "GLOBAL", "GLOBALS", "DAY", "TIME", "MONEY",
@@ -30,7 +30,7 @@ const SLOTS: [&str; 29] = [
 ///
 /// 照抄 `core-vm/.../vars/SystemLayout.kt:233-276` 的 `keywords` 表，与
 /// `ConstantData.cs:914-1204 GetKeywordDictionary` 的 `num` 逐项一致。
-const SPEC: &[(&str, &str, i32, bool)] = &[
+pub(crate) const SPEC: &[(&str, &str, i32, bool)] = &[
     ("ABL", "ABL", 1, false),
     ("EXP", "EXP", 1, false),
     ("TALENT", "TALENT", 1, false),
@@ -271,8 +271,14 @@ impl KeywordTables {
         self.erd.len()
     }
 
+    /// 与 Kotlin `VariableRegistry.systemKeywordTables().isEmpty()` 同口径：判的是
+    /// 「一张内置关键字**表**都没有」，**不是**「所有表的关键字条目都为空」。
+    ///
+    /// Kotlin 侧 map 由静态 `SystemLayout.keywords` 建键（`VariableRegistry.kt:610-621`，
+    /// 41 项，值可为空表），`CorpusCompile.kt:702` 的 `--require-fold` 判据正是 `.isEmpty()`；
+    /// `CSV/` 目录存在但为空目录时 oracle 放行（折叠 0 处），见 `rustcompile.rs` 的 W3 对齐注释。
     pub fn is_empty(&self) -> bool {
-        self.tables.values().all(|t| t.is_empty())
+        self.tables.is_empty()
     }
 }
 
@@ -529,5 +535,43 @@ mod tests {
         let t = KeywordTables::load(&dir);
         assert_eq!(t.fold("DAY", 0, "朝"), Some(1));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// W4：`is_empty()` 判的是「一张内置关键字**表**都没有」（Kotlin
+    /// `VariableRegistry.systemKeywordTables().isEmpty()`，`CorpusCompile.kt:702`），
+    /// **不是**「所有表的关键字条目都为空」（`rustcompile.rs:424-431` 的 W3 对齐点）。
+    #[test]
+    fn is_empty_judges_slot_tables_not_entry_counts() {
+        let bare = KeywordTables { tables: HashMap::new(), erd: HashMap::new() };
+        assert!(bare.is_empty(), "没有槽位表 ⇒ is_empty() 必须为 true（oracle emptyMap）");
+
+        let root = std::env::temp_dir().join(format!("erbcc-kw4-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let csv = root.join("CSV");
+        std::fs::create_dir_all(&csv).unwrap();
+        let empty_dir = KeywordTables::load(&csv);
+        assert!(!empty_dir.is_empty(), "CSV 目录存在（哪怕空目录）⇒ 槽位表已建键（值可为空表），is_empty()=false");
+        assert_eq!(empty_dir.fold("FLAG", 0, "任意"), None, "空目录没有任何关键字条目 ⇒ 折叠为 None");
+        assert_eq!(empty_dir.erd_len(), 0);
+
+        let missing = KeywordTables::load(&root.join("NO_SUCH_CSV"));
+        assert!(!missing.is_empty(), "目录缺失也照常建出空值槽位表（oracle 的空表判定由 gate 另判 CSV 装载失败）");
+        assert_eq!(missing.fold("FLAG", 0, "任意"), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// W4：非空 CSV 装载后确实建表并可折叠（`FLAG` 槽位 0 基 `pos=0`）。
+    #[test]
+    fn non_empty_csv_loads_and_folds_flag_keyword() {
+        let root = std::env::temp_dir().join(format!("erbcc-kw4-flag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let csv = root.join("CSV");
+        std::fs::create_dir_all(&csv).unwrap();
+        std::fs::write(csv.join("FLAG.csv"), "100,测试旗标\n").unwrap();
+        let t = KeywordTables::load(&csv);
+        assert!(!t.is_empty());
+        assert_eq!(t.fold("FLAG", 0, "测试旗标"), Some(100));
+        assert_eq!(t.fold("FLAG", 0, "不存在"), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

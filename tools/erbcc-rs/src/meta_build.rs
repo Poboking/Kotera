@@ -278,6 +278,18 @@ fn build_unit_rows(uidx: usize, ctx: &GlobalCtx<'_>) -> UnitMetaRows {
                     .count() as i64;
                 ((params.len() as i64 - s).max(0), s)
             });
+        // 桩单元（无切片 / 毒化切片）Kotlin 传 `stubParams(def)`：无括号标签得到空
+        // 形参表（`def.argCount=0` ⇒ `argInt=0, argStr=0`），有括号标签保留
+        // `def.argIntCount/argStrCount`（`CorpusCompile.kt:1317-1322,1417-1429,2327-2329`）。
+        // 源码里的无括号 `@NAME, ARG, ...` 在桩路径不作为形参计数。
+        let (arg_int, arg_str) = if ctx.stub_units.contains(&(u.file.clone(), u.line)) {
+            lm.and_then(|l| count_typed_args(&l.raw))
+                .filter(|(i, s)| i + s > 0)
+                .map(|(i, s)| (i as i64, s as i64))
+                .unwrap_or((0, 0))
+        } else {
+            (arg_int, arg_str)
+        };
 
         // TODO(verify): 1c-2 要把下面三处 `.unwrap_or(0)`（常量求值失败静默写 0）
         // 改成「计数 + 报错」，本批（1c-1）只做结构拆分，行为保持不变。
@@ -341,7 +353,12 @@ fn build_unit_rows(uidx: usize, ctx: &GlobalCtx<'_>) -> UnitMetaRows {
     }
 
     // ---- private-dim 行 ----
-    if ctx.fn_by_uidx.get(uidx).copied().flatten().is_some() {
+    // Kotlin `collectPrivateDims` 先跳过解析失败切片（stub unit），这些切片里的
+    // `#DIM` 是容错扫描的残片，不属于可编译函数；Rust 的 signature/function 行
+    // 同样吃 `stub_units`，这里对齐门禁。
+    if ctx.fn_by_uidx.get(uidx).copied().flatten().is_some()
+        && !ctx.stub_units.contains(&(u.file.clone(), u.line))
+    {
         if let Some(sig_key) = ctx.sig_keys.get(uidx).and_then(|k| k.as_ref()) {
             let is_event = crate::symbols_native::is_event_label_name(&u.name);
             // 被遮蔽的非事件重名定义不注册私有变量（`CorpusCompile.kt:2103-2104`）。
@@ -353,6 +370,20 @@ fn build_unit_rows(uidx: usize, ctx: &GlobalCtx<'_>) -> UnitMetaRows {
                         let Some(spec) =
                             parse_private_dim(raw, &ctx.consts, &ctx.str_consts, &ctx.dim_ctx)
                         else {
+                            continue;
+                        };
+                        if !seen.insert(spec.name.to_uppercase()) {
+                            continue;
+                        }
+                        rows.private_dim_rows
+                            .push(Cow::Owned(encode_private_dim(&u.name, &spec)));
+                    }
+                    // `collectPrivateDims` 第二段（`CorpusCompile.kt:2136-2174`）：函数体里
+                    // 的 `VARI`/`VARS` 也注册为私有变量（非静态），并且与 `#DIM` 共用按其
+                    // 名字（大写）去重的 `seen`。`u.stmts` 逐条保序携带逻辑行原文；stub unit
+                    // 在函数入口已跳过，解析失败的整文件残片不会混入。
+                    for st in &u.stmts {
+                        let Some(spec) = parse_scoped_var_decl(&st.raw) else {
                             continue;
                         };
                         if !seen.insert(spec.name.to_uppercase()) {
@@ -779,7 +810,14 @@ fn scan_corpus(
     // 表 = `CSV/_Rename.csv`，键长降序，与 `family.rs::load_rename_dic` 同源）。
     // 语料实况 `#DIM 竹林住人组 = [[鈴仙]], …`：不替换则私有 #DIM 初值整体折不出
     // （基线是替换后再折叠的 `52,61,…`）。
-    let rename = crate::family::load_rename_dic(erb_root);
+    // `CorpusCompile.kt:616-620`：只有 `UseRenameFile` 为真才装载；候选固定是
+    // 游戏根 `CSV/_Rename.csv`，缺席则 `renameDic == null` 并记 `MissingRename` 告警。
+    let use_rename = crate::config::use_rename_file_enabled(game_root);
+    let rename = if use_rename {
+        crate::family::load_rename_dic(game_root)
+    } else {
+        Vec::new()
+    };
 
     // PERF-13 候选 2：本遍产物的内容寻址缓存（键 = 词法器配置 + 宏表 + 重命名表，
     // 条目按 `rel + sha`）。键或 sha 对不上就退回原逻辑重扫该文件。
@@ -985,6 +1023,15 @@ fn scan_corpus(
                 }
             }
         }
+    }
+    if use_rename && !game_root.join("CSV").join("_Rename.csv").is_file() {
+        // `CorpusCompile.kt:621-629`：开关开而文件缺席 ⇒ 装载告警（在语料预扫描告警之后）。
+        scan.warnings.push((
+            "CSV/_Rename.csv".to_string(),
+            -1,
+            "USE _RENAME.CSV FILE:YES 但 CSV/_Rename.csv 不存在（原版 PrintError MissingRename，spec: Process.cs:270-273）"
+                .to_string(),
+        ));
     }
     tm.lap("scan-merge");
     tm.report();
@@ -1751,7 +1798,10 @@ fn build_dim_ctx(game_root: &Path, scan: &Scan, consts: &BTreeMap<String, i64>) 
         return build_dim_ctx_uncached(game_root, scan, consts);
     }
     let csv_dir = dim_csv_dir(game_root);
-    let mut keyg = String::from("dim-ctx-v1\0");
+    // v2：`system_var_sizes()` 出厂尺寸表并入 `var_sizes` 后，字段内容变了；
+    // 缓存键必须随构造口径升级，否则旧 `dim-ctx.bin` 会让 `VARSIZE("ITEM")`
+    // 一类显式尺寸在 `#DIM` 声明里解析失败而丢失私有变量（K10 parity）。
+    let mut keyg = String::from("dim-ctx-v2\0");
     if let Ok(entries) = std::fs::read_dir(&csv_dir) {
         // 用 `DirEntry::metadata()`（Windows 上取的是目录扫描已带回的元数据，不再逐条
         // 开句柄 stat）。2026-12-09 实测：`fs::metadata(&path)` 在本机 69 个文件要 0.36–0.45 s，
@@ -1795,7 +1845,7 @@ fn build_dim_ctx(game_root: &Path, scan: &Scan, consts: &BTreeMap<String, i64>) 
     let path = crate::corpus_cache::cache_dir(&absolutize(game_root)).join("dim-ctx.bin");
     if let Ok(bytes) = std::fs::read(&path) {
         if let Ok(b) = bincode::deserialize::<DimCtxBlob>(&bytes) {
-            if b.format == "dim-ctx-v1" && b.key == key {
+            if b.format == "dim-ctx-v2" && b.key == key {
                 tm.lap("hit");
                 tm.report();
                 return DimCtx {
@@ -1808,7 +1858,7 @@ fn build_dim_ctx(game_root: &Path, scan: &Scan, consts: &BTreeMap<String, i64>) 
     tm.lap("miss-read");
     let ctx = build_dim_ctx_uncached(game_root, scan, consts);
     let blob = DimCtxBlob {
-        format: "dim-ctx-v1".to_string(),
+        format: "dim-ctx-v2".to_string(),
         key,
         var_sizes: ctx.var_sizes.clone(),
         keywords: ctx.keywords.clone(),
@@ -1826,6 +1876,59 @@ fn build_dim_ctx(game_root: &Path, scan: &Scan, consts: &BTreeMap<String, i64>) 
     ctx
 }
 
+/// 出厂系统变量尺寸（`VariableSizes` + `SystemLayout` 名字表的快照，不含 CSV 覆盖）。
+///
+/// 只写入 `DimVarSizes.ofRegistry` 会对 `VARSIZE(name)` 暴露的 1/2/3 维系统变量：
+/// 1D 整数默认 1000（`FLAG=10000`、`RANDDATA=625`），1D 字符串默认 100
+/// （`STR=20000`），角色 1D 整数默认 100（`TALENT/CFLAG=1000`、`JUEL/GOTJUEL=200`），
+/// 2D/3D 分别 `100x100`、`100x100x100`，`CDFLAG=[1,1]`，浮点 1D 为 10。
+fn system_var_sizes() -> BTreeMap<String, Vec<i64>> {
+    let mut out = BTreeMap::new();
+    let int1d = [
+        "DAY", "MONEY", "ITEM", "FLAG", "TFLAG", "UP", "PALAMLV", "EXPLV", "EJAC", "DOWN",
+        "RESULT", "COUNT", "TARGET", "ASSI", "MASTER", "NOITEM", "LOSEBASE", "SELECTCOM",
+        "ASSIPLAY", "PREVCOM", "TIME", "ITEMSALES", "PLAYER", "NEXTCOM", "PBAND", "BOUGHT",
+        "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q",
+        "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "GLOBAL", "RANDDATA", "ITEMPRICE",
+    ];
+    for name in int1d {
+        let size = match name {
+            "FLAG" => 10_000,
+            "RANDDATA" => 625,
+            _ => 1_000,
+        };
+        out.insert(name.to_string(), vec![size]);
+    }
+    for name in ["SAVESTR", "STR", "RESULTS", "GLOBALS", "TSTR"] {
+        let size = if name == "STR" { 20_000 } else { 100 };
+        out.insert(name.to_string(), vec![size]);
+    }
+    for name in ["DITEMTYPE", "DA", "DB", "DC", "DD", "DE"] {
+        out.insert(name.to_string(), vec![100, 100]);
+    }
+    for name in ["TA", "TB"] {
+        out.insert(name.to_string(), vec![100, 100, 100]);
+    }
+    for name in [
+        "BASE", "MAXBASE", "ABL", "TALENT", "EXP", "MARK", "PALAM", "SOURCE", "EX", "CFLAG",
+        "JUEL", "RELATION", "EQUIP", "TEQUIP", "STAIN", "GOTJUEL", "NOWEX", "DOWNBASE", "CUP",
+        "CDOWN", "TCVAR",
+    ] {
+        let size = match name {
+            "TALENT" | "CFLAG" => 1_000,
+            "JUEL" | "GOTJUEL" => 200,
+            _ => 100,
+        };
+        out.insert(name.to_string(), vec![size]);
+    }
+    out.insert("CSTR".to_string(), vec![100]);
+    out.insert("CDFLAG".to_string(), vec![1, 1]);
+    for name in ["LOCALF", "ARGF"] {
+        out.insert(name.to_string(), vec![10]);
+    }
+    out
+}
+
 fn build_dim_ctx_uncached(
     game_root: &Path,
     scan: &Scan,
@@ -1835,7 +1938,10 @@ fn build_dim_ctx_uncached(
         .into_iter()
         .find(|d| d.is_dir())
         .unwrap_or_else(|| game_root.join("CSV"));
-    let mut var_sizes: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+    // 出厂尺寸：`VariableSizes` 的尺寸表在 `VariableSize.csv` 缺席/空目录时仍然存在
+    // （`DimVarSizes.systemSnapshot` 先构造 `VariableSizes()` 再叠加 CSV）。旧实现只
+    // 从 CSV 建表，语料 CSV 目录为空时 `VARSIZE("ITEM"/"RELATION")` 一律折不出。
+    let mut var_sizes: BTreeMap<String, Vec<i64>> = system_var_sizes();
     // `VariableSize.csv`：`NAME,尺寸[,尺寸…]`（`;` 注释行跳过）。
     for name in ["VariableSize.csv", "VariableSize.CSV"] {
         let Ok(bytes) = std::fs::read(csv_dir.join(name)) else {
@@ -1864,32 +1970,17 @@ fn build_dim_ctx_uncached(
         }
         break;
     }
-    // 用户全局 `#DIM`（ERH 装载面）并入：同名覆盖（原版 ERH 边装边注册）。
-    let mut user_ctx: BTreeMap<String, Vec<i64>> = BTreeMap::new();
-    std::mem::swap(&mut var_sizes, &mut user_ctx);
-    for (_, _, raw) in &scan.global_dims {
-        let Some(d) = parse_dim_decl(raw) else {
-            continue;
-        };
-        let mut sizes = Vec::new();
-        for seg in &d.dims {
-            match eval_int(seg, consts) {
-                Some(v) => sizes.push(v),
-                None => {
-                    sizes.clear();
-                    break;
-                }
-            }
-        }
-        if !sizes.is_empty() {
-            user_ctx.insert(d.name.to_uppercase(), sizes);
-        }
-    }
-    var_sizes = user_ctx;
-
     // CSV 名字表 + 同名 .ALS 别名（`CsvLoader.loadNameTable` `:301-359` 的口径：
     // CSV 行按下标升序 putIfAbsent，别名随后 putIfAbsent；同名先到先得）。
     let mut keywords: BTreeMap<String, BTreeMap<String, i64>> = BTreeMap::new();
+    // 与 Kotlin `VariableRegistry.systemKeywordTables()` 对齐：29 个槽位表即使在
+    // CSV 目录缺席时也各有一张（空）表；`GETNUM(变量, "名")` 查不到时折成 -1，
+    // 而不是把整条 `#DIM` 丢掉。槽位表按 29 项顺序建空表，ERD/CSV 结果再覆盖。
+    for slot in crate::keywords::SLOTS {
+        if slot != "STR" {
+            keywords.entry(slot.to_string()).or_default();
+        }
+    }
     if let Ok(entries) = std::fs::read_dir(&csv_dir) {
         let mut files: BTreeMap<String, (Option<PathBuf>, Option<PathBuf>)> = BTreeMap::new();
         for e in entries.flatten() {
@@ -1922,15 +2013,41 @@ fn build_dim_ctx_uncached(
             if let Some(p) = &als {
                 load_alias_csv(p, &mut map);
             }
-            if !map.is_empty() {
-                keywords.insert(stem, map);
-            }
+            keywords.insert(stem, map);
         }
     }
-    DimCtx {
-        var_sizes,
-        keywords,
+    // `SystemLayout.keywords` 的变量别名（如 ITEMPRICE/UP/JUEL）指向同一张槽位表；
+    // `KeywordTables::SPEC` 与 Kotlin 同源。
+    for (var, table, _, _) in crate::keywords::SPEC {
+        let src = keywords.get(*table).cloned().unwrap_or_default();
+        keywords.entry((*table).to_string()).or_insert_with(|| src.clone());
+        keywords.entry((*var).to_string()).or_insert(src);
     }
+
+    // 用户全局 `#DIM`（ERH 装载面）并入：同名覆盖（原版 ERH 边装边注册）。
+    // 全局 `#DIM` 的维长本身可以写 `VARSIZE(...)`/`GETNUM(...)`，必须用带
+    // 系统尺寸/关键字快照的 `DimCtx` 求值；这里逐条并入，后声明的全局可引用
+    // 先声明的用户全局（与 ERH 装载顺序一致）。
+    let mut ctx = DimCtx { var_sizes, keywords };
+    for (_, _, raw) in &scan.global_dims {
+        let Some(d) = parse_dim_decl(raw) else {
+            continue;
+        };
+        let mut sizes = Vec::new();
+        for seg in &d.dims {
+            match eval_int_ctx(seg, consts, Some(&ctx)) {
+                Some(v) => sizes.push(v),
+                None => {
+                    sizes.clear();
+                    break;
+                }
+            }
+        }
+        if !sizes.is_empty() {
+            ctx.var_sizes.insert(d.name.to_uppercase(), sizes);
+        }
+    }
+    ctx
 }
 
 /// `CSV` 名字表装载（`CsvLoader.loadNameTable` `:301-359` 的 keyword 面）：
@@ -2141,6 +2258,85 @@ fn parse_private_dim(
         defaults_int,
         defaults_str,
     })
+}
+
+/// `LineParser.parseVarDecl`（`LineParser.kt:429-478`）的元数据侧投影：
+/// `VARI`/`VARS` ⇒ `isStatic=false` 的私有 `DimSpec`，只取名字与字面量维长。
+fn parse_scoped_var_decl(raw: &str) -> Option<PrivateDim> {
+    let content = raw.trim_start_matches(|c| c == ' ' || c == '\t');
+    let end = content
+        .char_indices()
+        .find(|(_, c)| crate::lexer::is_identifier_terminator(*c))
+        .map(|(i, _)| i)
+        .unwrap_or(content.len());
+    if end == 0 {
+        return None;
+    }
+    let kw = content[..end].to_uppercase();
+    let is_str = match kw.as_str() {
+        "VARI" => false,
+        "VARS" => true,
+        _ => return None,
+    };
+    let (head, _) = split_top_level_equals(&content[end..]);
+    let mut parts = head.split(',');
+    let name = parts.next()?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let mut dims = Vec::new();
+    for p in parts {
+        // Kotlin `String.toIntOrNull()`：整段（trim 后）十进制 Int，越界/空段 ⇒ 整条非法。
+        let n = p.trim().parse::<i32>().ok()?;
+        dims.push(n as i64);
+    }
+    if dims.is_empty() {
+        dims.push(1);
+    }
+    Some(PrivateDim {
+        name: name.to_string(),
+        is_str,
+        is_const: false,
+        is_ref: false,
+        is_global: false,
+        is_savedata: false,
+        is_chara: false,
+        is_static: false,
+        is_float: false,
+        dims,
+        defaults_int: None,
+        defaults_str: None,
+    })
+}
+
+/// `LineParser.splitTopLevelEquals`（`LineParser.kt:504-526`）：双引号内与 `[]`/`()`
+/// 内的 `=` 不算；`==`/`<=`/`>=`/`!=` 不算；顶层 `;` 起截断（返回值第二项不参与本用途）。
+fn split_top_level_equals(text: &str) -> (&str, Option<&str>) {
+    let mut quote = false;
+    let mut paren = 0i32;
+    for (i, c) in text.char_indices() {
+        if c == '"' {
+            quote = !quote;
+            continue;
+        }
+        if quote {
+            continue;
+        }
+        match c {
+            '(' | '[' => paren += 1,
+            ')' | ']' => paren -= 1,
+            '=' if paren == 0 => {
+                let prev = text[..i].chars().next_back().unwrap_or(' ');
+                let next = text[i + 1..].chars().next().unwrap_or(' ');
+                if !matches!(prev, '=' | '<' | '>' | '!') && next != '=' {
+                    return (&text[..i], Some(&text[i + 1..]));
+                }
+            }
+            ';' if paren == 0 => return (&text[..i], None),
+            _ => {}
+        }
+    }
+    (text, None)
 }
 
 fn encode_private_dim(key: &str, s: &PrivateDim) -> String {
@@ -2760,7 +2956,8 @@ impl<'a> IntParser<'a> {
                     self.pos += 1;
                     self.expr(0)?;
                 }
-                self.ctx?.keywords.get(&table.to_uppercase())?.get(&key).copied()
+                let table = self.ctx?.keywords.get(&table.to_uppercase())?;
+                Some(table.get(&key).copied().unwrap_or(-1))
             }
             _ => None,
         }

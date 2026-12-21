@@ -39,7 +39,7 @@ pub struct CompilerDigest {
 ///
 /// 目录项打不开（权限等）时本函数跳过该目录；Kotlin 的 `Files.walk` 会把 `IOException`
 /// 抛成流终止。两侧都在「构建期读不动源码树」这一罕见面上分叉，见交付报告 TODO(verify)。
-fn collect_kt_files(repo_root: &Path, src_root: &Path) -> Vec<(String, PathBuf)> {
+fn collect_files(repo_root: &Path, src_root: &Path, extension: &str) -> Vec<(String, PathBuf)> {
     let mut out: Vec<(String, PathBuf)> = Vec::new();
     let mut stack: Vec<PathBuf> = vec![src_root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -57,7 +57,7 @@ fn collect_kt_files(repo_root: &Path, src_root: &Path) -> Vec<(String, PathBuf)>
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
-            if !name.ends_with(".kt") {
+            if !name.ends_with(extension) {
                 continue;
             }
             // src_root 恒在 root 之下，strip_prefix 必成功；兜底分支只为不依赖这个前提。
@@ -76,6 +76,22 @@ fn collect_kt_files(repo_root: &Path, src_root: &Path) -> Vec<(String, PathBuf)>
 /// 失败面与 Kotlin 一致：任一根源码树不存在、合流后一个 `.kt` 都没有、单个文件读不出来，
 /// 一律 `Err`（Kotlin 侧对应 `check(...)` 抛 `IllegalStateException`）。
 pub fn compiler_digest(repo_root: &Path) -> Outcome<CompilerDigest> {
+    compiler_digest_with(repo_root, false)
+}
+
+/// M7 生产指纹：在 Kotlin 三棵树之外，把 Rust 前端可执行源码（`tools/erbcc-rs/src/**/*.rs`）
+/// 与锁文件/工具链 pin（Cargo.toml / Cargo.lock / rust-toolchain.toml）一起纳入同一帧摘要。
+///
+/// 切到 Rust 前端后，只改 `.rs` 不再让旧 `.kt`-only 指纹变化 —— 旧口径会让出包预检误判
+/// 「产物新鲜」，从而复用过旧字节码。`compiler_digest` 保留为 Kotlin 对拍语义；
+/// 生产 manifest 由 `rustcompile` 调用本函数。Python `erbc_freshness_probe.compiler_digest`
+/// 已同步同口径；Kotlin `ErbcFreshness.compilerDigestOf` 的迁移由组长接线
+/// （旧 Kotlin/`tools/erbcc:compileCorpus` 链冻结，其 manifest 指纹不再被生产预检接受）。
+pub fn production_compiler_digest(repo_root: &Path) -> Outcome<CompilerDigest> {
+    compiler_digest_with(repo_root, true)
+}
+
+fn compiler_digest_with(repo_root: &Path, include_rust: bool) -> Outcome<CompilerDigest> {
     // Kotlin `repoRoot.toAbsolutePath().normalize()`（`:92`）；Rust 走 `types::absolutize`，
     // 不引 `canonicalize` 的 `\\?\` 动词前缀（口径见 types.rs 的 `absolutize` KDoc）。
     let root = crate::types::absolutize(repo_root);
@@ -91,7 +107,38 @@ pub fn compiler_digest(repo_root: &Path) -> Outcome<CompilerDigest> {
     }
     let mut files = Vec::new();
     for src_root in &src_roots {
-        files.extend(collect_kt_files(&root, src_root));
+        files.extend(collect_files(&root, src_root, ".kt"));
+    }
+    if include_rust {
+        let rust_src = root.join("tools/erbcc-rs/src");
+        if !rust_src.is_dir() {
+            return Err(ErbccError::Io(format!(
+                "Rust 编译器源码树不存在：{}（生产 compiler-digest 没有判据）",
+                rust_src.display()
+            )));
+        }
+        let mut rust_files = collect_files(&root, &rust_src, ".rs");
+        if rust_files.is_empty() {
+            return Err(ErbccError::Io(format!(
+                "Rust 编译器源码树里没有 .rs 文件：{}（生产 compiler-digest 没有判据）",
+                rust_src.display()
+            )));
+        }
+        files.append(&mut rust_files);
+        for rel in [
+            "tools/erbcc-rs/Cargo.toml",
+            "tools/erbcc-rs/Cargo.lock",
+            "tools/erbcc-rs/rust-toolchain.toml",
+        ] {
+            let path = root.join(rel);
+            if !path.is_file() {
+                return Err(ErbccError::Io(format!(
+                    "Rust 编译器构建输入缺失：{}（生产 compiler-digest 没有判据）",
+                    path.display()
+                )));
+            }
+            files.push((rel.to_string(), path));
+        }
     }
     // 口径 3：两根合流后全局字典序（Kotlin `:106` 的 `sortedBy { it.first }`）。
     files.sort_by(|a, b| a.0.cmp(&b.0));

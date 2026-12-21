@@ -1,3 +1,6 @@
+// FROZEN (K10 / M7, 2026-12-19): Kotlin erbcc 编译器只保留为旧链对照与应急参照；
+// 生产默认编译入口是 devtools/rustcc_entry.py -> tools/erbcc-rs（Rust 前端）。
+// 不再新增功能或修补语义；旧 Kotlin 链退役/删除属 K11。
 package com.eratw.port.erbcc
 
 import com.eratw.port.core.compat.NativePluginData
@@ -1765,4 +1768,3 @@ private fun jstr(s: String): String {
     sb.append("\"")
     return sb.toString()
 }
-

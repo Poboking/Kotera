@@ -158,7 +158,13 @@ pub fn run(args: &[String]) -> i32 {
     // 宏使用点当普通标识符，函数整族剔出（改前读数：35 个「宏名未展开」）。
     // `token-dump` **不**接线：它和 Kotlin `dump-tokens` 都按空宏表导（`DumpTokens.kt:24`），
     // 词法对拍闸的红线靠这一点成立。
-    let macro_table = config::attach_erh_macros(&mut cfg, &corpus);
+    let macro_table = match config::attach_erh_macros(&mut cfg, &corpus) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("错误: {e}");
+            return 2;
+        }
+    };
     println!(
         "erh-macros: {} 个 / ERH {} 份 / 留痕 {} 条",
         macro_table.macros.len(),
@@ -217,7 +223,22 @@ pub fn run(args: &[String]) -> i32 {
     };
     let calls = Calls::from_units(&units);
     // ERH 的 `#DIM(S)` 声明表：只用于 SELECTCASE 目标的字符串定向（不进表达式解析）。
-    let decls = family::DeclTypes::scan(&corpus);
+    // 读失败 fail-closed：点名文件后退出码 2，不当空内容。
+    let decls = match family::DeclTypes::scan(&corpus) {
+        Ok(d) => d,
+        Err(fs) => {
+            let shown: Vec<String> = fs
+                .iter()
+                .map(|(p, e)| format!("{}: {e}", p.display()))
+                .collect();
+            eprintln!(
+                "错误: ERH 全局 #DIM 扫描读失败 {} 个文件：{}",
+                fs.len(),
+                shown.join("; ")
+            );
+            return 2;
+        }
+    };
     // 宏名剔除面（RUST4-C 起）：只剔「源文里用到、但宏表里**没有**」的名字 —— 那才是真·未展开。
     // 宏表已随 `attach_erh_macros` 灌进词法器，表里的宏在 token 层已展开，函数可进判红面。
     let macro_names = unresolved_macro_names(&corpus, &macro_table.macros);
@@ -492,18 +513,26 @@ fn report(
                 let inst = prog.code[pc];
                 let line = prog.lines.as_ref().map(|l| l[pc]).unwrap_or(0);
                 if is_marker(inst.op) {
-                    let s = &pool.stmts[inst.a as usize];
-                    let code = pool.strings.get(s.code as usize).cloned().unwrap_or_default();
-                    let raw = pool.strings.get(s.raw as usize).cloned().unwrap_or_default();
-                    println!(
-                        "   pc {pc} marker op={} line={line} a={} → tag {} code {code} line {} arg {:?} raw {:?}",
-                        inst.op,
-                        inst.a,
-                        s.tag,
-                        s.line,
-                        s.arg.as_ref().map(|a| a.tag),
-                        raw
-                    );
+                    if let Some(s) = pool.stmts.get(inst.a as usize) {
+                        let code = pool.strings.get(s.code as usize).cloned().unwrap_or_default();
+                        let raw = pool.strings.get(s.raw as usize).cloned().unwrap_or_default();
+                        println!(
+                            "   pc {pc} marker op={} line={line} a={} → tag {} code {code} line {} arg {:?} raw {:?}",
+                            inst.op,
+                            inst.a,
+                            s.tag,
+                            s.line,
+                            s.arg.as_ref().map(|a| a.tag),
+                            raw
+                        );
+                    } else {
+                        println!(
+                            "   pc {pc} marker op={} a={} → 基线池下标越界（池共 {} 条）",
+                            inst.op,
+                            inst.a,
+                            pool.stmts.len()
+                        );
+                    }
                 } else if inst.op == call_op {
                     let target = prog
                         .functions
@@ -523,6 +552,18 @@ fn report(
         }
     }
     let mut t = Tally { max: max_diffs, printed: 0, hard: 0, soft: 0, by_kind: BTreeMap::new() };
+    // 全局空源闸：基线函数非空而源侧零 unit（坏根目录 / 空目录 / 采集期文件读失败被跳过）
+    // ⇒ 硬差异，不 vacuous 绿。两侧都空（基线也无函数）不在此闸范围。
+    if units.is_empty() && !prog.functions.is_empty() {
+        t.note(
+            "<全局>",
+            Diff {
+                hard: true,
+                kind: "空语料",
+                what: format!("基线函数 {} 个，源侧零 unit", prog.functions.len()),
+            },
+        );
+    }
     let mut seen: HashMap<&str, usize> = HashMap::new();
     let mut arg_stage = 0usize;
     let mut entry_gap = 0usize;
@@ -804,7 +845,21 @@ fn report(
             if !is_marker(inst.op) {
                 continue;
             }
-            let base = &pool.stmts[inst.a as usize];
+            let Some(base) = pool.stmts.get(inst.a as usize) else {
+                t.note(
+                    &u.name,
+                    Diff {
+                        hard: true,
+                        kind: "语句池",
+                        what: format!(
+                            "marker pc={pc} 基线池下标 a={} 越界（基线池共 {} 条）",
+                            inst.a,
+                            pool.stmts.len()
+                        ),
+                    },
+                );
+                break;
+            };
             let local = predicted[n].inst.a as u32;
             let Some(built) = cb.statement(local) else {
                 t.note(
@@ -829,6 +884,19 @@ fn report(
         // 与 BREAK 的补步 marker 由发射期状态机决定条数，源侧静态数会造出与 emit 平行的
         // 第二份块栈模拟 —— 判据改为「构造流 marker 数 vs 基线段 marker 数」的直接对账）。
         let want = predicted.iter().filter(|p| is_marker(p.inst.op)).count();
+        // 空体不一致闸：基线该函数有 N>0 条语句（marker），源侧预测体 0 条 ⇒ 硬差异。
+        // 两侧都 0 条（合法空体 / 禁载空桩）不判红；反向基线 0、源侧有由上面「指令条数」闸裁定。
+        let base_markers = prog.code[start..end].iter().filter(|i| is_marker(i.op)).count();
+        if empty_body_mismatch(base_markers, want) {
+            t.note(
+                &u.name,
+                Diff {
+                    hard: true,
+                    kind: "空体不一致",
+                    what: format!("基线 {base_markers} 条语句（marker），源侧预测 0 条"),
+                },
+            );
+        }
         if stmt_k != want {
             t.note(
                 &u.name,
@@ -1007,6 +1075,12 @@ fn is_marker(op: i32) -> bool {
     (29..=197).contains(&op)
 }
 
+/// 空体不一致闸判据：基线 N>0 条语句而源侧预测 0 条 ⇒ 硬差异；两侧都 0 条（合法空体 /
+/// 禁载空桩）不判红。反向（基线 0、源侧有）由「指令条数」闸裁定。
+fn empty_body_mismatch(base_markers: usize, src_markers: usize) -> bool {
+    base_markers > 0 && src_markers == 0
+}
+
 /// 基线空体（编译期降级）判据：非方法帧 = `marker(RESULT = 0)` + `_RET`；方法帧 = 单条
 /// `_RET`/`_RETF NONE`。
 fn is_empty_stub(
@@ -1146,7 +1220,7 @@ fn file_ordinals(units: &[Unit]) -> Vec<(usize, usize)> {
 }
 
 /// 编译期「整文件禁载」面：**路径前缀**表，等价于
-/// `core-vm/src/main/kotlin/com/eratw/port/core/policy/ErbPatchPolicy.kt:139-143` 的
+/// `core-vm/src/jvmMain/kotlin/com/eratw/port/core/policy/ErbPatchPolicy.kt:139-143` 的
 /// `DisabledErbPatchCatalog.AI_CHAT`（`erbPathPrefixes = listOf("DLC/AI对话补丁/")`）。
 ///
 /// 语义（`ErbPatchPolicy.kt:27-33` 的 KDoc）：禁载发生在**切片阶段**、组件独立于标签表 ——
@@ -1715,86 +1789,6 @@ pub fn compare_built_arg(
             }
             cmp_u32_slots(cb, pool, &[*ba, *bb], &[*aa, *ab])
         }
-        // `SP_SORTCHARA`（ArgTag 38）：排序键（左值，软）+ `u8` 方向（构造结果，硬）。
-        (
-            ArgBody::SortChara { key: bk, order: bo },
-            ArgBody::SortChara { key: ak, order: ao },
-        ) => {
-            if bo != ao {
-                return Some(Diff {
-                    hard: true,
-                    kind: "排序方向",
-                    what: format!("SP_SORTCHARA sortOrder 基线 {ao} vs 构造 {bo}"),
-                });
-            }
-            cmp_nodes(cb.stmt_nodes(), &pool.nodes, *bk, *ak, "左值")
-        }
-        // `SP_PRINT_IMG`（ArgTag 31）：三名槽 + `mixedList`；`NONE_REF` 与 px 位是构造结果（硬），
-        // 槽内表达式归符号层（软）。
-        (
-            ArgBody::PrintImg { name: bn, nameb: bnb, namem: bnm, parts: bp },
-            ArgBody::PrintImg { name: an, nameb: anb, namem: anm, parts: ap },
-        ) => {
-            for (x, y, what) in [(*bn, *an, "名"), (*(bnb), *(anb), "名b"), (*(bnm), *(anm), "名m")] {
-                if x == NONE_U32 || y == NONE_U32 {
-                    if x != y {
-                        return Some(Diff {
-                            hard: true,
-                            kind: "操作数槽",
-                            what: format!("{what} 基线 {} vs 构造 {}", node_desc(&pool.nodes, y), node_desc(cb.stmt_nodes(), x)),
-                        });
-                    }
-                    continue;
-                }
-                if let Some(d) = cmp_nodes(cb.stmt_nodes(), &pool.nodes, x, y, "右值") {
-                    return Some(Diff { kind: d.kind, hard: d.hard, what: format!("{what}：{}", d.what) });
-                }
-            }
-            match (bp, ap) {
-                (None, None) => None,
-                (Some(bv), Some(av)) => {
-                    if bv.len() != av.len() {
-                        return Some(Diff {
-                            hard: true,
-                            kind: "形态",
-                            what: format!("SP_PRINT_IMG 槽数 基线 {} vs 构造 {}", av.len(), bv.len()),
-                        });
-                    }
-                    for (n, ((x, px_b), (y, px_a))) in bv.iter().zip(av.iter()).enumerate() {
-                        if px_b != px_a {
-                            return Some(Diff {
-                                hard: true,
-                                kind: "px 标记",
-                                what: format!("第 {n} 槽 isPx 基线 {px_a} vs 构造 {px_b}"),
-                            });
-                        }
-                        if *x == NONE_U32 || *y == NONE_U32 {
-                            if *x != *y {
-                                return Some(Diff {
-                                    hard: true,
-                                    kind: "操作数槽",
-                                    what: format!("第 {n} 槽 基线 {} vs 构造 {}", node_desc(&pool.nodes, *y), node_desc(cb.stmt_nodes(), *x)),
-                                });
-                            }
-                            continue;
-                        }
-                        if let Some(d) = cmp_nodes(cb.stmt_nodes(), &pool.nodes, *x, *y, "右值") {
-                            return Some(Diff {
-                                kind: d.kind,
-                                hard: d.hard,
-                                what: format!("第 {n} 槽：{}", d.what),
-                            });
-                        }
-                    }
-                    None
-                }
-                _ => Some(Diff {
-                    hard: true,
-                    kind: "形态",
-                    what: "SP_PRINT_IMG 参数列 一侧 None 一侧 Some".to_string(),
-                }),
-            }
-        }
         // `SP_PRINT_SHAPE`：`mixedList`；槽数（1/4）与 `isPx` 是构造结果（硬），槽内表达式归符号层（软）。
         (ArgBody::Shape(b), ArgBody::Shape(a)) => {
             if b.len() != a.len() {
@@ -1896,34 +1890,6 @@ pub fn compare_built_arg(
                 }
             }
             None
-        }
-        // 5 `INT_ASIGN` / 6 `STR_ASIGN`（VARI / VARS，`ErbcWriter.kt:954-964`）：
-        // 名是**语句串池**下标（两池量级/序都不同，必须按串内容比）；长度列是裸 `i32`，
-        // 逐位硬比；尾项按标签分 —— 5 是表达式节点（走 `cmp_nodes`）、6 是语句串池下标。
-        (
-            ArgBody::VarArray { name: bn, array: ba, tail: bt },
-            ArgBody::VarArray { name: an, array: aa, tail: at },
-        ) => {
-            if ba != aa {
-                return Some(Diff {
-                    hard: true,
-                    kind: "计数",
-                    what: format!("VARI/VARS 长度列 基线 {aa:?} vs 构造 {ba:?}"),
-                });
-            }
-            if let Some(d) = cmp_stmt_string_slots(cb, pool, &[(*bn, *an)], 0) {
-                return Some(d);
-            }
-            match (b.tag, *bt, *at) {
-                (6, x, y) => cmp_stmt_string_slots(cb, pool, &[(x, y)], 2),
-                (_, x, y) if x == NONE_U32 && y == NONE_U32 => None,
-                (_, x, y) if x == NONE_U32 || y == NONE_U32 => Some(Diff {
-                    hard: true,
-                    kind: "操作数槽",
-                    what: format!("VARI 初值槽 基线 {} vs 构造 {}", node_desc(&pool.nodes, y), node_desc(cb.stmt_nodes(), x)),
-                }),
-                (_, x, y) => cmp_nodes(cb.stmt_nodes(), &pool.nodes, x, y, "右值"),
-            }
         }
         (b, a) => Some(Diff {
             hard: true,
@@ -2308,6 +2274,41 @@ fn expr_eq(a: &Expr, b: &Expr) -> bool {
 mod tests {
     use super::*;
 
+    /// 空体不一致闸判据：基线有语句而源侧 0 条判红；两侧都 0 条（合法空体）不判红。
+    #[test]
+    fn empty_body_mismatch_keeps_both_empty_green() {
+        assert!(empty_body_mismatch(1, 0)); // 基线有、源侧无 ⇒ 不一致
+        assert!(empty_body_mismatch(2, 0));
+        assert!(!empty_body_mismatch(0, 0)); // 两侧都 0：合法空体，不判红
+        assert!(!empty_body_mismatch(0, 3)); // 基线 0、源侧有：交「指令条数」闸，不在此判
+    }
+
+    /// 反证用例：基线函数非空、源侧零 unit（坏根 / 空目录 / 全文件读失败）⇒ 报告非 0，不 vacuous 绿。
+    #[test]
+    fn report_flags_empty_source_against_nonempty_baseline() {
+        let mut b = CodeBuilder::new();
+        b.emit(23, -1, 0, 0, -1); // _RET
+        let f = b.declare_function("MAIN", 0, 0, 0, vec![]).unwrap();
+        let prog = b.build(f).unwrap();
+        let baseline = std::env::temp_dir().join("erbcc-familycmp-empty-source-test");
+        let ops = OpcodeTable::default();
+        let calls = Calls::default();
+        let decls = family::DeclTypes::default();
+        let code = report(
+            &[],
+            &prog,
+            &ops,
+            &calls,
+            &decls,
+            &HashSet::new(),
+            64,
+            None,
+            None,
+            &baseline,
+        );
+        assert_ne!(code, 0, "基线非空而源侧零 unit 必须判红");
+    }
+
     // 软差异细分只读 `Diff.what` 的形态文本（`Expr::describe()`），故这里直接用真形态字符串
     // 钉住口径：`V{名}/{ty}/{c}/{n}/{sub}/{下标…}`（`expr.rs::describe`）。
     #[test]
@@ -2388,7 +2389,7 @@ mod tests {
             local_refs: Vec::new(),
             classes: HashMap::new(),
             case_fails: Vec::new(),
-            parse_fails: Vec::new(),
+            param_errors: Vec::new(),
         }
     }
 
@@ -2539,18 +2540,14 @@ mod rust6_cmp_tests {
 
     #[test]
     fn unknown_shape_still_hard_through_catch_all() {
-        // `HtmlLineEnd`（ArgTag 47）只由解码器产出、构造路径不可达 ⇒ 本文件没有专臂：
-        // catch-all 必须继续判硬（fail-loud），否则将来有人给它加了生产点却忘分类，
-        // 会静默按「软」放过，等于关掉一条对拍判据。
-        // （原用例拿 `SP_PRINT_IMG` 当未建模样本 —— 该形状自 VARI/VARS 定义腿起已有专臂，
-        // 故改用仍未建模的解码器专用形状。）
+        // SP_PRINT_IMG（ArgTag 31）两侧同形状但无专臂：catch-all 必须继续判硬（fail-loud）。
         let cb = CodeBuilder::new();
         let pool = cb.stmt_pool_snapshot();
         let b = Arg {
-            tag: 47,
+            tag: 31,
             is_const: false,
             konst: None,
-            body: ArgBody::HtmlLineEnd { term: 0, line_end: 1 },
+            body: ArgBody::PrintImg { name: 0, nameb: 1, namem: 2, parts: None },
         };
         let d = compare_built_arg(&cb, &pool, Some(&b), Some(&b)).expect("未建模形状应判差异");
         assert!(d.hard, "未建模形状必须走 catch-all 判硬");

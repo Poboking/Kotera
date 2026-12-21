@@ -24,10 +24,14 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::family::Unit;
+use crate::family::{ParseFailure, Unit};
 
 /// 缓存格式标记：改了 `Unit` 的字段布局/语义就改这里（旧缓存自动作废）。
-const FORMAT: &str = "parse-v4";
+///
+/// parse-v5（W3）：条目随 units 一并持久化该文件的 `failures` 与 `stub_units`。
+/// v4 只存 units，命中时把两者清空 ⇒ 严格档丢 19,070 条解析失败并把毒化切片当正常体发射，
+/// 在 `fail_closed_on_uncovered` 上报 16,403 条「未支持语句」。命中必须与全量重解析逐项等价。
+const FORMAT: &str = "parse-v5";
 /// 分片数：与 8–16 线程的机器对齐（每片 100–150 个文件 / ≈20 MB）。
 pub const CHUNKS: usize = 32;
 
@@ -36,6 +40,8 @@ struct Entry {
     rel: String,
     sha: String,
     units: Vec<Unit>,
+    failures: Vec<ParseFailure>,
+    stub_units: Vec<(String, i32)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -51,6 +57,8 @@ struct EntryRef<'a> {
     rel: &'a str,
     sha: &'a str,
     units: &'a [Unit],
+    failures: &'a [ParseFailure],
+    stub_units: &'a [(String, i32)],
 }
 
 #[derive(Serialize)]
@@ -61,8 +69,11 @@ struct ShardRef<'a> {
     entries: Vec<EntryRef<'a>>,
 }
 
+/// 单文件命中结果：units + 解析失败 + 桩化 unit 坐标（与未命中时 `parse_one_file` 产物同构）。
+pub type CachedFile = (Vec<Unit>, Vec<ParseFailure>, Vec<(String, i32)>);
+
 pub struct ParseCache {
-    by_rel: HashMap<String, (String, Vec<Unit>)>,
+    by_rel: HashMap<String, (String, CachedFile)>,
 }
 
 pub fn chunk_of(file_index: usize) -> usize {
@@ -91,34 +102,40 @@ impl ParseCache {
             },
         )
         .unwrap_or_default();
-        let mut by_rel: HashMap<String, (String, Vec<Unit>)> = HashMap::new();
+        let mut by_rel: HashMap<String, (String, CachedFile)> = HashMap::new();
         for shard in decoded.into_iter().flatten() {
             for e in shard.entries {
-                by_rel.insert(e.rel, (e.sha, e.units));
+                by_rel.insert(e.rel, (e.sha, (e.units, e.failures, e.stub_units)));
             }
         }
         ParseCache { by_rel }
     }
 
-    /// 取出该文件的缓存 unit（`sha` 非空且相等才命中）。**取走**而不是借用：调用方随后把
+    /// 取出该文件的缓存产出（`sha` 非空且相等才命中）。**取走**而不是借用：调用方随后把
     /// unit 移进 `all`，不需要深拷贝。
-    pub fn take(&mut self, rel: &str, sha: &str) -> Option<Vec<Unit>> {
+    pub fn take(&mut self, rel: &str, sha: &str) -> Option<CachedFile> {
         if sha.is_empty() {
             return None;
         }
         let key = rel.to_string();
         match self.by_rel.get(&key) {
             Some((s, _)) if s != sha => None,
-            _ => self.by_rel.remove(&key).map(|(_, units)| units),
+            _ => self.by_rel.remove(&key).map(|(_, file)| file),
         }
     }
 }
 
 /// 落盘**指定分片**（只写脏片；原子换名；写失败只是下次慢一点，绝不影响本次产物）。
 ///
-/// `files` 按全局文件序给出 `(rel, sha, units)`；`dirty` 是本次需要重写的分片下标集合。
+/// `files` 按全局文件序给出 `(rel, sha, units, failures, stub_units)`；`dirty` 是本次需要
+/// 重写的分片下标集合。
 /// 分片内条目顺序 = 全局文件序，与装载序回放一致。
-pub fn store(dir: &Path, digest: &str, files: &[(&str, &str, &[Unit])], dirty: &[usize]) {
+pub fn store(
+    dir: &Path,
+    digest: &str,
+    files: &[(&str, &str, &[Unit], &[ParseFailure], &[(String, i32)])],
+    dirty: &[usize],
+) {
     let shard_dir = dir.join("parse").join(digest);
     if std::fs::create_dir_all(&shard_dir).is_err() {
         return;
@@ -128,8 +145,14 @@ pub fn store(dir: &Path, digest: &str, files: &[(&str, &str, &[Unit])], dirty: &
             .iter()
             .enumerate()
             .filter(|(i, _)| chunk_of(*i) == chunk)
-            .filter(|(_, (_, sha, _))| !sha.is_empty())
-            .map(|(_, (rel, sha, units))| EntryRef { rel, sha, units })
+            .filter(|(_, (_, sha, _, _, _))| !sha.is_empty())
+            .map(|(_, (rel, sha, units, failures, stub_units))| EntryRef {
+                rel,
+                sha,
+                units,
+                failures,
+                stub_units,
+            })
             .collect();
         let shard = ShardRef { format: FORMAT, digest, chunk: chunk as u32, entries };
         let Ok(bytes) = bincode::serialize(&shard) else { continue };

@@ -219,6 +219,21 @@ fn parse_bool(value: &str) -> Option<bool> {
 /// 值非法 / 行形状畸形一律保留旧值（同 `ConfigItem.tryParse` 失败口径）。
 /// `CSV` 目录取 `<game>/CSV`，不存在时退回 `<game>` 自身。
 pub fn use_erd_enabled(game_root: &Path) -> bool {
+    bool_from_config_chain(game_root, true, |key| matches_key(key, &USE_ERD))
+}
+
+/// `Config.UseRenameFile`（`ConfigKey.UseRenameFile`，出厂 `false`）：Kotlin
+/// `CorpusCompile.kt:616-621` 用 `EffectiveConfig.useRenameFile` 决定是否装载
+/// `CSV/_Rename.csv`；缺席时只有开关为真才折成 `MissingRename` 装载告警。
+pub fn use_rename_file_enabled(game_root: &Path) -> bool {
+    const JP_LABEL: &str = "_Rename.csvを利用する";
+    const EN_LABEL: &str = "Use _Rename.csv file";
+    bool_from_config_chain(game_root, false, |key| {
+        key == "USERENAMEFILE" || key == JP_LABEL.to_uppercase() || key == EN_LABEL.to_uppercase()
+    })
+}
+
+fn bool_from_config_chain(game_root: &Path, default: bool, matches: impl Fn(&str) -> bool) -> bool {
     let csv = if game_root.join("CSV").is_dir() {
         game_root.join("CSV")
     } else {
@@ -235,7 +250,7 @@ pub fn use_erd_enabled(game_root: &Path) -> bool {
     .into_iter()
     .flatten()
     .collect();
-    let mut value = true;
+    let mut value = default;
     for path in layers {
         let Ok(bytes) = std::fs::read(&path) else {
             continue;
@@ -247,7 +262,7 @@ pub fn use_erd_enabled(game_root: &Path) -> bool {
                 continue;
             };
             let key = key_text.to_uppercase();
-            if matches_key(&key, &USE_ERD) {
+            if matches(&key) {
                 if let Some(b) = parse_bool(value_text) {
                     value = b;
                 }

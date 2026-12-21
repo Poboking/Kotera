@@ -46,6 +46,7 @@ fn cache_jobs_for(jobs: usize) -> usize {
 
 /// Kotlin `stubParams`（`CorpusCompile.kt:2327-2332`）：降级桩的形参名恒为 `ARG0..ARG{n-1}`。
 /// `arity` = 函数头声明的形参个数；n = if(arity > 0) arity else argInt+argStr（无参时为 0）。
+#[cfg(test)]
 fn stub_param_names(arity: i32) -> Vec<String> {
     (0..arity.max(0) as usize).map(|i| format!("ARG{i}")).collect()
 }
@@ -352,7 +353,7 @@ pub fn run_rust_only_with_options(
     // 提前到最前面后台跑，整段藏进 boot 与编译期。
     let digest_handle = {
         let root = repo_root.to_path_buf();
-        std::thread::spawn(move || crate::digest::compiler_digest(&root))
+        std::thread::spawn(move || crate::digest::production_compiler_digest(&root))
     };
 
     // ---- 语料字节缓存（PERF-12/13 第 2 轮；第 5 轮改为**同步先装载**）----
@@ -414,33 +415,53 @@ pub fn run_rust_only_with_options(
     } else {
         None
     };
-    // ---- WAVE-18：`--require-fold` 常量折叠数据面闸（Kotlin `CorpusCompile.kt:687-710`）----
+    // ---- WAVE-18 / W3：`--require-fold` 常量折叠数据面闸（逐句对齐 Kotlin `CorpusCompile.kt:666-710`）----
     //
     // 判据三件（按 oracle 顺序）：CSV 目录装载失败 / 内置关键字名表为空 / ERD 关键字表为空
     // （ERD 空只在 UseERD 开启且**非** `--foreign-corpus` 时算缺失 —— 第三方游戏可以没有
     // 用户 ERD 表）。任一缺失 ⇒ `编译中止：…` 落 stderr、exit 1，不落任何产物。
+    //
+    // W3 对齐点：oracle 的「内置关键字名表为空」= `VariableRegistry.systemKeywordTables()` 的
+    // **表 map 为空**（`VariableRegistry.kt:610-621` 按静态 `SystemLayout.keywords` 建键，值可为
+    // 空表），不是「所有表的关键字条目为空」。oracle 只有在 `GameDataLoader.load(csvDir)` 返回
+    // null（`CSV/` 目录不存在）时 `systemKeywordTables` 才退回 `emptyMap()`；目录存在但是空目录
+    // （261017/261111/261116 EAGLOV3 的 `CSV/` 即空目录）时 oracle 放行、折叠 0 处（同 oracle
+    // 判官下 Kotlin `--require-fold` 落 `常量关键字下标解析期折叠：0 处`、rc=0）。Rust 旧实现用
+    // `KeywordTables::is_empty()`（28 张表的关键字条目全空 ⇒ true）比 oracle 严，会在
+    // `--require-fold`（gradle compileCorpus / rustcc_entry.py 恒带）上把 oracle 能编的语料拒掉。
     let mut fold_missing: Vec<String> = Vec::new();
     let erd_enabled = crate::config::use_erd_enabled(&game_root);
-    if let Some(csv) = &csv_dir {
-        let mut kt = crate::keywords::KeywordTables::load(csv);
-        tm.lap("kw-csv");
-        kt.load_erd(&[erb_root.clone()], &[csv.clone()]);
-        tm.lap("kw-erd");
-        if kt.is_empty() {
+    let mut kt = match &csv_dir {
+        Some(csv) => {
+            let kt = crate::keywords::KeywordTables::load(csv);
+            tm.lap("kw-csv");
+            kt
+        }
+        None => {
+            fold_missing.push(format!(
+                "CSV 目录装载失败：{}",
+                game_root.join("CSV").display()
+            ));
+            // oracle：`gameDataForFold == null` ⇒ `systemKeywordTables = emptyMap()` ⇒ 第二条同缺
             fold_missing.push("内置关键字名表为空".to_string());
+            crate::keywords::KeywordTables::load(&game_root.join("CSV"))
         }
-        if erd_enabled && kt.erd_len() == 0 && !opts.foreign_corpus {
-            fold_missing.push(format!("ERD 关键字表为空：{}", game_root.display()));
-        }
-        crate::expr::set_keyword_tables(kt);
-        tm.lap("kw-install");
+    };
+    if kt.is_empty() {
+        fold_missing.push("内置关键字名表为空".to_string());
+    }
+    let erd_csv_dirs: Vec<PathBuf> = csv_dir.iter().cloned().collect();
+    kt.load_erd(&[erb_root.clone()], &erd_csv_dirs);
+    tm.lap("kw-erd");
+    if erd_enabled && kt.erd_len() == 0 && !opts.foreign_corpus {
+        fold_missing.push(format!("ERD 关键字表为空：{}", game_root.display()));
+    }
+    crate::expr::set_keyword_tables(kt);
+    tm.lap("kw-install");
+    if let Some(csv) = &csv_dir {
         eprintln!("keyword-tables: 已装载（{}）", csv.display());
     } else {
         eprintln!("keyword-tables: 空（未找到 CSV/ 目录）");
-        fold_missing.push(format!(
-            "CSV 目录装载失败：{}",
-            game_root.join("CSV").display()
-        ));
     }
     tm.lap("boot-keywords");
     if opts.require_fold && !fold_missing.is_empty() {
@@ -475,13 +496,22 @@ pub fn run_rust_only_with_options(
         &collect_opts,
     )
     .map_err(|e| ErbccError::Io(format!("语料前端失败: {e}")))?;
-    let units = outcome.units;
+    let mut units = outcome.units;
     let mut failures: Vec<family::ParseFailure> = outcome.failures;
     let disabled_files: Vec<String> = outcome.disabled_files;
     let stub_set: std::collections::HashSet<(String, i32)> =
         outcome.stub_units.iter().cloned().collect();
     let parse_failures_count = failures.len();
     eprintln!("source-units: {}", units.len());
+    if let Ok(path) = std::env::var("ERATW_PARSE_FAILURE_DUMP") {
+        use std::io::Write as _;
+        let mut f = std::fs::File::create(&path)
+            .map_err(|e| ErbccError::Io(format!("建解析失败转储 {path} 失败: {e}")))?;
+        for failure in &failures {
+            writeln!(f, "{}:{}\t{}", failure.file, failure.line, failure.message)
+                .map_err(|e| ErbccError::Io(format!("写解析失败转储失败: {e}")))?;
+        }
+    }
     // ---- 未支持 / 未测量语句 fail-closed（GOTOFORM-FAMILY-1 收口面）----
     //
     // 旧口径：`note_unsupported`（`family.rs` 的 `u.unsupported`）与 `form_skips` 的语句
@@ -503,13 +533,18 @@ pub fn run_rust_only_with_options(
     // 502 s 到落盘才开始）。这里按 `u.file` 分组：每文件只读一次、只切一次行，
     // 再按 `u.line` 取标签行。解析口径与旧实现逐字相同（同一 `find_label_line_in` +
     // `parse_label_param_names`，含 BOM 剥离与 10 行窗口回退）。
-    let mut all_param_names = precompute_param_names(&erb_root, &units)
+    let (mut all_param_names, kotlin_stub_arities) = precompute_param_names(&erb_root, &units)
         .map_err(|e| ErbccError::Io(format!("参数名预计算失败: {e}")))?;
-    // WAVE-18：桩化 unit 的形参名走 Kotlin `stubParams` 口径（ARG0..ARG{n-1}），不再回源标签行
-    // 解析 —— 与 oracle 的「降级体 + stubParams(def)」一致。
-    for (i, u) in units.iter().enumerate() {
+    // WAVE-18 / K10 全量 parity：桩化 unit 在 Kotlin 侧走 `stubParams(def)`，它只喂
+    // `compileOne` 的 `params` 以算 arity/类型桶；`FuncSig.paramNames` 拿的是 `paramRefs`，
+    // 桩化路径没有 shape 切片 ⇒ `paramRefs = emptyList()` ⇒ `FunctionInfo.paramNames=[]`。
+    // 同时 `stubParams(def)` 的个数取自 `LabelDef.argCount`（仅括号式标签计参），逗号式
+    // 头在该口径下为 0（与普通切片的 `params` 口径不同）。因此桩化 unit 必须清空 paramNames，
+    // 并把 arity 换成括号式 `countTypedArgs` 的总数（此前误用 ARG0.. 串名并把逗号式算成有参）。
+    for (i, u) in units.iter_mut().enumerate() {
         if stub_set.contains(&(u.file.clone(), u.line)) {
-            all_param_names[i] = stub_param_names(u.arity);
+            all_param_names[i].clear();
+            u.arity = kotlin_stub_arities[i];
         }
     }
     tm.lap("param-names");
@@ -933,16 +968,17 @@ pub fn run_rust_only_with_options(
         sig_keys[uidx] = Some(sig_key.clone());
 
         // 形参名：驱动侧按 u.file/u.line 回源标签行解析（方案①，纯增量；不改动 familycmp）。
-        let mut param_names = all_param_names[uidx].clone();
+        // 编译期降级的 `compileOne` catch 仍用原 `paramRefs`（`CorpusCompile.kt:1357`），
+        // 所以这里不能换成 stubParams 串名；只有 poison/禁载桩在收集期清空（见上）。
+        let param_names = all_param_names[uidx].clone();
         if let Some(reason) = degraded_reason {
-            // 兼容档编译期降级：失败按 Kotlin `compileOne` 记 `[sigKey] 原因`，形参名换 stubParams。
+            // 兼容档编译期降级：失败按 Kotlin `compileOne` 记 `[sigKey] 原因`。
             failures.push(family::ParseFailure {
                 file: u.file.clone(),
                 line: u.line,
                 message: format!("[{sig_key}] {reason}"),
             });
             compile_failures_count += 1;
-            param_names = stub_param_names(u.arity);
         }
         if !param_names.is_empty() {
             with_params += 1;
@@ -1019,16 +1055,16 @@ pub fn run_rust_only_with_options(
                     eprintln!("  {}:{} {}", f.file, f.line, f.message);
                 }
             }
-            if compat {
-                eprintln!(
-                    "[erbcc] 编译：unit {}  成功 {}  失败（编译期降级）{}  解析失败 {}  跳过 {}",
-                    units.len(),
-                    emitted,
-                    compile_failures_count,
-                    parse_failures_count,
-                    skipped
-                );
-            }
+            // W3：严格档同样输出 unit 行 —— 双侧对拍（`parse_failure_readings` 的 `_UNIT_SUMMARY`）
+            // 需要严格档的 parse 计数（Kotlin 严格档摘要同样报 `解析失败切片 19070`）。
+            eprintln!(
+                "[erbcc] 编译：unit {}  成功 {}  失败（编译期降级）{}  解析失败 {}  跳过 {}",
+                units.len(),
+                emitted,
+                compile_failures_count,
+                parse_failures_count,
+                skipped
+            );
         }
     }
     tm.lap("units-emit");
@@ -1301,7 +1337,9 @@ pub fn run_rust_only_with_options(
     println!("program.stmt.idx: {idx_bytes} 字节 sha256 {stmt_idx_sha}");
 
     // ---- manifest.txt（`ErbcArtifacts.write` 的清单段落，`ErbcArtifacts.kt:224-239`）----
-    // 内容寻址的判据面：compiler-digest 只由 .kt 源码树决定（Rust 改动不参与），
+    // 内容寻址的判据面：M7 转正后生产 compiler-digest 同时覆盖 .kt 三棵树与
+    // tools/erbcc-rs/src/**/*.rs + Cargo.toml/Cargo.lock/rust-toolchain.toml
+    // （旧 .kt-only 口径下改 Rust 前端不会让产物失效，已由 production_compiler_digest 修复）。
     // source 行 = 语料静态表（`source_entries`），artifact 行 = 本目录实际落盘的文件
     // （erbc → meta → stmt.idx 固定序；meta 由元数据棒写出，缺席时如实不登记）。
     // 清单**最后**落：它是「这一版产物齐了」的提交记录。
@@ -1439,6 +1477,23 @@ fn fail_closed_on_uncovered(units: &[family::Unit]) -> Result<(), ErbccError> {
     }
     let unsupported: usize = uncovered.iter().map(|u| u.unsupported).sum();
     let skipped: usize = uncovered.iter().map(|u| u.form_skips).sum();
+    // 排期诊断：`ERATW_UNSUPPORTED_DUMP=<路径>` 把将被拦截的语句逐条落 TSV
+    // （文件 / 行 / 函数 / 未知类真实原文），供按族归因；缺省不写盘、行为不变。
+    if let Ok(path) = std::env::var("ERATW_UNSUPPORTED_DUMP") {
+        use std::io::Write as _;
+        let mut f = std::fs::File::create(&path)
+            .map_err(|e| ErbccError::Io(format!("建未支持语句转储 {path} 失败: {e}")))?;
+        for u in &uncovered {
+            for s in &u.stmts {
+                if s.body.is_some() {
+                    continue;
+                }
+                let raw = s.raw.replace(['\t', '\r', '\n'], " ");
+                writeln!(f, "{}\t{}\t{}\t{}", u.file, s.line, u.name, raw)
+                    .map_err(|e| ErbccError::Io(format!("写未支持语句转储失败: {e}")))?;
+            }
+        }
+    }
     let mut classes: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
     for u in &uncovered {
         for (k, v) in &u.classes {
@@ -1471,7 +1526,7 @@ fn fail_closed_on_uncovered(units: &[family::Unit]) -> Result<(), ErbccError> {
 }
 
 fn precompute_param_names(
-    erb_root: &Path, units: &[Unit]) -> Result<Vec<Vec<String>>, String> {
+    erb_root: &Path, units: &[Unit]) -> Result<(Vec<Vec<String>>, Vec<i32>), String> {
     let mut by_file: HashMap<&str, Vec<usize>> = HashMap::new();
     for (i, u) in units.iter().enumerate() {
         by_file.entry(u.file.as_str()).or_default().push(i);
@@ -1482,8 +1537,8 @@ fn precompute_param_names(
         &groups,
         crate::pipeline::default_jobs(),
         |_| (),
-        |_i, (file, idxs)| -> Result<Vec<(usize, Vec<String>)>, String> {
-            let mut local: Vec<(usize, Vec<String>)> = Vec::with_capacity(idxs.len());
+        |_i, (file, idxs)| -> Result<Vec<(usize, Vec<String>, i32)>, String> {
+            let mut local: Vec<(usize, Vec<String>, i32)> = Vec::with_capacity(idxs.len());
             let path = erb_root.join(*file);
             let bytes = crate::corpus_cache::read_cow(&path)
                 .map_err(|e| format!("读 {} 失败: {e}", file))?;
@@ -1501,7 +1556,7 @@ fn precompute_param_names(
             let spans = split_line_spans(&text);
             for &i in idxs {
                 let u = &units[i];
-                let names = match find_label_line_at(&text, &spans, u) {
+                let (names, stub_arity) = match find_label_line_at(&text, &spans, u) {
                     Some(label) => {
                         let names = parse_label_param_names(label);
                         if names.is_empty() && u.arity > 0 {
@@ -1510,7 +1565,7 @@ fn precompute_param_names(
                                 u.name, u.line, u.file, label
                             );
                         }
-                        names
+                        (names, kotlin_stub_arity(label))
                     }
                     None => {
                         // 诊断：有参函数才值得占屏（无参函数本就是空表）。
@@ -1520,21 +1575,125 @@ fn precompute_param_names(
                                 u.name, u.line, u.file
                             );
                         }
-                        Vec::new()
+                        (Vec::new(), 0)
                     }
                 };
-                local.push((i, names));
+                local.push((i, names, stub_arity));
             }
             Ok(local)
         },
     )?;
     let mut out: Vec<Vec<String>> = vec![Vec::new(); units.len()];
+    let mut stub_arities: Vec<i32> = vec![0; units.len()];
     for part in per_file {
-        for (i, names) in part {
+        for (i, names, stub_arity) in part {
             out[i] = names;
+            stub_arities[i] = stub_arity;
         }
     }
-    Ok(out)
+    Ok((out, stub_arities))
+}
+
+/// Kotlin `Symbols.scanLabels` 的 `countTypedArgs(rest, j).first`（`argCount`）口径，
+/// 供桩化 unit 复刻 `stubParams(def)` 的 arity：
+/// - 仅当函数名后**紧跟** `(`（无空白）时计参，逗号式头为 0（`Symbols.kt:1158-1160`）；
+/// - 括号内按顶层 `,` 分段、跳过字符串内与嵌套 `()`/`[]`，段非空白才计数
+///   （`Symbols.kt:1766-1828`，未闭合括号时余段也计）。
+fn kotlin_stub_arity(label: &str) -> i32 {
+    let t = label.trim_start_matches('\u{feff}').trim_start();
+    let Some(rest) = t.strip_prefix('@') else {
+        return 0;
+    };
+    let chars: Vec<char> = rest.chars().collect();
+    let is_terminator = |c: char| {
+        matches!(
+            c,
+            ' ' | '\u{3000}'
+                | '.'
+                | '+'
+                | '-'
+                | '*'
+                | '/'
+                | '%'
+                | '='
+                | '!'
+                | '<'
+                | '>'
+                | '|'
+                | '&'
+                | '^'
+                | '~'
+                | '?'
+                | '#'
+                | ')'
+                | '}'
+                | ']'
+                | ','
+                | ':'
+                | '('
+                | '{'
+                | '['
+                | '$'
+                | '\\'
+                | '\''
+                | '"'
+                | '@'
+                | ';'
+                | '\t'
+        )
+    };
+    let mut j = 0usize;
+    while j < chars.len() && !is_terminator(chars[j]) {
+        j += 1;
+    }
+    if chars.get(j) != Some(&'(') {
+        return 0;
+    }
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut total = 0i32;
+    let mut seg = String::new();
+    let push_seg = |seg: &mut String, total: &mut i32| {
+        if seg.chars().any(|c| !c.is_whitespace()) {
+            *total += 1;
+        }
+        seg.clear();
+    };
+    for &c in &chars[j..] {
+        if in_str {
+            if c == '"' {
+                in_str = false;
+            }
+            seg.push(c);
+            continue;
+        }
+        match c {
+            '"' => {
+                in_str = true;
+                seg.push(c);
+            }
+            '(' | '[' => {
+                depth += 1;
+                if depth > 1 {
+                    seg.push(c);
+                }
+            }
+            ')' | ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    push_seg(&mut seg, &mut total);
+                    return total;
+                }
+                if depth > 0 {
+                    seg.push(c);
+                }
+            }
+            ',' if depth == 1 => push_seg(&mut seg, &mut total),
+            _ => seg.push(c),
+        }
+    }
+    push_seg(&mut seg, &mut total);
+    total
 }
 
 /// 逻辑行的字节区间表（零拷贝版 `logical::split_lines`）。
@@ -1732,6 +1891,21 @@ mod tests {
         assert!(stub_param_names(0).is_empty());
         assert!(stub_param_names(-1).is_empty());
         assert_eq!(stub_param_names(3), vec!["ARG0".to_string(), "ARG1".to_string(), "ARG2".to_string()]);
+    }
+
+    #[test]
+    fn kotlin_stub_arity_only_counts_parenthesized_headers() {
+        // `Symbols.scanLabels`: argCount 只在函数名后紧跟 '(' 时计；逗号式为 0。
+        assert_eq!(kotlin_stub_arity("@DIARY_EGG_TEXT_K60, PAGENUM, MODE, PAGECOUNT"), 0);
+        assert_eq!(kotlin_stub_arity("@MESSAGE_TALK(ARG, ARG:1, ARG:2)"), 3);
+        assert_eq!(kotlin_stub_arity("\u{feff}@TALK(ARG, ARG:1=1)"), 2);
+        // countTypedArgs：顶层逗号、引号内逗号、嵌套括号与空白段。
+        assert_eq!(kotlin_stub_arity(r#"@F(A, B=\"x,y\", C(1, 2), D[1, 2])"#), 4);
+        assert_eq!(kotlin_stub_arity("@F(A, , B)"), 2);
+        assert_eq!(kotlin_stub_arity("@F(A, B"), 2); // 括号未闭合容错：余段计
+        // 名字与 '(' 之间有空白的标签在 Symbols 里不计参。
+        assert_eq!(kotlin_stub_arity("@F (A, B)"), 0);
+        assert_eq!(kotlin_stub_arity("@F"), 0);
     }
 
     #[test]

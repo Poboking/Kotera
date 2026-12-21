@@ -453,13 +453,20 @@ impl<'a> StmtParser<'a> {
                     dest_text: String::new(),
                 })
             }
-            LineKind::Sharp => Ok(StmtRecord {
-                class: "SharpStmt",
-                code: "__NULL__".to_string(),
-                arg_text: String::new(),
-                extra: "-".to_string(),
-                dest_text: String::new(),
-            }),
+            LineKind::Sharp => {
+                // Kotlin `LineParser.parseSharpLine` 在切声明名前先用
+                // `lexer.parseSharpLine` 扫整行；坏 `#DIM`（如 `[[`）在此抛 LexError。
+                self.lexer
+                    .parse_sharp_line(content, line_no, "<line>")
+                    .map_err(|e| StmtError::new(line_no, e.column, "", e.message))?;
+                Ok(StmtRecord {
+                    class: "SharpStmt",
+                    code: "__NULL__".to_string(),
+                    arg_text: String::new(),
+                    extra: "-".to_string(),
+                    dest_text: String::new(),
+                })
+            }
         }
     }
 

@@ -21,19 +21,18 @@ use crate::types::{
 ///
 /// ## 逐条遗漏理由（声明在 tsv，理由只写在这里）
 ///
-/// 1. `compile --mode` + `--allow-parse-failures`（R7-PATCH-MOD 的 compat 容错档）：
-///    Rust `compile` 只走 strict「任何解析失败都拒落盘」这一条路（`cmd_compile`），
-///    compat 的 THROW 空体桩、`degraded-slices` manifest 段与容错清单校验一行都没移植
-///    ⇒ 用法行用 `sub` 回落成 `[--limit <N>]` 收尾，说明 8 行（`--mode` 起 5 行 +
-///    `--allow-parse-failures` 3 行）整行 `drop`。
-/// 2. `audit --reachability` / `--reach-out`（R6 的可达性/可移植性报告）：Rust `audit` 只做
+/// 1. `audit --reachability` / `--reach-out`（R6 的可达性/可移植性报告）：Rust `audit` 只做
 ///    「解析期使用点 × 运行期真实命名空间」的未绑定符号审计，不产可达集、不产
 ///    reachability.tsv ⇒ 2 行 `drop`。
-/// 3. `audit --reach-expect` / `--reach-write-expect`（R8-B 的读数基线对拍）：两者都以 R6
+/// 2. `audit --reach-expect` / `--reach-write-expect`（R8-B 的读数基线对拍）：两者都以 R6
 ///    的读数为输入，Rust 侧连带缺 ⇒ 2 行 `drop`。
-/// 4. `audit` 的「退出码」行：Kotlin 版把「可达性读数与基线有漂移」并进 1 档、把「两个基线
+/// 3. `audit` 的「退出码」行：Kotlin 版把「可达性读数与基线有漂移」并进 1 档、把「两个基线
 ///    开关缺 `--reachability` 或互斥同给」并进 2 档；Rust 没这两族开关，照抄就是广告不存在的
 ///    失败档 ⇒ 用 `sub` 回落成不带这两句的旧措辞。
+///
+/// `compile --mode` 与 `--allow-parse-failures` 已在 M7 转正为 Rust 原生实现（strict/compat、
+/// 容错清单闸、degraded-slices 留痕均由 `rustcompile` 承接），因此不再声明为缺口，文案与
+/// 真 Kotlin 基线逐字一致。
 ///
 /// 唯一**不许**动的措辞是 `--allow` 那行与含它的「退出码」行：`--allow` 白名单不是合法 UTF-8
 /// ⇒ 退出码 2 拒绝那一档两腿都有（Kotlin `Main.kt:859-871` 的 `readAllowListText` 走
@@ -47,12 +46,17 @@ pub const USAGE: &str = r#"erbcc - EraBasic 编译器 (eratw-android)
 用法:
   erbcc scan --corpus <ERB目录> [--use-index <lazyloadingfiles.dat>] [--rename <_Rename.csv>] [--out <报告目录>]
   erbcc symbols --corpus <ERB目录> [--json <输出文件>]
-  erbcc compile --corpus <ERB目录> --out <产物目录> [--limit <N>]
+  erbcc compile --corpus <ERB目录> --out <产物目录> [--limit <N>] [--mode strict|compat] [--allow-parse-failures <容错清单>]
   erbcc check --corpus <ERB目录> [--out <产物目录>]
   erbcc audit --corpus <ERB目录> [--game-root <游戏根>] [--out <TSV文件>] [--limit <N>] [--strict] [--allow <白名单>]
   erbcc audit --corpus <ERB目录> [--game-root <游戏根>] --roundtrip [--artifact-dir <产物目录>] [--limit <N>]
   erbcc --help
   erbcc --version
+
+--engine-profile <profile_id>（scan/compile/check/audit 通用，目标引擎档位过滤）:
+  profile_id ∈ EngineProfiles.TARGETS（snake_4981 / em_ee_1824_v22 / v24_1824）；
+  未知 id 退出码 2 并列出支持表。不带此 flag = 零过滤：行为与产物和不带时逐字节一致。
+  check 无过滤面（新鲜度检查不消费档位），仅做参数校验与解析。
 
 symbols 选项（@标签符号表，规约见 specs/loader.md 附录 D）:
   --corpus          游戏数据根（ERB 语料所在目录）
@@ -64,6 +68,14 @@ compile 选项（全量语料 → .erbc 产物 + 确定性 manifest，规约见 
   --corpus      游戏数据根（ERB 语料所在目录）
   --out         产物输出目录（默认 tools/erbcc/erbc-out/；落成 <out>/erbc.v1/{program.erbc,program.meta,manifest.txt}）
   --limit       只编译前 N 个文件（调试用；manifest 会注明，正式产物必须全量）
+  --mode        strict | compat（缺省 strict）
+                strict：任何解析失败都拒落盘（出包默认，防编译器回归被吞）。
+                compat：配合 --allow-parse-failures 使用，清单内失败切片降级为 THROW 空体桩
+                （运行到该函数时抛原版 Lang.Error.CalledFailedFunc 文案，等价原版
+                「该函数不可用」，而不是静默返回默认值）；manifest 追加 degraded-slices 段随包留痕。
+  --allow-parse-failures <清单>
+                容错档清单（每行 `相对路径:行号`，`#` 开头为注释）。仅 --mode compat 接受。
+                清单外的任何失败、或清单项未命中（源已修好/行号漂移）一律退出码 1。
   退出码        0 = 成功并落盘；1 = 编译/构建失败（stderr 逐条给 文件:行号，不落盘）；2 = 参数错误
   侧车          program.meta 是装载期元数据（函数元数据 / #DIM / 标签 / 数据节 / 宏表），
                 与 program.erbc 成对分发；装载侧用 ProgramLoader + BootMetadata.read 一起读。

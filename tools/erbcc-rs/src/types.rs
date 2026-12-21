@@ -31,30 +31,29 @@ pub const ERBC_DIR_NAME: &str = "erbc.v1";
 
 /// 仓库根定位标记候选链（与 `ErbcCompilerDigest.MARKER_RELS` 同源）。
 ///
-/// 顺序即优先级：KMP jvmMain 布局首选；旧 `main` 布局回落。`find_repo_root` 命中任一即认根。
-pub const MARKER_REL: &str = "core-vm/src/jvmMain/kotlin/com/eratw/port/core/compile/ErbProgramCompiler.kt";
+/// 公开仓采用扁平纯 JVM 源集布局：`main` 首选；KMP `jvmMain` 布局保留回落。
+pub const MARKER_REL: &str = "core-vm/src/main/kotlin/com/eratw/port/core/compile/ErbProgramCompiler.kt";
 
-/// 仓库根定位标记候选（顺序即优先级）：[MARKER_REL] 首选，旧 `main` 布局回落。
+/// 仓库根定位标记候选（顺序即优先级）：扁平 `main` 首选，KMP `jvmMain` 回落。
 pub const MARKER_RELS: &[&str] = &[
-    "core-vm/src/jvmMain/kotlin/com/eratw/port/core/compile/ErbProgramCompiler.kt",
     "core-vm/src/main/kotlin/com/eratw/port/core/compile/ErbProgramCompiler.kt",
+    "core-vm/src/jvmMain/kotlin/com/eratw/port/core/compile/ErbProgramCompiler.kt",
 ];
 
 /// 编译器指纹的源码根集合（与 `ErbcCompilerDigest.SOURCE_ROOTS_REL`、buildSrc
-/// `COMPILER_SOURCE_ROOTS` 同值同序）：core-vm KMP commonMain + jvmMain 两棵整树 +
-/// erbcc 驱动整树。每根都必须存在（缺一根 = 判据缺一角，`digest::compiler_digest` 直接报错，
+/// `COMPILER_SOURCE_ROOTS` 同值同序）：公开仓 core-vm 单一主源集整树 + erbcc 驱动整树。
+/// 每根都必须存在（缺一根 = 判据缺一角，`digest::compiler_digest` 直接报错，
 /// 不许静默降级成单根继续算）。
 pub const COMPILER_SOURCE_ROOTS: &[&str] = &[
-    "core-vm/src/commonMain/kotlin",
-    "core-vm/src/jvmMain/kotlin",
+    "core-vm/src/main/kotlin",
     "tools/erbcc/src/main/kotlin",
 ];
 
-/// 引擎版本文件候选（顺序即优先级）：commonMain 首选、jvmMain 次之、旧 `main` 回落。
+/// 引擎版本文件候选（顺序即优先级）：扁平 `main` 首选、KMP `jvmMain`/`commonMain` 回落。
 const VERSION_CANDIDATES: &[&str] = &[
-    "core-vm/src/commonMain/kotlin/com/eratw/port/core/Version.kt",
-    "core-vm/src/jvmMain/kotlin/com/eratw/port/core/Version.kt",
     "core-vm/src/main/kotlin/com/eratw/port/core/Version.kt",
+    "core-vm/src/jvmMain/kotlin/com/eratw/port/core/Version.kt",
+    "core-vm/src/commonMain/kotlin/com/eratw/port/core/Version.kt",
 ];
 
 /// 引擎版本的唯一来源：`Version.kt` 里的 `const val VERSION`。

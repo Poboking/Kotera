@@ -13,11 +13,10 @@
 //!
 //! 匹配是**整行相等**（不做前缀/正则/模糊）。每条 lhs 在基准里必须恰好出现一次、每条 sub 的
 //! rhs 在 USAGE 里必须恰好出现一次 —— 声明腐烂（零次/多次）就红，不靠容错活着。
-//! 为什么允许子集：Kotlin 在 R6 / R7-PATCH-MOD / R8-B 加了 `audit --reach*` 与
-//! `compile --mode`/`--allow-parse-failures`，Rust 侧确实没实现（`src/` 对
-//! `reachability` / `allow-parse-failures` / `degraded` 零命中），于是「Rust help 不广告不存在的
-//! 开关」是事实而不是懒；逐条遗漏理由只写在 `src/cli.rs` 的文件头 KDoc，不写进 tsv（免得把说明
-//! 混进判据）。
+//! 为什么允许子集：Kotlin 在 R6 / R8-B 加的 `audit --reach*` 在 Rust 侧仍未实现，于是
+//! 「Rust help 不广告不存在的开关」是事实而不是懒；逐条遗漏理由只写在 `src/cli.rs` 的文件头
+//! KDoc，不写进 tsv（免得把说明混进判据）。`compile --mode`/`--allow-parse-failures` 已转正为
+//! Rust 原生实现，不再落在子集表里。
 //!
 //! 三条判别力（除应用式对拍之外，专防「悄悄漂移」）：
 //!
@@ -25,8 +24,10 @@
 //! 2. [kotlin_flags_absent_from_usage_are_exactly_the_declared_gap]：
 //!    `flags(基准) \ flags(USAGE)` 恰等于被 drop/sub 掉的行所声明的参数名集合 ——
 //!    Kotlin 新增开关而 Rust 既不支持也不声明 ⇒ 红；
-//! 3. [unimplemented_switches_are_rejected_with_exit_2]：六个未实现开关逐个交给 `cli::run`
-//!    ⇒ 退出码 2（参数错误档）——「help 里没有 = 真不接受」，也挡住「悄悄接受却不写进 help」。
+//! 3. [unimplemented_audit_switches_are_rejected_with_exit_2]：四个未实现的 audit 开关逐个交给
+//!    `cli::run` ⇒ 退出码 2（参数错误档）——「help 里没有 = 真不接受」，也挡住「悄悄接受却不写进 help」。
+//! 4. [compile_compat_arguments_fail_closed_before_kernel]：已转正的 compile 档参数在起 kernel
+//!    之前逐条校验，缺值/未知档/缺清单/strict 带清单/清单不存在一律退 2 且不落产物。
 //!
 //! ## 已知且上报的 JVM 环境差
 //!
@@ -351,23 +352,22 @@ fn kotlin_flags_absent_from_usage_are_exactly_the_declared_gap() {
     );
 }
 
-/// 判别力 3：**不广告不支持** —— 六个未实现开关逐个交给 `cli::run`，退出码必须是 2（参数错误档）。
+/// 判别力 3：**不广告不支持** —— 四个未实现的 audit 开关逐个交给 `cli::run`，退出码必须是 2（参数错误档）。
 ///
 /// 参数面在起 kernel 之前就判（`cmd_audit`/`cmd_compile` 的「无法识别的 … 参数」分支），
 /// 所以这里不会拉起 JVM。两形态都钉：裸开关（`args[0]` 位）与子命令后的开关位 ——
 /// 后者才是玩家真会敲的形状，也挡住「在子命令里悄悄接受却不写进 help」。
 #[test]
-fn unimplemented_switches_are_rejected_with_exit_2() {
-    // Kotlin 有、Rust 没实现的那六个（`src/` 对 reachability/allow-parse-failures/degraded 零命中）。
+fn unimplemented_audit_switches_are_rejected_with_exit_2() {
+    // Kotlin 有、Rust 未实现的四个可达性开关。
     let audit_switches = [
         "--reachability",
         "--reach-out",
         "--reach-expect",
         "--reach-write-expect",
     ];
-    let compile_switches = ["--mode", "--allow-parse-failures"];
 
-    for sw in audit_switches.iter().chain(compile_switches.iter()) {
+    for sw in audit_switches.iter() {
         assert_eq!(
             run(&[sw]),
             2,
@@ -385,14 +385,33 @@ fn unimplemented_switches_are_rejected_with_exit_2() {
             "audit {sw} 未实现 ⇒ 必须是参数错误档（help 里没有 = 真不接受），不许悄悄接受"
         );
     }
-    for sw in compile_switches {
-        assert_eq!(
-            run(&["compile", "--corpus", &corpus, "--out", &out.to_string_lossy(), sw]),
-            2,
-            "compile {sw} 未实现 ⇒ 必须是参数错误档（help 里没有 = 真不接受），不许悄悄接受"
-        );
-    }
     assert!(!out.exists(), "参数错误档不许落任何产物：{out:?}");
+}
+
+/// 判别力 4：compile 的 compat/fail-closed 参数在起 kernel 之前就校验；非法组合退 2 且不落产物。
+/// Kotlin Main.kt:549-565：--mode 缺值、未知档、compat 缺清单、strict 带清单均为参数错误。
+/// 清单不存在在 Rust `parse_compile_args`（cmd_compile.rs:574）同归 Usage（退 2），不等到编译期。
+#[test]
+fn compile_compat_arguments_fail_closed_before_kernel() {
+    let corpus = golden_corpus().to_string_lossy().into_owned();
+    let out = manifest_dir().join("target/cli-contract-compile-compat-fail-closed");
+    let _ = std::fs::remove_dir_all(&out);
+    let out_s = out.to_string_lossy().into_owned();
+    let missing = manifest_dir().join("tests/data/rust-cli-surface/nope-compile-allowlist.tsv");
+    let _ = std::fs::remove_file(&missing);
+    let missing_s = missing.to_string_lossy().into_owned();
+
+    let cases: Vec<Vec<&str>> = vec![
+        vec!["compile", "--corpus", &corpus, "--out", &out_s, "--mode"],
+        vec!["compile", "--corpus", &corpus, "--out", &out_s, "--mode", "bogus"],
+        vec!["compile", "--corpus", &corpus, "--out", &out_s, "--mode", "compat"],
+        vec!["compile", "--corpus", &corpus, "--out", &out_s, "--allow-parse-failures", &missing_s],
+        vec!["compile", "--corpus", &corpus, "--out", &out_s, "--mode", "compat", "--allow-parse-failures", &missing_s],
+    ];
+    for args in &cases {
+        assert_eq!(run(args), 2, "非法 compile 参数必须 fail-closed 退 2：{args:?}");
+        assert!(!out.exists(), "参数校验失败不许落任何产物：{out:?}");
+    }
 }
 
 /// ①（rust-cli-polish）：USAGE 必须**自己就说明**「`--allow` 白名单不是合法 UTF-8 ⇒ 退 2」。
@@ -406,7 +425,7 @@ fn unimplemented_switches_are_rejected_with_exit_2() {
 fn usage_states_allow_non_utf8_rejected_with_exit_2() {
     let allow_line = cli::USAGE
         .lines()
-        .find(|l| l.starts_with("  --allow"))
+        .find(|l| l.starts_with("  --allow "))
         .expect("USAGE 里要有 --allow 那行");
     assert!(
         allow_line.contains("不是合法 UTF-8") && allow_line.contains("退出码 2 拒绝"),

@@ -24,7 +24,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::args::{
-    self, ArraySortArg, AssignInfo, ColorArg, DtColumnArg, HtmlSplitArg, SBuild, SBuilt, SArg, SplitArg, SpInputsArg, SpTInputsArg, VarSetArg,
+    self, print_kind, ArraySortArg, AssignInfo, ColorArg, DtColumnArg, HtmlSplitArg, PrintKind, SBuild, SBuilt, SArg, SplitArg, SpInputsArg,
+    SpTInputsArg, VarSetArg,
 };
 use crate::expr::{self, CaseExpr, CaseKind, Expr, FormConv, FormPart, LooseTables, OperandType, Resolver};
 use crate::instr_args;
@@ -34,13 +35,13 @@ use crate::ir::{
   Stmt, StmtBody, NONE, NONE_REF,
 };
 use crate::lexer::OperatorCode;
-use crate::lexer::{LexerConfig, LineKind};
+use crate::lexer::{flag, CharStream, ErbLexer, FormEnd, LexEnd, LexerConfig, LineKind};
 use crate::logical::{read_all_lines, LogicalLineReader};
 use crate::shard_relocation::{
     relink_pool_slots, LocalConstPool, LocalExprPool, LocalStmtArena, LocalStmtPool, LocalStringPool,
     PoolMaps, StmtMaps, UnitPools,
 };
-use crate::stmt::{FunctionTables, PrintSpec, StmtParser};
+use crate::stmt::{FunctionTables, PrintSpec, StmtParser, StmtRecord};
 use crate::tables::OpcodeTable;
 
 /// 一条源语句（本批族：PRINT / ASSIGN / RETURN / RETURNF / IF 族 / SELECTCASE 族）。
@@ -392,7 +393,9 @@ pub struct CollectOptions {
 }
 
 /// 一条解析/词法失败（`CompileFailure(file, line, message)` 的 Rust 投影）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// 经 `parse_cache`（bincode）随文件持久化，故带 serde 派生。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ParseFailure {
     pub file: String,
     /// 0 基行号（与 Kotlin `CompileFailure.line` 同口径）。
@@ -408,7 +411,8 @@ pub struct CollectOutcome {
     /// 被整体禁载的 ERB 文件（装载序）。
     pub disabled_files: Vec<String>,
     /// 桩化 unit 的 (file, line)：poisoned THROW 桩 + 禁载空体桩。
-    /// 形参名按 Kotlin `stubParams` 口径（ARG0..）覆盖。
+    /// Kotlin 桩化路径 `compileOne(..., paramRefs=emptyList(), stubParams(def))`
+    /// ⇒ `FunctionInfo.paramNames=[]`，arity 取 `stubParams(def)` 的括号式 `argCount`。
     pub stub_units: Vec<(String, i32)>,
 }
 
@@ -464,8 +468,8 @@ fn push_throw_stub(u: &mut Unit) {
 
 /// WAVE-18：编译期（probe/emit）异常的单函数降级桩 —— 对应 Kotlin `CorpusCompile.compileOne`
 /// 的 catch 分支（`CorpusCompile.kt:1334-1372`）：清空函数体，兼容档入口 THROW（调用时抛
-/// `CalledFailedFunc` 文案）、严格档空体（`RETURNF 0`/隐式返回）。形参名由调用方按
-/// `stubParams` 口径（ARG0..）覆盖。
+/// `CalledFailedFunc` 文案）、严格档空体（`RETURNF 0`/隐式返回）。编译期降级保留原
+/// `paramRefs`；poison/禁载桩才由调用方清空 `paramNames` 并按 `stubParams(def)` 改 arity。
 pub fn degrade_unit_stub(u: &mut Unit, compat: bool) {
     clear_body_for_stub(u);
     if compat {
@@ -1394,7 +1398,8 @@ fn collect_impl(
     // 全量墙钟 20.3 s vs 无缓存 23.0 s（同机同负载），峰值工作集两者都在 6.3–7.1 GB
     // （大头是 pack 映射与 400 MB 产物写盘的页缓存，不是 units）。
     // 仍保留 `ERBCC_PARSE_CACHE=0` 逃生门：内存更紧的机器或对拍取证时可显式关掉。
-    // WAVE-18：兼容档（毒化切片）与禁载规则不走 parse 缓存（缓存里不含 failures / 桩）。
+    // WAVE-18：兼容档（毒化切片）与禁载规则不走 parse 缓存。W3（parse-v5）起条目随 units
+    // 持久化 `failures` 与 `stub_units`，严格档命中与全量重解析逐项等价；兼容档仍走直算。
     let cache_on = std::env::var("ERBCC_PARSE_CACHE").map_or(true, |v| v != "0")
         && !opts.compat
         && opts.disable_rules.is_empty();
@@ -1416,7 +1421,7 @@ fn collect_impl(
         if got.is_some() {
             hits += 1;
         }
-        slots.push(got.map(|units| ParsedFile { units, failures: Vec::new(), stub_units: Vec::new() }));
+        slots.push(got.map(|(units, failures, stub_units)| ParsedFile { units, failures, stub_units }));
     }
     tm.lap("parse-cache");
     let miss_idx: Vec<usize> = (0..files.len()).filter(|&i| slots[i].is_none()).collect();
@@ -1450,15 +1455,21 @@ fn collect_impl(
     // 落盘：仅在**有未命中**时重写（全命中不产生一次 200 MB 级序列化）；借用式序列化，
     // 不为写缓存深拷贝 3.3 M 条语句。
     if cache_on && !miss_idx.is_empty() {
-        let entries: Vec<(&str, &str, &[Unit])> = rels
+        let entries: Vec<(&str, &str, &[Unit], &[ParseFailure], &[(String, i32)])> = rels
             .iter()
             .enumerate()
             .filter_map(|(i, rel)| {
-                let units = &slots[i].as_ref()?.units;
+                let slot = slots[i].as_ref()?;
                 if shas[i].is_empty() {
                     return None;
                 }
-                Some((rel.as_str(), shas[i].as_str(), units.as_slice()))
+                Some((
+                    rel.as_str(),
+                    shas[i].as_str(),
+                    slot.units.as_slice(),
+                    slot.failures.as_slice(),
+                    slot.stub_units.as_slice(),
+                ))
             })
             .collect();
         // 只重写被改到的分片：单文件改动的缓存写回 ≈ 20 MB，不是 644 MB。
@@ -1724,18 +1735,15 @@ fn parse_one_file(
             Ok(Some(l)) => l,
             Ok(None) => break,
             Err(e) => {
-                if compat {
-                    out.failures.push(ParseFailure {
-                        file: rel.clone(),
-                        line: e.line_no,
-                        message: format!("词法错误 {}", e.message),
-                    });
-                    if cur.is_some() {
-                        cur_poisoned = true;
-                    }
-                    continue;
+                out.failures.push(ParseFailure {
+                    file: rel.clone(),
+                    line: e.line_no,
+                    message: format!("词法错误 {}", e.message),
+                });
+                if cur.is_some() {
+                    cur_poisoned = true;
                 }
-                return Err(format!("{rel}: {e}"));
+                continue;
             }
         };
         // TRY*LIST 块先行消费：整块不上 push_stmt 的一般分派。
@@ -1793,17 +1801,14 @@ fn parse_one_file(
                             "{rel}:{} TRY*LIST 不能嵌套（{} 块内出现 {}，ErbProgramCompiler.kt:3400）",
                             line.line_no, opener, code
                         );
-                        if compat {
-                            out.failures.push(ParseFailure {
-                                file: rel.clone(),
-                                line: line.line_no,
-                                message: nested_msg,
-                            });
-                            cur_poisoned = true;
-                            try_list = None;
-                            continue;
-                        }
-                        return Err(nested_msg);
+                        out.failures.push(ParseFailure {
+                            file: rel.clone(),
+                            line: line.line_no,
+                            message: nested_msg,
+                        });
+                        cur_poisoned = true;
+                        try_list = None;
+                        continue;
                     }
                     try_list = Some((opener, targets));
                     continue;
@@ -1829,8 +1834,11 @@ fn parse_one_file(
                         clear_body_for_stub(&mut u);
                         if compat {
                             push_throw_stub(&mut u);
-                            out.stub_units.push((u.file.clone(), u.line));
                         }
+                        // strict 毒化切片也是空体 + `stubParams(def)` 口径（Kotlin
+                        // `CorpusCompile.kt:1420-1430`）；stub_units 只标「按桩形参编译」，
+                        // THROW 与是否写 degraded-slices 才由 compat/failures 决定。
+                        out.stub_units.push((u.file.clone(), u.line));
                     }
                     out.units.push(u);
                     cur_poisoned = false;
@@ -1844,6 +1852,24 @@ fn parse_one_file(
             }
             LineKind::Sharp => {
                 if let Some(u) = cur.as_mut() {
+                    let sharp_preview = utf16_preview(&line.content, 120);
+                    if let Err(err) =
+                        parser.parse_logical_line(&line.content, LineKind::Sharp, line.line_no)
+                    {
+                        out.failures.push(ParseFailure {
+                            file: rel.clone(),
+                            line: line.line_no,
+                            message: format!(
+                                "语句解析错误(行:{},列:{}){}: {} | {sharp_preview}",
+                                err.line + 1,
+                                err.col,
+                                err.name,
+                                err.message
+                            ),
+                        });
+                        cur_poisoned = true;
+                        continue;
+                    }
                     if sharp_attach {
                         apply_sharp(u, &line.content);
                         // 私有声明同时注入语句层符号器：漏了它，`#DIMS L_CALL` 的
@@ -1876,21 +1902,37 @@ fn parse_one_file(
                     let preview = utf16_preview(&line.content, 120);
                     let raw = std::mem::take(&mut line.content);
                     match rec {
-                        Ok(rec) => push_stmt(u, &rec, raw, line.line_no, lt, lt_g, funcs, ops, cfg, emit_methods),
-                        Err(err) => {
-                            if compat {
+                        Ok(rec) => {
+                            let before = u.unsupported;
+                            push_stmt(u, &rec, raw, line.line_no, lt, lt_g, funcs, ops, cfg, emit_methods);
+                            if let Some(message) = stmt_lexer_error(&rec, cfg, line.line_no) {
+                                if u.unsupported > before {
+                                    rollback_unsupported(u, &rec);
+                                }
                                 out.failures.push(ParseFailure {
                                     file: rel.clone(),
                                     line: line.line_no,
                                     message: format!(
                                         "语句解析错误(行:{},列:{}){}: {} | {preview}",
-                                        err.line + 1, err.col, err.name, err.message
+                                        line.line_no + 1,
+                                        0,
+                                        rec.class,
+                                        message
                                     ),
                                 });
                                 cur_poisoned = true;
-                            } else {
-                                note_unsupported(u, "解析失败", "-");
                             }
+                        }
+                        Err(err) => {
+                            out.failures.push(ParseFailure {
+                                file: rel.clone(),
+                                line: line.line_no,
+                                message: format!(
+                                    "语句解析错误(行:{},列:{}){}: {} | {preview}",
+                                    err.line + 1, err.col, err.name, err.message
+                                ),
+                            });
+                            cur_poisoned = true;
                         }
                     }
                 }
@@ -1910,21 +1952,37 @@ fn parse_one_file(
                 let preview = utf16_preview(&line.content, 120);
                 let raw = std::mem::take(&mut line.content);
                 match rec {
-                    Ok(rec) => push_stmt(u, &rec, raw, line.line_no, lt, lt_g, funcs, ops, cfg, emit_methods),
-                    Err(err) => {
-                        if compat {
+                    Ok(rec) => {
+                        let before = u.unsupported;
+                        push_stmt(u, &rec, raw, line.line_no, lt, lt_g, funcs, ops, cfg, emit_methods);
+                        if let Some(message) = stmt_lexer_error(&rec, cfg, line.line_no) {
+                            if u.unsupported > before {
+                                rollback_unsupported(u, &rec);
+                            }
                             out.failures.push(ParseFailure {
                                 file: rel.clone(),
                                 line: line.line_no,
                                 message: format!(
                                     "语句解析错误(行:{},列:{}){}: {} | {preview}",
-                                    err.line + 1, err.col, err.name, err.message
+                                    line.line_no + 1,
+                                    0,
+                                    rec.class,
+                                    message
                                 ),
                             });
                             cur_poisoned = true;
-                        } else {
-                            note_unsupported(u, "解析失败", "-");
                         }
+                    }
+                    Err(err) => {
+                        out.failures.push(ParseFailure {
+                            file: rel.clone(),
+                            line: line.line_no,
+                            message: format!(
+                                "语句解析错误(行:{},列:{}){}: {} | {preview}",
+                                err.line + 1, err.col, err.name, err.message
+                            ),
+                        });
+                        cur_poisoned = true;
                     }
                 }
             }
@@ -1941,8 +1999,12 @@ fn parse_one_file(
             clear_body_for_stub(&mut u);
             if compat {
                 push_throw_stub(&mut u);
-                out.stub_units.push((u.file.clone(), u.line));
             }
+            // Kotlin `CorpusCompile.kt:1420-1430`：毒化切片无论 strict/compat 都走
+            // `compileOne(..., stubParams(def))` ⇒ strict 也只是空体，但 arity/paramNames
+            // 仍按 stub 口径收；只有 compat 额外加 THROW。stub_units 是桩化口径标记，
+            // 不是 degraded-slices 是否写 manifest 的判据（后者看 failures/--mode）。
+            out.stub_units.push((u.file.clone(), u.line));
         }
         out.units.push(u);
     }
@@ -2580,6 +2642,75 @@ fn note_unsupported(u: &mut Unit, class: &str, code: &str) {
     u.unsupported += 1;
     let key = if code.is_empty() || code == "__NULL__" { class.to_string() } else { format!("{class}/{code}") };
     *u.classes.entry(key).or_insert(0) += 1;
+}
+
+/// 与本条未支持语句同源的词法失败是否就是 Kotlin 侧会记的 `ParseFailure`。
+///
+/// PRINT 族必须按 [`PrintKind`] 走 Kotlin 同款参数构造：`PRINTFORM*` 是 FORM 串
+/// （`ArgBuilders.kt:66` → `formStr` → `analyseFormattedString`），`PRINTS*` 才整段
+/// 当表达式；`PRINTV*` 带 `PRINT_V`；`PRINT`/`PRINTL`/`PRINTW` 原文直取，连词法都不跑。
+/// 不能把 FORM 原文整段丢进表达式 lexer：开头的 `"` 会进入字符串模式，把 `%…%` / `\@…\@`
+/// 子词里的 `[[` 藏掉（K10 全量残差 4 条即此）。
+fn stmt_lexer_error(rec: &StmtRecord, cfg: &LexerConfig, line_no: i32) -> Option<String> {
+    let kind = if rec.class == "PrintStmt" { print_kind(&rec.code) } else { None };
+    if rec.class == "PrintStmt" {
+        match kind {
+            // 原文直取串（PRINT / PRINTL / PRINTW …）：Kotlin `str(nullable=true)` 不跑 lexer。
+            Some(PrintKind::StrNullable) | None => return None,
+            _ => {}
+        }
+    }
+    if std::env::var_os("ERATW_LEXDBG").is_some() {
+        static CNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = CNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if n < 8 {
+            eprintln!(
+                "LEXDBG n={n} class={:?} code={:?} arg={:?} dest={:?}",
+                rec.class, rec.code, rec.arg_text, rec.dest_text
+            );
+        }
+    }
+    if matches!(kind, Some(PrintKind::FormStrNullable)) {
+        let text = &rec.arg_text;
+        if !text.contains("[[") && !text.contains('%') && !text.contains("\\@") {
+            return None;
+        }
+        let lexer = ErbLexer::new(cfg.clone());
+        let mut st = CharStream::new(text);
+        return match lexer.analyse_formatted_string(&mut st, FormEnd::EoL, false, line_no) {
+            Ok(_) => None,
+            Err(err) => Some(err.message),
+        };
+    }
+    let lex_flag = if matches!(kind, Some(PrintKind::PrintV)) { flag::PRINT_V } else { flag::NONE };
+    for text in [&rec.arg_text, &rec.dest_text] {
+        if !text.contains("[[") {
+            continue;
+        }
+        let lexer = ErbLexer::new(cfg.clone());
+        let mut st = CharStream::new(text);
+        if let Err(err) = lexer.analyse(&mut st, LexEnd::EoL, lex_flag, line_no) {
+            return Some(err.message);
+        }
+    }
+    None
+}
+
+/// `push_stmt` 因参数解析失败记下 `unsupported` 后，词法失败应改记 `ParseFailure`；
+/// 把刚记的未支持计数与类计数减回去，避免同一行同时进两本账。
+fn rollback_unsupported(u: &mut Unit, rec: &StmtRecord) {
+    let key = if rec.code.is_empty() || rec.code == "__NULL__" {
+        rec.class.to_string()
+    } else {
+        format!("{}/{}", rec.class, rec.code)
+    };
+    if let Some(n) = u.classes.get_mut(&key) {
+        *n -= 1;
+        if *n == 0 {
+            u.classes.remove(&key);
+        }
+    }
+    u.unsupported -= 1;
 }
 
 /// `Symbols.IDENT_TERMINATORS`（标签名遇到即止）。
@@ -10763,8 +10894,9 @@ $TOP
         assert!(!ok.stmts.is_empty(), "无毒化切片照常编译");
     }
 
-    /// WAVE-18 反向证明：同一样本走严格档（compat=false）时失败不记入 degraded-slices，
-    /// 也不生成 THROW 桩。
+    /// WAVE-18 反向证明：同一样本走严格档（compat=false）时保留失败读数、切片清成
+    /// 空体（Kotlin `degradedBody` 的非 compat 分支），不生成 THROW 桩，但仍按
+    /// `stubParams(def)` 口径标桩（arity/paramNames 与 compat 相同）。
     #[test]
     fn w18_strict_has_no_degraded_slices_or_throw_stub() {
         let out = collect_opts_fixture(
@@ -10772,10 +10904,11 @@ $TOP
             &[("t.ERB", "@BAD\n)oops\n@OK\nRETURN 0\n")],
             &CollectOptions::default(),
         );
-        assert!(out.failures.is_empty(), "严格档不产 degraded-slices 条目");
-        assert!(out.stub_units.is_empty(), "严格档不产降级切片");
+        assert!(!out.failures.is_empty(), "严格档仍记录解析失败（由 Main 退非零）");
+        assert_eq!(out.stub_units.len(), 1, "严格档毒化切片仍走 stubParams 口径");
         let bad = out.units.iter().find(|u| u.name == "BAD").expect("BAD 单元");
         assert!(!bad.stmts.iter().any(|s| s.raw == "THROW"), "严格档不植入 THROW 桩");
+        assert!(bad.stmts.is_empty(), "严格档毒化切片降为空体");
     }
 
     /// WAVE-18 测试夹具：临时语料目录 + 指定 CollectOptions 走 collect_impl。
