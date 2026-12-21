@@ -3,16 +3,26 @@
 //! 判据（`src/incremental.rs` 的模块 doc）：**存在一组文件，改动其中任意一个之后，
 //! 未改动文件对应的产物区间逐字节不变。**
 //! 本闸不论证「省了几秒」，只跑真编译、真比对，把这条判据打成红：
-//! 探针语料里 **从不编辑** 的 `inc_b.ERB`（函数 `IFB_ONE` / `IFB_TWO`）的指令区间，
-//! 在只改前档 `inc_a.ERB`（或只改 ERH、或新增一个文件）之后**内容就变了**，不只是位置平移。
+//! 探针语料里 **从不编辑** 的 `CHARA_LIST.ERB`（函数 `IFB_ONE` / `IFB_TWO`）的指令区间，
+//! 在只改前档 `BATTLE.ERB`（或只改 ERH、或前置新增一个文件）之后**内容就变了**，不只是位置平移。
 //!
 //! ## 探针语料与变体
 //!
-//! `tests/data/rust-incremental/corpus/ERB/` 是三档 ERB + 一档 ERH（装载序
-//! `inc_a` < `inc_b` < `inc_c`；ERH 走独立序）。`variants/<tag>/` 是**覆盖层**：
-//! 同名文件覆盖基准档，新文件即「语料新增」，`__delete__.lst` 每行一个要删掉的文件名。
-//! 每个变体各自跑一次**真编译**（Rust 编排腿 `cmd_compile::execute`：真 JVM kernel +
-//! 真清单函数），产物落在 `tools/erbcc-rs/build/incremental/<tag>-<pid>/out/erbc.v1/`。
+//! 探针文件名全部复用冻结键表内的**真实语料 basename**（严格装载序 fail-closed，不往键表补
+//! `inc_*`），角色与真实键序对齐：
+//!
+//! | 探针角色 | 复用 basename | 冻结键序位置 | 用途 |
+//! |---|---|---|---|
+//! | 前档 A | `BATTLE.ERB` | 先于观测档 | p1/p2/p3 改动它，牵动后档 B/C |
+//! | 观测档 B | `CHARA_LIST.ERB` | 中段 | 从不编辑，承载 `IFB_ONE`/`IFB_TWO` 观测区间 |
+//! | 末档 C | `COMMON_HTML.ERB` | 后于观测档 | p5 只改装载序末档、p7 整档删除 |
+//! | ERH 档 | `DIM.ERH` | 独立 ERH 序 | p4 改 `#DIM CONST` 常量 |
+//! | 前置新增 | `ANOTHER_TALK.ERB` | 排在 `BATTLE.ERB` 之前 | p6_fileadd 前置加件，后档全体位移 |
+//!
+//! `variants/<tag>/` 是**覆盖层**：同名文件覆盖基准档，新文件即「语料新增」，`__delete__.lst`
+//! 每行一个要删掉的文件名。每个变体各自跑一次**真编译**（`cmd_compile::execute_in_process`
+//! 显式 `--kotlin` 走真 JVM kernel 腿 + 真清单函数；不走 Rust-only 链，避免进程内语料缓存
+//! 把改后的源文件读成编译期旧值），产物落在 `tools/erbcc-rs/build/incremental/<tag>-<pid>/out/erbc.v1/`。
 //!
 //! ## 读数登记
 //!
@@ -31,7 +41,7 @@ use erbcc_rs::types::absolutize;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-/// 观测对象：来自**从不编辑**的 `inc_b.ERB`。
+/// 观测对象：来自**从不编辑**的 `CHARA_LIST.ERB`。
 const OBSERVED: &str = "IFB_ONE";
 
 fn repo_root() -> PathBuf {
@@ -110,7 +120,8 @@ fn compile_tag(tag: &str) -> Probe {
     let out = absolutize(&work.join("out"));
     let erb_root = absolutize(&corpus.join("ERB"));
     let _guard = compile_lock().lock().unwrap_or_else(|e| e.into_inner());
-    let code = cmd_compile::execute(&[
+    let code = cmd_compile::execute_in_process(&[
+        "--kotlin".to_string(),
         "--corpus".to_string(),
         erb_root.to_string_lossy().into_owned(),
         "--out".to_string(),
@@ -195,6 +206,72 @@ fn reading_for(tag: &str) -> Reading {
 fn sha256_of(path: &Path) -> String {
     let raw = std::fs::read(path).unwrap_or_else(|e| panic!("读产物失败 {path:?}: {e}"));
     erbcc_rs::types::sha256_hex(&raw)
+}
+
+/// 登记物里的探针顺序（与 `probe-readings.txt` 数据行同序）。
+const REGEN_TAGS: [&str; 11] = [
+    "base", "p1_comment", "p2_strswap", "p2_stradd", "p2_stmtadd", "p3_funcadd",
+    "p3_funcdel", "p4_erhconst", "p5_lastfile", "p6_fileadd", "p7_filedel",
+];
+
+/// 重生成 `probe-readings.txt`：环境变量 `ERBCC_RS_REGEN_INCREMENTAL=1` 才写盘，
+/// `dry` 只打印现跑读数；未置位直接跳过（默认闸行为不变，不是测试豁免入口）。
+#[test]
+#[ignore = "探针登记物重生成闸；ERBCC_RS_REGEN_INCREMENTAL=1 才写盘"]
+fn regen_probe_readings() {
+    let mode = std::env::var("ERBCC_RS_REGEN_INCREMENTAL").unwrap_or_default();
+    if mode.is_empty() {
+        eprintln!("regen_probe_readings：ERBCC_RS_REGEN_INCREMENTAL 未置位 ⇒ 跳过");
+        return;
+    }
+    if mode != "1" && mode != "dry" {
+        panic!("ERBCC_RS_REGEN_INCREMENTAL 只吃 1（写盘）或 dry（打印），实为 {mode:?}");
+    }
+    let mut rows: Vec<String> = Vec::new();
+    for tag in REGEN_TAGS {
+        let probe = compile_tag(tag);
+        let dir = probe.artifact_dir();
+        let erbc = std::fs::read(probe.erbc()).expect("读 erbc");
+        let stmt = std::fs::read(dir.join("program.stmt.idx")).expect("读 stmt.idx");
+        let meta = std::fs::read(dir.join("program.meta")).expect("读 meta");
+        let fns = incremental::function_regions(&probe.erbc()).expect("读函数区间");
+        let obs = fns
+            .iter()
+            .find(|f| f.name == OBSERVED)
+            .expect("产物里没有观测函数");
+        rows.push(format!(
+            "{tag}|{}|{}|{}|{}|{}|{}|{}|{}",
+            erbc.len(),
+            erbcc_rs::types::sha256_hex(&erbc),
+            stmt.len(),
+            erbcc_rs::types::sha256_hex(&stmt),
+            erbcc_rs::types::sha256_hex(&meta),
+            obs.code_start,
+            obs.code_end - obs.code_start,
+            obs.code_sha256,
+        ));
+        println!(
+            "REGEN {tag}: erbc {} stmt {} IFB_ONE [{},{})",
+            erbc.len(),
+            stmt.len(),
+            obs.code_start,
+            obs.code_end
+        );
+    }
+    let path = data_dir().join("probe-readings.txt");
+    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    let header: Vec<String> = existing
+        .lines()
+        .filter(|l| l.starts_with('#') || l.starts_with("tag|"))
+        .map(str::to_string)
+        .collect();
+    let out = [header.join("\n"), rows.join("\n")].join("\n") + "\n";
+    if mode == "1" {
+        std::fs::write(&path, out).expect("写回 probe-readings.txt");
+        println!("已写回 {path:?}（{} 行读数）", rows.len());
+    } else {
+        println!("--- dry 读数 ---\n{out}");
+    }
 }
 
 /// 断言探针产物的三件套摘要 + 观测函数区间都等于登记值，并把读数原样打到 stdout。
@@ -315,7 +392,7 @@ fn 判据不成立_只改前档就让未改动文件的指令内容位移() {
         assert_eq!(b[field], want_variant, "探针 {tag}：变体侧 {what} 的读数与登记不符");
 
         // 可执行判据：每个探针的变更集都是非空 ⇒ 都必须判「产物层不可行」。
-        let plan = plan_of(&["ERB/inc_a.ERB"], &[], &[]);
+        let plan = plan_of(&["ERB/BATTLE.ERB"], &[], &[]);
         assert!(
             !incremental::probe_stability(&plan).expect("probe_stability 不吃 I/O，不该报红"),
             "探针 {tag}：非空变更集必须判产物层不可行"
@@ -415,7 +492,7 @@ fn 注释类改动容器逐字节相同_但判据不可用它反证() {
     }
     // 可执行判据为什么不能靠它：ChangePlan 只看得到「sha 变了」，看不到「变的是注释」。
     assert!(
-        !incremental::probe_stability(&plan_of(&["ERB/inc_a.ERB"], &[], &[])).unwrap(),
+        !incremental::probe_stability(&plan_of(&["ERB/BATTLE.ERB"], &[], &[])).unwrap(),
         "非空变更集一律判不可行：注释类改动是唯一反例，而识别它必须先付解析成本"
     );
     assert!(
@@ -452,12 +529,12 @@ fn erh_常量改动_容器不变但侧车把后档尺寸读数锁死() {
     println!("PROBE p4_erhconst: 侧车基准行 {base_line}");
     println!("PROBE p4_erhconst: 侧车变体行 {var_line}");
     assert!(
-        base_line.ends_with(" 3 \"inc_b.ERB:2\"") && var_line.ends_with(" 4 \"inc_b.ERB:2\""),
+        base_line.ends_with(" 3 \"CHARA_LIST.ERB:2\"") && var_line.ends_with(" 4 \"CHARA_LIST.ERB:2\""),
         "KKC 3→4 应把 {OBSERVED} 的尺寸读数从 3 折成 4（实测读数），实为：{base_line} / {var_line}"
     );
     assert_eq!(
         base_line,
-        "function 2 3 \"IFB_ONE\" \"IFB_ONE\" 0 0 0 0 3 \"inc_b.ERB:2\"",
+        "function 2 3 \"IFB_ONE\" \"IFB_ONE\" 0 0 0 0 3 \"CHARA_LIST.ERB:2\"",
         "侧车基准行的实测读数与登记不符"
     );
 }
@@ -529,24 +606,24 @@ fn 台账变更集把修改新增删除各自归位() {
     let plan = incremental::diff_against_ledger(&ledger, &corpus).expect("台账比对报红");
     assert!(plan.is_empty(), "同一份磁盘自比应无变更，实为 {} 条", plan.total());
 
-    // 1) 修改：给 inc_a.ERB 追加一行注释（内容寻址必须抓到，哪怕产物字节不动）。
-    let a = corpus.join("ERB/inc_a.ERB");
-    let mut body = std::fs::read_to_string(&a).expect("读 inc_a");
+    // 1) 修改：给 BATTLE.ERB（前档）追加一行注释（内容寻址必须抓到，哪怕产物字节不动）。
+    let a = corpus.join("ERB/BATTLE.ERB");
+    let mut body = std::fs::read_to_string(&a).expect("读 BATTLE.ERB");
     body.push_str("; 台账用的一行注释\n");
-    std::fs::write(&a, body).expect("写 inc_a");
-    // 2) 新增：多一个 ERB 文件。
-    std::fs::write(corpus.join("ERB/inc_zz.ERB"), "@IFZ\n\tPRINTL Z-STR\n").expect("新增文件");
+    std::fs::write(&a, body).expect("写 BATTLE.ERB");
+    // 2) 新增：多一个 ERB 文件（真实表 basename，排在观测档之前）。
+    std::fs::write(corpus.join("ERB/ANOTHER_TALK.ERB"), "@IFZ\n\tPRINTL Z-STR\n").expect("新增文件");
     // 3) 删除：末档整文件删掉。
-    std::fs::remove_file(corpus.join("ERB/inc_c.ERB")).expect("删除文件");
+    std::fs::remove_file(corpus.join("ERB/COMMON_HTML.ERB")).expect("删除文件");
 
     let plan = incremental::diff_against_ledger(&ledger, &corpus).expect("改动后的台账比对报红");
     println!(
         "LEDGER modified={:?} added={:?} removed={:?}",
         plan.modified, plan.added, plan.removed
     );
-    assert_eq!(plan.modified, vec!["ERB/inc_a.ERB".to_string()], "修改类只该抓到 inc_a");
-    assert_eq!(plan.added, vec!["ERB/inc_zz.ERB".to_string()], "新增类只该抓到 inc_zz");
-    assert_eq!(plan.removed, vec!["ERB/inc_c.ERB".to_string()], "删除类只该抓到 inc_c");
+    assert_eq!(plan.modified, vec!["ERB/BATTLE.ERB".to_string()], "修改类只该抓到 BATTLE.ERB");
+    assert_eq!(plan.added, vec!["ERB/ANOTHER_TALK.ERB".to_string()], "新增类只该抓到 ANOTHER_TALK.ERB");
+    assert_eq!(plan.removed, vec!["ERB/COMMON_HTML.ERB".to_string()], "删除类只该抓到 COMMON_HTML.ERB");
     assert!(!incremental::probe_stability(&plan).unwrap(), "非空变更集 ⇒ 产物层不可增量");
 
     // 台账读不出来必须报红，不许返回空表冒充「没改动」。
@@ -566,7 +643,7 @@ fn 台账与新鲜度对同一改动同结论() {
     assert!(report.ok, "未改动时新鲜度应判绿，实际：{}", report.summary());
 
     // 改一个字节：两侧必须同时报，都不许放行。
-    let victim = probe.erb_root.join("inc_a.ERB");
+    let victim = probe.erb_root.join("BATTLE.ERB");
     let keep = std::fs::read(&victim).expect("读原文件");
     std::fs::write(&victim, "; 只改了字节，没重编\n").expect("写改动");
     let plan = incremental::diff_against_ledger(&ledger, &probe.erb_root).expect("改动后台账比对报红");

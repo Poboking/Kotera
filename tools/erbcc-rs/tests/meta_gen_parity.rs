@@ -94,3 +94,4 @@ fn full_artifact_meta_roundtrip_when_enabled() {
     let out = meta_gen::generate(&model, model.program_sha256.as_deref()).unwrap();
     assert_eq!(out, bytes, "全量侧车模型 → 文本与 BootMetaWriter 不等");
 }
+

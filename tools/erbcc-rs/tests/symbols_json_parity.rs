@@ -641,3 +641,5 @@ fn full_corpus_json_parity_env_gated() {
     let or = std::fs::read(manifest_dir().join("build/baseline/symbols/corpus-ordinal.json")).unwrap();
     assert_ne!(ja, or, "全量语料的两比较器基准相同 ⇒ 该档失去反向证明力");
 }
+
+

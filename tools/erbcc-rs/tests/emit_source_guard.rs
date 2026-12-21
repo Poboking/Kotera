@@ -131,3 +131,5 @@ fn full_timing_probe() {
     assert!(native.report.same_as_source, "全量装配必须过逐字节自检");
     assert!(native.erbc_same_as_bridge, "全量 erbc 逐字节必须相等");
 }
+
+

@@ -21,7 +21,7 @@ fn opcodes() -> OpcodeTable {
 }
 
 fn collect_one(tag: &str, src: &str) -> Unit {
-    collect_files(tag, &[("t.ERB", src)])
+    collect_files(tag, &[("ANOTHER_TALK.ERB", src)])
 }
 
 /// 多文件语料（ERB 调用点 + ERH 全局声明）。
@@ -112,9 +112,9 @@ fn global_savedata_dim3_is_three_dimensional() {
     let u = collect_files(
         "global_dim3",
         &[
-            ("g.ERH", "#DIM GLOBAL SAVEDATA nCharaUpdate, 300, 5, 20\n"),
+            ("ANON.ERH", "#DIM GLOBAL SAVEDATA nCharaUpdate, 300, 5, 20\n"),
             (
-                "t.ERB",
+                "ANOTHER_TALK.ERB",
                 "@F\nSELECTCASE nCharaUpdate:1:2:3\nCASE 0\nPRINTL 1\nENDSELECT\n",
             ),
         ],
@@ -134,9 +134,9 @@ fn global_dims_str_modifier_is_recognized() {
     let u = collect_files(
         "global_str",
         &[
-            ("g.ERH", "#DIMS GLOBAL SAVEDATA KOJO_PRESET_NAME, 20\n"),
+            ("ANON.ERH", "#DIMS GLOBAL SAVEDATA KOJO_PRESET_NAME, 20\n"),
             (
-                "t.ERB",
+                "ANOTHER_TALK.ERB",
                 "@F\nIF KOJO_PRESET_NAME:LOCAL == \"\"\nPRINTL 1\nENDIF\n",
             ),
         ],
@@ -155,9 +155,9 @@ fn global_savedata_dim2_is_two_dimensional() {
     let u = collect_files(
         "global_dim2",
         &[
-            ("g.ERH", "#DIM GLOBAL SAVEDATA KOJO_PRESET, 人物数量上限, 20\n"),
+            ("ANON.ERH", "#DIM GLOBAL SAVEDATA KOJO_PRESET, 人物数量上限, 20\n"),
             (
-                "t.ERB",
+                "ANOTHER_TALK.ERB",
                 "@F\nIF KOJO_PRESET:LOCAL:预设序号 == 0\nPRINTL 1\nENDIF\n",
             ),
         ],

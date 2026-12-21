@@ -167,13 +167,13 @@ fn rejects_program_without_statements() {
     assert!(err.contains("空"), "实得: {err}");
 }
 
-/// 真基线（\`D:\\DSH\\erbc-baseline-261116c\\erbc.v1\`）上的逐字节相同。
+/// 真基线（`target/erbc-baseline-261116c/erbc.v1`）上的逐字节相同。
 /// 默认 \`#[ignore]\`：读 402 MB 容器要几十秒，异常归档环境不一定有这份基线。
 /// 跑法：\`cargo test --release --test rust6_exit -- --ignored --nocapture\`。
 #[test]
 #[ignore]
 fn baseline_sidecar_is_byte_identical() {
-    let dir = std::path::Path::new("D:\\DSH\\erbc-baseline-261116c\\erbc.v1");
+    let dir = std::path::Path::new("target/erbc-baseline-261116c/erbc.v1");
     let erbc = std::fs::read(dir.join("program.erbc")).expect("基线 program.erbc");
     let want = std::fs::read(dir.join("program.stmt.idx")).expect("基线 program.stmt.idx");
     let got = stmt_idx_from_container(&erbc).expect("从基线容器产出侧车");
@@ -191,3 +191,5 @@ fn baseline_sidecar_is_byte_identical() {
         got.len()
     );
 }
+
+

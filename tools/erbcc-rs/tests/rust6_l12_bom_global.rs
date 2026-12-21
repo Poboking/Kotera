@@ -78,7 +78,7 @@ fn temp_root(tag: &str, erh: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("erbcc_l12_{}_{}", tag, std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
-    fs::write(root.join("TEST_L12.ERH"), erh.as_bytes()).unwrap();
+    fs::write(root.join("ANON.ERH"), erh.as_bytes()).unwrap();
     root
 }
 
@@ -93,7 +93,7 @@ fn global_modifier_is_keyword_not_variable_name() {
         "#DIM GLOBAL SAVEDATA nCharaUpdate, 300, 5, 20\r\n",
     );
     let root = temp_root("global", erh);
-    let dt = DeclTypes::scan(&root);
+    let dt = DeclTypes::scan(&root).expect("合成夹具 ERH 应可读，不应有读失败");
     let _ = fs::remove_dir_all(&root);
 
     // ① 名字：修饰词一个都不许留在名字位。
@@ -132,7 +132,7 @@ fn dim_without_global_modifier_unchanged() {
     // 反向：不带修饰词的声明行为不变（防「把 GLOBAL 位当默认值」）。
     let erh = "#DIM PLAIN_INT, 3\r\n#DIM CONST PLAIN_CONST = 7\r\n";
     let root = temp_root("plain", erh);
-    let dt = DeclTypes::scan(&root);
+    let dt = DeclTypes::scan(&root).expect("合成夹具 ERH 应可读，不应有读失败");
     let _ = fs::remove_dir_all(&root);
     assert_eq!(dt.get("PLAIN_INT"), Some(OperandType::Int));
     assert!(!dt.is_global("PLAIN_INT"));

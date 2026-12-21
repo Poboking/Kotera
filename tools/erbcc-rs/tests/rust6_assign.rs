@@ -28,7 +28,7 @@ fn bom_at_file_start_keeps_user_function_return_type() {
     std::fs::create_dir_all(&dir).expect("mkdir");
     let mut bytes: Vec<u8> = vec![0xEF, 0xBB, 0xBF];
     bytes.extend_from_slice(b"@FX()\r\n#FUNCTIONS\r\nRETURNF \"x\"\r\n\r\n@MAIN\r\nLOCALS '= FX()\r\n");
-    std::fs::write(dir.join("t.erb"), &bytes).expect("write");
+    std::fs::write(dir.join("ANOTHER_TALK.ERB"), &bytes).expect("write");
     let (funcs, ops) = tables();
     let units = family::collect(&dir, &funcs, &ops, &LexerConfig::default()).expect("collect");
     let _ = std::fs::remove_dir_all(&dir);
@@ -49,7 +49,7 @@ fn bom_at_file_start_keeps_user_function_return_type() {
 #[ignore]
 fn diag_user_funcs_in_corpus() {
     let Ok(root) = std::env::var("ERATW_CORPUS") else { return };
-    let s = erbcc_rs::form_brace::scan(std::path::Path::new(&root));
+    let s = erbcc_rs::form_brace::scan(std::path::Path::new(&root)).expect("语料扫描应成功");
     for name in ["SLUR", "PRINT_CLIT", "BASE_TR", "CLOTHES_TR", "WEATHERDLC_EV15"] {
         println!("{name} -> {:?}", s.funcs.get(name));
     }

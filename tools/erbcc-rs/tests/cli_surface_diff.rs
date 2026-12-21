@@ -789,3 +789,4 @@ fn reverse_proof_f1_f2_pins_actually_discriminate() {
     assert!(k.stderr.starts_with("错误: --allow 白名单不是合法 UTF-8"), "[反证/F2] 报红必须点名白名单：{}", k.stderr);
     assert_eq!(k.stderr, r.stderr, "[反证/F2] 两腿报红逐字节同文");
 }
+

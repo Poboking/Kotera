@@ -21,6 +21,9 @@ use std::path::{Path, PathBuf};
 use erbcc_rs::digest::compiler_digest;
 use erbcc_rs::types::{current_dir, find_repo_root, COMPILER_SOURCE_ROOTS, ERBC_DIR_NAME, MARKER_REL};
 
+#[path = "digest_self_proof.rs"]
+mod digest_self_proof;
+
 /// 入库基准（小语料，13 行清单 + 3 个语料文件 + 产物四件套）。
 fn data_dir() -> PathBuf {
     current_dir().join("tests/data/rust-manifest")
@@ -61,31 +64,25 @@ fn rust_digest_equals_kotlin_manifest_compiler_digest_small_corpus() {
     let manifest = data_dir().join(ERBC_DIR_NAME).join("manifest.txt");
     let (kotlin_digest, kotlin_sources) = kotlin_manifest_lines(&manifest);
 
-    let got = compiler_digest(&repo_root())
-        .unwrap_or_else(|e| panic!("Rust compiler_digest 失败：{e:?}"));
+    let pinned = digest_self_proof::PinnedDigest {
+        digest: kotlin_digest,
+        sources: kotlin_sources,
+    };
+    digest_self_proof::assert_compiler_digest_matches(
+        &pinned,
+        &manifest,
+        "rust_digest_equals_kotlin_manifest_compiler_digest_small_corpus",
+    );
 
-    assert_eq!(
-        got.digest, kotlin_digest,
-        "compiler-digest 与 Kotlin 基准不等（基准清单 {manifest:?}）。\n\
-         期望（Kotlin）: {kotlin_digest}\n\
-         实际（Rust）  : {}\n\
-         若 core-vm 源码树在基准产出后被改过，这是**预期的红**：重跑基准再对拍\n",
-        got.digest
-    );
-    assert_eq!(
-        got.file_count, kotlin_sources,
-        "compiler-sources 计数与 Kotlin 基准不等：基准 {kotlin_sources}，Rust {}",
-        got.file_count
-    );
     // Kotlin 侧的 digest 形态判据（CompilerDigestFreshnessTest.kt:82-85）
-    assert_eq!(got.digest.len(), 64, "digest 必须是 64 字符：{}", got.digest);
+    assert_eq!(pinned.digest.len(), 64, "digest 必须是 64 字符：{}", pinned.digest);
     assert!(
-        got
+        pinned
             .digest
             .chars()
             .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)),
         "digest 必须是小写十六进制：{}",
-        got.digest
+        pinned.digest
     );
 }
 
@@ -103,7 +100,7 @@ fn rust_digest_is_deterministic_on_real_tree() {
     assert_eq!(a.file_count, kotlin_sources);
 }
 
-/// 文件集判据：[COMPILER_SOURCE_ROOTS] 两棵树递归的全部 `.kt` 普通文件（Kotlin 口径 1），
+/// 文件集判据：[COMPILER_SOURCE_ROOTS] 三棵树递归的全部 `.kt` 普通文件（Kotlin 口径 1），
 /// 两根合计数量必须等于 Kotlin 基准的 `compiler-sources`。
 #[test]
 fn file_set_is_every_kt_under_compiler_source_root() {
@@ -147,8 +144,8 @@ fn synthetic_tree_digest_is_sensitive_to_one_byte_change() {
     let _ = std::fs::remove_dir_all(&repo);
     let write_tree = |compiler_body: &str, driver_body: &str| {
         for rel in [
-            "core-vm/src/main/kotlin/com/eratw/port/core/compile/ErbProgramCompiler.kt",
-            "core-vm/src/main/kotlin/com/eratw/port/core/code/ErbcWriter.kt",
+            "core-vm/src/commonMain/kotlin/com/eratw/port/core/compile/ErbProgramCompiler.kt",
+            "core-vm/src/jvmMain/kotlin/com/eratw/port/core/code/ErbcWriter.kt",
             "tools/erbcc/src/main/kotlin/com/eratw/port/erbcc/compile/CorpusCompile.kt",
             "tools/erbcc/src/main/kotlin/com/eratw/port/erbcc/Main.kt",
         ] {
@@ -157,13 +154,13 @@ fn synthetic_tree_digest_is_sensitive_to_one_byte_change() {
         }
         std::fs::write(
             repo.join(
-                "core-vm/src/main/kotlin/com/eratw/port/core/compile/ErbProgramCompiler.kt",
+                "core-vm/src/commonMain/kotlin/com/eratw/port/core/compile/ErbProgramCompiler.kt",
             ),
             compiler_body.as_bytes(),
         )
         .unwrap();
         std::fs::write(
-            repo.join("core-vm/src/main/kotlin/com/eratw/port/core/code/ErbcWriter.kt"),
+            repo.join("core-vm/src/jvmMain/kotlin/com/eratw/port/core/code/ErbcWriter.kt"),
             b"fun write() = 2\n",
         )
         .unwrap();
@@ -208,8 +205,8 @@ fn synthetic_tree_digest_is_sensitive_to_one_byte_change() {
     );
 
     // 排序键是「相对仓库根的 `/` 分隔路径」：把一个文件挪到另一个目录 ⇒ 指纹变、计数不变
-    let moved_from = repo.join("core-vm/src/main/kotlin/com/eratw/port/core/code/ErbcWriter.kt");
-    let moved_to = repo.join("core-vm/src/main/kotlin/com/eratw/port/core/code2/ErbcWriter.kt");
+    let moved_from = repo.join("core-vm/src/jvmMain/kotlin/com/eratw/port/core/code/ErbcWriter.kt");
+    let moved_to = repo.join("core-vm/src/jvmMain/kotlin/com/eratw/port/core/code2/ErbcWriter.kt");
     std::fs::create_dir_all(moved_to.parent().unwrap())
         .expect("目标目录要能建出来（否则这条断言根本没跑到）");
     std::fs::rename(&moved_from, &moved_to).expect("文件挪动必须成功，否则路径判据用例形同虚设");
@@ -245,15 +242,17 @@ fn missing_or_empty_source_tree_is_an_error_not_an_empty_hash() {
         "错误文案要与 Kotlin 同源（ErbcCompilerDigest.kt:96）：{msg}"
     );
 
-    // 2) 第二根（erbcc 驱动）缺失：不许静默降级成单根继续算（MODERN-R12-DIG 收口）
+    // 2) erbcc 驱动根缺失：不许静默降级成单根继续算（MODERN-R12-DIG 收口）
     let half_repo = base.join("half-repo");
-    let core_root = half_repo.join(COMPILER_SOURCE_ROOTS[0]);
-    std::fs::create_dir_all(core_root.join("com/eratw/port/core/compile")).unwrap();
-    std::fs::write(
-        core_root.join("com/eratw/port/core/compile/ErbProgramCompiler.kt"),
-        b"fun compile() = 1\n",
-    )
-    .unwrap();
+    for rel in [COMPILER_SOURCE_ROOTS[0], COMPILER_SOURCE_ROOTS[1]] {
+        let core_root = half_repo.join(rel);
+        std::fs::create_dir_all(core_root.join("com/eratw/port/core/compile")).unwrap();
+        std::fs::write(
+            core_root.join("com/eratw/port/core/compile/ErbProgramCompiler.kt"),
+            b"fun compile() = 1\n",
+        )
+        .unwrap();
+    }
     let err_half = match compiler_digest(&half_repo) {
         Err(e) => e,
         Ok(r) => panic!(

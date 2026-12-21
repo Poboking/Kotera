@@ -41,7 +41,7 @@ fn erh_macro_is_expanded_at_lex_level() {
         return;
     };
     let mut cfg = LexerConfig::default();
-    let table = erbcc_rs::config::attach_erh_macros(&mut cfg, &root);
+    let table = erbcc_rs::config::attach_erh_macros(&mut cfg, &root).expect("ERH 宏表装载应成功");
     assert_eq!(
         table.macros.get("DEF_DT_CID").map(String::as_str),
         Some("\"COLUMN_CID\""),
@@ -64,7 +64,7 @@ fn macro_survives_second_stage_arg_relex() {
         return;
     };
     let mut cfg = LexerConfig::default();
-    erbcc_rs::config::attach_erh_macros(&mut cfg, &root);
+    erbcc_rs::config::attach_erh_macros(&mut cfg, &root).expect("ERH 宏表装载应成功");
     let l = loose();
     let text = "L_DTNAME , DEF_DT_CID , \"int64\"";
     let with_cfg = erbcc_rs::expr::parse_arg_text_with(text, 260, &l, &cfg).unwrap();
@@ -87,15 +87,15 @@ fn method_statement_args_expand_macros_end_to_end() {
     let dir = std::env::temp_dir().join("eratw_rs_macro_method_probe");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("M.ERH"), "#DEFINE DEF_COL \"COLUMN_X\"\n").unwrap();
+    std::fs::write(dir.join("ANON.ERH"), "#DEFINE DEF_COL \"COLUMN_X\"\n").unwrap();
     std::fs::write(
-        dir.join("M.ERB"),
+        dir.join("ANOTHER_TALK.ERB"),
         "@PROBE\nDT_COLUMN_ADD L_DTNAME , DEF_COL , \"int64\"\n",
     )
     .unwrap();
 
     let mut cfg = LexerConfig::default();
-    let table = erbcc_rs::config::attach_erh_macros(&mut cfg, &dir);
+    let table = erbcc_rs::config::attach_erh_macros(&mut cfg, &dir).expect("ERH 宏表装载应成功");
     assert_eq!(table.macros.get("DEF_COL").map(String::as_str), Some("\"COLUMN_X\""));
 
     let ops = {
@@ -130,3 +130,4 @@ fn default_parse_arg_text_keeps_empty_macro_table() {
         other => panic!("出厂口径应把未知标识符当变量：{other:?}"),
     }
 }
+

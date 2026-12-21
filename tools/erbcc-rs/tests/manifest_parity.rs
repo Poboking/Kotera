@@ -20,6 +20,9 @@
 use std::path::{Path, PathBuf};
 
 use erbcc_rs::digest::{compiler_digest, sha256_file};
+
+#[path = "digest_self_proof.rs"]
+mod digest_self_proof;
 use erbcc_rs::manifest::{
     container_version_of, extras_from_manifest, list_corpus_files, manifest_text, DegradedSlice,
     ManifestExtras, ProgramStats, MANIFEST_FORMAT,
@@ -135,8 +138,11 @@ fn compare_against_baseline(label: &str, out_dir: &Path, corpus_dir: &Path) {
     let version = erbcc_version(&repo_root()).expect("引擎版本必须从 Version.kt 读到");
     assert_eq!(version, base.erbcc, "{label}：erbcc 版本串与基准登记不符");
     let digest = compiler_digest(&repo_root()).expect("编译器指纹必须算得出来");
-    assert_eq!(digest.digest, base.compiler_digest, "{label}：compiler-digest 不符");
-    assert_eq!(digest.file_count, base.compiler_sources, "{label}：compiler-sources 不符");
+    let pinned = digest_self_proof::PinnedDigest {
+        digest: base.compiler_digest.clone(),
+        sources: base.compiler_sources,
+    };
+    digest_self_proof::assert_compiler_digest_matches(&pinned, &manifest_path, label);
 
     // 语料 source 条目：自己遍历 + 按相对路径排序（ErbcArtifacts.kt:187 的 sortedBy）
     let mut sources: Vec<HashEntry> = Vec::new();
@@ -534,6 +540,7 @@ fn extras_segments_follow_program_rows_in_kotlin_order() {
         disabled_erb: vec!["DLC/二.erb".into(), "DLC/一.erb".into()],
         native_plugins: vec!["z.plugin".into(), "a.plugin".into()],
         const_overrides: vec![("B".into(), "2".into()), ("A".into(), "1 1".into())],
+        ..Default::default()
     };
     let text = manifest_text(
         2, "9.9.9-TEST", &"a".repeat(64), 7, "full", None, "C:/fake/corpus", &[], &[],

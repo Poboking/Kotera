@@ -7,7 +7,7 @@
 //!   mainClass（`tools/erbcc/build.gradle.kts:38`）、同一组 args（`:84`）、同一堆档（`:40` 的 6g）。
 //!   本测试**不复用** `kernel.rs` 的解析代码，免得两条腿共用一个 bug 而闸失明。
 //! - **腿 B（Rust 编排）**：`cmd_compile::execute(["--corpus", 语料, "--out", B])`
-//!   = 真 kernel 桥（`kernel::run_with_env`）+ rust-manifest 路的真清单函数（`PRODUCTION`）。
+//!   = 缺省无 java 的 `rustcompile::run_rust_only` 独立四件套（R9-F；`use_rust_chain` 缺省真）。
 //!
 //! 判据：`program.erbc` / `program.meta` / `program.stmt.idx` / `manifest.txt`
 //! **四件套 sha256 与字节数全等**。再加一条「腿 A 的三件套 == `tests/data/rust-kernel/
@@ -243,6 +243,45 @@ fn 同一语料_rust编排与纯kotlin路径_四件套sha256全等() {
     }
 }
 
+/// 反向证明：对拍闸读的摘要必须能把「任一件翻转一字节」判成不等，别的三件不受影响。
+///
+/// 只起 Kotlin 腿（快），不改任何真实产物；翻的是复制目录里的 `program.meta` 第 4097 字节
+/// （meta 头部之后的数据区，长度不变）。
+#[test]
+fn 负例_四件套摘要_单字节翻转必须判异() {
+    let corpus = parity_corpus("neg");
+    let out = fresh_out("neg-kotlin");
+    let (rc, stdout, stderr) = run_kotlin_leg(&corpus, &out, "neg");
+    assert_eq!(rc, 0, "腿 A（纯 Kotlin）应退 0。stderr:\n{stderr}\nstdout:\n{stdout}");
+    let before = four_piece_digest(&out);
+
+    let flipped_root = fresh_out("neg-kotlin-flip");
+    let src_dir = out.join(erbcc_rs::types::ERBC_DIR_NAME);
+    let dst_dir = flipped_root.join(erbcc_rs::types::ERBC_DIR_NAME);
+    std::fs::create_dir_all(&dst_dir).expect("建反向对照产物目录");
+    for name in FOUR {
+        std::fs::copy(src_dir.join(name), dst_dir.join(name)).expect("复制四件套进反向对照目录");
+    }
+    let meta = dst_dir.join("program.meta");
+    let mut bytes = std::fs::read(&meta).expect("读反向对照 program.meta");
+    let offset = 4096;
+    assert!(bytes.len() > offset, "program.meta 太短，取不到偏移 {offset} 做翻转");
+    let old = bytes[offset];
+    bytes[offset] ^= 0xFF;
+    std::fs::write(&meta, &bytes).expect("写翻转后的 program.meta");
+    println!("反向对照：program.meta 偏移 {offset} 字节 {old:#04x} -> {:#04x}", bytes[offset]);
+
+    let after = four_piece_digest(&flipped_root);
+    assert_ne!(before, after, "单字节翻转后四件套摘要必须不再全等");
+    for (i, name) in FOUR.iter().enumerate() {
+        if *name == "program.meta" {
+            assert_ne!(before[i], after[i], "被翻转的 {name} 摘要必须不同");
+        } else {
+            assert_eq!(before[i], after[i], "未翻转的 {name} 摘要必须保持相同");
+        }
+    }
+}
+
 #[test]
 fn 纯kotlin腿的三件套等于_gradle_compilecorpus_登记的基准() {
     // 这条只验「腿 A 自己没漂」：三件套（不含 manifest.txt —— 它的 `corpus-root` 行是本机
@@ -291,7 +330,9 @@ fn 全量语料_rust编排_墙钟与内容寻址开销() {
     std::fs::create_dir_all(&out).expect("建全量产物目录");
 
     let started = std::time::Instant::now();
-    let code = cmd_compile::execute(&[
+    // 必须走 execute_in_process：`execute` 成功路径会 `process::exit(0)` 带走整个测试进程，
+    // WALL_MS 读数与 test result 都来不及打（前身 GATE-BASELINE-1 的同一坑）。
+    let code = cmd_compile::execute_in_process(&[
         "--corpus".to_string(),
         corpus.clone(),
         "--out".to_string(),

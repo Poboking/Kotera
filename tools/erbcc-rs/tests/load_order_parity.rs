@@ -142,3 +142,4 @@ fn frozen_reference_assets_are_self_consistent() {
     assert!(ERB_REF.starts_with("ANOTHER_TALK.ERB\n"));
     assert!(ERH_REF.starts_with("DIM_als.ERH\n"));
 }
+

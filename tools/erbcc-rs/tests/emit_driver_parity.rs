@@ -136,3 +136,4 @@ fn full_artifact_native_assembly_when_enabled() {
     assert!(native.erbc_same_as_bridge);
     assert!(native.meta_same_as_bridge);
 }
+
