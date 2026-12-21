@@ -69,7 +69,7 @@ val alwaysCompress = setOf("ttf", "otf", "ttc", "woff", "woff2", "txt")
  */
 fun bundledSuffixes(gameRoot: File?, dataDirs: List<String>, configFiles: List<String>): Set<String> {
     val root = gameRoot ?: return emptySet()
-    val found = sortedSetOf("parts", "report", "db")
+    val found = sortedSetOf("parts", "report", "db", KTX2_ASSET_DIR)
     dataDirs.forEach { name ->
         val dir = File(root, name)
         if (dir.isDirectory) {

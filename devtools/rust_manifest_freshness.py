@@ -13,7 +13,10 @@
      与 ``rustcc_entry.patch_assets_digest`` 同一算法现算（复用入口，不复制实现）；
   4. ``corpus-patch <id> <target> <bad> <fixed>`` 留痕 —— 每条都必须能在
      ``devtools/corpus-patches/index.yaml`` 找到同 id/target/bad/fixed；非 foreign 档
-     留痕集合必须与索引在册条目集合一致（缺条 / 多条都指名 id）；
+     留痕集合必须与索引在册条目集合一致（缺条 / 多条都指名 id）。例外：补丁目标在
+     corpus-root（或 game root，= corpus-root.parent）下**不存在**时，staging 本就判其
+     不适用（no-op）而不写留痕，闸同样不要求留痕，并逐条列为「absent」保持可审计；
+     目标**存在**却缺留痕照旧判红；
   5. ``artifact <rel> <size> <sha256>`` 行 —— program.erbc / program.meta /
      program.stmt.idx 与 erbc-dir 磁盘字节逐项自证。
 
@@ -110,14 +113,19 @@ def run_gate(
     patches_dir: Path,
     repo_root: Path,
     foreign_corpus: bool,
-) -> tuple[bool, list[str], list[str]]:
-    """返回 (ok, errors, notes)。errors 每条都已指名字段/文件。"""
+) -> tuple[bool, list[str], list[str], list[str]]:
+    """返回 (ok, errors, notes, absent)。errors 每条都已指名字段/文件。
+
+    absent = index.yaml 中目标在语料根下不存在（不适用、豁免留痕）的条目说明（形如
+    ``CB-005(game:CSV/_Rename.csv)``）；foreign 档恒为空。
+    """
     errors: list[str] = []
     notes: list[str] = []
+    absent: list[str] = []
 
     if not manifest_path.is_file():
         return False, [f"manifest.txt 缺失：{manifest_path}（Rust 侧清单是本闸唯一判据，"
-                       f"先跑 devtools/rustcc_entry.py 默认链产出 erbc.v1）"], notes
+                       f"先跑 devtools/rustcc_entry.py 默认链产出 erbc.v1）"], notes, absent
     raw = manifest_path.read_bytes()
     text = raw.decode("utf-8", errors="replace")
     lines = text.splitlines()
@@ -214,6 +222,7 @@ def run_gate(
                 patch_traces.append(parsed)
 
     index_entries: list[dict] = []
+    absent_ids: set[str] = set()
     if not foreign_corpus:
         index_file = patches_dir / "index.yaml"
         if not index_file.is_file():
@@ -245,6 +254,17 @@ def run_gate(
             notes.append(f"corpus-patches-digest={declared_digest[:12]}…（{live_files} 个资产文件，帧摘要一致）")
 
         # ---- 4. corpus-patch 留痕 ↔ index.yaml 逐条对账 --------------------
+        # 目标缺席豁免：staging（rustcc_entry.stage_corpus_patches）对不存在的目标
+        # 判「不适用（no-op）」且不写留痕；闸以同一判据现算缺席集合：root: corpus
+        # 落在 corpus-root 下，root: game 落在 game root（= corpus-root.parent）下。
+        # 语料根不可用时不推导缺席集合（fail-closed：缺留痕照旧判红）。
+        if corpus_root is not None and corpus_root.is_dir():
+            game_root = corpus_root.parent
+            for e in index_entries:
+                base_dir = corpus_root if e["root"] == "corpus" else game_root
+                if not (base_dir / e["target"]).is_file():
+                    absent_ids.add(e["id"])
+                    absent.append(f"{e['id']}({e['root']}:{e['target']})")
         index_by_id: dict[str, dict] = {e["id"]: e for e in index_entries}
         trace_ids: set[str] = set()
         for patch_id, target, bad, fixed in patch_traces:
@@ -263,18 +283,25 @@ def run_gate(
                     f"索引 target={idx['target']} bad={idx['bad'][:12]} fixed={idx['fixed'][:12]}"
                 )
         index_ids = set(index_by_id)
-        missing = sorted(index_ids - trace_ids)
+        missing = sorted(index_ids - trace_ids - absent_ids)
         extra = sorted(trace_ids - index_ids)
         for pid in missing:
             idx = index_by_id[pid]
             errors.append(
                 f"corpus-patch 留痕缺失：index.yaml 在册 `{pid}`（target={idx['target']}）"
-                f"但 manifest 无对应 corpus-patch 留痕（补丁未套用或留痕被删）"
+                f"目标存在，但 manifest 无对应 corpus-patch 留痕（补丁未套用或留痕被删）"
             )
         for pid in extra:
             errors.append(f"manifest 多出 index.yaml 未登记的 corpus-patch 留痕：`{pid}`")
         if not missing and not extra and index_entries:
-            notes.append(f"corpus-patch 留痕 {len(patch_traces)} 条与 index.yaml 在册 {len(index_entries)} 条逐条一致")
+            absent_note = (
+                f"；其中 {len(absent)} 条目标缺席（不适用，豁免留痕）：" + ", ".join(absent)
+                if absent else ""
+            )
+            notes.append(
+                f"corpus-patch 留痕 {len(patch_traces)} 条与 index.yaml 在册 {len(index_entries)} 条逐条一致"
+                + absent_note
+            )
     else:
         notes.append("--foreign-corpus：跳过 corpus-patches-digest 与 corpus-patch 留痕对账（第三方语料不套补丁）")
 
@@ -302,7 +329,7 @@ def run_gate(
     if artifact_entries:
         notes.append(f"artifact 自证 {len(artifact_entries)} 件（program.erbc/program.meta/program.stmt.idx）")
 
-    return (not errors), errors, notes
+    return (not errors), errors, notes, absent
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -340,14 +367,15 @@ def main(argv: list[str] | None = None) -> int:
     patches_dir = Path(args.patches_dir).resolve()
     repo_root = Path(args.repo_root).resolve()
 
-    ok, errors, notes = run_gate(
+    ok, errors, notes, absent = run_gate(
         manifest_path, erbc_dir, corpus_root, patches_dir, repo_root, args.foreign_corpus,
     )
 
     if ok:
         if args.short:
             print(f"verified-rust-manifest(manifest={manifest_path}, erbc-dir={erbc_dir}, "
-                  f"corpus-root={corpus_root or '(manifest 字段)'}, patches={'skipped' if args.foreign_corpus else 'checked'})")
+                  f"corpus-root={corpus_root or '(manifest 字段)'}, patches={'skipped' if args.foreign_corpus else 'checked'}, "
+                  f"absent={len(absent)})")
         else:
             print(f"RUST-MANIFEST-FRESHNESS 绿：{manifest_path}")
             for n in notes:
@@ -358,6 +386,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"RUST-MANIFEST-FRESHNESS 红：{manifest_path}")
     for e in errors:
         print(f"  - {e}")
+    if absent:
+        print(f"  （目标缺席豁免 {len(absent)} 条，不要求留痕：{', '.join(absent)}）")
     print(f"  共 {len(errors)} 条不符；按上面指名的字段/文件重编（devtools/rustcc_entry.py 默认链）或恢复被扰动的字节。")
     return 2
 

@@ -40,16 +40,21 @@ ERATW_CORPUS / ERATW_ERBC_DIR / PATH / JAVA_TOOL_OPTIONS）按 pack_one ``Wf.env
 
 参数口径（不许自己发明开关）
 ---------------------------------------------------------------------------
-Rust ``erbcc.exe compile`` 公开开关 = ``--corpus`` / ``--out`` / ``--limit``
-（见 ``tools/erbcc-rs/src/cli.rs`` 与 ``cmd_compile.rs``；另有两个隐藏档
-``--kotlin``（回 JVM 桥）与 ``--native``（kernel 模型 + Rust 装配对照），缺省链都不用）。
-``--mode strict`` / ``--require-fold`` / ``--native-plugins`` /
-``--erb-disable-permanent`` 等是 **Kotlin 腿（Gradle compileCorpus）** 的开关；
-Rust 链按其缺省口径承接同样的生产默认（strict、native 缺省=账本 enabled、永久禁载
-0 条规则），manifest 的 ``native-plugins`` / ``const-overrides`` 行由 Rust 直读
-``specs/native-plugins.input.yaml`` 产出。当前生产语料：降级清单 0 条（strict）。
-若降级清单出现在册行，默认 Rust 链**拒绝静默 strict**（Rust CLI 尚无 compat 档，
-属 R9 lane），请显式走 ``--legacy-kotlin``。
+Rust ``erbcc.exe compile`` 公开开关 = ``--corpus`` / ``--out`` / ``--limit`` /
+``--mode`` / ``--allow-parse-failures`` / ``--require-fold`` /
+``--native-plugins`` / ``--foreign-corpus`` / ``--erb-disable-permanent``（另有两个
+隐藏对照档 ``--kotlin`` / ``--native``，缺省链都不用）。默认链与生产 Kotlin 腿
+``Gradle compileCorpus`` 同口径：
+
+* ``--mode strict``（降级清单 0 条）或 ``--mode compat --allow-parse-failures
+  <在册清单>``（在册 >0 条；清单内失败行降级为 THROW 桩，manifest 记 degraded-slices）；
+* ``--require-fold`` 恒传（正式产物不得静默退回运行期查表）；
+* ``--erb-disable-permanent specs/erb-disable-permanent.list`` 恒传（缺文件即失败）；
+* 显式 ``--native-plugins`` 才透传，否则 Rust 侧读账本 enabled 缺省；
+* ``--foreign-corpus`` 由入口显式透传给需要编译第三方语料的调用方。
+
+当前生产语料：降级清单 0 条（strict）。在册行一旦出现，默认链自动切 compat，
+不再改走旧 Kotlin 链；旧链仅保留为显式 ``--legacy-kotlin`` 双跑/应急参照。
 
 三处调用点（pack_release.py / pack_one/src/main.rs / app/build.gradle.kts）
 都只允许调本脚本，**不许各处再抄一遍编译命令**；命令的唯一构造处是本文件。
@@ -91,6 +96,7 @@ GRADLEW_BAT = ANDROID_ROOT / "gradlew.bat"
 # erbcc 实际在其下写 erbc.v1/ 四件套（与 erbc_freshness_probe.MANIFEST_REL 一致）。
 DEFAULT_OUT = ANDROID_ROOT / "tools" / "erbcc" / "build" / "erbc-out"
 ALLOWLIST_REL = Path("devtools") / "erbc-degraded-allowlist.tsv"
+PERMANENT_ERB_DISABLE_REL = Path("specs") / "erb-disable-permanent.list"
 NATIVE_LEDGER_PATH = ANDROID_ROOT / "specs" / "native-plugins.enabled.txt"
 ERBC_V1_DIRNAME = "erbc.v1"
 ARTIFACT_NAMES = ("program.erbc", "program.meta", "program.stmt.idx", "manifest.txt")
@@ -217,11 +223,42 @@ def _child_env(corpus: Path, out: Path, native_plugins: str, *, legacy: bool) ->
 
 # ---------------------------------------------------------------- 命令构造（唯一单源）
 
-def default_compile_argv(corpus: Path, out: Path, limit: int | None) -> list[str]:
-    """Rust 链 erbcc.exe compile 的 argv（只含 Rust CLI 实际支持的开关）。"""
-    argv = [str(ERBCC_EXE), "compile", "--corpus", str(corpus), "--out", str(out)]
+def default_compile_argv(
+    corpus: Path,
+    out: Path,
+    limit: int | None,
+    *,
+    degraded_count: int | None = None,
+    native_plugins: str = "",
+    foreign_corpus: bool = False,
+) -> list[str]:
+    """Rust 主链 erbcc.exe compile 的 argv，与 Kotlin Gradle compileCorpus 同口径。
+
+    degraded_count 缺省从在册清单读取：0 条走 strict；>0 条走 compat 并显式带在册
+    清单（Rust 侧逐行核验清单外的失败与 stale 项，绝不放宽成全局容错）。生产参数固定
+    带 --require-fold 与永久禁载清单，避免主链切换后语义悄悄缩水。
+    """
     if limit is not None:
-        argv += ["--limit", str(limit)]
+        # --limit 是受限调试档，仍走 JVM kernel 桥（Rust 全量链不接 --limit，且 JVM
+        # 桥不接受生产协议开关）；保持原来的最小 argv，不冒充生产链口径。
+        return [
+            str(ERBCC_EXE), "compile", "--corpus", str(corpus), "--out", str(out),
+            "--limit", str(limit),
+        ]
+    if degraded_count is None:
+        degraded_count = read_degraded_count()
+    argv = [
+        str(ERBCC_EXE), "compile", "--corpus", str(corpus), "--out", str(out),
+        "--mode", "compat" if degraded_count > 0 else "strict",
+        "--require-fold",
+        "--erb-disable-permanent", str(ANDROID_ROOT / PERMANENT_ERB_DISABLE_REL),
+    ]
+    if degraded_count > 0:
+        argv += ["--allow-parse-failures", str(ANDROID_ROOT / ALLOWLIST_REL)]
+    if native_plugins:
+        argv += ["--native-plugins", native_plugins]
+    if foreign_corpus:
+        argv.append("--foreign-corpus")
     return argv
 
 
@@ -1005,27 +1042,17 @@ def cmd_cargo_build(env: dict[str, str], spawn_log: Path | None, skip_build: boo
 def cmd_default_compile(
     corpus: Path, out: Path, limit: int | None, native_plugins: str,
     env: dict[str, str], spawn_log: Path | None, skip_build: bool,
-    patches_dir: Path, stage_only: bool,
+    patches_dir: Path, stage_only: bool, foreign_corpus: bool = False,
 ) -> Path | None:
-    # 诚实闸：Rust CLI 不支持 compat 容错档 / 显式 native 集合透传。
-    degraded = read_degraded_count()
-    if degraded > 0:
-        raise SystemExit(
-            f"降级清单在册 {degraded} 条：Rust 默认编译入口当前只支持 strict 档"
-            "（erbcc.exe compile 无 --mode/--allow-parse-failures，属 R9 lane）。"
-            "请改用旧链：python devtools/rustcc_entry.py --legacy-kotlin"
-        )
-    ledger = read_ledger_native_plugins()
-    if native_plugins and native_plugins.strip() != ledger:
-        raise SystemExit(
-            f"--native-plugins={native_plugins} 与账本缺省 {ledger} 不一致；"
-            "Rust 编译入口当前不向 erbcc.exe 透传该开关（kernel 缺省读同一账本）。"
-            "如需显式集合请走 --legacy-kotlin。"
-        )
+    permanent_disable = ANDROID_ROOT / PERMANENT_ERB_DISABLE_REL
+    if not permanent_disable.is_file():
+        raise SystemExit(f"缺永久禁载清单 {permanent_disable}：拒绝静默编译出无永久禁令的产物")
 
     # PK-2：编译前复刻 Gradle doFirst 的构建期语料补丁 staging（纯 Python 文件操作，不起 JVM）。
     staging_root = out.parent / STAGING_DIRNAME
-    staged = stage_corpus_patches(corpus, patches_dir, staging_root)
+    staged = stage_corpus_patches(
+        corpus, patches_dir, staging_root, foreign_corpus=foreign_corpus,
+    )
     effective_corpus = staged.staged_corpus if staged is not None else corpus
 
     if stage_only:
@@ -1039,7 +1066,10 @@ def cmd_default_compile(
         return None
 
     cmd_cargo_build(env, spawn_log, skip_build)
-    argv = default_compile_argv(effective_corpus, out, limit)
+    argv = default_compile_argv(
+        effective_corpus, out, limit, native_plugins=native_plugins,
+        foreign_corpus=foreign_corpus,
+    )
     run_cmd(argv, cwd=ANDROID_ROOT, env=env, spawn_log=spawn_log)
     v1 = verify_artifacts(out)
     if staged is not None:
@@ -1050,12 +1080,14 @@ def cmd_default_compile(
     return v1
 
 
-def _planned_effective_corpus(corpus: Path, out: Path, patches_dir: Path) -> Path:
+def _planned_effective_corpus(
+    corpus: Path, out: Path, patches_dir: Path, *, foreign_corpus: bool = False,
+) -> Path:
     """仅用于 --print-command/--dry-run 展示：索引在时按确定性键推算 staging ERB 路径。
 
     真实编译以 stage_corpus_patches 的判定为准（若语料已是修后版，会回落原语料）。
     """
-    if (patches_dir / "index.yaml").is_file():
+    if not foreign_corpus and (patches_dir / "index.yaml").is_file():
         return out.parent / STAGING_DIRNAME / _corpus_staging_key(corpus) / "ERB"
     return corpus
 
@@ -1094,6 +1126,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="只做语料补丁 staging（拷语料+套补丁+写 marker）后退出，不 cargo/erbcc 编译（进程审计/反向证明用）")
     parser.add_argument("--patches-dir", default="",
                         help="覆盖语料补丁资产目录（缺省 devtools/corpus-patches；仅测试/反向证明用，生产勿传）")
+    parser.add_argument("--foreign-corpus", action="store_true",
+                        help="声明语料根不是 eraTW 修补对象：透传 erbcc --foreign-corpus（并跳过语义适用性断言）")
     args = parser.parse_args(argv)
 
     try:
@@ -1101,9 +1135,9 @@ def main(argv: list[str] | None = None) -> int:
         out = resolve_out(args.out)
         out_explicit = bool(args.out.strip())
         native_plugins = args.native_plugins.strip()
-        # 账本只在旧链 / dry-run / 旧链 print-command 时需要；默认 print-command 的
-        # erbcc argv 不含 native 开关，不强制账本存在。
-        if args.legacy_kotlin or args.dry_run:
+        # 账本只在旧链需要；Rust 主链仅在显式 --native-plugins 时透传，缺省由 Rust
+        # 自己读 spec/native-plugins.input.yaml，不强制账本投影存在。
+        if args.legacy_kotlin:
             if not native_plugins:
                 native_plugins = read_ledger_native_plugins()
     except SystemExit as exc:
@@ -1127,8 +1161,13 @@ def main(argv: list[str] | None = None) -> int:
                 native_plugins = read_ledger_native_plugins()
             print(shell_quote(legacy_gradle_argv(native_plugins, read_degraded_count(), out, out_explicit)))
         else:
-            display_corpus = _planned_effective_corpus(corpus, out, patches_dir)
-            print(shell_quote(default_compile_argv(display_corpus, out, args.limit)))
+            display_corpus = _planned_effective_corpus(
+                corpus, out, patches_dir, foreign_corpus=args.foreign_corpus,
+            )
+            print(shell_quote(default_compile_argv(
+                display_corpus, out, args.limit, native_plugins=native_plugins,
+                foreign_corpus=args.foreign_corpus,
+            )))
         return 0
 
     if args.dry_run:
@@ -1143,12 +1182,17 @@ def main(argv: list[str] | None = None) -> int:
         if args.legacy_kotlin:
             _log("$ " + shell_quote(legacy_gradle_argv(native_plugins, read_degraded_count(), out, out_explicit)))
         else:
-            display_corpus = _planned_effective_corpus(corpus, out, patches_dir)
+            display_corpus = _planned_effective_corpus(
+                corpus, out, patches_dir, foreign_corpus=args.foreign_corpus,
+            )
             _log(f"patches-dir = {patches_dir}")
             _log(f"staging-root = {out.parent / STAGING_DIRNAME}（编译前拷语料+套 CB 补丁；erbcc 吃 <key>/ERB）")
             if not args.skip_build:
                 _log("$ cargo build --release  (cwd=" + str(ERBCC_RS_DIR) + ")")
-            _log("$ " + shell_quote(default_compile_argv(display_corpus, out, args.limit)))
+            _log("$ " + shell_quote(default_compile_argv(
+                display_corpus, out, args.limit, native_plugins=native_plugins,
+                foreign_corpus=args.foreign_corpus,
+            )))
         return 0
 
     try:
@@ -1157,7 +1201,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             v1 = cmd_default_compile(
                 corpus, out, args.limit, native_plugins, env, spawn_log, args.skip_build,
-                patches_dir, args.stage_only,
+                patches_dir, args.stage_only, args.foreign_corpus,
             )
     except SystemExit as exc:
         _err(str(exc))

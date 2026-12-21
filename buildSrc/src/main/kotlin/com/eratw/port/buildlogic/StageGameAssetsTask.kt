@@ -95,6 +95,15 @@ abstract class StageGameAssetsTask : DefaultTask() {
     @get:InputDirectory
     abstract val erbcDir: DirectoryProperty
 
+    /**
+     * KTX2 侧车镜像目录（`ktx2_pack --out` 的输出，内含 `resources/...` 镜像的 `.ktx2`）；
+     * 给了值 ⇒ 在 staging 根落 `ktx2/` junction（APK 条目 `assets/ktx2/resources/...`，
+     * 与 `GameImageFiles.KTX2_DIR` 同口径）。缺省不给 ⇒ 不随包 KTX2（清掉旧残留）。
+     */
+    @get:Optional
+    @get:InputDirectory
+    abstract val ktx2Dir: DirectoryProperty
+
     /** 游戏根里现存的随包语料目录（[stagedDataDirs] 命中的那些；整体内容哈希）。 */
     @get:InputFiles
     abstract val corpusDirInputs: ConfigurableFileCollection
@@ -638,6 +647,39 @@ abstract class StageGameAssetsTask : DefaultTask() {
                     "stageGameAssets: ERB(ERD 表) $count 个文件 ${mb(bytes)}（${bytes} B）",
                 )
             }
+            // --- 2e. KTX2 侧车镜像（全量 KTX2 入包）：`ktx2Dir` → `<junctionRoot>/ktx2` -----
+            // 与 dataDirs 同形态（整目录 junction，零落盘、不进 AGP 小件链）；源目录不在游戏根、
+            // 也不参与语料补丁，判据只看 `ktx2Dir` 给没给。
+            val ktx2SourceDir = ktx2Dir.orNull?.asFile
+            if (ktx2SourceDir != null && ktx2SourceDir.isDirectory) {
+                val junctionRoot = bigRoot.orNull?.asFile ?: outRoot
+                if (junctionRoot != outRoot) clearStagedPath(File(outRoot, KTX2_ASSET_DIR))
+                ensureJunction(File(junctionRoot, KTX2_ASSET_DIR), ktx2SourceDir)
+                var count = 0
+                var bytes = 0L
+                ktx2SourceDir.walkTopDown().filter { it.isFile }.forEach { f ->
+                    count++
+                    bytes += f.length()
+                }
+                linked += count
+                stagedDirs[KTX2_ASSET_DIR] = count to bytes
+                report["entries-$KTX2_ASSET_DIR"] = count.toString()
+                report["bytes-$KTX2_ASSET_DIR"] = bytes.toString()
+                logger.lifecycle(
+                    "stageGameAssets: $KTX2_ASSET_DIR $count 个文件 ${mb(bytes)}（${bytes} B，目录 junction ← $ktx2SourceDir）",
+                )
+            } else {
+                // 无侧车目录（旧出包流程/未跑 ktx2_pack）：清残留，不留上一版的 KTX2 混进新包。
+                clearStagedPath(File(outRoot, KTX2_ASSET_DIR))
+                bigRoot.orNull?.asFile?.let { clearStagedPath(File(it, KTX2_ASSET_DIR)) }
+                stagedDirs[KTX2_ASSET_DIR] = 0 to 0L
+                report["entries-$KTX2_ASSET_DIR"] = "0"
+                report["bytes-$KTX2_ASSET_DIR"] = "0"
+                logger.warn(
+                    "stageGameAssets: 未给 KTX2 侧车目录（-PeratwKtx2Dir / ERATW_KTX2_DIR / build/ktx2-out 都不存在）" +
+                        "⇒ 本包不随 KTX2，运行时回落 RGBA8 位图",
+                )
+            }
             // 配置：`emuera.config` 是 GameStorage 的游戏根标志、也是解包器「只拷一次」那条；
             // default/fixed 存在才带。
             var configCount = 0
@@ -686,8 +728,9 @@ abstract class StageGameAssetsTask : DefaultTask() {
         } else {
             // 只随 erbc 的形态：整体删改成了只重建 erbc.v1，所以上次全量包留下的
             // 图/声/配置必须在这里显式清掉，否则「零随包条目」包里会混进 1 GiB 旧资源。
-            dataDirs.forEach { name -> File(outRoot, name).deleteRecursively() }
+            dataDirs.forEach { name -> clearStagedPath(File(outRoot, name)) }
             File(outRoot, "ERB").deleteRecursively()
+            clearStagedPath(File(outRoot, KTX2_ASSET_DIR))
             configFiles.forEach { name -> File(outRoot, name).delete() }
             logger.lifecycle(
                 "stageGameAssets: 未给 -PeratwGameRoot 且 ERATW_GAMEDIR 无效 ⇒ 只随包 erbc.v1，" +
@@ -831,6 +874,17 @@ abstract class StageGameAssetsTask : DefaultTask() {
                 val candidates = listOfNotNull(File(outRoot, name), bigRootFile?.let { File(it, name) })
                 val ok = candidates.any { it.isDirectory && it.walkTopDown().any { f -> f.isFile } }
                 if (!ok) missing += "$name/"
+            }
+            // 全量 KTX2 口径：正式包必须带 KTX2 侧车（运行时图片走 KTX2）。第三方语料不强制。
+            if (!foreignCorpusEnabled) {
+                val ktx2Candidates = listOfNotNull(
+                    File(outRoot, KTX2_ASSET_DIR),
+                    bigRootFile?.let { File(it, KTX2_ASSET_DIR) },
+                )
+                val ktx2Ok = ktx2Candidates.any { it.isDirectory && it.walkTopDown().any { f -> f.isFile } }
+                if (!ktx2Ok) {
+                    missing += "$KTX2_ASSET_DIR/（-PeratwKtx2Dir=<ktx2-out>；先跑 ktx2_pack 生成全量 KTX2 侧车）"
+                }
             }
             if (!File(outRoot, "emuera.config").isFile) missing += "emuera.config"
             // 正式包缺预置库 = 玩家首启回落到真机建图（36418 行 INSERT + VACUUM，秒级卡顿）；
@@ -1168,6 +1222,9 @@ internal fun sameFile(a: File, b: File): Boolean = try {
  * 「出包期会不会往里写」，会写就加进本表。
  */
 internal val OVERLAY_DATA_DIRS: Set<String> = setOf("plugins", "CSV")
+
+/** KTX2 侧车在 staging / APK `assets/` 下的目录名；与 `GameImageFiles.KTX2_DIR` 同口径。 */
+internal const val KTX2_ASSET_DIR = "ktx2"
 
 /**
  * 目录链接判据：`NOFOLLOW_LINKS` 下 `isOther = true`（或 `isSymbolicLink = true`）。

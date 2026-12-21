@@ -64,6 +64,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -255,39 +256,241 @@ def tail(text: str, n: int = 12) -> str:
     return "\n".join(lines[-n:])
 
 
+def failure_summary(stdout: str, stderr: str) -> str:
+    """两腿非零退出时，把日志里的关键读数提到错误信息里；否则大批量失败只露尾部解析行。"""
+    needles = (
+        "编译档：", "编译：文件", "编译失败 ", "错误: fail-closed",
+        "语句类分布：", "解析失败切片", "失败：",
+    )
+    picked: list[str] = []
+    for line in (stdout + "\n" + stderr).splitlines():
+        if any(k in line for k in needles):
+            picked.append(line)
+            if len(picked) >= 12:
+                break
+    return "\n".join(picked)
+
+
+# ---------------------------------------------------------------- 全量模式读数
+
+_KOTLIN_SUMMARY = re.compile(
+    r"编译：文件\s+(\d+)\s+切片\s+(\d+)\s+成功\s+(\d+)\s+失败\s+(\d+)\s+"
+    r"解析失败切片\s+(\d+)"
+)
+_UNIT_SUMMARY = re.compile(
+    r"\[erbcc\]\s*编译：unit\s+(\d+)\s+成功\s+(\d+)\s+"
+    r"失败（编译期降级）\s*(\d+)\s+解析失败\s+(\d+)\s+跳过\s+(\d+)"
+)
+_LISTING_FAILURES = re.compile(r"编译失败\s+(\d+)\s+条")
+_DEGRADED_LINE = re.compile(r"^degraded (.+?:\d+)(?:\s|$)")
+_FAILURE_LINE = re.compile(r"^\s{2}(.+?\.(?:erb|erh)):(\d+)(?:\s|$)", re.IGNORECASE)
+
+
+def parse_failure_readings(text: str) -> dict:
+    """从一条腿的 stdout/stderr 提取可比较的失败读数。
+
+    两种编译器都把明细截到 50 行，所以这里只把明细当观测样本，不把样本集合
+    当完整失败集合。完整集合只在 compat 落盘时由 manifest 的 degraded 段给出；
+    strict / 空 allowlist 拒写时，可证明的只有失败条数与解析失败条数。
+    """
+    out = {"failure_count": None, "parse_failures": None, "sample_keys": []}
+    m = _LISTING_FAILURES.search(text)
+    if m:
+        out["failure_count"] = int(m.group(1))
+    m = _KOTLIN_SUMMARY.search(text)
+    if m:
+        out["files"], out["slices"] = int(m.group(1)), int(m.group(2))
+        out["compiled_or_success"] = int(m.group(3))
+        out["compile_failures"] = int(m.group(4))
+        out["parse_failures"] = int(m.group(5))
+        if out["failure_count"] is None:
+            out["failure_count"] = out["parse_failures"]
+    m = _UNIT_SUMMARY.search(text)
+    if m:
+        out["units"] = int(m.group(1))
+        out["compiled_or_success"] = int(m.group(2))
+        out["compile_failures"] = int(m.group(3))
+        out["parse_failures"] = int(m.group(4))
+        out["skipped"] = int(m.group(5))
+        if out["failure_count"] is None:
+            out["failure_count"] = out["parse_failures"]
+    seen = set()
+    for line in text.splitlines():
+        m = _FAILURE_LINE.match(line)
+        if m:
+            key = f"{m.group(1).replace(chr(92), '/')}:{m.group(2)}"
+            if key not in seen:
+                seen.add(key)
+                out["sample_keys"].append(key)
+    return out
+
+
+def read_failure_keys(path: str) -> list[str]:
+    """读完整失败表（`file:line<TAB>message`）的键，保留全部条目用于集合对拍。"""
+    if not os.path.isfile(path):
+        raise ParityFail(f"失败明细转储不存在：{path}")
+    keys: list[str] = []
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        for raw in f:
+            key = raw.split("\t", 1)[0].strip().replace("\\", "/")
+            if key:
+                keys.append(key)
+    return keys
+
+
+def dump_kotlin_failure_keys(java: str, classpath: str, corpus: str,
+                             out_tsv: str, work_dir: str) -> list[str]:
+    """用只读 Java 观测器导 Kotlin 完整失败表；parity 两腿都失败时证同一集合。
+
+    编译器本体不改：观测器只调现有 CorpusCompile.compile 并把 CompileFailure 写成 TSV。
+    """
+    source = os.path.join(RS_DIR, "parity", "DumpFailures.java")
+    if not os.path.isfile(source):
+        raise EnvError(f"缺 Kotlin 失败表观测器源码：{source}")
+    javac = os.path.join(os.path.dirname(java), "javac" + (".exe" if os.name == "nt" else ""))
+    if not os.path.isfile(javac):
+        raise EnvError(f"找不到 javac（观测器需要 JDK）：{javac}")
+    classes = os.path.join(work_dir, "kotlin-failure-dump-classes")
+    os.makedirs(classes, exist_ok=True)
+    c = run_capture([javac, "-encoding", "UTF-8", "-cp", classpath, "-d", classes, source],
+                    cwd=APP_ROOT)
+    if c.returncode != 0:
+        raise ParityFail(
+            f"Kotlin 失败表观测器编译失败（rc={c.returncode}）：\n"
+            + tail(decode(c.stdout) + decode(c.stderr))
+        )
+    cp = classes + SEPARATOR + classpath
+    argv = [java, COMPILE_HEAP_OPT, "-Dfile.encoding=UTF-8",
+            "-Dsun.stdout.encoding=UTF-8", "-Dsun.stderr.encoding=UTF-8",
+            "-cp", cp, "DumpFailures", corpus, out_tsv]
+    r = run_capture(argv, cwd=APP_ROOT)
+    if r.returncode != 0 or not os.path.isfile(out_tsv):
+        raise ParityFail(
+            f"Kotlin 失败表观测器运行失败（rc={r.returncode}）：\n"
+            + tail(decode(r.stdout) + decode(r.stderr))
+        )
+    return read_failure_keys(out_tsv)
+
+
+def compare_failure_key_sets(kotlin_keys: list[str], rust_keys: list[str]) -> dict:
+    """完整失败键集合逐项对拍；集合不等即红，不给「条数相同」放行。"""
+    ks, rs = set(kotlin_keys), set(rust_keys)
+    only_k = sorted(ks - rs)
+    only_r = sorted(rs - ks)
+    if ks != rs or len(kotlin_keys) != len(rust_keys):
+        raise ParityFail(
+            "双侧失败明细集合不等（同条数不算绿）："
+            f"Kotlin {len(kotlin_keys)} 条 / {len(ks)} 键；"
+            f"Rust {len(rust_keys)} 条 / {len(rs)} 键；"
+            f"仅 Kotlin {len(only_k)} 键 / 仅 Rust {len(only_r)} 键\n"
+            f"  仅 Kotlin 样本：{only_k[:12]}\n"
+            f"  仅 Rust   样本：{only_r[:12]}"
+        )
+    return {
+        "equal": True,
+        "count": len(kotlin_keys),
+        "unique_keys": len(ks),
+        "only_kotlin": [],
+        "only_rust": [],
+    }
+
+
+_COMPILER_META_PREFIXES = ("compiler-digest ", "compiler-sources ")
+
+
+def normalize_manifest_semantic(text: str) -> tuple[list[str], list[str], list[str]]:
+    """把 manifest 归一到对拍可承诺的语义面。
+
+    允许变化的只有：
+    * `compiler-digest` / `compiler-sources`：两套编译器的身份与源列表天然不同；
+    * `degraded ...` 的诊断正文：Kotlin 用语句码（SIF）、列 -1，Rust 用类名
+      （IfStmt）、列 0；同一失败点的 `file:line` 与顺序必须一致。
+    其余行（source 清单与 sha、source-files、容器/格式字段、degraded-slices 计数、
+    native-plugins、const-overrides）全部逐字比对。
+    """
+    normalized: list[str] = []
+    degraded_keys: list[str] = []
+    source_lines: list[str] = []
+    for line in text.splitlines():
+        if line.startswith(_COMPILER_META_PREFIXES):
+            normalized.append(line.split(" ", 1)[0] + " <compiler-meta>")
+        elif line.startswith("degraded "):
+            m = _DEGRADED_LINE.match(line)
+            if not m:
+                normalized.append(line)
+            else:
+                key = m.group(1).replace("\\", "/")
+                degraded_keys.append(key)
+                normalized.append(f"degraded {key} <diagnostic>")
+        else:
+            if line.startswith("source "):
+                source_lines.append(line)
+            normalized.append(line)
+    return normalized, degraded_keys, source_lines
+
+
 # ---------------------------------------------------------------- 两腿
 
 def kotlin_compile_leg(java: str, classpath: str, corpus: str, out: str,
-                       limit: str | None, tag: str) -> None:
+                       limit: str | None, tag: str, *,
+                       mode: str | None = None,
+                       allow_parse_failures: str | None = None,
+                       collect: bool = False):
     argv = [java, COMPILE_HEAP_OPT, *JVM_OPTS, "-cp", classpath, MAIN_CLASS,
             "compile", "--corpus", corpus, "--out", out]
     if limit:
         argv += ["--limit", limit]
+    if mode:
+        argv += ["--mode", mode]
+    if allow_parse_failures:
+        argv += ["--allow-parse-failures", allow_parse_failures]
     t0 = time.time()
     r = run_capture(argv, cwd=APP_ROOT)
     dt = time.time() - t0
     log(f"[{tag}] Kotlin 腿 rc={r.returncode} 用时 {dt:.1f}s")
-    if r.returncode != 0:
+    if r.returncode != 0 and not collect:
+        summary = failure_summary(decode(r.stdout), decode(r.stderr))
         raise ParityFail(
-            f"Kotlin 腿退出码 {r.returncode}（期望 0）。stderr 尾部 ↓\n{tail(decode(r.stderr))}"
+            f"Kotlin 腿退出码 {r.returncode}（期望 0）。"
+            + (f"\n关键读数 ↓\n{summary}" if summary else "")
+            + f"\nstderr 尾部 ↓\n{tail(decode(r.stderr))}"
         )
+    if collect:
+        return r.returncode, decode(r.stdout), decode(r.stderr)
+    return None
 
 
 def rust_compile_leg(exe: str, classpath: str, corpus: str, out: str,
-                     limit: str | None, tag: str) -> None:
+                     limit: str | None, tag: str, *,
+                     mode: str | None = None,
+                     allow_parse_failures: str | None = None,
+                     collect: bool = False,
+                     extra_env: dict[str, str] | None = None):
     argv = [exe, "compile", "--corpus", corpus, "--out", out]
     if limit:
         argv += ["--limit", limit]
+    if mode:
+        argv += ["--mode", mode]
+    if allow_parse_failures:
+        argv += ["--allow-parse-failures", allow_parse_failures]
     env = dict(os.environ)
     env["ERBCC_CLASSPATH"] = classpath   # 档 1 直接串：两腿吃同一份 classpath 内容
+    if extra_env:
+        env.update(extra_env)
     t0 = time.time()
     r = subprocess.run(argv, cwd=APP_ROOT, capture_output=True, env=env)
     dt = time.time() - t0
     log(f"[{tag}] Rust 腿 rc={r.returncode} 用时 {dt:.1f}s")
-    if r.returncode != 0:
+    if r.returncode != 0 and not collect:
+        summary = failure_summary(decode(r.stdout), decode(r.stderr))
         raise ParityFail(
-            f"Rust 腿退出码 {r.returncode}（期望 0）。stderr 尾部 ↓\n{tail(decode(r.stderr))}"
+            f"Rust 腿退出码 {r.returncode}（期望 0）。"
+            + (f"\n关键读数 ↓\n{summary}" if summary else "")
+            + f"\nstderr 尾部 ↓\n{tail(decode(r.stderr))}"
         )
+    if collect:
+        return r.returncode, decode(r.stdout), decode(r.stderr)
+    return None
 
 
 def native_stmt_idx_leg(stmt_exe: str, out_dir: str, tag: str) -> None:
@@ -400,18 +603,71 @@ def describe_first_diff(kotlin_dir: str, rust_dir: str) -> str:
     return "\n" + "\n".join("  " + line for line in text.splitlines())
 
 
+def compare_manifest_semantic(kotlin_dir: str, rust_dir: str) -> dict:
+    """manifest 语义对拍：同源文件清单 / 同失败集合 / 同降级片段顺序。
+
+    返回可写入报告的读数字典；首次语义差异抛 ParityFail。
+    """
+    kp = os.path.join(kotlin_dir, ERBC_DIR, "manifest.txt")
+    rp = os.path.join(rust_dir, ERBC_DIR, "manifest.txt")
+    ktext = open(kp, "r", encoding="utf-8").read()
+    rtext = open(rp, "r", encoding="utf-8").read()
+    kn, kd, ks = normalize_manifest_semantic(ktext)
+    rn, rd, rs = normalize_manifest_semantic(rtext)
+    if len(kn) != len(rn):
+        raise ParityFail(
+            f"manifest 语义行数不等：Kotlin {len(kn)} 行 / Rust {len(rn)} 行"
+        )
+    first = next((i for i, (a, b) in enumerate(zip(kn, rn)) if a != b), None)
+    if first is not None:
+        raise ParityFail(
+            "manifest 语义差异（非白名单元数据/降级诊断）："
+            f"第 {first + 1} 行\n  Kotlin={kn[first][:240]}\n  Rust  ={rn[first][:240]}"
+        )
+    if kd != rd:
+        missing_in_rust = sorted(set(kd) - set(rd))
+        missing_in_kotlin = sorted(set(rd) - set(kd))
+        raise ParityFail(
+            "manifest 降级失败/片段集合不等："
+            f"Kotlin {len(kd)} 条 / Rust {len(rd)} 条；"
+            f"Rust 缺 {len(missing_in_rust)}，Kotlin 缺 {len(missing_in_kotlin)}；"
+            f"样例行 Rust 缺={missing_in_rust[:3]} Kotlin 缺={missing_in_kotlin[:3]}"
+        )
+    return {
+        "source_files": len(ks),
+        "degraded_entries": len(kd),
+        "unique_degraded_entries": len(set(kd)),
+        "lines": len(kn),
+        "sources_equal": ks == rs,
+        "degraded_order_equal": kd == rd,
+        "normalized_equal": True,
+    }
+
+
 def compare_dirs(kotlin_dir: str, rust_dir: str, expect_file: str | None,
-                 first_diff: bool = False) -> None:
+                 first_diff: bool = False, semantic_manifest: bool = False) -> dict:
     """四件套逐个 sha256 全等 + 可选 --expect 登记对照；红则抛 ParityFail（点名首个差异）。
-    `first_diff=True` 时再叠一层 `firstdiff` 定位（段/函数/pc/行/两侧指令字）。
+     `first_diff=True` 时再叠一层 `firstdiff` 定位（段/函数/pc/行/两侧指令字）。
+     `semantic_manifest=True` 时仅 manifest 走语义对拍（另三件仍逐字节全等）。
     """
     ka_rows = four_piece(kotlin_dir)
     ra_rows = four_piece(rust_dir)
     log("四件套读数（Kotlin 腿 vs Rust 腿）：")
     log(f"  {'文件':<18} {'字节':>10}  sha256（腿A == 腿B？）")
     diffs: list[str] = []
+    diff_extra: dict[str, str] = {}
+    semantic_info: dict | None = None
     for (name, ksize, ksha, _), (_, rsize, rsha, _) in zip(ka_rows, ra_rows):
         eq = ksha == rsha and ksize == rsize
+        if not eq and semantic_manifest and name == "manifest.txt":
+            try:
+                semantic_info = compare_manifest_semantic(kotlin_dir, rust_dir)
+                log(f"  {name:<18} {ksize:>10}  {ksha[:16]}…  SEMANTIC-OK "
+                    f"（源 {semantic_info['source_files']} / 降级 {semantic_info['degraded_entries']}；"
+                    f"字节差=编译器身份+诊断措辞）")
+                continue
+            except ParityFail as e:
+                diff_extra[name] = str(e)
         log(f"  {name:<18} {ksize:>10}  {ksha[:16]}…  {'OK' if eq else f'DIFF 腿B={rsize} {rsha[:16]}…'}")
         if not eq:
             diffs.append(name)
@@ -428,12 +684,14 @@ def compare_dirs(kotlin_dir: str, rust_dir: str, expect_file: str | None,
         locate = ""
         if first_diff:
             locate = describe_first_diff(kotlin_dir, rust_dir)
+        semantic_note = f"\n  {diff_extra[first]}" if first in diff_extra else ""
         raise ParityFail(
-            f"双跑不一致：{len(diffs)}/4 件不等，首个差异 = {first}{detail}{locate}\n"
+            f"双跑不一致：{len(diffs)}/4 件不等，首个差异 = {first}{detail}{semantic_note}{locate}\n"
             f"  期望（Kotlin 腿）: {kp}\n  实际（Rust 腿）  : {rp}"
         )
     if expect_file:
         check_expect(expect_file, kotlin_dir)
+    return {"semantic_manifest": semantic_info}
 
 
 def parse_expect(path: str) -> list[tuple[str, int | None, str]]:
@@ -473,10 +731,33 @@ def check_expect(expect_file: str, leg_dir: str) -> None:
 
 # ---------------------------------------------------------------- parity 子命令
 
+def write_json_report(path: str, report: dict) -> None:
+    p = winpath(os.path.abspath(path))
+    parent = os.path.dirname(p)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(report, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    log(f"报告写出：{p}")
+
+
 def cmd_parity(ns: argparse.Namespace) -> int:
     corpus = winpath(ns.corpus)
     if not os.path.isdir(corpus):
         raise EnvError(f"corpus 不是目录: {corpus}")
+    mode = ns.mode
+    allow_list = ns.allow_parse_failures
+    if allow_list:
+        allow_list = winpath(os.path.abspath(allow_list))
+        if not os.path.isfile(allow_list):
+            raise EnvError(f"--allow-parse-failures 不是文件: {allow_list}")
+        if mode is None:
+            mode = "compat"
+    if mode == "compat" and not allow_list:
+        raise EnvError("compat 模式必须带 --allow-parse-failures <清单文件>")
+    if mode == "strict" and allow_list:
+        raise EnvError("strict 模式不接受 --allow-parse-failures")
     base_out = winpath(ns.out) if ns.out else winpath(
         os.path.join(DRIVER_BUILD, time.strftime("%Y%m%d-%H%M%S"))
     )
@@ -496,21 +777,120 @@ def cmd_parity(ns: argparse.Namespace) -> int:
         raise EnvError("--native 不能与假腿（--rust-exe *.bat）同用")
     stmt_exe = resolve_stmt_idx_exe() if ns.native else None
     log(f"语料 = {corpus}")
+    if mode:
+        log(f"模式 = {mode}" + (f"；容错清单 = {allow_list}" if allow_list else ""))
     log(f"classpath：{cp_origin}")
     log(f"Rust CLI = {rust_exe}")
     if stmt_exe:
         log(f"--native 自产者（仅 program.stmt.idx）= {stmt_exe}")
     log(f"产物基准目录 = {base_out}（limit={ns.limit or '全量'}）")
 
+    report: dict = {
+        "tool": "erbcc_rs_parity.py parity",
+        "corpus": corpus,
+        "mode": mode or "compiler-default",
+        "allow_parse_failures": allow_list,
+        "limit": ns.limit,
+        "out": base_out,
+        "semantic_manifest_requested": bool(ns.semantic_manifest),
+    }
+    result_class = "UNKNOWN"
+    failure_readings: dict = {}
+    rust_dump = os.path.join(base_out, "rust-failures.tsv")
+    kotlin_dump = os.path.join(base_out, "kotlin-failures.tsv")
     try:
-        kotlin_compile_leg(java, classpath, corpus, k_dir, ns.limit, "parity")
+        k_rc, k_out, k_err = kotlin_compile_leg(
+            java, classpath, corpus, k_dir, ns.limit, "parity",
+            mode=mode, allow_parse_failures=allow_list, collect=True)
         if ns.rust_exe and ns.rust_exe.lower().endswith(".bat"):
             fake_compile_leg(ns.rust_exe, corpus, r_dir)
+            r_rc, r_out, r_err = 0, "", ""
         else:
-            rust_compile_leg(rust_exe, classpath, corpus, r_dir, ns.limit, "parity")
+            r_rc, r_out, r_err = rust_compile_leg(
+                rust_exe, classpath, corpus, r_dir, ns.limit, "parity",
+                mode=mode, allow_parse_failures=allow_list, collect=True,
+                extra_env={"ERATW_PARSE_FAILURE_DUMP": rust_dump})
+        report["kotlin_rc"] = k_rc
+        report["rust_rc"] = r_rc
+        k_text = k_out + "\n" + k_err
+        r_text = r_out + "\n" + r_err
+        if k_rc != 0 or r_rc != 0:
+            failure_readings = {
+                "kotlin": parse_failure_readings(k_text),
+                "rust": parse_failure_readings(r_text),
+            }
+            report["failure_readings"] = failure_readings
+            if (k_rc != 0) != (r_rc != 0):
+                side = "Kotlin" if k_rc != 0 else "Rust"
+                other = "Rust" if k_rc != 0 else "Kotlin"
+                raise ParityFail(
+                    f"单侧失败（禁止当绿）：{side} rc={k_rc if k_rc != 0 else r_rc}，"
+                    f"{other} rc=0。\n"
+                    f"  Kotlin 关键读数：{failure_summary(k_out, k_err)}\n"
+                    f"  Rust   关键读数：{failure_summary(r_out, r_err)}\n"
+                    f"  Kotlin stderr 尾部：{tail(k_err)}\n"
+                    f"  Rust   stderr 尾部：{tail(r_err)}"
+                )
+            kc = failure_readings["kotlin"]["failure_count"]
+            rc_ = failure_readings["rust"]["failure_count"]
+            kp = failure_readings["kotlin"]["parse_failures"]
+            rp_ = failure_readings["rust"]["parse_failures"]
+            equal = (kc is not None and kc == rc_
+                     and (kp is None or rp_ is None or kp == rp_)
+                     and k_rc == r_rc)
+            if not equal:
+                raise ParityFail(
+                    "双侧均失败但失败读数不等（不是对等失败）："
+                    f"Kotlin rc={k_rc} failures={kc} parse={kp}；"
+                    f"Rust rc={r_rc} failures={rc_} parse={rp_}\n"
+                    f"  Kotlin 关键读数：{failure_summary(k_out, k_err)}\n"
+                    f"  Rust   关键读数：{failure_summary(r_out, r_err)}"
+                )
+            if not ns.allow_bilateral_failure:
+                raise ParityFail(
+                    "双侧均失败（默认仍红；用 --allow-bilateral-failure 才记为对等失败）："
+                    f"Kotlin rc={k_rc} failures={kc} parse={kp}；"
+                    f"Rust rc={r_rc} failures={rc_} parse={rp_}\n"
+                    f"  Kotlin stderr 尾部：{tail(k_err)}\n"
+                    f"  Rust   stderr 尾部：{tail(r_err)}"
+                )
+            # 「同一错误集合」必须有完整键集合，不只比日志里被截到 50 行的样本。
+            # Kotlin 侧走只读观测器（不改编译器）；Rust 侧走 ERATW_PARSE_FAILURE_DUMP。
+            k_keys = dump_kotlin_failure_keys(
+                java, classpath, corpus, kotlin_dump, base_out)
+            r_keys = read_failure_keys(rust_dump)
+            failure_parity = compare_failure_key_sets(k_keys, r_keys)
+            result_class = "BILATERAL_FAIL_PARITY"
+            report["result_class"] = result_class
+            report["bilateral_failure"] = {
+                "kotlin": failure_readings["kotlin"],
+                "rust": failure_readings["rust"],
+                "single_side_green": False,
+                "failure_parity": failure_parity,
+            }
+            log(
+                "双跑对拍：双侧对等拒绝（BILATERAL_FAIL_PARITY，不是编出产物）—— "
+                f"Kotlin rc={k_rc} failures={kc} parse={kp}；Rust rc={r_rc} "
+                f"failures={rc_} parse={rp_}；完整失败键集合相等 "
+                f"{failure_parity['unique_keys']} 键 / {failure_parity['count']} 条"
+                "（观测器与 ERATW_PARSE_FAILURE_DUMP 全量导出，不依赖日志前 50 样本）"
+            )
+            report["four_piece"] = {"kotlin": four_piece(k_dir), "rust": four_piece(r_dir)}
+            if ns.json_report:
+                write_json_report(ns.json_report, report)
+            return 0
         if stmt_exe:
             native_stmt_idx_leg(stmt_exe, r_dir, "parity")
-        compare_dirs(k_dir, r_dir, ns.expect, ns.first_diff)
+            report["native"] = {"program.stmt.idx": "Rust self-produced; other three from Rust bridge"}
+        cmp_info = compare_dirs(
+            k_dir, r_dir, ns.expect, ns.first_diff, ns.semantic_manifest)
+        result_class = ("SEMANTIC_MANIFEST_EXACT"
+                        if cmp_info.get("semantic_manifest") else "FOUR_PIECE_EXACT")
+        report["result_class"] = result_class
+        report["manifest_semantic"] = cmp_info.get("semantic_manifest")
+        report["four_piece"] = {"kotlin": four_piece(k_dir), "rust": four_piece(r_dir)}
+        if ns.json_report:
+            write_json_report(ns.json_report, report)
     finally:
         if ns.keep:
             log(f"--keep：产物留在 {base_out}")
@@ -518,8 +898,11 @@ def cmd_parity(ns: argparse.Namespace) -> int:
             shutil.rmtree(base_out, ignore_errors=True)
             log(f"临时产物已删除：{base_out}")
     if ns.native:
-        log("双跑对拍：绿（四件套 sha256 全等；native=stmt.idx only —— "
+        log("双跑对拍：绿（manifest 语义对拍；native=stmt.idx only —— "
             "program.erbc/program.meta/manifest.txt 仍由 Kotlin 桥产出）")
+    elif result_class == "SEMANTIC_MANIFEST_EXACT":
+        log("双跑对拍：绿（program.erbc / program.meta / program.stmt.idx 逐字节全等；"
+            "manifest 语义对拍：源清单、失败集合、降级片段顺序一致，差值仅编译器身份与诊断措辞）")
     else:
         log("双跑对拍：绿（四件套 sha256 全等）")
     return 0
@@ -1130,6 +1513,20 @@ def build_parser() -> argparse.ArgumentParser:
     pp.add_argument("--native", action="store_true",
                     help="Rust 腿的 program.stmt.idx 改由 Rust 自产（target/release/stmt-idx），"
                          "其余三件仍走 Kotlin 桥；自产≠桥写即红，不回落")
+    pp.add_argument("--mode", choices=["strict", "compat"],
+                    help="两腿统一编译档；缺省保持各腿 CLI 默认（strict）。带 "
+                         "--allow-parse-failures 时自动视为 compat")
+    pp.add_argument("--allow-parse-failures", dest="allow_parse_failures",
+                    help="compat 容错清单（两腿同一文件；可为 0 字节空清单以验证空清单拒写）")
+    pp.add_argument("--semantic-manifest", dest="semantic_manifest", action="store_true",
+                    help="manifest.txt 按语义对拍（编译器身份/诊断措辞可差；源清单、失败集合、"
+                         "降级片段顺序必须一致）；另三件仍逐字节全等")
+    pp.add_argument("--allow-bilateral-failure", dest="allow_bilateral_failure",
+                    action="store_true",
+                    help="双侧 rc=1 且失败条数/解析失败条数一致时记为 BILATERAL_FAIL_PARITY（退 0）；"
+                         "单侧失败永远退 1。不是编出产物，仅供 strict/空清单行为对拍")
+    pp.add_argument("--json-report", dest="json_report",
+                    help="把读数与结果分类写到该 JSON 路径")
     pp.add_argument("--keep", action="store_true", help="保留临时产物（默认跑完删除）")
     pp.add_argument("--first-diff", dest="first_diff", action="store_true",
                     help="红时叠一层 firstdiff 定位（段/函数/pc/行/两侧指令字；需先 cargo build --release --bin firstdiff）")
