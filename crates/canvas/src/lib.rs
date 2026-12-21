@@ -46,6 +46,35 @@ const EFFECT_ADDITIVE: u32 = 1 << 16;
 /// 与 shader 的 `EFFECT_PREMUL` 同值。
 const EFFECT_PREMUL: u32 = 1 << 17;
 
+/// 效果位：目标格式是 sRGB 变体（Android 表面常见，仅提供 sRGB swapchain 格式）。
+/// 着色器据此把 sRGB 数字转成线性再写目标，由硬件编码一次，避免「二次 gamma」整体变亮。
+/// 与 shader 的 `EFFECT_LINEARIZE` 同值。
+const EFFECT_LINEARIZE: u32 = 1 << 18;
+
+/// 目标格式是否为带硬件 gamma 编码的 sRGB 变体。
+fn is_srgb_format(format: wgpu::TextureFormat) -> bool {
+    matches!(
+        format,
+        wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Rgba8UnormSrgb
+    )
+}
+
+/// 选 surface 格式：优先非 sRGB（实例颜色按 sRGB 数字直写即可与 Canvas 逐像素一致），
+/// 只有 sRGB 变体可用时仍选它，由着色器线性化 + 硬件编码还原 sRGB 数值。
+fn pick_surface_format(formats: &[wgpu::TextureFormat]) -> Option<wgpu::TextureFormat> {
+    const PREFERRED: [wgpu::TextureFormat; 4] = [
+        wgpu::TextureFormat::Bgra8Unorm,
+        wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+    ];
+    PREFERRED
+        .iter()
+        .copied()
+        .find(|f| formats.contains(f))
+        .or_else(|| formats.first().copied())
+}
+
 /// 本帧回执里 `missing_texture_ids` 的容量上限：超出只置截断位，编码侧保守整清。
 pub const MISSING_TEXTURE_IDS_CAP: usize = 32;
 
@@ -107,6 +136,11 @@ pub struct FrameStats {
     pub effect_fallbacks: u32,
     /// v4：本帧缺省字体未注册 / 排版失败（1 = 文本被跳过）。
     pub text_no_font: u32,
+    /// 非渐变 quad 带了非零 `blend` 字节的次数。
+    ///
+    /// FrameIR 契约里该字节只是渐变终点 alpha（Kotlin `FrameIr.kt:692`），独立纹理/
+    /// 图集 quad 不消费；出现非零属于未定义态，记在这里而不是静默吞掉，便于上游排查。
+    pub blend_ignored: u32,
 }
 
 impl FrameStats {
@@ -326,13 +360,7 @@ impl Canvas {
         .map_err(|e| format!("request_adapter: {e}"))?;
         let info = adapter.get_info();
         let caps = surface.get_capabilities(&adapter);
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(|f| *f == wgpu::TextureFormat::Bgra8Unorm)
-            .or_else(|| caps.formats.first().copied())
-            .ok_or("surface 没有可用格式")?;
+        let format = pick_surface_format(&caps.formats).ok_or("surface 没有可用格式")?;
         let policy = present_policy_from_env();
         let present_mode = pick_present_mode(policy.requested, &caps);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -382,13 +410,7 @@ impl Canvas {
         .map_err(|e| format!("request_adapter: {e}"))?;
         let info = adapter.get_info();
         let caps = surface.get_capabilities(&adapter);
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(|f| *f == wgpu::TextureFormat::Bgra8Unorm)
-            .or_else(|| caps.formats.first().copied())
-            .ok_or("surface 没有可用格式")?;
+        let format = pick_surface_format(&caps.formats).ok_or("surface 没有可用格式")?;
         let policy = present_policy_from_env();
         let present_mode = pick_present_mode(policy.requested, &caps);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -911,7 +933,7 @@ impl Canvas {
             let px = frame.upload_pixels(&u);
             if self
                 .atlas
-                .insert(&self.device, &self.queue, u.id, u.w as u32, u.h as u32, u.format, px)
+                .insert(u.id, u.w as u32, u.h as u32, u.format, px)
                 .is_some()
             {
                 uploads += 1;
@@ -1049,6 +1071,12 @@ impl Canvas {
                 }
                 InstKind::Quad(i) => {
                     let q = frame.quad(i as usize);
+                    // `blend` 字节只对渐变有定义（终点 alpha）；其余模式非零 = 未定义态，
+                    // 记账而不是静默丢弃（契约锚 Kotlin `FrameIr.kt:692`）。
+                    let is_gradient = q.flags & frame_ir::quad_flags::GRADIENT != 0;
+                    if !is_gradient && q.blend != 0 {
+                        stats.blend_ignored += 1;
+                    }
                     if q.flags & frame_ir::quad_flags::ROUNDED != 0 {
                         // 圆角纯色块：不采样纹理，四角半径走 uv（与渐变共用 uv 槽，互斥）。
                         push_inst(
@@ -1185,6 +1213,13 @@ impl Canvas {
         if text_report.no_font {
             stats.text_no_font = 1;
         }
+        // sRGB 目标（或后处理的 sRGB 场景纹理）会让硬件再编码一次：给本帧全部实例挂上
+        // 线性化标志，把 sRGB 数字转线性后再写，最终像素与 Canvas 直写数值一致。
+        if !self.post.fx.is_off() || is_srgb_format(self.format) {
+            for inst in self.scratch.chunks_exact_mut(24) {
+                inst[14] = f32::from_bits(inst[14].to_bits() | EFFECT_LINEARIZE);
+            }
+        }
         let inst_bytes = self.scratch.len() as u64 * 4;
         stats.instances = (inst_bytes / INST_STRIDE) as u32;
         stats.instance_bytes = inst_bytes;
@@ -1216,6 +1251,8 @@ impl Canvas {
         ];
         self.queue
             .write_buffer(&self.globals, 0, f32_slice_as_bytes(&cam));
+        // 3.6) 帧内新装箱的字形/图标合并上传；必须在渲染命令编码与提交前完成。
+        self.atlas.flush_uploads(&self.device, &self.queue);
 
         if let Some(t) = t_build {
             fp.build_ns = t.elapsed().as_nanos() as u64;
@@ -1261,7 +1298,7 @@ impl Canvas {
                             break 'render;
                         };
                         self.render_with_view(&src, frame, &mut stats);
-                        let bg = clear_color(frame);
+                        let bg = clear_color(frame, is_srgb_format(self.format));
                         let mut encoder =
                             self.device
                                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1393,7 +1430,7 @@ impl Canvas {
         frame: &Frame,
         stats: &mut FrameStats,
     ) {
-        let bg = clear_color(frame);
+        let bg = clear_color(frame, !self.post.fx.is_off() || is_srgb_format(self.format));
         if self.post.fx.is_off() {
             // 后处理全关：原路径照旧，一像素不多一步 —— 逐字节与 M3 相同。
             let mut encoder = self
@@ -1582,19 +1619,38 @@ impl Canvas {
 
     pub fn adapter_summary(&self) -> String {
         format!(
-            "{:?} / {} ({})",
-            self.adapter_info.backend, self.adapter_info.name, self.adapter_info.driver
+            "{:?} / {} ({}) format={:?} present={:?}",
+            self.adapter_info.backend,
+            self.adapter_info.name,
+            self.adapter_info.driver,
+            self.format,
+            self.present_mode
         )
     }
 }
 
 /// 帧头底色 → wgpu 清屏色。
-fn clear_color(frame: &Frame) -> wgpu::Color {
+///
+/// `linearize = true` 时把 sRGB 数字底色的 rgb 转成线性，供 sRGB 目标（硬件会再编码一次）
+/// 清屏后得到与底色一致的实际像素；清屏 alpha 不参与 gamma，保持原值。
+fn clear_color(frame: &Frame, linearize: bool) -> wgpu::Color {
     let bg = frame.header.bg_color;
+    let ch = |v: u32| {
+        let c = f64::from(v & 0xFF) / 255.0;
+        if linearize {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        } else {
+            c
+        }
+    };
     wgpu::Color {
-        r: ((bg >> 16) & 0xFF) as f64 / 255.0,
-        g: ((bg >> 8) & 0xFF) as f64 / 255.0,
-        b: (bg & 0xFF) as f64 / 255.0,
+        r: ch(bg >> 16),
+        g: ch(bg >> 8),
+        b: ch(bg),
         a: ((bg >> 24) & 0xFF) as f64 / 255.0,
     }
 }

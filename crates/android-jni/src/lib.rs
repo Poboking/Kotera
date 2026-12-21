@@ -50,7 +50,8 @@ use eratw_host_ffi::{
     eratw_host_adapter_summary, eratw_host_create, eratw_host_destroy, eratw_host_last_error,
     eratw_host_last_stats, eratw_host_read_pixels, eratw_host_register_font,
     eratw_host_resize_surface, eratw_host_set_post_fx, eratw_host_set_texture_policy,
-    eratw_host_submit_frame, eratw_host_text_geometry, eratw_host_upload_assets, EratwFrameStats,
+    eratw_host_submit_frame, eratw_host_text_geometry, eratw_host_upload_assets,
+    eratw_host_upload_ktx2, EratwFrameStats,
     EratwHost, EratwSurfaceDesc, ERATW_E_INVALID_HANDLE, ERATW_E_LIMIT, ERATW_E_UNSUPPORTED,
     ERATW_HOST_ABI_VERSION, ERATW_MISSING_TEXTURE_IDS_CAP, ERATW_OK,
     ERATW_SURFACE_ANDROID_NATIVE_WINDOW,
@@ -653,6 +654,38 @@ fn do_upload_assets(env: &mut Env<'_>, handle: jlong, bytes: JByteArray<'_>) -> 
     }
 }
 
+/// 上传一张 KTX2 贴图（Basis UASTC 4×4 → 本端原生格式）：带外纹理载荷，同 `texture_id` 幂等。
+///
+/// `texture_id` 是 Kotlin 编码器算出的纹理代换号（`FrameIrIds.textureId`），帧里 quad 的 `id`
+/// 与之一致；上传成功后该 id 的图片 quad 可只带 `tex`（像素为 `None`，Rust 侧按 id 查已传纹理）。
+/// 返回 `0` 成功；`-1` 字节/参数错；`-2` 句柄无效（失败原因进 `lastError`）。
+fn do_upload_ktx2(
+    env: &mut Env<'_>,
+    handle: jlong,
+    texture_id: jlong,
+    generation: jint,
+    ktx2: &JByteArray<'_>,
+) -> jint {
+    let Some(s) = (unsafe { session(handle) }) else {
+        return -2;
+    };
+    let raw = match env.convert_byte_array(ktx2) {
+        Ok(v) => v,
+        Err(e) => {
+            s.set_error(format!("KTX2 字节解码失败: {e}"));
+            return -1;
+        }
+    };
+    if raw.is_empty() {
+        s.set_error("uploadKtx2: KTX2 字节为空");
+        return -1;
+    }
+    let rc = unsafe {
+        eratw_host_upload_ktx2(s.host, texture_id as u64, generation as u32, raw.as_ptr(), raw.len())
+    };
+    settle(s, rc)
+}
+
 fn write_failed_assets(env: &mut Env<'_>) -> jintArray {
     match write_ints(env, &[-1; ASSET_UPLOAD_LEN]) {
         Ok(a) => a,
@@ -793,6 +826,21 @@ pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNativeAssets_setTextu
 ) -> jint {
     env.with_env(|_env| -> JniResult<jint> { Ok(do_set_texture_policy(handle, format)) })
         .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNativeAssets_uploadKtx2<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    texture_id: jlong,
+    generation: jint,
+    ktx2: JByteArray<'local>,
+) -> jint {
+    env.with_env(|env| -> JniResult<jint> {
+        Ok(do_upload_ktx2(env, handle, texture_id, generation, &ktx2))
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]

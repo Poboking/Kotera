@@ -49,6 +49,18 @@ const EFFECT_ADDITIVE: u32 = 0x10000u;
 /// 预乘组标志位（与 Rust 侧 `canvas::EFFECT_PREMUL` 同值）：rgb 已乘过 alpha，不再乘第二次。
 const EFFECT_PREMUL: u32 = 0x20000u;
 
+/// 目标为 sRGB 变体（硬件写目标时编码一次）：片元输出的 sRGB 数字要先转线性，
+/// 否则会二次 gamma 整体变亮，与 Canvas 像素对不上。
+const EFFECT_LINEARIZE: u32 = 0x40000u;
+
+fn srgb_to_linear_channel(c: f32) -> f32 {
+    let x = clamp(c, 0.0, 1.0);
+    if (x <= 0.04045) {
+        return x / 12.92;
+    }
+    return pow((x + 0.055) / 1.055, 2.4);
+}
+
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32, inst: Inst) -> VsOut {
     var corners = array<vec2<f32>, 6>(
@@ -177,12 +189,20 @@ fn shade(in: VsOut) -> vec4<f32> {
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let s = shade(in);
+    var rgb = s.rgb;
+    if ((in.effects & EFFECT_LINEARIZE) != 0u) {
+        rgb = vec3<f32>(
+            srgb_to_linear_channel(rgb.r),
+            srgb_to_linear_channel(rgb.g),
+            srgb_to_linear_channel(rgb.b),
+        );
+    }
     // 预乘只在这里做一次：管线唯一的混合方程是 premultiplied `(One, OneMinusSrcAlpha)`。
     // 默认档 = 帧里是直通 alpha ⇒ 乘一次；预乘组（离屏已合成好的层）⇒ rgb 原样上屏。
     // 括号不能省：WGSL 里 `&` 的优先级**高于** `!=`，`a & b != 0u` 会被解析成 `a & (b != 0u)`。
     var c = select(
-        vec4<f32>(s.rgb * s.a, s.a),
-        s,
+        vec4<f32>(rgb * s.a, s.a),
+        vec4<f32>(rgb, s.a),
         (in.effects & EFFECT_PREMUL) != 0u,
     );
     // 圆角裁剪：预乘空间里乘覆盖率等价于乘 alpha（rgb 已预乘）。

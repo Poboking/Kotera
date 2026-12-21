@@ -51,7 +51,7 @@ fn main() {
             eprintln!(
                 "用法: eratw-desktop --fir <path> [--frames N] [--shot <png>] [--size WxH] \
                  [--dpr S] [--offscreen] [--gles] [--atlas 2048] [--title <t>] \
-                 [--assets <字体目录>] [--input-script <file>] [--input-trace]"
+                 [--assets <字体目录>] [--geom-out <tsv>] [--input-script <file>] [--input-trace]"
             );
             std::process::exit(2);
         }
@@ -122,6 +122,11 @@ fn parse(args: Vec<String>) -> Result<(PathBuf, HostOptions), String> {
                 // 随包字体目录（`--assets <dir>` / `<dir>/fonts`）：v4 帧只带字符串，
                 // 字形由 Rust 侧按注册字体光栅，没有字体就画不出字。
                 opt.assets = Some(PathBuf::from(take(i)?));
+                i += 2;
+            }
+            "--geom-out" => {
+                // 文本几何落盘（text 档结构化对拍的闸门输入）。
+                opt.geom_out = Some(PathBuf::from(take(i)?));
                 i += 2;
             }
             "--root" => {

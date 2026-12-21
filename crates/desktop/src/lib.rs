@@ -162,6 +162,10 @@ pub struct HostOptions {
     /// 生产映射注册一次。`.fir` 的 v4 文本段只带字符串，字形由 Rust 侧按**注册字体**光栅
     /// （`eratw_host_register_font`），所以这条旁路是「`.fir` 画得出文字」的前置条件。
     pub assets: Option<PathBuf>,
+    /// 文本几何落盘（`--geom-out`）：离开屏最后一帧的 `Canvas::last_text_geometry` 写 TSV，
+    /// 每 run 一行 `run_index\tx0\ty0\tx1\ty1\tlines`（逻辑画布坐标）。`text` 档的结构化
+    /// 对拍闸门据此判「排版落在正确位置」，不拿两个光栅器的像素差判渲染实现。
+    pub geom_out: Option<PathBuf>,
 }
 
 impl Default for HostOptions {
@@ -182,6 +186,7 @@ impl Default for HostOptions {
             trace: false,
             report_props: None,
             assets: None,
+            geom_out: None,
         }
     }
 }
@@ -468,6 +473,9 @@ fn run_offscreen(
     if let Some(p) = &opt.shot {
         pngio::write_png(p, cap.width, cap.height, &cap.rgba)?;
     }
+    if let Some(p) = &opt.geom_out {
+        write_text_geometry(p, &canvas)?;
+    }
     let (p50, p99) = summarize(&cpus);
     Ok(Report {
         adapter: canvas.adapter_summary(),
@@ -485,6 +493,24 @@ fn run_offscreen(
         retargeted,
         fonts,
     })
+}
+
+/// 文本几何 TSV：每 run 一行 `run_index x0 y0 x1 y1 lines`（逻辑画布坐标）。
+/// `Canvas::last_text_geometry.bounds` 是 `[x, y, w, h]`，这里折算成左上/右下。
+fn write_text_geometry(path: &Path, canvas: &Canvas) -> Result<(), String> {
+    let mut out = String::new();
+    for g in &canvas.last_text_geometry {
+        out.push_str(&format!(
+            "{}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{}\n",
+            g.run_index,
+            g.bounds[0],
+            g.bounds[1],
+            g.bounds[0] + g.bounds[2],
+            g.bounds[1] + g.bounds[3],
+            g.lines
+        ));
+    }
+    std::fs::write(path, out).map_err(|e| format!("写文本几何 {} 失败: {e}", path.display()))
 }
 
 /// 回放输入脚本（若有）：坐标按当前取景逆映射，事件进宿主 sink。

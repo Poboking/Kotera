@@ -22,7 +22,6 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.security.MessageDigest
-import kotlin.system.exitProcess
 
 /**
  * DS-2 桌面宿主最小闭环入口。
@@ -49,8 +48,20 @@ fun main(args: Array<String>) {
         t.printStackTrace()
         2
     }
-    exitProcess(code)
+    // AWT 收尾：`System.exit` 会跑 AWT 的 shutdown hook 并等 EDT 退出；EDT 若仍停在原生
+    // 调用里，进程会在打印 RESULT=OK 后永不退出（E2E_END EXIT=-1）。会话、窗口与 FFI
+    // 已在 runDesktop 的 finally 里释放，这里刷完管道后直接 halt 终止 JVM，不再等钩子。
+    try {
+        Thread.sleep(EXIT_FLUSH_GRACE_MS)
+    } catch (_: InterruptedException) {
+    }
+    System.out.flush()
+    System.err.flush()
+    Runtime.getRuntime().halt(code)
 }
+
+/** 收尾刷管道前的短暂等待（毫秒）：给已排队的 EDT dispose 一点时间，随后 halt 兜底退出。 */
+private const val EXIT_FLUSH_GRACE_MS = 300L
 
 /** FrameIR v5 脏矩形生产开关的环境变量名（`ERATW_FRAMEIR_V5=1`；与 `--frameir-v5` 取或）。 */
 internal const val FRAMEIR_V5_ENV = "ERATW_FRAMEIR_V5"
@@ -128,7 +139,7 @@ private data class ManifestInfo(
 )
 
 private fun runDesktop(args: Array<String>): Int {
-    val cli = parseArgs(args)
+    val cli = fitWgpuCliToDisplay(parseArgs(args))
     if (cli.help) {
         printUsage()
         return 0
@@ -306,16 +317,22 @@ private fun runDesktop(args: Array<String>): Int {
     } else {
         null
     }
+    val pumpSaveRoot = if (cli.pump) workDir.resolve("save").toString() else null
+    pumpSaveRoot?.let { Files.createDirectories(java.nio.file.Path.of(it)) }
     val (session, sessionMs) = measureMs {
         GameSession(
             sessionIdentity = SessionIdentity(
                 gameRoot = gameDir,
                 program = program,
                 metadata = metadata,
+                // 真窗口存档隔离到 workDir/save；与 RootedBuiltinHost 的 CHKDATA/默认 FileSystemOps 同根。
+                saveRoot = pumpSaveRoot,
             ),
             sessionRuntime = SessionRuntime(
                 randSeed = 20260226L,
-                systemOps = if (saveE2eMode != null) null else NoSaveSystemOps,
+                // pump/存读档 E2E 都走 GameSession 生产默认接线（RootedSaveFileIo(saveRoot)），
+                // 不能再在装配后单独替换 systemOps 造成「SAVEDATA 写 workDir/save、CHKDATA 查语料根」。
+                systemOps = if (cli.pump || saveE2eMode != null) null else NoSaveSystemOps,
                 sqlDriver = sqlDriver,
             ),
             sessionUi = SessionUi(
@@ -331,8 +348,8 @@ private fun runDesktop(args: Array<String>): Int {
     }
     println(
         "[desktop] GameSession assemble ms=$sessionMs " +
-            "(systemOps=${if (saveE2eMode != null) "default(FileSystemOps)" else "NoSaveSystemOps"}, " +
-            "frameGateEnabled=$frameGate, sqlDriver=bundled-jvm)",
+            "(systemOps=${if (cli.pump || saveE2eMode != null) "default(FileSystemOps)" else "NoSaveSystemOps"}, " +
+            "saveRoot=${pumpSaveRoot ?: "<gameRoot>"}, frameGateEnabled=$frameGate, sqlDriver=bundled-jvm)",
     )
     layout?.let {
         val scriptFont = session.scriptFontPixelSize
@@ -536,9 +553,12 @@ private fun runPumpMode(session: com.eratw.port.core.proc.GameSession, cli: CliA
         callbacks = DesktopInputCallbacks(
             onTap = { x, y, button -> assembly.requestTap(x, y, button) },
             onPointer = { x, y -> assembly.requestPointer(x, y) },
+            onPointerUp = { x, y -> assembly.requestPointerUp(x, y) },
+            onPointerExit = { -> assembly.requestPointerExit() },
             onText = { text -> assembly.requestText(text) },
             onSkip = { text -> assembly.requestText(text, mesSkip = true) },
             onScroll = { rows -> assembly.requestScroll(rows) },
+            onInputEdit = { -> assembly.markInputDirty() },
         ),
         firDump = cli.firDump?.let { raw ->
             val p = Paths.get(raw)
@@ -546,6 +566,8 @@ private fun runPumpMode(session: com.eratw.port.core.proc.GameSession, cli: CliA
         },
     ) else null
     wgpuHost = window?.backend
+    // 回显源：把窗口输入缓冲挂到装配体，等待输入时把缓冲 + 光标叠到帧底。
+    window?.let { win -> assembly.attachHostInput(win.hostInput) }
     val host = DesktopHost(
         session = session,
         assembly = assembly,
@@ -596,6 +618,91 @@ private fun runPumpMode(session: com.eratw.port.core.proc.GameSession, cli: CliA
     println("[desktop] RESULT=${if (code == 0) "OK" else "FAIL"} mode=$mode")
     return code
 }
+
+/**
+ * wgpu 窗口档把画布钳到显示器可用区内（避免「画布 2400×1350 > 实际窗口 1479×930」时
+ * FrameIR 按 1:1 被表面裁掉下半屏：TITLE 的 34 行空行之后的标题/按钮全部落在裁掉区）。
+ *
+ * 只改画布逻辑尺寸 `--screen` 的缺省/超屏值；显示器能放下时逐值不变。
+ * `--screen` 是**设备像素**；`maximumWindowBounds` 是 AWT 用户空间逻辑单位，必须乘当前
+ * 显示缩放（Windows 175% 下 1463×914 逻辑 = 2560×1600 物理）再算可用区。
+ */
+internal fun fitWgpuCliToDisplay(cli: CliArgs): CliArgs {
+    val bounds = if (!cli.wgpu) {
+        null
+    } else {
+        runCatching {
+            java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds
+        }.getOrNull()
+    }
+    val fitted = if (bounds == null || bounds.width <= 0 || bounds.height <= 0) {
+        cli
+    } else {
+        val uiScale = defaultUiScale()
+        val physW = (bounds.width * uiScale).toInt().coerceAtLeast(1)
+        val physH = (bounds.height * uiScale).toInt().coerceAtLeast(1)
+        // 预留窗口边框 + 标题栏（Windows 10/11 外框约 16×39 逻辑像素）。
+        val availW = (physW - (FRAME_MARGIN_W * uiScale).toInt()).coerceAtLeast(MIN_AVAIL_W)
+        val availH = (physH - (FRAME_MARGIN_H * uiScale).toInt()).coerceAtLeast(MIN_AVAIL_H)
+        val (scaleW, scaleH) = fitScreenSize(cli.screenW, cli.screenH, cli.densityDpi, availW, availH)
+        if (scaleW == cli.screenW && scaleH == cli.screenH) {
+            cli
+        } else {
+            val canvasW = ScreenLayout.fixedColumns(scaleW, cli.densityDpi, CONSOLE_COLUMNS).canvasWidthPx
+            println(
+                "[desktop] screen clamped to display bounds=${bounds.width}x${bounds.height} logical " +
+                    "(${physW}x$physH phys @${"%.2f".format(uiScale)}x) avail=${availW}x$availH " +
+                    "→ canvas=${canvasW}x$scaleH (requested ${cli.screenW}x${cli.screenH})",
+            )
+            cli.copy(screenW = scaleW, screenH = scaleH)
+        }
+    }
+    return fitted
+}
+
+private const val FRAME_MARGIN_W = 24
+private const val FRAME_MARGIN_H = 48
+private const val MIN_AVAIL_W = 320
+private const val MIN_AVAIL_H = 240
+private const val MIN_SCREEN_W = 640
+private const val MIN_SCREEN_H = 360
+private const val SCREEN_STEP = 16
+
+/**
+ * 纯计算：给定可用区（设备像素），把 `--screen`（设备像素）缩到 `canvasWidthPx <= availW`
+ * 且 `screenH <= availH`；放得下逐值返回原值。字号取整可能让画布宽反弹，按 16px 步进。
+ */
+internal fun fitScreenSize(
+    screenW: Int,
+    screenH: Int,
+    densityDpi: Int,
+    availW: Int,
+    availH: Int,
+): Pair<Int, Int> {
+    var layout = ScreenLayout.fixedColumns(screenW, densityDpi, CONSOLE_COLUMNS)
+    if (layout.canvasWidthPx <= availW && screenH <= availH) return screenW to screenH
+    val scale = minOf(
+        availW.toDouble() / layout.canvasWidthPx.toDouble(),
+        availH.toDouble() / screenH.toDouble(),
+    )
+    var w = (screenW * scale).toInt().coerceAtLeast(MIN_SCREEN_W)
+    var h = (screenH * scale).toInt().coerceAtLeast(MIN_SCREEN_H)
+    layout = ScreenLayout.fixedColumns(w, densityDpi, CONSOLE_COLUMNS)
+    while (layout.canvasWidthPx > availW && w > MIN_SCREEN_W) {
+        w -= SCREEN_STEP
+        layout = ScreenLayout.fixedColumns(w, densityDpi, CONSOLE_COLUMNS)
+    }
+    if (h > availH) h = availH
+    return w to h
+}
+
+/** AWT 默认屏的用户空间 → 设备像素缩放（无图形环境或异常时回退 1×）。 */
+internal fun defaultUiScale(): Double = runCatching {
+    val gc = java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment()
+        .defaultScreenDevice.defaultConfiguration
+    val sx = gc.defaultTransform.scaleX
+    if (sx > 0.0) sx else 1.0
+}.getOrDefault(1.0)
 
 private fun parseArgs(args: Array<String>): CliArgs = parseDesktopArgs(args)
 

@@ -46,10 +46,23 @@ struct Page {
     used_px: u64,
 }
 
+/// 本帧新装箱、尚未上传到页纹理的字形/图标。
+///
+/// `insert` 只做装箱与登记，把 RGBA 字节暂存在这里；帧末 `flush_uploads` 按页
+/// 合并成一次 staging buffer 写入 + 一个 encoder 内的逐块拷贝，避免每个新字形
+/// 单独走一次 `queue.write_texture`（大批量新字形 / resize 重排时每次调用都有
+/// staging belt 分配与提交开销）。
+struct PendingUpload {
+    page: u32,
+    rect: AtlasRect,
+    data: Vec<u8>,
+}
+
 pub struct Atlas {
     pub size: u32,
     pages: Vec<Page>,
     entries: HashMap<u64, Entry>,
+    pending: Vec<PendingUpload>,
     frame_ix: u64,
 }
 
@@ -62,6 +75,7 @@ impl Atlas {
             size,
             pages,
             entries: HashMap::new(),
+            pending: Vec::new(),
             frame_ix: 0,
         }
     }
@@ -130,8 +144,6 @@ impl Atlas {
     /// @return `(页号, 页内矩形)`；所有页都放不下且没有可重置的冷页 ⇒ `None`。
     pub fn insert(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
         id: u64,
         w: u32,
         h: u32,
@@ -161,30 +173,11 @@ impl Atlas {
             log::error!("图集拒收 id={id:#x}：{w}x{h} 的 {format:?} 字节数与线格式不符");
             return None;
         };
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.pages[page as usize].texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: rect.x,
-                    y: rect.y,
-                    z: 0,
-                },
-                aspect: wgpu::TextureAspect::All,
-            },
-            &rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(w * 4),
-                rows_per_image: Some(h),
-            },
-            wgpu::Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            },
-        );
-        let _ = device;
+        self.pending.push(PendingUpload {
+            page,
+            rect,
+            data: rgba,
+        });
         self.pages[page as usize].used_px += u64::from(w) * u64::from(h);
         self.entries.insert(
             id,
@@ -197,6 +190,90 @@ impl Atlas {
             },
         );
         Some((page, rect))
+    }
+
+    /// 把本帧攒下的新条目按页合并上传到页纹理，返回上传条目数。
+    ///
+    /// 每页只建一个 staging buffer（行 stride 按 `COPY_BYTES_PER_ROW_ALIGNMENT`
+    /// 对齐），一次 `write_buffer` 写入，再在同一个 encoder 内逐块
+    /// `copy_buffer_to_texture`；整帧最多额外提交一次。必须在渲染编码器提交前调用。
+    pub fn flush_uploads(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> u32 {
+        if self.pending.is_empty() {
+            return 0;
+        }
+        let pending = std::mem::take(&mut self.pending);
+        let count = pending.len() as u32;
+        let mut buckets: Vec<Vec<PendingUpload>> = (0..self.pages.len()).map(|_| Vec::new()).collect();
+        for p in pending {
+            if let Some(bucket) = buckets.get_mut(p.page as usize) {
+                bucket.push(p);
+            }
+        }
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("eratw-atlas-upload"),
+        });
+        for (page_idx, items) in buckets.into_iter().enumerate() {
+            if items.is_empty() {
+                continue;
+            }
+            let mut total = 0u64;
+            let mut layouts = Vec::with_capacity(items.len());
+            for it in &items {
+                let row_bytes = it.rect.w * 4;
+                let stride = row_bytes.div_ceil(align) * align;
+                layouts.push((total, stride));
+                total += u64::from(stride) * u64::from(it.rect.h);
+                total = total.next_multiple_of(4);
+            }
+            let size = total.max(4);
+            let staging = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("eratw-atlas-staging"),
+                size,
+                usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let mut packed = vec![0u8; size as usize];
+            for (it, &(offset, stride)) in items.iter().zip(layouts.iter()) {
+                let row_bytes = (it.rect.w * 4) as usize;
+                for y in 0..it.rect.h as usize {
+                    let src = &it.data[y * row_bytes..(y + 1) * row_bytes];
+                    let dst = offset as usize + y * stride as usize;
+                    packed[dst..dst + row_bytes].copy_from_slice(src);
+                }
+            }
+            queue.write_buffer(&staging, 0, &packed);
+            let texture = &self.pages[page_idx].texture;
+            for (it, &(offset, stride)) in items.iter().zip(layouts.iter()) {
+                encoder.copy_buffer_to_texture(
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &staging,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset,
+                            bytes_per_row: Some(stride),
+                            rows_per_image: Some(it.rect.h),
+                        },
+                    },
+                    wgpu::TexelCopyTextureInfo {
+                        texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d {
+                            x: it.rect.x,
+                            y: it.rect.y,
+                            z: 0,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::Extent3d {
+                        width: it.rect.w,
+                        height: it.rect.h,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+        }
+        queue.submit(Some(encoder.finish()));
+        count
     }
 
     /// 找一页能放下 `w×h` 的：先按页序找现有空隙，全满则重置一页**本帧未用**的页再试。

@@ -20,6 +20,13 @@ import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import javax.swing.JFrame
 import javax.swing.SwingUtilities
+import kotlin.math.roundToInt
+
+/** 画布设备像素 → AWT 窗口逻辑像素（Windows 175% 下 2380×1350 画布对应 1360×771 窗口）。 */
+internal fun logicalWindowDimension(px: Int, scale: Double): Int {
+    val s = if (scale > 0.0) scale else 1.0
+    return (px / s).roundToInt().coerceAtLeast(1)
+}
 
 /**
  * 桌面薄壳：AWT 顶层窗口 + 一个 heavyweight `java.awt.Canvas` 的 HWND，交给 Rust 宿主
@@ -30,9 +37,10 @@ import javax.swing.SwingUtilities
  * ## 输入回流（W8-c / ABI v2）
  *
  * AWT 事件先装成 `EratwInputEvent` 经 `eratw_host_dispatch_input` 回送，Rust 侧原样交给
- * JNA 回调，再由本类回译成 [HostInput]：指针按下/移动 → `click`/`move`（按 [Framing]
- * 逆变换），滚轮 → `wheel`，PageUp/PageDown → `specialKey`，`TEXT` → `keyChar`。
- * 其余事件（UP / CANCEL / KEY_UP / FOCUS / BACK）本路不产语义。
+ * JNA 回调，再由本类回译成 [HostInput]：指针按下/移动/抬起 → `click`/`move`/`pointerRelease`
+ * （按 [Framing] 逆变换），滚轮 → `wheel`，PageUp/PageDown → `specialKey`，`TEXT` → `keyChar`；
+ * `mouseExited` 不经 ABI，直调 `onPointerExit`。其余事件（CANCEL / KEY_UP / FOCUS / BACK）
+ * 本路不产语义。
  */
 internal class DesktopWgpuWindow(
     private val width: Int,
@@ -57,18 +65,31 @@ internal class DesktopWgpuWindow(
             pointer = callbacks.onPointer ?: { _, _ -> },
             scroll = callbacks.onScroll ?: {},
             skip = callbacks.onSkip ?: {},
+            pointerUp = callbacks.onPointerUp ?: { _, _ -> },
+            pointerExit = callbacks.onPointerExit ?: {},
+            onEdit = callbacks.onInputEdit ?: {},
         )
     }
+
+    /** 桌面输入缓冲（回显只读）；无回调窗口为 null。 */
+    internal val hostInput: HostInput? get() = input
 
     init {
         // WAVE-18 w18-wgpu-present：环境开关策略解析 + stderr 记录（未设置 = AutoVsync / 2，零行为变化）。
         // 实际写入 surface config 在 Rust canvas 完成，由 canvas 另印 `[canvas] present_mode=...`。
         val presentPolicy = desktopWgpuPresentPolicyFromEnv(System.getenv())
         System.err.println(formatDesktopWgpuPresentLog(presentPolicy, resolution = null))
+        // 画布尺寸是**设备像素**；AWT 的窗口尺寸是**用户空间逻辑像素**（Windows 200% 缩放
+        // 下 1 逻辑像素 = 2 物理像素）。两者不分开时 surface 只按逻辑尺寸配置，DXGI 会被
+        // 系统按缩放比拉伸，FrameIR 坐标与窗口客户区不一致（下半屏被裁）。窗口按逻辑单位
+        // 包住画布，surface 按画布物理像素配置。
+        val (scaleX, scaleY) = displayScale()
+        val logicalW = logicalWindowDimension(width, scaleX)
+        val logicalH = logicalWindowDimension(height, scaleY)
         SwingUtilities.invokeAndWait {
             surface.background = Color.BLACK
             surface.ignoreRepaint = true
-            surface.preferredSize = java.awt.Dimension(width, height)
+            surface.preferredSize = java.awt.Dimension(logicalW, logicalH)
             frame.defaultCloseOperation = JFrame.DO_NOTHING_ON_CLOSE
             frame.addWindowListener(object : WindowAdapter() {
                 override fun windowClosing(e: WindowEvent) {
@@ -86,12 +107,31 @@ internal class DesktopWgpuWindow(
         shown.await()
         val hwnd = hwndOf(surface)
         host = DesktopWgpuHost.win32(hwnd, width, height)
+        println(
+            "[desktop-wgpu] canvas=${width}x$height logicalWindow=${logicalW}x$logicalH " +
+                "scale=${displayScale()} frame=${frame.bounds} surface=${surface.bounds} " +
+                "frameScale=${frame.graphicsConfiguration?.defaultTransform}",
+        )
         registerBundledFonts(host)
         installInput()
     }
 
+    /** 当前显示缩放（AWT 用户空间 → 设备像素；无图形环境时回退 1×）。 */
+    private fun displayScale(): Pair<Double, Double> {
+        val cfg = runCatching {
+            java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment()
+                .defaultScreenDevice.defaultConfiguration
+        }.getOrNull()
+        val tx = cfg?.defaultTransform?.scaleX ?: 1.0
+        val ty = cfg?.defaultTransform?.scaleY ?: 1.0
+        return (if (tx > 0.0) tx else 1.0) to (if (ty > 0.0) ty else 1.0)
+    }
+
     /** 当前客户区尺寸（输入逆变换用；不得用窗口外框尺寸）。 */
     private fun currentFraming(): Framing = Framing.fit(surface.width, surface.height, width, height)
+
+    /** `ERATW_DESK_INPUT_PROBE=1` 时打开 AWT 层键 / 指针进出探针；缺省关闭，热路径只多一次环境变量读取。 */
+    private fun deskInputProbeEnabled(): Boolean = System.getenv("ERATW_DESK_INPUT_PROBE") == "1"
 
     private fun installInput() {
         val inp = input ?: return
@@ -99,22 +139,44 @@ internal class DesktopWgpuWindow(
             val e = ev ?: return@setInputCallback
             // JNA 已按 `EratwInputEvent` 读好结构；这里只做「结构体 → HostInput」的映射。
             e.read()
+            if (deskInputProbeEnabled()) {
+                val t = runCatching { String(e.text, 0, e.textLen, Charsets.UTF_8) }.getOrDefault("")
+                println("[desk-in] kind=${e.kind} textLen=${e.textLen} text=$t")
+                System.out.flush()
+            }
             when (e.kind) {
                 EratwInputKind.POINTER_DOWN ->
                     inp.click(e.x.toInt(), e.y.toInt(), hostButton(e.buttons))
                 EratwInputKind.POINTER_MOVE -> inp.move(e.x.toInt(), e.y.toInt())
+                EratwInputKind.POINTER_UP -> inp.pointerRelease(e.x.toInt(), e.y.toInt())
                 EratwInputKind.WHEEL -> inp.wheel(e.deltaY.toInt())
                 EratwInputKind.KEY_DOWN -> inp.specialKey(e.keycode)
                 EratwInputKind.TEXT -> {
                     val text = String(e.text, 0, e.textLen, Charsets.UTF_8)
                     for (ch in text) inp.keyChar(ch)
+                    if (deskInputProbeEnabled()) {
+                        val id = System.identityHashCode(inp)
+                        println("[desk-in] id=$id after typed=[${inp.typedText}] cursor=${inp.cursorPos}")
+                        System.out.flush()
+                    }
                 }
-                // UP / CANCEL / KEY_UP / FOCUS / BACK：本路不产语义。
+                // CANCEL / KEY_UP / FOCUS / BACK：本路不产语义。
                 else -> Unit
             }
         }
         surface.addMouseListener(object : MouseAdapter() {
+            override fun mouseEntered(e: MouseEvent) {
+                // 进入客户区：与 mouseExited 成对留痕（AWT 层），供真窗口取证指针进出配对。
+                if (deskInputProbeEnabled()) {
+                    println("[desk-mouse] entered x=${e.x} y=${e.y}")
+                    System.out.flush()
+                }
+            }
+
             override fun mousePressed(e: MouseEvent) {
+                // 真窗口点击是键盘输入的入口：先把焦点钉到 Canvas，否则 IME/字符事件可能落空或被
+                // 顶层 JFrame 抢走（头一次点击只给键焦点、不送来键事件）。
+                surface.requestFocusInWindow()
                 host.dispatchInput(
                     EratwInputEvent.pointer(
                         EratwInputKind.POINTER_DOWN,
@@ -126,7 +188,7 @@ internal class DesktopWgpuWindow(
             }
 
             override fun mouseReleased(e: MouseEvent) {
-                // 抬起也照实回送（桌面侧当前只用按下），保证事件流不丢形状。
+                // 抬起也照实回送：装配层据此把 div/按钮按下态清回 hover，事件流不丢形状。
                 host.dispatchInput(
                     EratwInputEvent.pointer(
                         EratwInputKind.POINTER_UP,
@@ -135,6 +197,16 @@ internal class DesktopWgpuWindow(
                         buttons = buttonsOf(e),
                     ),
                 )
+            }
+
+            override fun mouseExited(e: MouseEvent) {
+                // 指针离开客户区：清 div 指针与 MouseState 客户区标记（不经 C ABI 事件类型，
+                // ABI 未定义 POINTER_EXITED；窗口壳直调装配层可选回调）。
+                if (deskInputProbeEnabled()) {
+                    println("[desk-mouse] exited x=${e.x} y=${e.y}")
+                    System.out.flush()
+                }
+                inp.exitPointer()
             }
         })
         surface.addMouseMotionListener(object : MouseMotionAdapter() {
@@ -153,6 +225,9 @@ internal class DesktopWgpuWindow(
         surface.addKeyListener(object : KeyAdapter() {
             override fun keyPressed(e: KeyEvent) {
                 // 语义键（翻页/取消/光标/历史/删除）走特殊键通道；文本与 Enter/Backspace 走 keyTyped。
+                if (deskInputProbeEnabled()) {
+                    println("[desk-key] pressed code=${e.keyCode} char=${e.keyChar.code}")
+                }
                 if (e.keyCode in SPECIAL_KEY_CODES) {
                     host.dispatchInput(EratwInputEvent.key(EratwInputKind.KEY_DOWN, e.keyCode))
                 }
@@ -160,6 +235,11 @@ internal class DesktopWgpuWindow(
 
             override fun keyTyped(e: KeyEvent) {
                 // 每个字符都经 C ABI 回送；行缓冲与 Enter 语义在 HostInput，不在窗口壳。
+                // 增补字符（代理对）拆成两个 surrogate 事件先后到达，TEXT 走 UTF-8 往返，
+                // 缓冲按 UTF-16 成对保留；本路不做归一化，IME 整段提交由文本事件成串带回。
+                if (deskInputProbeEnabled()) {
+                    println("[desk-key] typed code=${e.keyCode} char=${e.keyChar.code}")
+                }
                 host.dispatchInput(EratwInputEvent.text(e.keyChar.toString()))
             }
         })
@@ -170,7 +250,12 @@ internal class DesktopWgpuWindow(
         })
         surface.addComponentListener(object : ComponentAdapter() {
             override fun componentResized(e: ComponentEvent) {
-                host.resize(surface.width.coerceAtLeast(1), surface.height.coerceAtLeast(1))
+                // AWT 组件尺寸是逻辑单位，surface 配置要的是设备像素。
+                val (sx, sy) = displayScale()
+                host.resize(
+                    (surface.width * sx).roundToInt().coerceAtLeast(1),
+                    (surface.height * sy).roundToInt().coerceAtLeast(1),
+                )
             }
         })
         surface.isFocusable = true
@@ -261,12 +346,11 @@ internal class DesktopWgpuWindow(
                 true
             }
         }
+        // 即使在 EDT 上也要延后到下一轮事件循环再 dispose：windowClosing 可能正由 WM_CLOSE 的
+        // WndProc 派发，在回调栈里同步 dispose 会让 DestroyWindow 与当前消息处理互相等待，
+        // EDT 卡死 → AWT-Shutdown 钩子永远等不到 EDT 退出（日志 RESULT=OK 后进程不退、E2E_END EXIT=-1）。
         if (first) {
-            if (SwingUtilities.isEventDispatchThread()) {
-                frame.dispose()
-            } else {
-                SwingUtilities.invokeLater { frame.dispose() }
-            }
+            SwingUtilities.invokeLater { frame.dispose() }
         }
     }
 
@@ -332,6 +416,12 @@ internal class DesktopInputCallbacks(
     val onScroll: ((Int) -> Unit)? = null,
     /** Esc 取消提交（`mesSkip=true`，文本取自输入行当前值；`MainWindow.cs:1415-1422`）。 */
     val onSkip: ((String) -> Unit)? = null,
+    /** 指针抬起（`POINTER_UP`）：清按下态；缺省空操作。 */
+    val onPointerUp: ((Int, Int) -> Unit)? = null,
+    /** 指针离开客户区（`mouseExited`）：清 div 指针与 MouseState 客户区标记；缺省空操作。 */
+    val onPointerExit: (() -> Unit)? = null,
+    /** 输入行缓冲/光标变更：通知装配层置脏回显重绘；缺省空操作。 */
+    val onInputEdit: (() -> Unit)? = null,
 )
 
 /** 仅测试用：投递一次与用户点 X 同路径的 WINDOW_CLOSING 事件（EDT 同步跑完），返回 (宿主已关, 窗口仍可显示)。 */
@@ -339,6 +429,8 @@ internal fun triggerWindowClosingForTest(win: DesktopWgpuWindow): Pair<Boolean, 
     SwingUtilities.invokeAndWait {
         win.frame.dispatchEvent(WindowEvent(win.frame, WindowEvent.WINDOW_CLOSING))
     }
+    // dispose 已延后到下一轮 EDT 事件；再投一个空任务把已排队的 dispose 跑完，语义仍是「关窗后窗口立即不可显示」。
+    SwingUtilities.invokeAndWait { }
     return win.backend.isClosed to win.frame.isDisplayable
 }
 

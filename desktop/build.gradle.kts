@@ -44,6 +44,9 @@ dependencies {
     implementation(project(":render-jvm"))
     implementation(project(":render-ir"))
     implementation(libs.jna)
+    testImplementation(kotlin("test"))
+    testImplementation(libs.junit.jupiter)
+    testRuntimeOnly(libs.junit.platform.launcher)
     // 真实 SQLite 引擎（与 tools:vmdbg 同一适配器 + sqlite-bundled-jvm 2.5.2 / SQLite 3.46.0）。
     // TITLE 链 @SYSTEM_TITLE → QOL_DB_INIT → GRAPH_DB_INIT 会真实执行 SQL；
     // 不接驱动会在 SQL_CONNECT 抛 CodeEE（实测阻断点）。写盘由适配器限定在沙箱 sql/ 子树。
@@ -67,9 +70,37 @@ tasks.named<JavaExec>("run") {
     providers.gradleProperty("desktop.gameDir").orNull?.let {
         jvmArgs("-Deratw.gameDir=$it")
     }
+    providers.gradleProperty("desktop.ffi").orNull?.let {
+        jvmArgs("-Deratw.desktop.ffi=$it")
+    }
     // 尽力透传 ERATW_* 环境变量（Gradle 守护进程若已在运行，其 System.getenv 是守护启动时
     // 的快照，故权威路径仍以 -Pdesktop.* / main 参数为准；这里仅作补充）。
     System.getenv().entries
         .filter { it.key.startsWith("ERATW_") }
         .forEach { (k, v) -> environment(k, v) }
+}
+
+tasks.withType<Test>().configureEach {
+    useJUnitPlatform()
+    System.getenv("ERATW_DESKTOP_FFI")?.let { environment("ERATW_DESKTOP_FFI", it) }
+    System.getenv("ERATW_WINDOW_TEST")?.let { environment("ERATW_WINDOW_TEST", it) }
+    providers.gradleProperty("desktop.ffi").orNull?.let {
+        systemProperty("eratw.desktop.ffi", it)
+    }
+    providers.gradleProperty("desktop.window.test").orNull?.let {
+        systemProperty("eratw.window.test", it)
+    }
+}
+
+// 桌面 wgpu 壳（进程内 C ABI，无 stdin 管道）。
+tasks.register<JavaExec>("wgpu") {
+    group = "application"
+    description = "桌面 wgpu 壳（进程内 C ABI）"
+    mainClass.set("com.eratw.port.desktop.DesktopWgpuMainKt")
+    classpath = sourceSets["main"].runtimeClasspath
+    workingDir = rootProject.projectDir
+    providers.gradleProperty("desktop.ffi").orNull?.let {
+        jvmArgs("-Deratw.desktop.ffi=$it")
+    }
+    providers.gradleProperty("wgpuArgs").orNull?.split(' ')?.filter { it.isNotBlank() }?.let { args(it) }
 }

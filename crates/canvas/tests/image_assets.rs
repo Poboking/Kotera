@@ -268,6 +268,40 @@ fn ktx2_pack_is_reproducible_and_rejects_truncated() {
 }
 
 #[test]
+fn zstd_supercompressed_ktx2_decodes_identically_and_uploads() {
+    // 全量素材走 zstd 超压缩（ktx2_pack 缺省 --zstd 3）：解码产物必须与未压缩逐字节相同，
+    // 且能通过 apply_ktx2 走完整转码上传（Android 运行时同一路径）。
+    let pixels = art(W, H);
+    let mk = |zstd: Option<i32>| {
+        let surface = imgio::Surface::new(imgio::Format::Rgba8Unorm, W, H, &pixels).expect("surface");
+        let mut enc = imgio::basis::BasisEncodeOptions::default();
+        enc.codec = imgio::basis::BasisCodec::UastcLdr4x4;
+        enc.uastc_level = 2;
+        enc.mipmaps = true;
+        enc.threads = 1;
+        enc.srgb = false;
+        let mut opts = imgio::ktx2::BasisKtx2Options::default();
+        opts.zstd = zstd;
+        (&*imgio::ktx2::encode_basis(&[surface], &enc, &opts).expect("encode")).to_vec()
+    };
+    let plain = mk(None);
+    let packed = mk(Some(3));
+    assert!(packed.len() < plain.len(), "zstd 超压缩应更小：{} vs {}", packed.len(), plain.len());
+    let fp = imgio::ktx2::Ktx2File::parse(&plain).expect("parse plain");
+    let fz = imgio::ktx2::Ktx2File::parse(&packed).expect("parse zstd");
+    assert_eq!((fz.width(), fz.height(), fz.level_count()), (W, H, fp.level_count()));
+    for level in 0..fp.level_count() {
+        let a = fp.transcode_to_buffer(level, 0, 0, imgio::Format::Rgba8Unorm).expect("plain transcode");
+        let b = fz.transcode_to_buffer(level, 0, 0, imgio::Format::Rgba8Unorm).expect("zstd transcode");
+        assert_eq!(&*a, &*b, "第 {level} 级 zstd 解码结果必须与未压缩一致");
+    }
+    let Some(mut c) = headless(W, FormatPolicy::Auto) else { return };
+    let (handle, _) = pack_ktx2("zstd图", W, H);
+    assert!(c.upload_ktx2("zstd图", handle, 1, &packed, TexSemantic::Linear, WrapMode::Clamp).unwrap());
+    assert!(!c.upload_ktx2("zstd图", handle, 1, &packed, TexSemantic::Linear, WrapMode::Clamp).unwrap());
+}
+
+#[test]
 fn frame_carries_handles_only_regardless_of_texture_size() {
     // 同一句柄、独立纹理 256×256：帧字节 = 固定头 + 一个 quad + 一条 draw 命令，
     // 与纹理尺寸无关。

@@ -116,8 +116,6 @@ impl Canvas {
     ) -> bool {
         let fresh = !self.atlas.contains(gid);
         let Some((page, atlas_rect)) = self.atlas.insert(
-            &self.device,
-            &self.queue,
             gid,
             width,
             height,
