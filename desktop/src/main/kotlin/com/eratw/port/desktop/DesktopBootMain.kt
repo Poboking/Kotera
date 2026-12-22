@@ -154,7 +154,7 @@ private fun runDesktop(args: Array<String>): Int {
         propKey = "eratw.erbcDir",
         candidates = listOfNotNull(
             projectRoot?.resolve("tools/erbcc/build/erbc-out/erbc.v1")?.normalize(),
-            projectRoot?.resolve("../../eratw-安卓移植计划/eratw-android/tools/erbcc/build/erbc-out/erbc.v1")?.normalize(),
+            projectRoot?.resolve("../eratw-android/tools/erbcc/build/erbc-out/erbc.v1")?.normalize(),
             cwd.resolve("tools/erbcc/build/erbc-out/erbc.v1").normalize(),
         ),
     )
@@ -163,7 +163,6 @@ private fun runDesktop(args: Array<String>): Int {
         envKey = "ERATW_GAMEDIR",
         propKey = "eratw.gameDir",
         candidates = listOfNotNull(
-            projectRoot?.resolve("../../eratw-安卓移植计划/eraTW4.981-261116-EAGLOV3")?.normalize(),
             projectRoot?.resolve("../eraTW4.981-261116-EAGLOV3")?.normalize(),
             cwd.resolve("eraTW4.981-261116-EAGLOV3").normalize(),
         ),
