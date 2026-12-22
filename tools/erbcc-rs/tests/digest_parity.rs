@@ -144,8 +144,8 @@ fn synthetic_tree_digest_is_sensitive_to_one_byte_change() {
     let _ = std::fs::remove_dir_all(&repo);
     let write_tree = |compiler_body: &str, driver_body: &str| {
         for rel in [
-            "core-vm/src/commonMain/kotlin/com/eratw/port/core/compile/ErbProgramCompiler.kt",
-            "core-vm/src/jvmMain/kotlin/com/eratw/port/core/code/ErbcWriter.kt",
+            "core-vm/src/main/kotlin/com/eratw/port/core/compile/ErbProgramCompiler.kt",
+            "core-vm/src/main/kotlin/com/eratw/port/core/code/ErbcWriter.kt",
             "tools/erbcc/src/main/kotlin/com/eratw/port/erbcc/compile/CorpusCompile.kt",
             "tools/erbcc/src/main/kotlin/com/eratw/port/erbcc/Main.kt",
         ] {
@@ -154,13 +154,13 @@ fn synthetic_tree_digest_is_sensitive_to_one_byte_change() {
         }
         std::fs::write(
             repo.join(
-                "core-vm/src/commonMain/kotlin/com/eratw/port/core/compile/ErbProgramCompiler.kt",
+                "core-vm/src/main/kotlin/com/eratw/port/core/compile/ErbProgramCompiler.kt",
             ),
             compiler_body.as_bytes(),
         )
         .unwrap();
         std::fs::write(
-            repo.join("core-vm/src/jvmMain/kotlin/com/eratw/port/core/code/ErbcWriter.kt"),
+            repo.join("core-vm/src/main/kotlin/com/eratw/port/core/code/ErbcWriter.kt"),
             b"fun write() = 2\n",
         )
         .unwrap();
@@ -205,8 +205,8 @@ fn synthetic_tree_digest_is_sensitive_to_one_byte_change() {
     );
 
     // 排序键是「相对仓库根的 `/` 分隔路径」：把一个文件挪到另一个目录 ⇒ 指纹变、计数不变
-    let moved_from = repo.join("core-vm/src/jvmMain/kotlin/com/eratw/port/core/code/ErbcWriter.kt");
-    let moved_to = repo.join("core-vm/src/jvmMain/kotlin/com/eratw/port/core/code2/ErbcWriter.kt");
+    let moved_from = repo.join("core-vm/src/main/kotlin/com/eratw/port/core/code/ErbcWriter.kt");
+    let moved_to = repo.join("core-vm/src/main/kotlin/com/eratw/port/core/code2/ErbcWriter.kt");
     std::fs::create_dir_all(moved_to.parent().unwrap())
         .expect("目标目录要能建出来（否则这条断言根本没跑到）");
     std::fs::rename(&moved_from, &moved_to).expect("文件挪动必须成功，否则路径判据用例形同虚设");
@@ -244,7 +244,7 @@ fn missing_or_empty_source_tree_is_an_error_not_an_empty_hash() {
 
     // 2) erbcc 驱动根缺失：不许静默降级成单根继续算（MODERN-R12-DIG 收口）
     let half_repo = base.join("half-repo");
-    for rel in [COMPILER_SOURCE_ROOTS[0], COMPILER_SOURCE_ROOTS[1]] {
+    for rel in [COMPILER_SOURCE_ROOTS[0]] {
         let core_root = half_repo.join(rel);
         std::fs::create_dir_all(core_root.join("com/eratw/port/core/compile")).unwrap();
         std::fs::write(

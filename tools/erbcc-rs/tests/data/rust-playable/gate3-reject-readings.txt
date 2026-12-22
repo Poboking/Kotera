@@ -7,7 +7,7 @@
 erbc-dir /nonexistent/work-root\eratw-android\tools\erbcc-rs\build\rust-playable\full\rust\erbc.v1
 program.erbc 329105851 f12b58f90be90b10ac2eb15d21dff8c2a612e937efdc7512b749a209465295b5
 program.meta 49332018 09a45eba89d7c2f0d0170d92085fe7563c1ba00eb7364647e59d92ea9c92c7d2
-游戏根 Q:\wrk\eratw-android-local-tree\eratw-画蛇添足版eratw4.980（会话装配要用 CSV/emuera.config）
+游戏根 C:\eras\eratw-android-local-tree\eratw-画蛇添足版eratw4.980（会话装配要用 CSV/emuera.config）
 
 ## 逐档读数：期望 → 引擎侧原样报错 + rc
 （probe = 一次性 Java 探针，走 ProgramLoader.loadMapped + BootMetadata.read；vmdbg = desktop.py cmd disasm 0 -n 1，走同一条装载链 + GameSession 装配）

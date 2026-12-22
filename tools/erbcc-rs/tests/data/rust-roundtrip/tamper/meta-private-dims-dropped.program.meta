@@ -42,3 +42,11 @@ load-warnings 2
 load-warn "A4_DIMWARN.ERB" 0 "ERB 函数外 #DIM 无效：原版 InvalidSharp（ErbLoader.cs:413-423，warn 1）丢弃，全局用户变量只从 ERH 装载（Process.cs:309/:313）：#DIM AUDIT_DW_A, AUDIT_NO_SUCH_MACRO（A4_DIMWARN.ERB:0）"
 load-warn "A4_DIMWARN.ERB" 1 "ERB 函数外 #DIM 无效：原版 InvalidSharp（ErbLoader.cs:413-423，warn 1）丢弃，全局用户变量只从 ERH 装载（Process.cs:309/:313）：#DIM AUDIT_DW_B, 2, 2, 2, 2, 2（A4_DIMWARN.ERB:1）"
 end
+signatures 7
+signature AUDIT_A1 SIG1|ret:U
+signature AUDIT_A2 SIG1|ret:U
+signature AUDIT_A3 SIG1|ret:U
+signature AUDIT_A4 SIG1|ret:U
+signature AUDIT_A5 SIG1|ret:U
+signature AUDIT_A6 SIG1|ret:U
+signature AUDIT_T1 SIG1|ret:U

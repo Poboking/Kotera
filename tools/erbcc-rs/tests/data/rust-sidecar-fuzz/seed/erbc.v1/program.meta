@@ -29,8 +29,11 @@ macro "SC_G_MACRO" "7"
 constants 2
 const "SC_G_CONST" 42
 const "SC_G_MACRO" 7
-str-constants 1
+str-constants 4
 str-const "SC_G_SC" "SC-STR-CONST"
+str-const "模型API" "native:ai-chat"
+str-const "模型KEY" "native:settings"
+str-const "模型名称" "native:settings"
 load-warnings 1
 load-warn "SC_A.ERB" 0 "ERB 函数外 #DIM 无效：原版 InvalidSharp（ErbLoader.cs:413-423，warn 1）丢弃，全局用户变量只从 ERH 装载（Process.cs:309/:313）：#DIM SC_OUTSIDE, 2（SC_A.ERB:0）"
 param-defaults 1
@@ -38,3 +41,7 @@ param-default "SC_METH" (- (int 7 0 27))
 method-types 1
 method-type "SC_METH" I
 end
+signatures 3
+signature SC_ALPHA SIG1|ret:U
+signature SC_DATA SIG1|ret:U
+signature SC_METH SIG1|I,-,r,0|U,LSW50TGl0ZXJhbCh2YWx1ZT03LCBsaW5lPTAsIGNvbD0yNyk,R,1|ret:I

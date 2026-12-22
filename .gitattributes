@@ -11,6 +11,8 @@ tools/erbcc/src/test/resources/reachability/** text eol=lf
 # erbcc-rs 的基准与基准语料是复现凭据：含 SJIS 原始字节（半截 lead byte），
 # 整棵树按 binary 处理，不做任何 EOL 转换。
 tools/erbcc-rs/tests/data/** binary
+# 编译器输入表/冻结装载序是 include_str! 逐字节消费的行表，必须钉 LF。
+tools/erbcc-rs/data/** text eol=lf
 *.ttf filter=lfs diff=lfs merge=lfs -text
 *.otf filter=lfs diff=lfs merge=lfs -text
 *.ttc filter=lfs diff=lfs merge=lfs -text

@@ -1,2 +1,2 @@
 cases\no-digest-line: 1 条新鲜度问题
-  COMPILER_STALE: 产物由旧编译器产出（清单没有 compiler-digest 行，是旧格式/旧编译器产物），必须重编：当前源码树 33c3fb727d9c5d3fce01c9a5e8e65a73d9fcc68ee3eb60d1000b39a2c95a3080 共 447 个源文件 → ./gradlew :tools:erbcc:compileCorpus
+  COMPILER_STALE: 产物由旧编译器产出（清单没有 compiler-digest 行，是旧格式/旧编译器产物），必须重编：当前源码树 3d9a606308d17060572e8d2b23b449bf94340451e8bf6fbe46cd5503f557aef6 共 485 个源文件 → ./gradlew :tools:erbcc:compileCorpus
