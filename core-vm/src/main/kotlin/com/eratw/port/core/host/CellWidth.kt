@@ -105,6 +105,14 @@ object CellWidth {
     fun displayCodePoint(cp: Int): Int = when {
         cp == '\t'.code -> TAB_CELLS
         cp > 0xFFFF -> 2 * FULL
+        // 块元素（U+2580..U+259F）是 CP932 表外字，但 PC 原版在 MS Gothic 下的
+        // GDI 实测宽度是**半角 1 格**（`StringMeasure.GetDisplayLength` 走像素度量；
+        // 本机 `MeasureString('░'/'▒'/'▓', MS Gothic 18px)` 实测均为 9px = 半格）。
+        // eratk 的 `MAP_DEFAULT.ERB` 地图按这个口径排版：`░`/`▒` 记 1 格时 27 行
+        // 地图恰好全是 86 格矩形（若按 CP932 表外字记 2 格，行宽会飘到 82..118 格，
+        // 右边框碎成几条竖带）。所以显示宽度必须先于字节数口径改判半角；
+        // [ofCodePoint] 的字节数语义不动（`PRINTC`/字符数仍按表外字 2 格）。
+        cp in 0x2580..0x259F -> HALF
         else -> ofCodePoint(cp)
     }
 

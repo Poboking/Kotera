@@ -181,8 +181,18 @@ class FontWidthRuler(
         // [ASCII_ART_FAMILY] 例外：PC 原版对 `SETFONT "Saitamaar"` 量的是随包字体本尊
         // （玩家机上真装了它），真实比例 advance（发丝空格 0.12 格）才是忠实读数，
         // 静态网格 1 格反而把觉 AA 画推回 2026-11-08 之前的错位。
-        if (family != BundledFontFamilies.ASCII_ART_FAMILY && Cp932Encodable.encodable(codePoint)) {
-            return cellMetrics.cellsOf(codePoint).toFloat()
+        if (family != BundledFontFamilies.ASCII_ART_FAMILY) {
+            if (Cp932Encodable.encodable(codePoint)) {
+                return cellMetrics.cellsOf(codePoint).toFloat()
+            }
+            // CP932 表外里的块元素（U+2580..U+259F）：PC 原版 MS Gothic 的 GDI 实测是半角
+            // 1 格（与 `CellWidth.displayCodePoint` 同一判据），而替身族 sidecar 的 hmtx
+            // 可能把 `░`/`▒` 记成全角（UmePlus Gothic 2592 = 4096/4096），有些块元素
+            // （如 U+2591 `░`）甚至不在随包子集表里。只要接了 sidecar 表（真机/非退化）
+            // 就统一按原版半角 1 格；`gridOnly`（reader == null）退化仍逐值等于静态网格，
+            // 保住 headless/黄金基准契约。
+            // eratk `MAP_DEFAULT.ERB` 的 27 行地图按「`░`/`▒` = 1 格」排成 86 格矩形。
+            if (codePoint in 0x2580..0x259F && metrics.catalog.reader != null) return 1f
         }
         // 与真机 CanvasConsoleView.effectiveFamily 的缺字回落**同源**（都走 GlyphFallback）：
         // 请求族 → Sarasa → Unifont。链的成员与顺序只由 GlyphFallback.chainFor 定义，

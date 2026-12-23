@@ -86,6 +86,13 @@ class FontWidthRulerTest {
         // （替身正文族的 CP932 已知码位一律回静态网格，见 FontWidthRulerCp932SubstituteTest）。
         assertEquals(2, Grid.cellWidth('━'))
         assertEquals(2, ruler.roundedCells(0x2501, ""))
+        // U+2580..U+259F 块元素（eratk 地图阴影 ░▒▓）：PC 原版 MS Gothic 实测半角 1 格；
+        // UmePlus Gothic 的 sidecar 把 ░/▒ 记成全角 4096/4096，必须按原版口径压回 1 格，
+        // 否则地图 27 行宽度在 82..118 之间乱跳、右边框碎裂。
+        for (cp in listOf(0x2591, 0x2592, 0x2593, 0x2589, 0x2582)) {
+            assertEquals(1, ruler.roundedCells(cp, "UmePlus Gothic"), "块元素 U+${cp.toString(16)} 按原版半角")
+            assertEquals(1, ruler.roundedCells(cp, ""), "块元素 U+${cp.toString(16)} 默认族同样半角")
+        }
     }
 
     @Test
