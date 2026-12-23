@@ -73,6 +73,10 @@ object ImageBandMerge {
         if (run.kind != RunKind.IMAGE) return null
         val g = run.graphic as? InlineGraphic.Image ?: return null
         if (g.heightPx <= 0 || g.widthPx < g.heightPx * MIN_BAND_ASPECT) return null
+        // 带竖向偏移（ypos）的图块不吃这一趟：偏移意味着脚本把它锚在锚行之外（eratk 12.21
+        // 首页 `ypos='-2300'` 用前面 23 行空行把整张标题图顶到屏顶），合并会重设 yOffset=0
+        // 并把锚行上移，图就压到文字或屏外。无偏移的纯横带才是这一趟的目标形态。
+        if (g.yOffsetPx != 0) return null
         return Band(g.widthPx, g.heightPx, g.yOffsetPx)
     }
 
@@ -333,6 +337,11 @@ object ImageBandMerge {
         if (run.kind != RunKind.IMAGE) return null
         val g = run.graphic as? InlineGraphic.Image ?: return null
         if (g.rowSpan > 0 || g.bandResources != null) return null
+        // 带 ypos 的图不按「锚行 + 后续预留空行」模型缩：缩放只改 width/height，yOffsetPx
+        // 保持原值，图顶仍钉在锚行上方原像素处，只缩高会把它推到屏外只剩底边一条
+        // （eratk 12.21 首页标题图：h=930→648、y=-506，2400×1080 上仅露出底部 ~100px）。
+        // 这种图的占位靠锚行**之前**的空行，不在本趟的判据范围内。
+        if (g.yOffsetPx != 0) return null
         if (g.heightPx <= maxBlockHeightPx) return null
         return g
     }

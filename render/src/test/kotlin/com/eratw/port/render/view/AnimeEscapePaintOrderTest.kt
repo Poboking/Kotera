@@ -221,6 +221,22 @@ class AnimeEscapePaintOrderTest {
         assertTrue(GraphicGeometry.isPageBackdrop(page, canvasH), "924 / 1078 ≈ 0.86 屏 ⇒ 背景")
     }
 
+    /**
+     * eratk 12.21 标题页（`ERB/SYSTEM/NEWGAME.ERB:35`）：
+     * `<img height='4230' width='7200' ypos='-2300'>`，生效字号 22 ⇒ 1584×930、
+     * yOffsetPx=-506（用前面 23 行空行把图顶顶到屏顶）。图底相对锚行只有 424px，
+     * 但它自身高 930px（≈0.86 屏）仍是整页背景，必须铺在文字下层。
+     */
+    @Test
+    fun `带负 ypos 的整页标题图仍按背景铺`() {
+        val page = InlineGraphic.Image(
+            resource = "标题", widthPx = 1584, heightPx = 930, yOffsetPx = -506, widthCells = 139,
+        )
+        val canvasH = 1080f
+        assertTrue(GraphicGeometry.escapesLine(page, 22, 22f), "向上跨出锚行")
+        assertTrue(GraphicGeometry.isPageBackdrop(page, canvasH), "930 / 1080 ≈ 0.86 屏 ⇒ 背景")
+    }
+
     /** 行内立绘/动图（真机档：360px 立绘、24 排 × 38 = 912px 画布）不是背景。 */
     @Test
     fun `行内立绘与按钮图不算整页背景`() {

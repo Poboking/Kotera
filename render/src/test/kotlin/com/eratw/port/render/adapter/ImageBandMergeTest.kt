@@ -237,6 +237,41 @@ class ImageBandMergeTest {
     }
 
     @Test
+    fun `带 ypos 负偏移的超高图不做单图塌缩`() {
+        // 回归（eratk 12.21 首页）：NEWGAME.ERB:35 用 23 行空行 + 一张
+        // `<img src='标题' height='4230' width='7200' ypos='-2300'>`（生效字号 22 ⇒
+        // 1584×930、y=-506）把图顶对齐屏顶。第二趟曾按 648 高限等比缩小，但 yOffsetPx
+        // 保持 -506，图顶被钉在锚行上方原处，结果高只有 648、宽 1104，屏上只剩底部一条。
+        val base = tallTitle(w = 1584, h = 930)
+        val g0 = base.runs.single().graphic as InlineGraphic.Image
+        val anchored = base.copy(
+            runs = listOf(base.runs.single().copy(graphic = g0.copy(yOffsetPx = -506))),
+        )
+        val lines = List(23) { blank() } + anchored + blank() + List(8) { textLine("菜单$it") }
+        val out = collapse(lines)
+        assertSame(lines, out, "带 ypos 偏移的图原样放行，尺寸/偏移/行数都不动")
+    }
+
+    @Test
+    fun `带 ypos 偏移的连续横带不按竖带块合并`() {
+        // 与单图同口径：合并会把 yOffsetPx 重设为 0，锚行上移后整块图下坠。
+        val bands = (0 until 12).map { i ->
+            val b = band(1041, 16, "TW_title%03d".format(i))
+            val g = b.runs.single().graphic as InlineGraphic.Image
+            b.copy(runs = listOf(b.runs.single().copy(graphic = g.copy(yOffsetPx = -300))))
+        }
+        val out = ImageBandMerge.merge(
+            lines = bands,
+            lineHeightPx = 40,
+            cellPixelWidth = 20f,
+            availWidthPx = 1000,
+            maxBlockHeightPx = 200,
+        )
+        assertEquals(12, out.size, "12 条横带一行不少")
+        assertTrue(out.all { it.runs.single().graphic is InlineGraphic.Image && (it.runs.single().graphic as InlineGraphic.Image).bandResources == null })
+    }
+
+    @Test
     fun `已合成的竖带块不被第二趟重复缩放`() {
         // 第一趟的产物 heightPx 已 ≤ 高限、且带 rowSpan/bandResources；第二趟必须认出它。
         val lines = (0 until 12).map { band(1000, 40, "TW_title%03d".format(it)) }

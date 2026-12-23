@@ -286,9 +286,14 @@ object GraphicGeometry {
      * 落笔，文字在后（eratk 标题页 `ERB/SYSTEM/NEWGAME.ERB:15`，脚本注释写明「铺满整屏、
      * 画在文字下层」）。把它当溢出部件铺最后，就会把整页菜单与版本行一起盖掉。
      *
-     * 判据只一条：纵盒下沿（`yOffsetPx + heightPx`，与 [lineBoxBottom] 同一份算式）
-     * ≥ 画布高 × [PAGE_BACKDROP_MIN_CANVAS_FRACTION]。eratk 那张是 4200%（≈ 0.86 屏高），
-     * eratw 的口上图/按钮图在一两排到几排（< 0.2 屏高），两簇之间留有半屏余量。
+     * 判据只一条：图的**自身高**（[InlineGraphic.Image.heightPx]）≥ 画布高 ×
+     * [PAGE_BACKDROP_MIN_CANVAS_FRACTION]。eratk 两版标题图都是约 0.86 屏高
+     * （旧版 4200%/无偏移，12.21 版 4230% + `ypos='-2300'` ⇒ 930px），eratw 的口上图/
+     * 按钮图在一两排到几排（< 0.2 屏高），两簇之间留有半屏余量。
+     *
+     * 不能拿 `yOffsetPx + heightPx`（图底相对锚行）当判据：`ypos` 为负时整张图向上
+     * 跨出锚行，底沿只剩 `height + yOffset`（12.21 版 = 424px < 540），图明明是整页
+     * 背景却会被判成溢出部件，第二趟铺到最后把菜单文字全盖掉。
      *
      * 只认 [InlineGraphic.Image]：`Rect` / `Space` 不吃位图，不会是「那张整页图」。
      *
@@ -297,7 +302,7 @@ object GraphicGeometry {
     fun isPageBackdrop(graphic: InlineGraphic, canvasHeightPx: Float): Boolean {
         if (canvasHeightPx <= 0f) return false
         if (graphic !is InlineGraphic.Image) return false
-        return lineBoxBottom(graphic, 0).toFloat() >= canvasHeightPx * PAGE_BACKDROP_MIN_CANVAS_FRACTION
+        return graphic.heightPx.toFloat() >= canvasHeightPx * PAGE_BACKDROP_MIN_CANVAS_FRACTION
     }
 
     /**
