@@ -48,15 +48,6 @@ impl Rect {
             && self.height() > 0.0
     }
 
-    /// 等比缩放 + 平移（设备空间）。`offset` 就是 [`Framing::offset`] 那一笔。
-    pub fn to_device(&self, scale: f32, offset: (f32, f32)) -> Self {
-        Self {
-            l: self.l * scale + offset.0,
-            t: self.t * scale + offset.1,
-            r: self.r * scale + offset.0,
-            b: self.b * scale + offset.1,
-        }
-    }
 }
 
 /// 一份取景：内容矩形在逻辑空间里是谁、落到多大表面、等比多少、留边多少。
@@ -112,37 +103,16 @@ impl Framing {
         }
     }
 
-    /// 逻辑坐标 → 表面像素（读数的取景校验与截图取点用）。
-    pub fn to_device(&self, lx: f32, ly: f32) -> (f32, f32) {
-        let (ox, oy) = self.offset();
-        (lx * self.scale + ox, ly * self.scale + oy)
-    }
-
-    /// 表面像素 → 逻辑坐标（输入缝的唯一换算）。像素落在留边上时得到的逻辑坐标在
-    /// `content` 之外 —— 这是有意的：命中判定归宿主，本模块不替它夹取。
-    pub fn to_logical(&self, px: f32, py: f32) -> (f32, f32) {
-        let (ox, oy) = self.offset();
-        (
-            (px - ox) / self.scale,
-            (py - oy) / self.scale,
-        )
-    }
-
     /// 等比之后要加的那一笔平移（设备像素）。
     ///
     /// 逻辑坐标的**原点不必是内容矩形的左上角**（Android 的 viewport 内容矩形经常带偏移），
-    /// 而设备空间的原点是表面左上角，所以平移 = 居中留边 − 内容原点 × 比例。它与
-    /// [`Rect::to_device`] 用的是同一条式子，帧改写（[`crate::retarget`]）照抄这一笔。
+    /// 而设备空间的原点是表面左上角，所以平移 = 居中留边 − 内容原点 × 比例。
+    /// 帧改写（retarget）照抄这一笔。
     pub fn offset(&self) -> (f32, f32) {
         (
             self.pad.0 - self.content.l * self.scale,
             self.pad.1 - self.content.t * self.scale,
         )
-    }
-
-    /// 内容落在设备空间的矩形（截图里「真内容」的包围盒，验收判据用它）。
-    pub fn device_content(&self) -> Rect {
-        self.content.to_device(self.scale, self.offset())
     }
 
     /// 取景是否需要改写帧（scale=1 且无平移 = 源帧原样就能上屏）。
@@ -164,8 +134,8 @@ mod tests {
         let f = Framing::fit(Rect::new(0.0, 0.0, 1280.0, 720.0), (2560, 1440));
         assert!(close(f.scale, 2.0, 1e-6));
         assert_eq!(f.pad, (0.0, 0.0));
-        let d = f.device_content();
-        assert!(close(d.l, 0.0, 1e-3) && close(d.r, 2560.0, 1e-3));
+        // 内容原点在 (0,0) 且无留边：平移为 0，设备空间与逻辑空间重合。
+        assert_eq!(f.offset(), (0.0, 0.0));
     }
 
     #[test]
@@ -175,8 +145,8 @@ mod tests {
         assert!(close(f.scale, 1.5, 1e-6));
         assert!(close(f.pad.0, 0.0, 1e-4));
         assert!(close(f.pad.1, 60.0, 1e-4));
-        let d = f.device_content();
-        assert!(close(d.t, 60.0, 1e-3) && close(d.b, 1140.0, 1e-3));
+        // 上下留边各 60：内容在设备空间的顶边 = 留边 60（内容原点 y=0）。
+        assert!(close(f.offset().1, 60.0, 1e-3));
     }
 
     #[test]
@@ -185,24 +155,9 @@ mod tests {
         let f = Framing::fit(Rect::new(8.0, 4.0, 120.0, 60.0), (224, 112));
         assert!(close(f.scale, 2.0, 1e-6));
         assert!(close(f.pad.0, 0.0, 1e-4) && close(f.pad.1, 0.0, 1e-4));
-        // 内容原点落在表面 (0,0)，逆映射回逻辑必须是内容自己的原点。
-        assert!(close(f.to_device(8.0, 4.0).0, 0.0, 1e-4));
-        let (lx, ly) = f.to_logical(16.0, 8.0);
-        assert!(close(lx, 16.0, 1e-4) && close(ly, 8.0, 1e-4));
-        assert!(close(f.to_device(120.0, 60.0).0, 224.0, 1e-3));
-    }
-
-    #[test]
-    fn mapping_round_trips_at_every_ratio() {
-        for surface in [(640, 360), (800, 600), (1000, 1000), (1237, 803), (3840, 2160)] {
-            let f = Framing::fit(Rect::new(0.0, 0.0, 515.0, 729.0), surface);
-            for (lx, ly) in [(0.0, 0.0), (257.5, 364.5), (515.0, 729.0)] {
-                let (dx, dy) = f.to_device(lx, ly);
-                let (bx, by) = f.to_logical(dx, dy);
-                assert!(close(bx, lx, 0.05), "surface={surface:?} lx={lx} bx={bx}");
-                assert!(close(by, ly, 0.05), "surface={surface:?} ly={ly} by={by}");
-            }
-        }
+        // 内容原点 (8,4) 经 scale=2 后落在表面 (0,0)：平移 = -原点×scale = (-16,-8)。
+        assert!(close(f.offset().0, -16.0, 1e-4));
+        assert!(close(f.offset().1, -8.0, 1e-4));
     }
 
     #[test]
@@ -236,10 +191,9 @@ mod tests {
         assert!(!Framing::fit(Rect::new(0.0, 0.0, 400.0, 300.0), (800, 600)).is_pixel_exact());
         // 内容矩形带非零原点、表面恰好同尺寸：仍要平移一笔（设备原点在表面左上角，
         // 而内容原点是 `cam_l/t`），所以不算「原样可上屏」。
-        assert!(!Framing::fit(Rect::new(4.0, 4.0, 404.0, 304.0), (400, 300)).is_pixel_exact());
-        assert_eq!(
-            Framing::fit(Rect::new(4.0, 4.0, 404.0, 304.0), (400, 300)).to_logical(0.0, 0.0),
-            (4.0, 4.0)
-        );
+        let shifted = Framing::fit(Rect::new(4.0, 4.0, 404.0, 304.0), (400, 300));
+        assert!(!shifted.is_pixel_exact());
+        // 内容原点 (4,4)、scale=1、无留边：平移 = (-4,-4)，设备原点对应逻辑 (4,4)。
+        assert_eq!(shifted.offset(), (-4.0, -4.0));
     }
 }

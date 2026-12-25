@@ -2,10 +2,10 @@
 //!
 //! 用法（在 `eratw-android/crates` 下）：
 //! ```text
-//! cargo run --release -p demo --bin ktx2_pack -- \
+//! cargo run --release -p eratw-tools --bin ktx2_pack -- \
 //!   --game <游戏根> --out <侧车输出目录> [--only <子串>] [--max N] [--jobs N] \
-//!   [--quality fastest|default|high] [--codec uastc|etc1s] [--all] \
-//!   [--min-pixels N] [--max-side N] [--overwrite] [--dry-run]
+//!   [--quality fastest|default|high] [--codec uastc|etc1s|hybrid] [--all] \
+//!   [--min-pixels N] [--max-side N] [--zstd 0..22] [--overwrite] [--dry-run]
 //! ```
 //!
 //! **默认策略（selected）**：只打包「大图」——像素面积 ≥ `--min-pixels`（默认 4,000,000 px，
@@ -17,8 +17,10 @@
 //! `--only` 显式点名时绕过默认面积门槛（便于单图/切片打包与复验）。
 //!
 //! **codec**：默认 `uastc`（UASTC 4×4 LDR，高画质，适合动漫线稿/UI）；`etc1s` 为体积档
-//! （BasisLZ，体积显著更小，低码率块效应在硬边文字/线稿上可见，按需 `--codec etc1s`）。
-//! 两者都在加载期由 canvas 按设备转 BC7/ASTC/ETC2/RGBA8。
+//! （BasisLZ，体积显著更小，低码率块效应在硬边文字/线稿上可见，按需 `--codec etc1s`）；
+//! `hybrid` 为发行默认档——面积 ≥ `--min-pixels` 且边长 ≤ 4096 的重点大图用 UASTC，
+//! 其余全量用 ETC1S（体积约为全量 UASTC 的 1/4–1/5，同时给关键图保留高质量）。
+//! 三者都在加载期由 canvas 按设备转 BC7/ASTC/ETC2/RGBA8。
 //!
 //! 落盘布局（与运行时 `JvmImageFrames.ktx2File` 的覆盖目录口径逐字一致）：
 //! - 输出路径 = `<out>/<源文件相对游戏根的路径，扩展名换成 .ktx2>`。
@@ -52,6 +54,9 @@ const DEFAULT_MAX_SIDE: u32 = 4096;
 /// `area>=4 MP` 恰好 57 张（源 79.0 MiB / RGBA 1,474 MiB），覆盖真正的大 sheet 峰值；
 /// 海量小图与 1.57 MP 背景留给 RGBA8 直传，避免无谓的包体膨胀。
 const DEFAULT_MIN_PIXELS: u64 = 4_000_000;
+/// hybrid 档里保留 UASTC 的最大边长（与 selected 的 4096 上限一致；更大的图放大后通常会被缩小显示，
+/// ETC1S 的块效应不明显，但体积收益很大）。
+const HYBRID_UASTC_MAX_SIDE: u32 = 4096;
 const MAX_DEPTH: usize = 8;
 const MANIFEST_NAME: &str = "manifest.tsv";
 const SUMMARY_NAME: &str = "manifest.summary.tsv";
@@ -60,6 +65,7 @@ const SUMMARY_NAME: &str = "manifest.summary.tsv";
 enum CodecKind {
     Uastc,
     Etc1s,
+    Hybrid,
 }
 
 impl CodecKind {
@@ -67,6 +73,23 @@ impl CodecKind {
         match self {
             CodecKind::Uastc => "uastc",
             CodecKind::Etc1s => "etc1s",
+            CodecKind::Hybrid => "hybrid",
+        }
+    }
+
+    /// 具体一张图实际使用的编码器：`hybrid` 只在「面积 ≥ 门槛且边长 ≤ 4096」的重点图上保留 UASTC，
+    /// 其余走 ETC1S；纯 uastc/etc1s 原样返回。
+    fn for_dims(self, w: u32, h: u32, min_pixels: u64) -> CodecKind {
+        match self {
+            CodecKind::Hybrid => {
+                let area = u64::from(w) * u64::from(h);
+                if area >= min_pixels && w <= HYBRID_UASTC_MAX_SIDE && h <= HYBRID_UASTC_MAX_SIDE {
+                    CodecKind::Uastc
+                } else {
+                    CodecKind::Etc1s
+                }
+            }
+            other => other,
         }
     }
 }
@@ -87,6 +110,9 @@ struct Opts {
     all: bool,
     min_pixels: u64,
     max_side: u32,
+    /// KTX2 逐级 zstd 超压缩档位；None = 不压（`--zstd 0`）。无损（UASTC LDR 载荷），解码端
+    /// `imgio::ktx2::Ktx2File::transcode_to_buffer` 原生支持（SS_ZSTD）。
+    zstd: Option<i32>,
     overwrite: bool,
     dry_run: bool,
 }
@@ -110,6 +136,8 @@ struct Row {
     ms: u128,
     /// 源文件（webp/png/...）字节数：体积比与 selected 策略审计用。
     source_bytes: usize,
+    /// 实际使用的编码器（`uastc` / `etc1s`）；hybrid 下逐图落定，skip 为空串。
+    codec: &'static str,
 }
 
 fn main() {
@@ -140,6 +168,7 @@ fn parse_args<I: Iterator<Item = String>>(mut it: I) -> Result<Option<Opts>, Str
     let mut all = false;
     let mut min_pixels = DEFAULT_MIN_PIXELS;
     let mut max_side = DEFAULT_MAX_SIDE;
+    let mut zstd: Option<i32> = Some(3);
     let mut overwrite = false;
     let mut dry_run = false;
     while let Some(a) = it.next() {
@@ -175,7 +204,8 @@ fn parse_args<I: Iterator<Item = String>>(mut it: I) -> Result<Option<Opts>, Str
                 codec = match c.as_str() {
                     "uastc" => CodecKind::Uastc,
                     "etc1s" => CodecKind::Etc1s,
-                    other => return Err(format!("未知 --codec {other}（uastc|etc1s）")),
+                    "hybrid" => CodecKind::Hybrid,
+                    other => return Err(format!("未知 --codec {other}（uastc|etc1s|hybrid）")),
                 };
             }
             "--etc1s-quality" => {
@@ -205,6 +235,15 @@ fn parse_args<I: Iterator<Item = String>>(mut it: I) -> Result<Option<Opts>, Str
                     .filter(|n: &u32| *n > 0)
                     .ok_or_else(|| "--max-side 需要正整数".to_string())?;
             }
+            "--zstd" => {
+                let n: i32 = next(&mut it, "--zstd")?
+                    .parse()
+                    .map_err(|_| "--zstd 需要整数档位（0 = 关）".to_string())?;
+                if !(0..=22).contains(&n) {
+                    return Err(format!("--zstd {n} 越界（0..=22）"));
+                }
+                zstd = if n == 0 { None } else { Some(n) };
+            }
             "--overwrite" => overwrite = true,
             "--dry-run" => dry_run = true,
             "-h" | "--help" => {
@@ -229,6 +268,7 @@ fn parse_args<I: Iterator<Item = String>>(mut it: I) -> Result<Option<Opts>, Str
         all,
         min_pixels,
         max_side,
+        zstd,
         overwrite,
         dry_run,
     }))
@@ -241,9 +281,9 @@ fn next<I: Iterator<Item = String>>(it: &mut I, flag: &str) -> Result<String, St
 fn print_help() {
     println!(
         "用法: ktx2_pack --game <游戏根> --out <侧车输出目录> [--only <子串>] [--max N] \
-         [--jobs N] [--quality fastest|default|high] [--codec uastc|etc1s] \
+         [--jobs N] [--quality fastest|default|high] [--codec uastc|etc1s|hybrid] \
          [--etc1s-quality 1..255] [--etc1s-level 0..6] [--all] \
-         [--min-pixels N] [--max-side N] [--overwrite] [--dry-run]\n\
+         [--min-pixels N] [--max-side N] [--zstd 0..22（缺省 3，0=关）] [--overwrite] [--dry-run]\n\
          默认 selected 策略: 像素面积 >= 4,000,000 且边长 <= 4096；--all 全量（仍受 --max-side 约束）"
     );
 }
@@ -478,6 +518,7 @@ fn pack_one(job: &Job, opts: &Opts) -> Row {
         status: String::new(),
         ms: 0,
         source_bytes: 0,
+        codec: "",
     };
     let bytes = match fs::read(&job.src) {
         Ok(b) => b,
@@ -512,7 +553,7 @@ fn pack_one(job: &Job, opts: &Opts) -> Row {
         row.ms = t0.elapsed().as_millis();
         return row;
     }
-    let rgba = match to_rgba8(&surface) {
+    let mut rgba = match to_rgba8(&surface) {
         Some(v) => v,
         None => {
             row.status = "skip:format".to_string();
@@ -520,6 +561,9 @@ fn pack_one(job: &Job, opts: &Opts) -> Row {
             return row;
         }
     };
+    // 传输口径 = 预乘 alpha（与旧 Canvas 的 premultiplied Bitmap 一致）：
+    // 压缩块在 GPU 上按预乘值做线性过滤与 mip 插值，透明像素的 RGB 不会渗进边缘。
+    premultiply_rgba8_in_place(&mut rgba);
     row.rgba_bytes = rgba.len();
     let rgba_surface = match imgio::Surface::new(imgio::Format::Rgba8Unorm, w, h, &rgba) {
         Ok(s) => s,
@@ -529,10 +573,13 @@ fn pack_one(job: &Job, opts: &Opts) -> Row {
             return row;
         }
     };
+    let codec = opts.codec.for_dims(w, h, opts.min_pixels);
+    row.codec = codec.as_str();
     let mut enc = imgio::basis::BasisEncodeOptions::default();
-    enc.codec = match opts.codec {
+    enc.codec = match codec {
         CodecKind::Uastc => imgio::basis::BasisCodec::UastcLdr4x4,
         CodecKind::Etc1s => imgio::basis::BasisCodec::Etc1s,
+        CodecKind::Hybrid => unreachable!("for_dims 已把 hybrid 解析成具体编码器"),
     };
     enc.uastc_level = opts.quality;
     enc.etc1s_quality = opts.etc1s_quality;
@@ -541,7 +588,9 @@ fn pack_one(job: &Job, opts: &Opts) -> Row {
     // threads=1 保证编码（尤其 ETC1S codebook/UASTC RDO）逐字节确定；并行度由外层 --jobs 承担。
     enc.threads = 1;
     enc.srgb = false;
-    let ktx2 = match imgio::ktx2::encode_basis(&[rgba_surface], &enc, &Default::default()) {
+    let mut ktx_opts = imgio::ktx2::BasisKtx2Options::default();
+    ktx_opts.zstd = opts.zstd;
+    let ktx2 = match imgio::ktx2::encode_basis(&[rgba_surface], &enc, &ktx_opts) {
         Ok(k) => k,
         Err(e) => {
             row.status = format!("skip:encode_failed({e})");
@@ -565,7 +614,20 @@ fn pack_one(job: &Job, opts: &Opts) -> Row {
     row
 }
 
-/// 任意 imgio 8-bit/16-bit 整数格式 → 紧致 RGBA8（行主序，不预乘）。
+/// 直通 alpha RGBA8 → 预乘 alpha（8 位数值空间，与 Android Bitmap 口径一致）。
+fn premultiply_rgba8_in_place(rgba: &mut [u8]) {
+    for p in rgba.chunks_exact_mut(4) {
+        let a = p[3] as u32;
+        if a == 255 {
+            continue;
+        }
+        p[0] = ((p[0] as u32 * a + 127) / 255) as u8;
+        p[1] = ((p[1] as u32 * a + 127) / 255) as u8;
+        p[2] = ((p[2] as u32 * a + 127) / 255) as u8;
+    }
+}
+
+/// 任意 imgio 8-bit/16-bit 整数格式 → 紧致 RGBA8（行主序，直通 alpha；调用方按需预乘）。
 fn to_rgba8(surface: &imgio::Surface) -> Option<Vec<u8>> {
     use imgio::Format;
     let data = surface.data();
@@ -643,14 +705,14 @@ fn write_manifest(out: &Path, rows: &[Row]) -> Result<(), String> {
     let mut f = fs::File::create(&path).map_err(|e| format!("写 manifest 失败: {e}"))?;
     writeln!(
         f,
-        "source\tktx2\twidth\theight\trgba_bytes\tktx2_bytes\tstatus\tms\tsource_bytes"
+        "source\tktx2\twidth\theight\trgba_bytes\tktx2_bytes\tstatus\tms\tsource_bytes\tcodec"
     )
     .map_err(|e| e.to_string())?;
     for r in rows {
         writeln!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-            r.rel, r.dst_rel, r.width, r.height, r.rgba_bytes, r.ktx2_bytes, r.status, r.ms, r.source_bytes
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            r.rel, r.dst_rel, r.width, r.height, r.rgba_bytes, r.ktx2_bytes, r.status, r.ms, r.source_bytes, r.codec
         )
         .map_err(|e| e.to_string())?;
     }
@@ -741,6 +803,13 @@ fn write_summary(out: &Path, rows: &[Row], opts: &Opts, wall_ms: u128) -> Result
     for (name, _) in buckets {
         w(&mut f, "hist_ms", &format!("{name}\t{}", ms_hist.get(name).copied().unwrap_or(0)))?;
     }
+    let mut codec_hist: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for r in &ok_rows {
+        *codec_hist.entry(r.codec).or_insert(0) += 1;
+    }
+    for (name, n) in codec_hist {
+        w(&mut f, "hist_codec", &format!("{name}\t{n}"))?;
+    }
     Ok(())
 }
 
@@ -779,6 +848,20 @@ mod tests {
         fs::write(path, &*data).unwrap();
     }
 
+    /// 打包端必须在编码前把直通 alpha 预乘，否则压缩块内透明像素的 RGB 会渗进边缘。
+    #[test]
+    fn premultiply_rgba8_zeroes_rgb_when_alpha_zero_and_keeps_opaque() {
+        let mut rgba = vec![
+            200, 100, 50, 0, // 全透明 → RGB 归零
+            200, 100, 50, 255, // 不透明 → 原样
+            255, 128, 0, 128, // 半透明 → 四舍五入乘 alpha
+        ];
+        premultiply_rgba8_in_place(&mut rgba);
+        assert_eq!(&rgba[0..4], &[0, 0, 0, 0]);
+        assert_eq!(&rgba[4..8], &[200, 100, 50, 255]);
+        assert_eq!(&rgba[8..12], &[128, 64, 0, 128]);
+    }
+
     #[test]
     fn mirror_layout_manifest_and_deterministic_ktx2() {
         let game = temp_dir("game");
@@ -814,6 +897,7 @@ mod tests {
             all: false,
             min_pixels: 0,
             max_side: DEFAULT_MAX_SIDE,
+            zstd: Some(3),
             overwrite: false,
             dry_run: false,
         };
@@ -876,6 +960,7 @@ mod tests {
             all: false,
             min_pixels: u64::MAX,
             max_side: DEFAULT_MAX_SIDE,
+            zstd: Some(3),
             overwrite: false,
             dry_run: true,
         };
@@ -914,6 +999,7 @@ mod tests {
             all: false,
             min_pixels: DEFAULT_MIN_PIXELS,
             max_side: DEFAULT_MAX_SIDE,
+            zstd: Some(3),
             overwrite: false,
             dry_run: false,
         }
@@ -975,7 +1061,7 @@ mod tests {
         assert!(summary.contains("per_ms_p50\t"));
 
         let manifest = fs::read_to_string(out.join(MANIFEST_NAME)).unwrap();
-        assert!(manifest.starts_with("source\tktx2\twidth\theight\trgba_bytes\tktx2_bytes\tstatus\tms\tsource_bytes\n"));
+        assert!(manifest.starts_with("source\tktx2\twidth\theight\trgba_bytes\tktx2_bytes\tstatus\tms\tsource_bytes\tcodec\n"));
         assert!(manifest.contains("skip:dim_out_of_range(100x100)"));
     }
 
@@ -1001,5 +1087,39 @@ mod tests {
         assert!(summary.contains("codec\tetc1s\n"));
         assert!(summary.contains("policy\tonly\n"));
         assert!(summary.contains("ok\t1\n"));
+    }
+
+    #[test]
+    fn hybrid_codec_uses_uastc_for_large_aligned_set_and_etc1s_for_the_rest() {
+        let game = temp_dir("hybrid_game");
+        let out = temp_dir("hybrid_out");
+        write_noise_png(&game.join("resources/small.png"), 8, 8);
+        write_noise_png(&game.join("resources/big.png"), 64, 64);
+        write_noise_png(&game.join("resources/huge.png"), 128, 128);
+        let mut opts = base_opts(game, out.clone());
+        opts.all = true;
+        opts.max_side = 256;
+        opts.min_pixels = 4096; // 64x64 与 128x128 入选 UASTC；8x8 走 ETC1S
+        opts.codec = CodecKind::Hybrid;
+        run(&opts).unwrap();
+
+        let manifest = fs::read_to_string(out.join(MANIFEST_NAME)).unwrap();
+        let line = |name: &str| manifest.lines().find(|l| l.contains(name)).unwrap();
+        assert!(line("resources/small.png").ends_with("\tetc1s"), "小图应走 ETC1S");
+        assert!(line("resources/big.png").ends_with("\tuastc"), "面积达标且 <=4096 应走 UASTC");
+        assert!(line("resources/huge.png").ends_with("\tuastc"));
+        let summary = fs::read_to_string(out.join(SUMMARY_NAME)).unwrap();
+        assert!(summary.contains("codec\thybrid\n"));
+        assert!(summary.contains("hist_codec\tetc1s\t1\n"));
+        assert!(summary.contains("hist_codec\tuastc\t2\n"));
+    }
+
+    #[test]
+    fn hybrid_respects_max_side_boundary_for_uastc_override() {
+        assert_eq!(CodecKind::Hybrid.for_dims(64, 64, 4096), CodecKind::Uastc);
+        assert_eq!(CodecKind::Hybrid.for_dims(4096, 1, 4096), CodecKind::Uastc);
+        assert_eq!(CodecKind::Hybrid.for_dims(4097, 1, 4096), CodecKind::Etc1s);
+        assert_eq!(CodecKind::Hybrid.for_dims(63, 64, 4096), CodecKind::Etc1s);
+        assert_eq!(CodecKind::Uastc.for_dims(1, 1, 4096), CodecKind::Uastc);
     }
 }

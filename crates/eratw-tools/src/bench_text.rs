@@ -10,8 +10,8 @@
 //! 自定义 text crate，本入口不再复刻。
 //!
 //! 用法（cwd = crates/）：
-//!   cargo run -p demo --bin bench_text -- --dump-fir
-//!   cargo run -p demo --bin bench_text -- --bench-text --frames 120 \
+//!   cargo run -p eratw-tools --bin bench_text -- --dump-fir
+//!   cargo run -p eratw-tools --bin bench_text -- --bench-text --frames 120 \
 //!       --json-out ../../fixtures/text/baseline.json
 
 use std::fs;
@@ -146,11 +146,9 @@ fn load_font_bytes() -> Option<(PathBuf, Vec<u8>, String)> {
     if let Some(root) = std::env::var_os("ERATW_ROOT") {
         candidates.push(PathBuf::from(root).join("eraTW4.981-261116-EAGLOV3/font/Saitamaar.ttf"));
     }
-    candidates.push(PathBuf::from("../eraTW4.981-261116-EAGLOV3/font/Saitamaar.ttf"));
-    candidates.push(PathBuf::from("../eraTW4.981-261116-EAGLOV3/font/Saitamaar.ttf"));
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    candidates.push(manifest.join("../../assets/fonts/eratw-gothic-subset.ttf"));
-    candidates.push(manifest.join("../../assets/fonts/eratw-han-subset.otf"));
+    candidates.push(manifest.join("../../render/src/main/resources/fonts/umeplus-gothic-subset.ttf"));
+    candidates.push(manifest.join("../../render/src/main/resources/fonts/sarasa-mono-sc-subset.ttf"));
 
     for path in candidates {
         if !path.is_file() {
@@ -205,13 +203,25 @@ fn cmd_dump_fir(out_dir: &PathBuf) -> Result<(), String> {
                 box_: scenario_box(&s),
                 font_id,
                 size_px: s.font_size_px,
+                fit_box: false,
+                lcd_subpixel: false,
+                cell_advances_px: None,
                 weight: 400,
                 italic: false,
                 letter_spacing: 0.0,
                 line_height: None,
-                wrap: true,
+                wrap: 0,
                 align: s.align,
                 max_lines: None,
+                ellipsis: false,
+                balance: false,
+                pretty: false,
+                rtl: false,
+                first_indent: 0.0,
+                hanging_indent: 0.0,
+                tab_stop: 0.0,
+                features_on: 0,
+                features_off: 0,
                 vertical: false,
             })
             .expect("样本帧排版");
@@ -243,7 +253,7 @@ fn cmd_dump_fir(out_dir: &PathBuf) -> Result<(), String> {
         );
     }
     let manifest_json = format!(
-        "{{\"schema\":\"eratw-text-samples-v1\",\"note\":\"deterministic; no timestamp; replay: cargo run -p demo --bin bench_text -- --dump-fir\",\"samples\":[\n{}\n]}}\n",
+        "{{\"schema\":\"eratw-text-samples-v1\",\"note\":\"deterministic; no timestamp; replay: cargo run -p eratw-tools --bin bench_text -- --dump-fir\",\"samples\":[\n{}\n]}}\n",
         manifest.join(",\n")
     );
     fs::write(out_dir.join("manifest.json"), manifest_json)
@@ -353,13 +363,25 @@ fn measure_scenario(
                 box_: scenario_box(s),
                 font_id,
                 size_px: s.font_size_px,
+                fit_box: false,
+                lcd_subpixel: false,
+                cell_advances_px: None,
                 weight: 400,
                 italic: false,
                 letter_spacing: 0.0,
                 line_height: None,
-                wrap: true,
+                wrap: 0,
                 align: s.align,
                 max_lines: None,
+                ellipsis: false,
+                balance: false,
+                pretty: false,
+                rtl: false,
+                first_indent: 0.0,
+                hanging_indent: 0.0,
+                tab_stop: 0.0,
+                features_on: 0,
+                features_off: 0,
                 vertical: false,
             })
             .expect("场景排版");
@@ -368,15 +390,7 @@ fn measure_scenario(
     }
 
     // --- GPU 侧：预热 1 帧后采稳态；同一帧反复提交，测量缓存命中路径。
-    let cfg = CanvasConfig {
-        width: s.w,
-        height: s.h,
-        atlas_size: 2048,
-        atlas_pages: 2,
-        image_budget_bytes: 64 * 1024 * 1024,
-        texture_policy: canvas::images::FormatPolicy::Auto,
-        backends: None,
-    };
+    let cfg = CanvasConfig::new(s.w, s.h);
     let mut gpu: Option<Canvas> = match Canvas::headless(cfg) {
         Ok(c) => Some(c),
         Err(e) => {
