@@ -2144,7 +2144,7 @@ class VirtualMachine(
                     val raw = getStr(a)
                     val name = raw.uppercase()
                     val isTry = (b and Opcode.TRY_FLAG) != 0
-                    val idx = f.labelNames.indexOf(name)
+                    val idx = f.labelIndex(name)
                     // 判据与 [_JUMP_DYN] 逐条相同（同一张 `$标签` 表的两条入口）：
                     // 1. 下标必须落在 labelPcs 里 —— 两张平行数组由装载侧校验相等
                     //    （`ErbcWriter.kt:418-424`），但**内存直编**（`CodeBuilder.declareLabel`）

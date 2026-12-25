@@ -142,10 +142,10 @@ class LockWatchMountPinTest {
     @Test
     fun `关时新挂载点不取时钟不进监视器不分配的形状还在`() {
         for ((rel, wantFeatureClock) in listOf(
-            // LineBufferConsoleSink 带进度帧注入钟 2 发（见下）；ErbcStream 的 clockMs 缺省实现 1 发
-        // （`System.nanoTime() / NANOS_PER_MILLI`，常量形也计入；跳过判据时钟不是探针）。
+            // LineBufferConsoleSink 带进度帧注入钟 2 发（见下）；ErbcStream 的旧 CacheAdmission
+            // 缺省时钟已随 CodeCacheBudget 重构移出本文件 ⇒ 功能钟 0 发。
             "src/main/kotlin/com/eratw/port/core/host/LineBufferConsoleSink.kt" to 2,
-            "src/main/kotlin/com/eratw/port/core/loader/ErbcStream.kt" to 1,
+            "src/main/kotlin/com/eratw/port/core/loader/ErbcStream.kt" to 0,
         )) {
             val text = source(rel) ?: throw AssertionError("读不到 $rel")
             val guards =
@@ -174,11 +174,12 @@ class LockWatchMountPinTest {
             assertEquals(
                 wantFeatureClock, progressClock,
                 "$rel 的进度帧注入钟发数漂了（LineBufferConsoleSink 应恰 2 发 = 缺省实现 1 + " +
-                    "KDoc 例文 1；ErbcStream 应 0 发），实读 $progressClock",
+                    "KDoc 例文 1；ErbcStream 原功能钟已迁出，应 0 发），实读 $progressClock",
             )
             // ErbcStream 的诊断时钟（`diagTiming` 门控，缺省关）：准入/解码/落账各 1 发 + 落账尾 1 发。
+            // 落账尾读数锚点由 decodeEnd 改为 afterAdmit（堆准入解码后复判），仍计 1 发。
             val diagClock = if (rel.endsWith("ErbcStream.kt")) {
-                Regex("if \\(timing\\) System\\.nanoTime\\(\\)|diagStoreNs \\+= System\\.nanoTime\\(\\) - decodeEnd")
+                Regex("if \\(timing\\) System\\.nanoTime\\(\\)|diagStoreNs \\+= System\\.nanoTime\\(\\) - (decodeEnd|afterAdmit)")
                     .findAll(text).count()
             } else {
                 0

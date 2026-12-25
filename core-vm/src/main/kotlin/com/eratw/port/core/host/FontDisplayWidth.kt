@@ -50,6 +50,13 @@ interface FontDisplayWidth {
 
     /** 整串文本在 [fontName] 下占的整数半角格（整串一次取整）。 */
     fun cells(text: String, fontName: String): Int
+
+    /**
+     * 单个码位的**浮点**半角格前进量（逐字形铺装用；缺省实现回落整数格）。
+     * 只有接了 `FontWidthRuler` 的装配点会覆写它，静态尺与旧构造点行为不变。
+     */
+    fun advanceCells(codePoint: Int, fontName: String): Float =
+        codePointCells(codePoint, fontName).toFloat()
 }
 
 /**

@@ -110,12 +110,15 @@ class LiveSetCensusTest {
         // 图形 Java 侧
         assertEquals(-1L, c.gfxResidentPixelBytes)
         assertEquals(-1L, c.csvResidentPixelBytes)
+        assertEquals(-1L, c.frameImageCacheBytes)
+        assertEquals(-1L, c.frameImageCacheEntries)
+        assertEquals(-1L, c.frameImageCacheEvictions)
         // 成文不抛、每缺项写成 `-`
         val line = c.render()
         assertTrue("函数 -" in line, "缺项必须以 `-` 出现：$line")
-        // 十枚字节项全取不到 ⇒ 和是 0 但**缺 10 项**：只读 `bookedSumBytes` 会读成「堆是空的」
+        // 十一枚字节项全取不到 ⇒ 和是 0 但**缺 11 项**：只读 `bookedSumBytes` 会读成「堆是空的」
         assertEquals(0L, c.bookedSumBytes())
-        assertEquals(10, c.bookedMissingFieldCount(), "字节项全缺（含串池/图形两段）⇒ 和只能读作下界")
+        assertEquals(11, c.bookedMissingFieldCount(), "字节项全缺（含串池/图形两段/帧图片缓存）⇒ 和只能读作下界")
         assertTrue("-" in c.render())
     }
 
@@ -217,7 +220,7 @@ class LiveSetCensusTest {
         val expected = c.codeResidentBytes + c.lineTableResidentBytes + c.callArgIndexResidentBytes +
             c.globalIntResidentBytes + c.globalStrSlotBytes + c.charaIntBytes + c.charaStrBytes
         assertEquals(expected, c.bookedSumBytes(), "和里既没有冗余也没有每角色成本")
-        assertEquals(3, c.bookedMissingFieldCount(), "fullScan=false 的串池 + 图形两段共 3 项缺读数")
+        assertEquals(4, c.bookedMissingFieldCount(), "fullScan=false 的串池 + 图形两段 + 帧图片缓存共 4 项缺读数")
         assertTrue(c.bookedSumBytes() < expected + c.charaReserveBytes, "冗余一旦入和就是重复计")
     }
 

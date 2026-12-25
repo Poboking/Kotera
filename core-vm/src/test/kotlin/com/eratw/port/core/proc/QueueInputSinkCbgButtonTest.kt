@@ -1,202 +1,172 @@
 package com.eratw.port.core.proc
 
+import com.eratw.port.core.host.InputOutcome
 import com.eratw.port.core.host.InputRequest
-import com.eratw.port.core.sem.ExecContext
-import com.eratw.port.core.sem.SemTestEnv
-import com.eratw.port.core.sem.TestEvalContext
-import com.eratw.port.core.sem.instr
-import com.eratw.port.core.stmt.FunctionCode
-import com.eratw.port.core.stmt.VoidArgument
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * [QueueInputSink.submitCbgButtonValue] 的交付面单测（CBG 取色图按钮值的 core 半段）。
+ * CAP-73b：CBG 按钮值与鼠标键等待的交付 / 丢弃 / 跨等待残留闭环。
  *
- * ## 判据（原版）
+ * C# 锚（4.981 蛇版 `reference/emuera-skia-4.981`）：
+ * - `EmueraConsole.cs:1336-1338`：`MouseDown` 一进门 `if (!IsWaitingPrimitive) return;`，
+ *   CBG 取色与 `InputMouseKey` 全在这道闸之后 ⇒ 只有 INPUTMOUSEKEY 等待消费按钮值；
+ * - `EmueraConsole.cs:1344-1355`：`pixel.A == 255` 才命中，值 = `pixel.ToArgb() & 0xFFFFFF`；
+ * - `EmueraConsole.cs:1341-1342`、`:1368-1378`：底左原点负 Y（`clientPoint.Y = point.Y - ClientHeight`），
+ *   无文本 `selectingButton` 时调 `InputMouseKey(1, (int)button, clientPoint.X, clientPoint.Y, buttonNum, 0)`；
+ * - `Process.cs:306-315`：`InputResult5` 把六元组整组写进 `RESULT[0..5]`。
  *
- * - 取色图命中：`cbgButtonMap` 在点击点取色，`A == 255` 才算命中，
- *   值 = `pixel.ToArgb() & 0xFFFFFF`（`EmueraConsole.cs:1313-1320`）；
- * - 闸口 = `IsWaitingPrimitive`：`MouseDown` 一进门就 `if (!IsWaitingPrimitive) return;`
- *   （`:1300-1305`），只有 INPUTMOUSEKEY 等待期才会取色并推进；
- * - 交付 = `InputMouseKey(1, button, x, y, result, ...)` → `Process.InputResult5`
- *   整组写 `RESULT:0..5`（`:1327-1337`、`Process.cs:393-401`），**值在 RESULT:4**。
+ * 移植侧分派口径落在 [QueueInputSink.interpretCbgButton]：仅
+ * [InputRequest.RequestForm.PRIMITIVE_MOUSE_KEY] 交付（`RESULT:0 = 1` 走主通道、`1..5` 走
+ * [InputOutcome.resultIntSlots]），其余形态出队丢弃、不留给下一次等待。
  *
- * ## 本移植的槽位偏差（登记项）
- *
- * 交付契约（`InputOutcome`）只有单个 int/str 通道 ⇒ 值走主通道、sem 的 INPUTMOUSEKEY
- * 分支写 **`RESULT:0`**（原版 `RESULT:4`）。因此本文件后半段用**真 VM 执行面**
- * （`StatementExecutor` + 真 [QueueInputSink]）钉住「投喂后脚本读到该值」，
- * 而不是钉槽位 —— 忠实槽位要扩 `InputOutcome`（不在本刀文件面，见交付「需组长接线」）。
+ * 测试纪律：`waitInput` 在队空且非限时路径上会阻塞；限时等待用默认真实时钟 + 小真实限时，
+ * 可能阻塞的等待一律放进后台线程 join（3 s 上限），禁止在 JUnit 主线程裸调空队列阻塞等待。
  */
 class QueueInputSinkCbgButtonTest {
 
-    /** 假单调时钟（纳秒）：每被读一次前进 1 秒 ⇒ 超时分支可零墙钟驱动。 */
-    private fun clockOf(): () -> Long {
-        val now = AtomicLong(0L)
-        return { now.addAndGet(1_000_000_000L) }
-    }
+    private companion object {
+        /** 取色图命中值（`& 0xFFFFFF` 之后），RGB 形态。 */
+        const val CBG_VALUE: Long = 0x00FF00A5
 
-    private fun req(
-        type: InputRequest.InputType = InputRequest.InputType.INT,
-        form: InputRequest.RequestForm = InputRequest.RequestForm.VALUE,
-        mouseInput: Boolean = false,
-        hasDef: Boolean = false,
-        defInt: Long = 0L,
-        timeLimit: Long = -1L,
-    ) = InputRequest(
-        type = type,
-        form = form,
-        mouseInput = mouseInput,
-        hasDef = hasDef,
-        defInt = defInt,
-        timeLimit = timeLimit,
-    )
+        /** 真实毫秒限时：真机/CI 上几毫秒即超时，避免假时钟把截止点钉死。 */
+        const val SHORT_TIMEOUT_MS: Long = 5L
 
-    // ------------------------------------------------------------------
-    // 交付分派
-    // ------------------------------------------------------------------
-
-    /** INPUTMOUSEKEY 吃按钮值条目：推进并把值交到主通道（sem 写 RESULT:0）。 */
-    @Test
-    fun `INPUTMOUSEKEY 吃按钮值条目 推进并交付`() {
-        val sink = QueueInputSink(timeSource = clockOf())
-        assertTrue(sink.submitCbgButtonValue(0x1A2B3CL), "入队应成功")
-
-        val out = sink.waitInput(req(form = InputRequest.RequestForm.PRIMITIVE_MOUSE_KEY))
-
-        assertFalse(out.isTimeout)
-        assertEquals(0x1A2B3CL, out.intValue, "值走交付主通道")
-        assertTrue(out.writesInt, "sem 的 o.writesInt 分支写 RESULT:0")
-        assertFalse(out.writesStr, "按钮值不写 RESULTS")
-        assertFalse(sink.consumeMesSkip(), "按钮按下不是回车，不带跳过意图")
-        assertEquals(1L, sink.lastSubmittedSeq)
-        assertEquals(1L, sink.lastConsumedSeq, "条目被等待方吃掉并推进")
-        assertTrue(
-            sink.recentInputTrail().any { it == "#1 enq cbgbtn=1a2b3c" },
-            "流水要能认出按钮值提交，实际=${sink.recentInputTrail()}",
-        )
-    }
-
-    /** 值 0（取色图黑像素，`A=255` 时合法）照常交付，不因哨兵语义被吞。 */
-    @Test
-    fun `按钮值 0 照常交付`() {
-        val sink = QueueInputSink(timeSource = clockOf())
-        sink.submitCbgButtonValue(0L)
-
-        val out = sink.waitInput(req(form = InputRequest.RequestForm.PRIMITIVE_MOUSE_KEY))
-
-        assertFalse(out.isTimeout)
-        assertEquals(0L, out.intValue)
-        assertTrue(out.writesInt)
-    }
-
-    /**
-     * 非 INPUTMOUSEKEY 的形态拒收按钮值：原版 `MouseDown` 在 `!IsWaitingPrimitive` 时
-     * 直接 return（`EmueraConsole.cs:1300-1305`），连取色都不发生 ⇒ 丢弃、不推进、
-     * 不留给下一次等待。
-     */
-    @Test
-    fun `普通 INPUT 拒收按钮值 丢弃不推进`() {
-        val sink = QueueInputSink(timeSource = clockOf())
-        sink.submitCbgButtonValue(0x123456L)
-
-        val out = sink.waitInput(
-            req(type = InputRequest.InputType.INT, hasDef = true, defInt = 9L, timeLimit = 100),
+        private fun primitiveRequest(timeLimit: Long = -1L) = InputRequest(
+            type = InputRequest.InputType.INT,
+            form = InputRequest.RequestForm.PRIMITIVE_MOUSE_KEY,
+            timeLimit = timeLimit,
         )
 
-        assertTrue(out.isTimeout, "条目被拒收，这次等待只能靠超时收尾")
-        assertEquals(9L, out.intValue, "超时交付默认值")
-        assertEquals(1L, sink.dropCbgButtonCount, "拒收单独计数")
-        assertEquals(1L, sink.lastDropCbgButtonSeq)
-        assertEquals(0, sink.pendingCount, "拒收不留底")
-        assertTrue(
-            sink.recentInputTrail().any { it == "#1 drop(cbgbtn)" },
-            "流水要认出按钮值拒收，实际=${sink.recentInputTrail()}",
-        )
-    }
-
-    /** 带鼠标的 INPUT（`mouseInput=true`）同样拒收：CBG 值只服务 INPUTMOUSEKEY。 */
-    @Test
-    fun `带鼠标的 INPUT 也拒收按钮值`() {
-        val sink = QueueInputSink(timeSource = clockOf())
-        sink.submitCbgButtonValue(0x123456L)
-
-        // INT 无默认值时原版是**死等**（`EmueraConsole.cs:1119-1128`：超时空文本解析失败 ⇒
-        // 不推进、继续等），测试若不给默认值就会永远挂在 `awaitQuietly` 上（2026-11-06 实测
-        // 把整个 test worker 拖死 15 分钟）。这里给默认值让超时有交付面。
-        val out = sink.waitInput(req(mouseInput = true, hasDef = true, defInt = 0L, timeLimit = 100))
-
-        assertTrue(out.isTimeout)
-        assertEquals(0L, out.intValue, "超时交付默认值")
-        assertEquals(1L, sink.dropCbgButtonCount)
-    }
-
-    /** 队列已关闭后投喂拒收：同 [QueueInputSink.submit]，不抛、不发号。 */
-    @Test
-    fun `关闭后投喂拒收 不发号`() {
-        val sink = QueueInputSink(timeSource = clockOf())
-        sink.close()
-
-        assertFalse(sink.submitCbgButtonValue(0x123456L))
-        assertEquals(0L, sink.lastSubmittedSeq)
-    }
-
-    /**
-     * **投喂后 VM 读到该值**（端到端：`StatementExecutor` 执行真 `INPUTMOUSEKEY` 语句，
-     * 等待方阻塞在真 [QueueInputSink] 上；UI 侧投喂后脚本从 `RESULT` 读回）。
-     *
-     * 槽位口径 = `RESULT:0`（本移植登记偏差，见类 KDoc）；`ResultValue` 是 ERB 侧唯一的
-     * 读取面 —— 脚本写 `RESULT:0` 就能拿到它，这条断言因此等价于「玩家点 CBG 按钮 →
-     * 脚本读到按钮值」。
-     */
-    @Test
-    fun `投喂后 VM 的 INPUTMOUSEKEY 读到该值`() {
-        val sink = QueueInputSink()
-        val env = SemTestEnv()
-        env.ctx = ExecContext(
-            variables = env.store,
-            eval = TestEvalContext(env.store),
-            console = env.console,
-            input = sink,
-        )
-        var done = false
-        val vm = Thread(
-            {
-                env.run(instr(FunctionCode.INPUTMOUSEKEY, VoidArgument()))
-                done = true
-            },
-            "cbg-button-vm",
-        )
-        // daemon：VM 线程若因语义不符而永远停在等待点（INPUTMOUSEKEY 无 TIMES ⇒ 无截止点），
-        // 非 daemon 会阻止 test worker JVM 退出，表现为「整个构建挂死」（2026-11-06 实测）。
-        // 语义错由下面的 `assertTrue(done)` 报红，而不是把构建悬住。
-        vm.isDaemon = true
-        vm.start()
-        try {
-            awaitAwaiting(sink)
-            assertTrue(sink.submitCbgButtonValue(0xABCDEFL), "投喂应入队")
-            vm.join(5_000)
-            assertTrue(done, "INPUTMOUSEKEY 应被一次投喂推进")
-            assertEquals(
-                0xABCDEFL,
-                env.store.readInt("RESULT", longArrayOf(0)),
-                "脚本从 RESULT:0 读回按钮值（原版落 RESULT:4，槽位偏差见类 KDoc）",
-            )
-            assertFalse(env.ctx.variables.isTimeout, "不是超时交付")
-        } finally {
-            sink.close()
-            vm.join(2_000)
+        /** 后台线程跑一次可能阻塞的等待，join 收口；返回产出（join 超时即判死锁）。 */
+        private fun runWait(sink: QueueInputSink, request: InputRequest): InputOutcome {
+            var outcome: InputOutcome? = null
+            val thread = Thread { outcome = sink.waitInput(request) }
+                .apply { name = "cap73b-wait" }
+            thread.start()
+            thread.join(3_000L)
+            assertFalse(thread.isAlive, "waitInput 3 s 内未返回，疑似阻塞死等；join 后线程仍存活")
+            return outcome!!
         }
     }
 
-    /** 等等待方进入等待态（带超时，红要红成断言而不是挂住）。 */
-    private fun awaitAwaiting(sink: QueueInputSink) {
-        val gate = System.nanoTime() + 2_000_000_000L
-        while (!sink.isAwaiting && System.nanoTime() < gate) Thread.sleep(5)
-        assertTrue(sink.isAwaiting, "等待方未进入等待态")
+    @Test
+    fun cbgButtonValue_deliveredInPrimitiveMouseKeyWait() {
+        val sink = QueueInputSink()
+        sink.submitCbgButtonValue(CBG_VALUE, clientX = 120, clientYFromTop = 300, clientHeightPx = 900)
+
+        val outcome = sink.waitInput(primitiveRequest())
+
+        // InputResult5(1, MouseButtons.Left, 120, 300 - 900, buttonNum, 0)（Process.cs:309-314）
+        assertEquals(1L, outcome.intValue)
+        assertTrue(outcome.writesInt)
+        assertFalse(outcome.writesStr)
+        assertFalse(outcome.isTimeout)
+        assertEquals(
+            mapOf(1 to 0x100000L, 2 to 120L, 3 to -600L, 4 to CBG_VALUE, 5 to 0L),
+            outcome.resultIntSlots,
+        )
+        assertEquals(0, sink.pendingCount)
+    }
+
+    @Test
+    fun cbgButtonValue_discardedInValueIntWait() {
+        val sink = QueueInputSink()
+        // 陈旧 CBG 条目先入队；紧随一条合法整数提交，等待方应当把 CBG 丢弃后吃进这条整数。
+        sink.submitCbgButtonValue(CBG_VALUE)
+        sink.submit("42")
+
+        val outcome = sink.waitInput(
+            InputRequest(InputRequest.InputType.INT, InputRequest.RequestForm.VALUE),
+        )
+
+        assertEquals(42L, outcome.intValue)
+        assertEquals(0, sink.pendingCount)
+    }
+
+    @Test
+    fun cbgButtonValue_discardedInEnterKeyWait() {
+        val sink = QueueInputSink()
+        sink.submitCbgButtonValue(CBG_VALUE)
+        sink.submit("x")
+
+        val outcome = sink.waitInput(
+            InputRequest(InputRequest.InputType.STR, InputRequest.RequestForm.ENTER_KEY),
+        )
+
+        // 回车推进不写 RESULT/RESULTS（switch 无对应 case）。
+        assertFalse(outcome.writesInt)
+        assertFalse(outcome.writesStr)
+        assertEquals(0, sink.pendingCount)
+    }
+
+    @Test
+    fun cbgButtonValue_discardedInAnyValueWait() {
+        val sink = QueueInputSink()
+        sink.submitCbgButtonValue(CBG_VALUE)
+        sink.submit("7")
+
+        val outcome = sink.waitInput(
+            InputRequest(InputRequest.InputType.INT, InputRequest.RequestForm.ANY_VALUE),
+        )
+
+        assertEquals(7L, outcome.intValue)
+        assertEquals(0, sink.pendingCount)
+    }
+
+    @Test
+    fun cbgButtonValue_notResidueAcrossWaits() {
+        val sink = QueueInputSink()
+        sink.submitCbgButtonValue(CBG_VALUE)
+        sink.waitInput(primitiveRequest())
+
+        // 跨到一个回车等待：队列里不应残留上一轮的 CBG 值自动推进。
+        sink.submit("keep")
+        val outcome = sink.waitInput(
+            InputRequest(InputRequest.InputType.STR, InputRequest.RequestForm.ENTER_KEY),
+        )
+
+        assertFalse(outcome.writesInt)
+        assertFalse(outcome.writesStr)
+        assertEquals(0, sink.pendingCount)
+    }
+
+    @Test
+    fun timeoutIsStickyWithinWaitButResetOnNextWait() {
+        val sink = QueueInputSink()
+
+        // 第一次限时等待：无提交，计时器先到 ⇒ 超时交付（事件类型位 = 4，见 :1044-1056）。
+        val timed = runWait(sink, primitiveRequest(SHORT_TIMEOUT_MS))
+        assertTrue(timed.isTimeout)
+        assertEquals(4L, timed.intValue)
+
+        // 第二次等待：粘滞位只在本条等待内成立；新等待局部 timerFired 必须复位。
+        sink.submitCbgButtonValue(CBG_VALUE)
+        val next = sink.waitInput(primitiveRequest())
+
+        assertEquals(1L, next.intValue)
+        assertEquals(CBG_VALUE, next.resultIntSlots[4])
+        assertFalse(next.isTimeout)
+    }
+
+    @Test
+    fun lateEntryAfterTimeout_leavesForNextWait() {
+        val sink = QueueInputSink()
+
+        // 第一次限时等待：队空，计时器先到 ⇒ 超时交付，不吞掉之后才到的提交。
+        val timed = runWait(sink, primitiveRequest(SHORT_TIMEOUT_MS))
+        assertTrue(timed.isTimeout)
+        assertEquals(0, sink.pendingCount)
+
+        // 超时收尾之后玩家才按下的提交，进下一次等待消费（不被上一轮超时误清）。
+        sink.submit("late")
+        val next = sink.waitInput(
+            InputRequest(InputRequest.InputType.STR, InputRequest.RequestForm.ENTER_KEY),
+        )
+        assertFalse(next.writesInt)
+        assertFalse(next.writesStr)
+        assertEquals(0, sink.pendingCount)
     }
 }

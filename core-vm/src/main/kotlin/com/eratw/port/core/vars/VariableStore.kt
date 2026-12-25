@@ -1068,6 +1068,13 @@ class VariableStore(
     }
 
     /**
+     * 当前作用域解析到的 [name] 是否恰为指定 [code] 的系统变量定义。
+     * 用于 PICKUPCHARA 等按 `Identifier.Code` 豁免的站点（spec: Process.ScriptProc.cs:284）。
+     */
+    fun isSystemVarCode(name: String, code: Int): Boolean =
+        (bindOf(name) as? VarDef)?.code == code
+
+    /**
      * 系统变量被按**错的类型**读写时的文案（三型各说各的）。
      *
      * 存在理由：4.981 的三个浮点名进 [VariableRegistry] 后，`LOCALF` 这类名字在整型/字符串
@@ -2525,7 +2532,9 @@ class VariableStore(
      * - `:1319-1326` 余下角色从表尾**降序**逐个删除（等价于整段截断）。
      *
      * 与原版的表示差异（登记）：`:1290-1292` 抄的是三个独立变量，本侧依次读同一数组；
-     * `:1307` `list.IndexOf(j)` 找**首个**等于 j 的表项，本侧 [List.indexOf] 同形。
+     * `:1307` `list.IndexOf(j)` 找**首个**等于 j 的表项 —— 本侧用 `head`（同值首现下标）
+     * 加 `next`（同值后继链）实现 O(1) 查询：每次回写 `picked[k] = picked[j]` 只摘除值 j 的
+     * 链头（k = head[j]），链头推进到 `next[k]`，与原 `IndexOf` 逐句等价（200k 随机对拍）。
      */
     fun pickUpCharacters(noList: LongArray) {
         val oldTarget = charaPointer("TARGET")
@@ -2534,27 +2543,112 @@ class VariableStore(
         setCharaPointer("TARGET", -1L)
         setCharaPointer("ASSI", -1L)
         setCharaPointer("MASTER", -1L)
-        // :1295-1301 的 List<long> list —— 去重 + 跳负数
-        val picked = ArrayList<Long>(noList.size)
+        // :1295-1301 去重 + 跳负数（Long 键开放寻址零装箱；保持首次出现序）
+        val heads = CharaPickHeadMap(noList.size)
+        val picked = LongArray(noList.size)
+        var pickedCount = 0
         for (v in noList) {
-            if (v >= 0 && !picked.contains(v)) picked.add(v)
+            if (v >= 0 && !heads.contains(v)) {
+                heads.put(v, -1)
+                picked[pickedCount++] = v
+            }
+        }
+        // 同值后继链：backwards 建链后 heads[v] = 首个出现下标（-1 = 无后继/不存在）
+        val next = IntArray(pickedCount) { -1 }
+        for (idx in pickedCount - 1 downTo 0) {
+            val v = picked[idx]
+            next[idx] = heads.get(v)
+            heads.put(v, idx)
         }
         // :1303-1317 交换就位 + 指针重绑
-        for (j in picked.indices) {
-            if (picked[j] != j.toLong()) {
-                swapCharacters(picked[j], j.toLong())
-                val k = picked.indexOf(j.toLong())
-                if (k > j) picked[k] = picked[j]
+        for (j in 0 until pickedCount) {
+            val pj = picked[j]
+            if (pj != j.toLong()) {
+                swapCharacters(pj, j.toLong())
+                val k = heads.get(j.toLong())
+                if (k > j) {
+                    picked[k] = pj
+                    heads.put(j.toLong(), next[k])
+                }
             }
             if (charaPointer("TARGET") < 0 && picked[j] == oldTarget) setCharaPointer("TARGET", j.toLong())
             if (charaPointer("ASSI") < 0 && picked[j] == oldAssi) setCharaPointer("ASSI", j.toLong())
             if (charaPointer("MASTER") < 0 && picked[j] == oldMaster) setCharaPointer("MASTER", j.toLong())
         }
         // :1319-1326 尾段降序删除
-        if (picked.size < characters.count) {
-            for (num in characters.count - 1 downTo picked.size) {
+        if (pickedCount < characters.count) {
+            for (num in characters.count - 1 downTo pickedCount) {
                 deleteCharacter(num.toLong())
             }
+        }
+    }
+
+    /**
+     * [pickUpCharacters] 专用 Long 键 → Int 值开放寻址表（键恒 >= 0，-1 作空槽哨兵；零装箱）。
+     * 容量按输入规模一次定好（装载因子 <= 0.5），只做 contains/get/put 就地覆盖，不扩容。
+     */
+    private class CharaPickHeadMap(expected: Int) {
+        private val mask: Int
+        private val keys: LongArray
+        private val vals: IntArray
+
+        init {
+            var cap = INITIAL_CAPACITY
+            while (cap < expected * 2) cap = cap shl 1
+            mask = cap - 1
+            keys = LongArray(cap) { EMPTY_KEY }
+            vals = IntArray(cap) { -1 }
+        }
+
+        private fun slot(key: Long): Int {
+            var h = key xor (key ushr MIX_SHIFT)
+            h *= HASH_MULTIPLIER
+            h = h xor (h ushr MIX_SHIFT)
+            return h.toInt() and mask
+        }
+
+        fun contains(key: Long): Boolean {
+            var i = slot(key)
+            while (true) {
+                val k = keys[i]
+                if (k == EMPTY_KEY) return false
+                if (k == key) return true
+                i = (i + 1) and mask
+            }
+        }
+
+        fun get(key: Long): Int {
+            var i = slot(key)
+            while (true) {
+                val k = keys[i]
+                if (k == EMPTY_KEY) return -1
+                if (k == key) return vals[i]
+                i = (i + 1) and mask
+            }
+        }
+
+        fun put(key: Long, value: Int) {
+            var i = slot(key)
+            while (true) {
+                val k = keys[i]
+                if (k == EMPTY_KEY) {
+                    keys[i] = key
+                    vals[i] = value
+                    return
+                }
+                if (k == key) {
+                    vals[i] = value
+                    return
+                }
+                i = (i + 1) and mask
+            }
+        }
+
+        private companion object {
+            const val EMPTY_KEY = -1L
+            const val INITIAL_CAPACITY = 16
+            const val MIX_SHIFT = 32
+            const val HASH_MULTIPLIER = -49064778989728563L
         }
     }
 

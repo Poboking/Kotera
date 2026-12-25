@@ -1224,8 +1224,13 @@ private fun getSubStr(
     var consumed = 0
     var lmax = lmax0
     var i = 0
+    // 宽度度量数学与原版 HtmlManager.cs:58-72 一致（仍逐 UTF-16 码元拼接度量），
+    // 这里只复用同一个 StringBuilder 消除每字符 3 次 String 拼接分配。
+    val probe = StringBuilder(prefix.length + suffix.length + 1)
     while (i < s.length) {
-        val w = htmlLength(c, prefix + s.substring(i, i + 1) + suffix, drawablePx)
+        probe.setLength(0)
+        probe.append(prefix).append(s, i, i + 1).append(suffix)
+        val w = htmlLength(c, probe.toString(), drawablePx)
         if (consumed + w > lmax) {
             i--
             break

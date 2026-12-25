@@ -170,12 +170,15 @@ class ProgressFrameKeepAliveTest {
         assertEquals(published, s.revision, "回显-only 的冻结段不得被页中保活提前发布")
         assertEquals(listOf("地图页"), texts(s), "发布帧仍停在回显之前的整帧")
 
-        // 脚本随后 CLEARLINE（地图页 + 回显）并重印：新的可见写越过回显序号，保活恢复。
+        // 脚本随后 CLEARLINE（地图页 + 回显）并重印：本段已发生删行，页中保活不得外发重印中途态；
+        // 到让出边界的 publishFrame 才发完整整帧，并清零本段标记。
         s.deleteLine(2)
         s.printLine("地图页2")
         clock.ms += LineBufferConsoleSink.PROGRESS_QUIET_MS
         s.publishProgressFrame()
-        assertEquals(published + 1, s.revision, "回显被清掉并有新可见写后，页中保活才能发帧")
+        assertEquals(published, s.revision, "CLEARLINE 重印段内保活不得外发半页残帧")
+        s.publishFrame()
+        assertEquals(published + 1, s.revision, "整帧发布点才上屏重印后的完整页")
         assertEquals(listOf("地图页2"), texts(s))
     }
 

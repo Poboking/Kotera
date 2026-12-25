@@ -322,6 +322,8 @@ interface ConsoleSink {
      *
      * 缺省 no-op：headless 装置 / golden 管线 / 不追踪显示行的宿主零改动。
      * 委托型宿主（[ConsoleBridge]）必须转发，否则真机永远走缺省空实现。
+     * 先清后印段（自上次整帧发布后调过 [deleteLine] 且真删到行）不发布页中帧，只等下一次整帧发布，
+     * 否则 CLEARLINE 后画到一半的残帧会与随后的整帧交替上屏（B30 动态地图每拍上下抖根因）。
      */
     fun publishProgressFrame() {}
 

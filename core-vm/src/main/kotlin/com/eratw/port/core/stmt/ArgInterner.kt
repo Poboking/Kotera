@@ -15,6 +15,7 @@ import com.eratw.port.core.expr.Ternary
 import com.eratw.port.core.expr.Unary
 import com.eratw.port.core.expr.UnaryAfter
 import com.eratw.port.core.expr.VarRef
+import com.eratw.port.core.host.HeapReserve
 import com.eratw.port.core.loader.StringPool
 import java.lang.reflect.Field
 import java.lang.reflect.Modifier
@@ -106,6 +107,8 @@ internal class ArgInterner(
      * （`Program` 的种子段 + 语句段、`ErbcStream` 的逐条物化）。
      */
     val strings: StringPool = StringPool(),
+    private val freeBytes: () -> Long = { HeapReserve.freeBytes() },
+    private val maxBytes: () -> Long = { HeapReserve.maxBytes() },
 ) {
 
     /** 一次装载的读数（写进 `perfBaseline` 报告）。 */
@@ -180,18 +183,41 @@ internal class ArgInterner(
      */
     private var runtimeFormBudget: Int = Int.MAX_VALUE
 
+    /** 运行期武装标记：与预算数值解耦，保证装载趟永远不被堆压释放动表。 */
+    private var runtimeArmed: Boolean = false
+
     /** 运行期整表重置次数（诊断/单测读数；装载趟不计）。 */
     var runtimeFormResets: Int = 0
         private set
+
+    /** 规范表两数组（LongArray 8 B/槽 + Object[] 8 B/槽）+ 内建串池桶表的估算常驻字节。 */
+    val runtimeTableBytes: Long
+        get() = hashes.size.toLong() * TABLE_SLOT_BYTES + strings.tableBytes
 
     /**
      * 装载收尾武装：之后规范表形态数一到 [maxForms] 就整表重置（OOM-B3：闸在扩容前，
      * 用 >= 判等；旧口径的「超过才重置」会让表在预算边界翻倍一次再立刻丢弃）。
      * 只许在装载趟结束后调（`Program.armRuntimeCodeCacheBudgets`）；对未武装实例零影响。
-     * 串池的界另由 `StringPool.armRuntimeDistinctBudget` 武装（本方法不代劳，两界独立调参）。
+     * 同时给内建串池接上同一个保留线准入（[freeBytes]/[maxBytes] 同源注入）。
      */
     fun armRuntimeBudget(maxForms: Int) {
         runtimeFormBudget = maxForms
+        runtimeArmed = true
+        strings.armRuntimeLifecycle()
+        strings.canGrowAtRuntime = { bytes -> HeapReserve.admit(freeBytes(), maxBytes(), bytes) }
+    }
+
+    /**
+     * 堆压/统一预算释放：整表重置规范代表表并一并释放内建串池表。
+     *
+     * 代表实例不归本表独有（被语句/扁平片/节点表持有者原样活着），只丢掉「跨代去重」加速面；
+     * 后续 intern 用新代表自洽合并，结构相等与值语义逐字不变。未武装（装载趟）零动作并返回 false。
+     */
+    fun releaseRuntimeTables(): Boolean {
+        if (!runtimeArmed) return false
+        resetTableForRuntime()
+        strings.releaseRuntimeTable()
+        return true
     }
 
     /**
@@ -584,7 +610,11 @@ internal class ArgInterner(
         // 现在到界先重置回小表，本条形态写进新表；未武装时 budget=Int.MAX_VALUE，
         // size 永远到不了，装载趟行为逐字不变。
         if (size >= runtimeFormBudget) resetTableForRuntime()
-        if (size * 2 >= reps.size) grow()
+        if (size * 2 >= reps.size) {
+            // 扩容同样过保留线（武装后）：新哈希+引用两数组在拷贝期与旧表同存（估算 32 B/现槽），
+            // 不够就整表重置回小表复用，绝不在堆贴顶时硬分一张 8–16 MiB 新表。
+            if (runtimeArmed && !allowTableGrow()) resetTableForRuntime() else grow()
+        }
         var i = slotOf(h)
         while (true) {
             val rep = reps[i]
@@ -601,6 +631,9 @@ internal class ArgInterner(
         size++
         return o
     }
+
+    private fun allowTableGrow(): Boolean =
+        HeapReserve.admit(freeBytes(), maxBytes(), reps.size.toLong() * GROW_BYTES_PER_SLOT)
 
     /** 运行期上界触发：整表重置（代表实例归引用者所有，表壳换回初始容量）。 */
     private fun resetTableForRuntime() {
@@ -1017,6 +1050,8 @@ internal class ArgInterner(
 
     internal companion object {
         const val INITIAL_CAPACITY = 1 shl 12
+        const val TABLE_SLOT_BYTES: Long = 16L
+        const val GROW_BYTES_PER_SLOT: Long = 32L
         const val LIST_SEED = 0x1B5E7AL
         val EMPTY_FIELDS = emptyArray<Field>()
         val EMPTY_KINDS = IntArray(0)

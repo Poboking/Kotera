@@ -85,12 +85,11 @@ class InputSinkClosedException(
  *
  * [submitCbgButtonValue] 是**取色图**（`CBGSETBMAPG` 设的那张）命中值的入口，与上面的
  * 遮罩取色是两个不同的值域：原版鼠标按下时先用 `cbgButtonMap` 在点击点取色，
- * `A == 255` 才算命中、值 = `pixel.ToArgb() & 0xFFFFFF`（`EmueraConsole.cs:1309-1320`），
+ * `A == 255` 才算命中、值 = `pixel.ToArgb() & 0xFFFFFF`（蛇版 `EmueraConsole.cs:1344-1355`），
  * 随后 `InputMouseKey` → `Process.InputResult5` 整组写 `RESULT:0..5`
- * （`:1327-1337`、`Process.cs:393-401`）。闸口 = `IsWaitingPrimitive`
- * （`:1300-1305`）⇒ **只有 INPUTMOUSEKEY 等待会消费它**，其余形态丢弃并计
- * [dropCbgButtonCount]。槽位偏差与卡点（值落 RESULT:0，原版落 RESULT:4）见
- * [submitCbgButtonValue] 的 KDoc。
+ * （`:1368-1377`、`:1395-1398`、`Process.cs:306-315`）。闸口 = `IsWaitingPrimitive`
+ * （`:1336-1338`）⇒ **只有 INPUTMOUSEKEY 等待会消费它**，其余形态丢弃并计
+ * [dropCbgButtonCount]。整组槽位映射见 [submitCbgButtonValue] 的 KDoc。
  *
  * 线程模型：单生产（UI 线程）/ 单消费（VM 线程），内部用一把 [LockPort] + 一个条件变量，
  * 不做自旋、不读墙钟（超时只用单调时钟 [timeSource]，默认 `System.nanoTime`；
@@ -267,6 +266,19 @@ class QueueInputSink(
          * 「没人记账的常驻累加」是本仓 OOM 的起点，观察面自己不能变成新的账本。
          */
         const val TRAIL_CAPACITY = 16
+
+        /** WinForms `MouseButtons.Left`（0x100000）：`EmueraConsole.cs:1368/1372/1377` 的 `(int)button`。 */
+        const val MOUSE_BUTTON_LEFT_BITS: Long = 0x100000L
+
+        /** `InputMouseKey` 事件类型位：鼠标按下 = 1（`EmueraConsole.cs:1368-1377`）。 */
+        const val MOUSE_EVENT_TYPE_DOWN: Long = 1L
+
+        // InputResult5 写入 RESULT[1..5] 的槽号（Process.cs:309-314；RESULT:0 走 intValue 主通道）
+        private const val CBG_RESULT_MOUSE_BITS_SLOT = 1
+        private const val CBG_RESULT_CLIENT_X_SLOT = 2
+        private const val CBG_RESULT_CLIENT_Y_SLOT = 3
+        private const val CBG_RESULT_COLOR_SLOT = 4
+        private const val CBG_RESULT_TAIL_SLOT = 5
     }
 
     private val arrived: LockCondition = lock.newCondition()
@@ -562,21 +574,35 @@ class QueueInputSink(
      * + 流水编号 [seq]（[submit] 锁内自增，只为观察面服务，不参与任何判定）
      * + 遮罩取色值（[submitMappedColor] 专用；非空 = 这条提交不走文本通道，交付见
      * [interpretMappedColor]）
-     * + CBG 按钮值（[submitCbgButtonValue] 专用；非空 = 这条提交不走文本通道，交付见
+     * + CBG 按钮点击（[submitCbgButtonValue] 专用；非空 = 这条提交不走文本通道，交付见
      * [interpretCbgButton]）。两者互斥：一条条目只带一个附加值。
      *
      * 与上面两类**不同**：[mouseButton] 不是替代文本通道的附加值，而是给**同一条文本提交**
      * 打上的来源标记（`MainWindow.cs:824-849` 的 `changedByMouse` + 鼠标键），
-     * 所以它可以与 `text` 共存，且不与 `mappedColor` / `cbgButtonValue` 同现
+     * 所以它可以与 `text` 共存，且不与 `mappedColor` / `cbgTap` 同现
      * （那两类由各自独立入口入队，恒带空文本）。交付见 [applyMouseSlots]。
      */
+    /**
+     * 一次 CBG 按钮点击现场（对应蛇版 `EmueraConsole.MouseDown` 的六元组入参现场）：
+     * [colorValue] = 取色图命中色（`0xRRGGBB`），[clientX] / [clientYFromTop] = 相对画布左上原点的
+     * 像素坐标，[clientHeightPx] = 画布客户区像素高（换算底左原点 Y 用），[mouseButtonBits] =
+     * WinForms `MouseButtons` 位值（触屏单指恒为 [MOUSE_BUTTON_LEFT_BITS]）。
+     */
+    private data class CbgButtonTap(
+        val colorValue: Long,
+        val clientX: Int,
+        val clientYFromTop: Int,
+        val clientHeightPx: Int,
+        val mouseButtonBits: Long,
+    )
+
     private data class Entry(
         val text: String,
         val mesSkip: Boolean,
         val atNs: Long,
         val seq: Long,
         val mappedColor: Long? = null,
-        val cbgButtonValue: Long? = null,
+        val cbgTap: CbgButtonTap? = null,
         /** 鼠标按钮位（1 左 / 2 右 / 3 中）；null = 这条不是画面按钮点击（键盘回车等）。 */
         val mouseButton: Int? = null,
     )
@@ -1163,14 +1189,17 @@ class QueueInputSink(
      * （遮罩色在 INPUT 系带鼠标时也生效，CBG 值只在 INPUTMOUSEKEY）。共用一条口会把
      * 两种值混进同一个队列元素语义里，故另开一个**明确命名**的入口。
      *
-     * ## 槽位偏差（登记项）
+     * ## 忠实槽位（`InputResult5` 整组 `RESULT:0..5`）
      *
-     * 原版值落 `RESULT:4`，本口仍把它走交付主通道 ⇒ sem 的 `INPUTMOUSEKEY` 分支写进
-     * **`RESULT:0`**（与 [submitMappedColor] 的同款偏差：那边原版是 `RESULT:6/3`）。
-     * [InputOutcome] 现已扩成按槽索引的多槽交付（[InputOutcome.resultIntSlots]），
-     * 「先扩交付契约」这个卡点已解除；但整组写回要动 sem 的 INPUTMOUSEKEY 分支
-     * （它现在自行写 `RESULT:0..5` 超时五元组），故本登记项保留：本口只交**值**，
-     * `InputResult5` 的类型位（`RESULT:0 = 1` 鼠标按下）与坐标位（`RESULT:2/3`）仍待接线。
+     * 蛇版 `EmueraConsole.cs:1377` 在无文本 `selectingButton` 分支调
+     * `InputMouseKey(1, (int)button, clientPoint.X, clientPoint.Y, buttonNum, 0)`，`Process.cs:306-315`
+     * 原样写 `RESULT[0..5]`：主通道交 `intValue = 1`（`RESULT:0` 鼠标按下类型位），
+     * [InputOutcome.resultIntSlots] 交 `1=MouseButtons.Left(0x100000)`、
+     * `2=clientPoint.X`、`3=clientPoint.Y = 顶左Y - clientHeightPx`（C# `clientPoint.Y = point.Y - ClientHeight`
+     * 的底左原点负 Y，蛇版 `EmueraConsole.cs:1341-1342`）、`4=取色命中值`、`5=0`。
+     * 语句层既有主槽 + [com.eratw.port.core.sem.StatementExecutor] 单一汇聚点的多槽回写即完整落盘。
+     * 悬停叠加文本 `selectingButton` 时的 `RESULT:5` / `RESULTS:0` 分支（`EmueraConsole.cs:1362-1373`）
+     * 留作 `TODO(verify)`：Android CBG 取色图精灵与文本 `selectingButton` 通常互不重叠。
      *
      * ## 线程与流水
      *
@@ -1178,17 +1207,28 @@ class QueueInputSink(
      * 关闭后返回 false 不发号。流水行 = `#<seq> enq cbgbtn=<hex>`。
      *
      * @param value 取色图命中值（`0xRRGGBB`，原版 `& 0xFFFFFF` 之后的值）
+     * @param clientX 相对画布内容左上原点的 X 像素（`clientPoint.X`）
+     * @param clientYFromTop 相对画布内容左上原点的 Y 像素（换算 `clientPoint.Y` 用）
+     * @param clientHeightPx 画布客户区像素高（`ClientHeight`）
+     * @param mouseButtonBits WinForms `MouseButtons` 位值（默认左键 `0x100000`）
      * @return true = 已入队；false = 队列已关闭（同 [submit]：不抛、不发号）
      */
-    fun submitCbgButtonValue(value: Long): Boolean {
+    fun submitCbgButtonValue(
+        value: Long,
+        clientX: Int = 0,
+        clientYFromTop: Int = 0,
+        clientHeightPx: Int = 0,
+        mouseButtonBits: Long = MOUSE_BUTTON_LEFT_BITS,
+    ): Boolean {
         lock.lock()
         try {
             if (closed) return false
             // 与文本/取色提交同一条翻页计时起点：一次按钮按下也是一次玩家提交。
             lastSubmitNs = System.nanoTime()
             val seq = ++seqIssued
+            val tap = CbgButtonTap(value, clientX, clientYFromTop, clientHeightPx, mouseButtonBits)
             queue.addLast(
-                Entry(text = "", mesSkip = false, atNs = timeSource(), seq = seq, cbgButtonValue = value),
+                Entry(text = "", mesSkip = false, atNs = timeSource(), seq = seq, cbgTap = tap),
             )
             markSubmittedSeq = seq
             pushTrail("#$seq enq cbgbtn=${value.toString(16)}")
@@ -1403,7 +1443,7 @@ class QueueInputSink(
                             entry.mappedColor != null -> noteDroppedColor(entry.seq)
                             // CBG 按钮值条目被当前形态拒绝（[interpretCbgButton] 的丢弃支）：
                             // 同上单独计数。
-                            entry.cbgButtonValue != null -> noteDroppedCbgButton(entry.seq)
+                            entry.cbgTap != null -> noteDroppedCbgButton(entry.seq)
                             // 出队了却没交付 = 整数解析失败（:1125-1128）：丢弃、继续等。
                             else -> noteDroppedParse(entry.seq, entry.text)
                         }
@@ -1541,7 +1581,7 @@ class QueueInputSink(
             }
         }
         if (entry.mappedColor != null) return null
-        if (entry.cbgButtonValue != null) return null
+        if (entry.cbgTap != null) return null
         if (request.form == InputRequest.RequestForm.VOID) return null
         val text = deliverText(request, entry.text)
         // 「空 + 默认值 + 非计时中」替换成默认值串（:1123/:1193）。计时中的空串对 INT 是
@@ -1609,8 +1649,8 @@ class QueueInputSink(
         // 遮罩取色条目（[submitMappedColor]）不走文本通道：截断与 `\e` 剥离对它无意义
         // （text 恒为空串），直接按等待形态分派交付，见 [interpretMappedColor]。
         entry.mappedColor?.let { color -> return interpretMappedColor(request, color, timerFired) }
-        // CBG 按钮值条目（[submitCbgButtonValue]）同理，交付面见 [interpretCbgButton]。
-        entry.cbgButtonValue?.let { value -> return interpretCbgButton(request, value, timerFired) }
+        // CBG 按钮点击条目（[submitCbgButtonValue]）同理，交付面见 [interpretCbgButton]。
+        entry.cbgTap?.let { tap -> return interpretCbgButton(request, tap, timerFired) }
         // 原版按段切分后逐段截断（:1440-1443）；本移植的每条 Entry 就是一段（入队时切好）。
         val text = deliverText(request, entry.text)
         return when (form) {
@@ -1698,23 +1738,34 @@ class QueueInputSink(
         }
 
     /**
-     * CBG 按钮值条目（[Entry.cbgButtonValue] 非空，[submitCbgButtonValue] 入队）按等待形态的交付分派。
+     * CBG 按钮点击条目（[Entry.cbgTap] 非空，[submitCbgButtonValue] 入队）按等待形态的交付分派。
      *
-     * 闸口是原版的 `IsWaitingPrimitive`：`EmueraConsole.MouseDown` 一进门就
-     * `if (!IsWaitingPrimitive) return;`（`EmueraConsole.cs:1300-1305`），取色图采样与
-     * `InputMouseKey` 全在这道闸之后（`:1309-1337`）⇒ **只有 INPUTMOUSEKEY 等待会消费
-     * 按钮值**。其余形态原版连取色都不做，本移植按「出队、不推进、不留给下一次等待」丢弃
+     * 闸口是原版的 `IsWaitingPrimitive`：蛇版 `EmueraConsole.MouseDown` 一进门就是
+     * `if (!IsWaitingPrimitive) return;`（`EmueraConsole.cs:1336-1338`），取色图采样与
+     * `InputMouseKey` 全在这道闸之后（`:1344-1378`）⇒ **只有 INPUTMOUSEKEY 等待会消费
+     * 按钮点击**。其余形态原版连取色都不做，本移植按「出队、不推进、不留给下一次等待」丢弃
      * （调用方记 `drop(cbgbtn)`），与 [interpretMappedColor] 的丢弃支同一口径。
      *
-     * 交付：值走主通道（`writesInt`），sem 的 INPUTMOUSEKEY 分支写 `RESULT:0`
-     * —— 原版落 `RESULT:4`，槽位偏差与卡点见 [submitCbgButtonValue] 的 KDoc。
+     * 交付：`writesInt=true, intValue=1` 写 `RESULT:0`（鼠标按下类型位），[InputOutcome.resultIntSlots]
+     * 写槽 1..5（`Process.cs:309-314` 的整组 `InputResult5`），取色值落在 `RESULT:4` 而非 `RESULT:0`。
      *
      * @return null = 被当前形态拒绝（已出队、不交付、继续等）
      */
-    private fun interpretCbgButton(request: InputRequest, value: Long, timerFired: Boolean): InputOutcome? =
+    private fun interpretCbgButton(request: InputRequest, tap: CbgButtonTap, timerFired: Boolean): InputOutcome? =
         when (request.form) {
-            InputRequest.RequestForm.PRIMITIVE_MOUSE_KEY ->
-                InputOutcome(intValue = value, isTimeout = timerFired, writesStr = false)
+            InputRequest.RequestForm.PRIMITIVE_MOUSE_KEY -> InputOutcome(
+                intValue = MOUSE_EVENT_TYPE_DOWN,
+                isTimeout = timerFired,
+                writesInt = true,
+                writesStr = false,
+                resultIntSlots = mapOf(
+                    CBG_RESULT_MOUSE_BITS_SLOT to tap.mouseButtonBits,
+                    CBG_RESULT_CLIENT_X_SLOT to tap.clientX.toLong(),
+                    CBG_RESULT_CLIENT_Y_SLOT to (tap.clientYFromTop - tap.clientHeightPx).toLong(),
+                    CBG_RESULT_COLOR_SLOT to tap.colorValue,
+                    CBG_RESULT_TAIL_SLOT to 0L,
+                ),
+            )
             else -> null
         }
 

@@ -57,12 +57,24 @@ class StringPool(initialCapacity: Int = 1 shl 12) {
      */
     private var runtimeDistinctBudget: Int = Int.MAX_VALUE
 
+    /** 运行期武装标记（与预算数值解耦：允许武装成 Int.MAX_VALUE 但仍受堆压释放约束）。 */
+    private var runtimeArmed: Boolean = false
+
+    /**
+     * 运行期扩容前的准入回调（入参 = 新表字节估算，返回 false = 不扩容、改为整表重置到小表）。
+     * 由 `CodeCacheBudget` 接线接 `HeapReserve`；未武装或缺省 null 时不问、行为同改造前。
+     */
+    var canGrowAtRuntime: ((Long) -> Boolean)? = null
+
     /** 运行期整表重置次数（诊断/单测读数；装载趟不计）。 */
     var runtimeDistinctResets: Int = 0
         private set
 
     /** 表内不同内容数（重置后从 0 重新累计）。 */
     val distinct: Int get() = size
+
+    /** 当前去重桶表槽占用估算字节（桶数 × 引用槽 8 B）。 */
+    val tableBytes: Long get() = table.size.toLong() * SLOT_BYTES
 
     /**
      * 装载收尾武装：之后去重表条数一到 [maxDistinct] 就整表重置（闸在扩容前、
@@ -72,6 +84,26 @@ class StringPool(initialCapacity: Int = 1 shl 12) {
      */
     fun armRuntimeDistinctBudget(maxDistinct: Int) {
         runtimeDistinctBudget = maxDistinct
+        runtimeArmed = true
+    }
+
+    /**
+     * 由持有方 `ArgInterner.armRuntimeBudget` 连带武装生命周期（不改 [runtimeDistinctBudget]
+     * 条目数值）：使本池随持有方的 [releaseRuntimeTable] 一并归还表壳，即便条数预算仍是缺省
+     * `Int.MAX_VALUE`（只受堆压与保留线约束）。
+     */
+    internal fun armRuntimeLifecycle() {
+        runtimeArmed = true
+    }
+
+    /**
+     * 堆压/统一预算释放：把去重表换回初始小表（代表串仍归原语句/表达式持有者所有，
+     * 内容相等语义不变；只损失「跨代串去重」）。未武装（装载趟）零动作并返回 false。
+     */
+    fun releaseRuntimeTable(): Boolean {
+        if (!runtimeArmed) return false
+        resetTableForRuntime()
+        return true
     }
 
     /** 返回与 [s] 内容相等的代表实例（可能就是 [s] 自己）。 */
@@ -82,7 +114,11 @@ class StringPool(initialCapacity: Int = 1 shl 12) {
         // 先分一张注定被整表重置丢弃的大表，堆贴顶时那一发就是 OOM（OOM-B3 同源）。
         // 未武装时 budget=Int.MAX_VALUE，size 永远到不了，装载趟行为逐字不变。
         if (size >= runtimeDistinctBudget) resetTableForRuntime()
-        if (size * 3 >= table.size * 2) grow()
+        if (size * LOAD_FACTOR_NUMERATOR >= table.size * LOAD_FACTOR_DENOMINATOR) {
+            // 扩容也要过保留线（接入 canGrowAtRuntime 时）：不够就整表重置回小表复用，
+            // 绝不为了多塞几条文本去分一张翻倍大数组（贴顶 OOM 的直接来源之一）。
+            if (runtimeArmed && !allowTableGrow()) resetTableForRuntime() else grow()
+        }
         var i = slotOf(s)
         while (true) {
             val cur = table[i]
@@ -111,6 +147,11 @@ class StringPool(initialCapacity: Int = 1 shl 12) {
     /** 当前读数快照（只读，可反复取）。 */
     fun snapshot(): Snapshot = Snapshot(requests, hits, size, savedBytes)
 
+    private fun allowTableGrow(): Boolean {
+        val hook = canGrowAtRuntime ?: return true
+        return hook(table.size.toLong() * 2L * SLOT_BYTES)
+    }
+
     private fun slotOf(s: String): Int {
         val h = s.hashCode()
         return (h xor (h ushr 16)) and mask
@@ -137,6 +178,13 @@ class StringPool(initialCapacity: Int = 1 shl 12) {
 
         /** 运行期整表重置后的新表容量（与构造缺省同值；重置不是扩容反向，只还驻留不还语义）。 */
         const val INITIAL_TABLE_CAPACITY = 1 shl 12
+
+        /** 表槽引用字节估算（64 位压缩指针 4–8 B，取上界）。 */
+        const val SLOT_BYTES: Long = 8L
+
+        /** 开放寻址扩容负载因子 3/2（与运行期整表重置预算解耦的固有阈值）。 */
+        const val LOAD_FACTOR_NUMERATOR: Int = 3
+        const val LOAD_FACTOR_DENOMINATOR: Int = 2
     }
 }
 

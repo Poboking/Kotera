@@ -2283,6 +2283,7 @@ const val GRAPHICS_SLOT: String = "gfx"
 
 /** `store.aux` 里 CBG 池的槽名（同 [GRAPHICS_SLOT] 的理由）。 */
 const val CBG_SLOT: String = "cbg"
+private const val CBG_OPAQUE_ALPHA: Int = 255
 
 /**
  * `store.aux` 里 Sprite 池的槽名（同 [GRAPHICS_SLOT] 的理由）。
@@ -4212,6 +4213,10 @@ class CbgPool {
         val isButton: Boolean = false,
         val buttonValue: Int = 0,
         val tooltip: String? = null,
+        val width: Int = 0,
+        val height: Int = 0,
+        val opacity: Float = 1.0f,
+        val colorMatrix: FloatArray? = null,
     )
 
     val layers = ArrayList<Layer>()
@@ -4394,6 +4399,12 @@ class CbgPool {
                     baseHeightPx = baseHeightPx,
                     frames = frames,
                     frameIndex = frameIndex,
+                    width = layer.width,
+                    height = layer.height,
+                    opacity = (layer.opacity * CBG_OPAQUE_ALPHA.toFloat()).let {
+                        Math.round(it).coerceIn(0, CBG_OPAQUE_ALPHA)
+                    },
+                    colorMatrix = layer.colorMatrix,
                 ),
             )
         }

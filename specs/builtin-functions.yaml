@@ -1846,13 +1846,21 @@ functions:
   semantics: 把图形缓冲区设置为控制台背景图像（style 指定对齐/拉伸方式），成功返回 1。
   source: FunctionMethodCreator.cs:7650-7686
   confidence: high
-- name: CBGSETSPRITE
+- name: CBGSETCIMG
   category: view
-  args: spriteName, x, y, style
+  args: spriteName, x, y, depth, width, height, opacity, colorMatrix
   returns: int
   side_effects: 修改控制台背景
-  semantics: 把精灵设置为控制台背景图像，成功返回 1。
-  source: FunctionMethodCreator.cs:7712-7747
+  semantics: 把图像缓冲设置为控制台背景；1..8 参，第 2 参起可省略（OmitStart=1），缺省 x=0 y=0 depth=1 w=0 h=0 opacity=1.0；第 8 参为 4×5 颜色矩阵数组引用，矩阵优先于 opacity；depth=0 抛 CodeEE，精灵不存在返回 0。CBGSETCIMG 与 CBGSETSPRITE 同一实现。
+  source: Creator.Method.cs:8852-8888
+  confidence: high
+- name: CBGSETSPRITE
+  category: view
+  args: spriteName, x, y, depth, width, height, opacity, colorMatrix
+  returns: int
+  side_effects: 修改控制台背景
+  semantics: 把精灵设置为控制台背景；1..8 参，第 2 参起可省略（OmitStart=1），缺省 x=0 y=0 depth=1 w=0 h=0 opacity=1.0；第 8 参为 4×5 颜色矩阵数组引用，矩阵优先于 opacity；depth=0 抛 CodeEE，精灵不存在返回 0。CBGSETCIMG 与 CBGSETSPRITE 同一实现。
+  source: Creator.Method.cs:8852-8888
   confidence: high
 - name: CBGCLEAR
   category: view

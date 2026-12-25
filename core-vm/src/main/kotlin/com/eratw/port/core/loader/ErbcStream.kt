@@ -63,9 +63,7 @@ import com.eratw.port.core.expr.Ternary
 import com.eratw.port.core.expr.Unary
 import com.eratw.port.core.expr.UnaryAfter
 import com.eratw.port.core.expr.VarRef
-import com.eratw.port.core.host.DecodeGate
 import com.eratw.port.core.host.HeapReserve
-import com.eratw.port.core.host.MemoryGovernor
 import com.eratw.port.core.stmt.ArgInterner
 import com.eratw.port.core.stmt.ArgType
 import com.eratw.port.core.stmt.ArgValueType
@@ -2284,7 +2282,7 @@ internal class BlockRefs<T : Any>(val size: Int) {
          * 一块背衬的字节数：4,096 槽 × 4 B（压缩引用）+ 16 B 数组头 = **16,400 B**。
          *
          * 这个数就是真机报告 B 里 `Failed to allocate a 16400 byte allocation` 的那一发 ——
-         * 堆准入（[CacheAdmission.admitBlock]）按它判「还长不长得了一块」。
+         * 堆准入（[CodeCacheBudget.admitBlock]）按它判「还长不长得了一块」。
          */
         const val BLOCK_BYTES = BLOCK * 4 + 16
     }
@@ -2583,172 +2581,6 @@ internal class MaterializationFailures(private val gate: RuntimeMaterializationG
     }
 }
 
-/**
- * 运行期缓存的**堆准入**（OOM-B2，2026-12-01）：惰性解码路径上「先还、再降级」的两段判式。
- *
- * ## 它接在哪一发的后面
- *
- * 真机报告 B 死在 `LazyStatementRecords.statementAt` 的块填充上：条目缓存的第 N 块要
- * 16,400 B 背衬，此时 ART 只剩 4.5 MiB 且「回收后空闲 < 1%」⇒ 直接放弃分配 ⇒ 一条健康
- * 语句被报成「产物损坏」。堆不是这一块吃满的（那一块只占 16 KiB），它是被**长寿命结构**
- * 一路顶到悬崖边的；此前的处置只有两种：接着长（并死）或整表清（`RELEASE_*` 水位，
- * 挂在回合/页中检查点上，两次检查点之间的指令里根本来不及）。
- *
- * ## 两段判式分别管什么
- *
- * - [beforeDecode]（解码**前**）：堆已进保留线（[HeapReserve.reserveBytes]）⇒ 先还一次
- *   运行期代码缓存（[release]，与宿主 `releaseCodeCachesIfHeapHigh` 同一动作），还完仍
- *   不够就**停缓存**（`suspended`）。停缓存期间不再反复还 —— 每 250 ms 检查点扫一遍块表
- *   换不回几百 KB，却是贴顶时刻最不该制造的垃圾。
- * - [admitBlock]（写缓存**前**，只在块未分配时问）：解码本身会吃掉一些余量，所以块要不要
- *   新分配必须**解码后**再判一次；不够就让这一条直通（返回 false），绝不硬分配。
- *
- * ## 降级的语义代价（写清楚，不许悄悄发生）
- *
- * 直通的语句**照常返回**、钉住表（CALLSHARP 候选 / 数据节）照常写 —— 只有「条目缓存」这一层
- * 加速面被关掉，所以停缓存期间同一下标重复物化会解出逐字段相同的新实例。这不破坏任何契约：
- * 类头承诺的是「未被逐出的**块内**下标恒同一实例」，而直通的条目从来就不在块里。
- * 换来的是一条底线：堆贴顶时游戏继续跑，而不是把本回合中止在一条假「产物损坏」上。
- *
- * ## 可测性
- *
- * 四个读数（`release` / `enabled` / `freeBytes` / `maxBytes`）全是注入的，单测直接喂数值序列，
- * 不依赖测试 JVM 的实际挡位（dev 机 `maxMemory` 往往几十 GiB）。
- *
- * ## 两条不许越的边界
- *
- * - **回收失败不许改解码出口**：[release] 在宿主那一侧本来就是 `runCatching` 兜的
- *   （`GameHost.releaseCodeCachesIfHeapHigh` 的「回收失败（游戏照常）」，逐出回调接的是 VM 的
- *   语句备忘失效，任何一环都可能抛）。本类同样整段兜住：回收炸了就按「没还回来」处理
- *   （停缓存 + 直通），异常绝不穿进 [LazyStatementRecords.statementAt] 的语句取用面 ——
- *   那里是 VM 的执行路径，非 `CodeEE` 会直穿 `executeCore` 的盖章点把 VM 线程带走。
- * - **未武装（装载趟 / 编译器档）不参与准入**：[enabled] 关着时两段判式全放行，行为与改造前
- *   逐字相同 —— 装载期那条 `BlockRefs` 上没有运行期上界，整表清会破坏「同一下标恒同一实例」
- *   的装载期承诺；装载是否装得下由装载侧的 tight 预检负责，不归这里。
- *
- * 线程口径：只由持 `materializeLock` 的那一个线程调（`release` 会再次取同一把锁，重入安全）。
- */
-internal class CacheAdmission(
-    private val release: () -> Unit,
-    private val enabled: () -> Boolean = { true },
-    private val freeBytes: () -> Long = { HeapReserve.freeBytes() },
-    private val maxBytes: () -> Long = { HeapReserve.maxBytes() },
-    private val clockMs: () -> Long = { System.nanoTime() / NANOS_PER_MILLI },
-) {
-
-    /**
-     * 停缓存计数面（W4，契约 §1.2 第 5 条）。
-     *
-     * 改造前这里是一处**静默降级**：回收异常被 `runCatching` 吞掉、`suspended` 一置位就再没人知道
-     * 「这台设备已经关掉条目缓存加速面多久、关了几次、为什么关」。玩家侧只表现为「越玩越卡」，
-     * 取证时无从判定。本计数面把四件事记成可读账：进入停摆次数、累计停摆时长、
-     * 回收异常次数、最近一次停摆原因。
-     *
-     * 热路径口径：`beforeDecode` 每次语句物化都进，这里只做 `Long` 自增与一次时钟读，
-     * 不分配、不拼串；串只在 [describe] 里拼（诊断口径，非热路径）。
-     */
-    /** 进入停摆的累计次数（只在 false → true 的转变点 +1，停摆期间不重复计）。 */
-    private var suspendEntries = 0L
-
-    /** 累计停摆毫秒数（每次解除时把「本次停摆时长」加上去；未解除的那一段不在账上）。 */
-    private var suspendedTotalMs = 0L
-
-    /** 回收回调抛异常的次数（这是 `runCatching` 原来完全吞掉的那一类）。 */
-    private var releaseFailures = 0L
-
-    /** 最近一次进入停摆的原因：`RELEASE_FAILED` / `NO_HEADROOM`，`null` = 从未停过。 */
-    private var lastSuspendReason: String? = null
-
-    /** 本次停摆的起点（毫秒；0 = 未停摆）。 */
-    private var suspendSinceMs = 0L
-
-    /** 是否已停缓存：进保留线且还不回来时置位，回到保留线之上自动解除。 */
-    private var suspended = false
-
-    /** 解码前判式：true = 本条**不写条目缓存**（直通）。 */
-    fun beforeDecode(): Boolean {
-        if (!enabled()) return false
-        val max = maxBytes()
-        if (suspended) {
-            if (!HeapReserve.admit(freeBytes(), max, 0L)) return true
-            resume()
-            return false
-        }
-        if (HeapReserve.admit(freeBytes(), max, 0L)) return false
-        // 回收是尽力而为：炸了等于没还回来（见类头第二条边界），异常不上抛——但**要记账**
-        // （原先这一行是纯 `runCatching`，失败与「还了但没还够」在账上无法区分）。
-        val released = runCatching { release() }.isSuccess
-        if (!released) releaseFailures++
-        if (HeapReserve.admit(freeBytes(), max, 0L)) return false
-        suspend(if (released) REASON_NO_HEADROOM else REASON_RELEASE_FAILED)
-        return true
-    }
-
-    /** 置停摆态并记一笔进入（[reason] 进 [lastSuspendReason]）。 */
-    private fun suspend(reason: String) {
-        suspended = true
-        suspendEntries++
-        suspendSinceMs = clockMs()
-        lastSuspendReason = reason
-    }
-
-    /** 解除停摆并把本次时长并入累计（时钟回拨时按 0 计，不让负数污染账）。 */
-    private fun resume() {
-        val since = suspendSinceMs
-        if (since != 0L) {
-            val elapsed = clockMs() - since
-            if (elapsed > 0L) suspendedTotalMs += elapsed
-        }
-        suspended = false
-        suspendSinceMs = 0L
-    }
-
-    /** 进入停摆的累计次数（W4 读数；装载趟与 [enabled] 关闭时不参与）。 */
-    fun suspendEntryCount(): Long = suspendEntries
-
-    /** 累计停摆毫秒数（不含正在进行的这一段）。 */
-    fun suspendedMillis(): Long = suspendedTotalMs
-
-    /** 回收回调抛异常的次数（「按没还回来处理」的真实发生次数）。 */
-    fun releaseFailureCount(): Long = releaseFailures
-
-    /** 当前是否在停摆态。 */
-    fun isSuspended(): Boolean = suspended
-
-    /** 最近一次进入停摆的原因；从未停过为 `null`。 */
-    fun lastSuspendReasonOrNull(): String? = lastSuspendReason
-
-    /**
-     * 诊断行：`cache susp=3 totalMs=4120 relFail=1 now=0 reason=NO_HEADROOM`。
-     *
-     * 进 `mem.txt` 的六相位快照（契约 §2.4 口径：观测量进 mem，不塞 trail）。
-     * 未停过时 `reason=-`，不写假读数。
-     */
-    fun describe(): String {
-        val now = if (suspended) 1 else 0
-        return "cache susp=$suspendEntries totalMs=$suspendedTotalMs " +
-            "relFail=$releaseFailures now=$now reason=${lastSuspendReason ?: "-"}"
-    }
-
-    /** 写缓存前判式：块已分配（不再新增背衬）恒放行；要新分配时按 [blockBytes] 过保留线。 */
-    fun admitBlock(blockAllocated: Boolean, blockBytes: Long): Boolean {
-        if (!enabled()) return true
-        if (suspended) return false
-        if (blockAllocated) return true
-        return HeapReserve.admit(freeBytes(), maxBytes(), blockBytes)
-    }
-
-    companion object {
-        private const val NANOS_PER_MILLI: Long = 1_000_000L
-
-        /** 停摆原因：还过一次仍不够（回收正常但没还够）。 */
-        private const val REASON_NO_HEADROOM: String = "NO_HEADROOM"
-
-        /** 停摆原因：回收回调本身抛了（与「还了但没还够」区分开，这是 W4 要暴露的那一类）。 */
-        private const val REASON_RELEASE_FAILED: String = "RELEASE_FAILED"
-    }
-}
-
 internal class LazyStatementRecords(
     private val arena: RecordSource,
     private val window: SectionWindow,
@@ -2877,14 +2709,38 @@ internal class LazyStatementRecords(
     private val failures = MaterializationFailures(gate)
 
     /**
-     * 堆准入（OOM-B2，口径见 [CacheAdmission]）：`release` 接本池自己的 [runtimeCacheRelease]
-     * —— 与宿主 `GameHost.releaseCodeCachesIfHeapHigh` 在页中 / 回合边界拨的是同一个动作，
-     * 这里只把触发点补到「分配那一刻」（两次检查点之间的指令里，水位判据根本来不及）。
+     * 运行期代码缓存统一字节预算与保留线协调器（[CodeCacheBudget]）：默认本池自持一份；
+     * 经 `ConstantPool.armRuntimeCodeCacheBudgets` 接线后与段 2 节点表共享同一个实例，
+     * 语句条目表、两张节点表、规范代表表与去重串池五簇吃同一个总字节上界与同一条保留线。
      */
-    private val admission = CacheAdmission(
-        release = { runtimeCacheRelease },
-        enabled = { blockLru.isArmed },
-    )
+    private var codeCacheBudget: CodeCacheBudget = CodeCacheBudget()
+    private var wiredBudget: CodeCacheBudget? = null
+
+    /** 把本池语句条目表（含钉住保护逐出）与 interner/串池回调绑到指定协调器；纯绑定属性，不占函数位。 */
+    private val bindBudget: (CodeCacheBudget) -> Unit = { budget ->
+        budget.configureStatementPool(
+            residentBytes = {
+                blockLru.liveEntryCount.toLong() * RUNTIME_STMT_ENTRY_BYTES +
+                    blockLru.liveBlockCount.toLong() * BlockRefs.BLOCK_BYTES
+            },
+            evictColdBlocks = { limit ->
+                synchronized(materializeLock) {
+                    blockLru.dropColdestBlocks(limit) { block ->
+                        pins.hasPinnedIn(block shl BlockRefs.BLOCK_SHIFT, (block + 1) shl BlockRefs.BLOCK_SHIFT)
+                    }
+                }
+            },
+            internResidentBytes = {
+                interner.formCount.toLong() * CodeCacheBudget.INTERN_FORM_BYTES +
+                    interner.strings.distinct.toLong() * CodeCacheBudget.INTERN_STRING_BYTES +
+                    interner.runtimeTableBytes
+            },
+            internReleaseTables = {
+                synchronized(materializeLock) { interner.releaseRuntimeTables() }
+            },
+        )
+        arena.attachCodeCacheBudget(budget)
+    }
 
     /** 原文是否已被释放（`Program.releaseStatementRaws` 转发过来）。 */
     private var rawsReleased = false
@@ -2969,10 +2825,6 @@ internal class LazyStatementRecords(
             } else {
                 decoded = 1L
                 val timing = diagTiming
-                val admissionStart = if (timing) System.nanoTime() else 0L
-                // 堆准入（OOM-B2）：解码前先还一次缓存；堆已进保留线且还不回来 ⇒ 本条直通
-                // （不写条目缓存），解码本身照做 —— 见 [CacheAdmission] 的语义代价一节。
-                val bypassCache = admission.beforeDecode()
                 val decodeStart = if (timing) System.nanoTime() else 0L
                 try {
                     val s = arena.readStatement(StreamCursor(window, recordOffsets.get(index), fileSize))
@@ -2980,47 +2832,28 @@ internal class LazyStatementRecords(
                     // 按条规范化去重：与改造前整池一次遍历共用同一张表，只是把每条的工作挪到物化时
                     if (runtimeInternEnabled) interner.internOne(s)
                     if (rawsReleased) s.releaseRaw()
-                    if (!pins.put(index, s)) {
-                        // 写缓存前第二道判式：块未分配时要先问「扣掉保留线还够不够 16,400 B」
-                        // （报告 B 就死在这 16,400 B 上）；不够就直通，绝不硬分配。
-                        val block = index shr BlockRefs.BLOCK_SHIFT
-                        if (!bypassCache &&
-                            admission.admitBlock(cached.hasBlock(block), BlockRefs.BLOCK_BYTES.toLong())
-                        ) {
-                            // MEMBUDGET-1 接线（A 相，2026-12-18）：语句块缓存落块前过门禁
-                            // （账本 = MemoryGovernor 唯一实例；cap = 代码缓存档，未接时回落临时档）。
-                            // 只有**新分配**一块才算峰值（块已存在 = 复用，0 字节）；未武装时
-                            // request 必发票据，行为与接线前逐字相同；武装后拿不到额度抛
-                            // ImageLoadFailure —— 在本 try 内被 convergeOrRethrow 收敛（运行期）
-                            // 或原样上抛（装载/诊断门关），不会留下半写的块缓存。
-                            val newBlock = !cached.hasBlock(block)
-                            val ledger = MemoryGovernor.ledger
-                            val grant = DecodeGate.acquire(
-                                ledger = ledger,
-                                resource = "erbc:block:$block",
-                                peak = if (newBlock) BlockRefs.BLOCK_BYTES.toLong() else 0L,
-                                cap = MemoryGovernor.statementBlockCapBytes(),
-                                shed = MemoryGovernor::shed,
-                            )
-                            try {
-                                cached.set(index, s)
-                                blockLru.touchOnFill(block)
-                                markTouched(block)
-                                DecodeGate.settle(
-                                    ledger, grant, success = true,
-                                    finalBytes = if (newBlock) BlockRefs.BLOCK_BYTES.toLong() else 0L,
-                                )
-                            } catch (t: Throwable) {
-                                DecodeGate.settle(ledger, grant, success = false)
-                                throw t
-                            }
-                        }
+                    // 写缓存前只过统一预算（[CodeCacheBudget]）：已分配块内写槽直接放行；新块背衬
+                    // （16,400 B）先查 HeapReserve 保留线与五簇总字节上界，不够时协调器有界逐出后再判，
+                    // 仍不够本条直通（照常返回解出的语句，不写条目表；直通实例不进块所以语义逐字段不变）。
+                    // 旧图片 SCRATCH 票据账本（DecodeGate）不再用于常驻代码块。
+                    val block = index shr BlockRefs.BLOCK_SHIFT
+                    val storeToCache = if (pins.put(index, s)) {
+                        false
+                    } else {
+                        codeCacheBudget.admitBlock(cached.hasBlock(block))
+                    }
+                    val afterAdmit = if (timing) System.nanoTime() else 0L
+                    if (storeToCache) {
+                        cached.set(index, s)
+                        blockLru.touchOnFill(block)
+                        markTouched(block)
+                        codeCacheBudget.onCacheGrown()
                     }
                     materializedCount++
                     if (timing) {
-                        diagAdmissionNs += decodeStart - admissionStart
+                        diagAdmissionNs += afterAdmit - decodeEnd
                         diagDecodeNs += decodeEnd - decodeStart
-                        diagStoreNs += System.nanoTime() - decodeEnd
+                        diagStoreNs += System.nanoTime() - afterAdmit
                         diagPaths++
                     }
                     s
@@ -3140,7 +2973,10 @@ internal class LazyStatementRecords(
                         one.add(s)
                         interner.run(one)
                         builder.append(s)
+                        // 建片趟不经语句块缓存，也会往 interner 攒代表：按批过一遍字节份额闸。
+                        if ((i and FLAT_BUDGET_CHECK_MASK) == 0) codeCacheBudget.onCacheGrown()
                     }
+                    codeCacheBudget.onCacheGrown()
                 } finally {
                     arena.setLoadReplayIterative(false)
                 }
@@ -3173,7 +3009,8 @@ internal class LazyStatementRecords(
     }
 
     /**
-     * 堆压回收：条目缓存整块还 + 段 3 节点表整块还（口径见接口 KDoc）。
+     * 堆压回收：条目缓存整块还 + 段 3 节点表整块还 +（完整档）规范代表表与去重串池表一并归还
+     * （未武装时后两者零动作；钉住表恒保留）。
      *
      * 属性形态 = [LazyStatementPool.releaseRuntimeCache] 的实现位（接口用模板方法把入口留在
      * 函数上；本类函数数已顶到 detekt TooManyFunctions 阈值，实现位因此让给属性，见接口 KDoc）。
@@ -3225,6 +3062,9 @@ internal class LazyStatementRecords(
             }
             blockLru.releaseSlots(stmtEntries)
             val nodeBlocks = arena.dropCachedNodes()
+            // interner 代表表曾完全游离在堆压回收之外（0.2.490 报告「规范 208184」钉住整批子树）；
+            // 只在整块还档清（divisor == 1），释放后句柄由语句/扁平片持有者正常继续持有。
+            interner.releaseRuntimeTables()
             RuntimeCodeRelease(
                 statementBlocks = stmtBlocks,
                 nodeBlocks = nodeBlocks,
@@ -3266,6 +3106,14 @@ internal class LazyStatementRecords(
         internForms: Int,
         internStrings: Int,
     ) = armCaches.armWith(stmtEntries, nodeEntries, internForms, internStrings)
+
+    override fun attachCodeCacheBudget(budget: CodeCacheBudget) {
+        codeCacheBudget = budget
+        if (wiredBudget !== budget) {
+            wiredBudget = budget
+            bindBudget(budget)
+        }
+    }
 
     override val codeCacheCensus: CodeCacheCensus
         get() = CodeCacheCensus(
@@ -3319,10 +3167,19 @@ internal class LazyStatementRecords(
      */
     private val armCaches = object {
         fun armWith(stmtEntries: Int, nodeEntries: Int, internForms: Int, internStrings: Int) {
-            blockLru.arm(stmtEntries, cached.blockCount)
-            interner.armRuntimeBudget(internForms)
-            interner.strings.armRuntimeDistinctBudget(internStrings)
-            arena.armRuntimeNodeBudget(nodeEntries)
+            // 先绑协调器，再清旧块并重武装：旧实现在重武装时只清零 LRU 计数却保留 cached 已分配块，
+            // 造成「块还在、账归零」的幽灵块永久逃出预算与逐出。装载收尾（首次执行前）清块零语义代价。
+            if (wiredBudget !== codeCacheBudget) {
+                wiredBudget = codeCacheBudget
+                bindBudget(codeCacheBudget)
+            }
+            synchronized(materializeLock) {
+                cached.clear()
+                blockLru.arm(stmtEntries, cached.blockCount)
+                interner.armRuntimeBudget(internForms)
+                interner.strings.armRuntimeDistinctBudget(internStrings)
+                arena.armRuntimeNodeBudget(nodeEntries)
+            }
         }
 
         /**
@@ -3403,7 +3260,7 @@ internal class StatementBlockLru(
 
     /**
      * 是否已武装（= 运行期上界在位）。未武装 = 装载趟 / 编译器档：那张表上没有运行期上界，
-     * 堆准入不参与（[CacheAdmission] 类头第二条边界），行为与改造前逐字相同。
+     * 装载趟不参与堆准入（未武装口径），行为与改造前逐字相同。
      */
     val isArmed: Boolean get() = blockStamps.isNotEmpty()
 
@@ -5196,6 +5053,10 @@ private class MappedExprSource(
         arena.armRuntimeNodeBudget(nodeEntries)
     }
 
+    override fun attachCodeCacheBudget(budget: CodeCacheBudget) {
+        arena.attachCodeCacheBudget(budget)
+    }
+
     /**
      * 堆压回收：段 2 的节点表整块还回去（口径见 [LazyExprSource.releaseRuntimeCache]）。
      *
@@ -5375,6 +5236,8 @@ internal class RecordSource(
     // 的语句解码走 materializeLock，块位表本体是 AtomicReferenceArray，逐出与读的竞态
     // 最坏只是「刚读到的引用转头被逐出」（引用本身仍有效）。
 
+    private val nodeCacheLock = Any()
+
     /** 块数上界（0 = 未武装）；由 [armRuntimeNodeBudget] 按 entries 预算折算。 */
     private var runtimeBlockBudget = 0
 
@@ -5384,12 +5247,41 @@ internal class RecordSource(
     /** 每块最近访问戳（0 = 该块自武装以来从未被碰过 = 未分配）；按块下标索引。 */
     private var blockStamps = LongArray(0)
 
-    /** 自武装以来已分配（有戳）的块数。 */
+    /** 每块当前缓存结点数（与 [blockStamps] 同长，只在 [nodeCacheLock] 内改，供 O(1) 字节估算）。 */
+    private var nodeFilledPerBlock = IntArray(0)
+
+    @Volatile
     private var liveBlocks = 0
 
+    @Volatile
+    private var liveNodeEntries = 0
+
     /** 运行期块逐出次数（诊断读数；装载趟不计）。 */
+    @Volatile
     var runtimeNodeEvictions: Int = 0
         private set
+
+    /** 共享的统一预算协调器（`attachCodeCacheBudget` 接线；null = 独立使用，按自身块预算收口）。 */
+    private var codeCacheBudget: CodeCacheBudget? = null
+    private var registeredBudget: CodeCacheBudget? = null
+
+    /** O(1) 本节点表估算驻留字节（槽内结点估算 + 已分配块背衬）。 */
+    private fun nodeResidentBytes(): Long =
+        liveNodeEntries.toLong() * CodeCacheBudget.NODE_ENTRY_BYTES +
+            liveBlocks.toLong() * BlockRefs.BLOCK_BYTES
+
+    fun attachCodeCacheBudget(budget: CodeCacheBudget) {
+        codeCacheBudget = budget
+        if (registeredBudget !== budget) {
+            registeredBudget = budget
+            budget.registerNodeTable(
+                CodeCacheBudget.NodeTableHandle(
+                    residentBytes = ::nodeResidentBytes,
+                    evictColdestBlocks = ::dropColdestNodeBlocks,
+                ),
+            )
+        }
+    }
 
     /** 当前已分配（有背衬数组）的块数（census 取数面；O(块位表) 扫描，恒廉价）。 */
     fun cachedNodeBlocks(): Int = nodes.allocatedBlocks()
@@ -5415,51 +5307,70 @@ internal class RecordSource(
     /** PERF-RAW-LAZY 探针开关，缺省 false（原样解码 `raw`）。 */
     private var skipRawForDiag = false
 
-    /** 装载收尾武装（`armRuntimeBudgets` 接线）；对未武装实例零影响。 */
+    /**
+     * 装载收尾武装（`armRuntimeBudgets` 接线）；对未武装实例零影响。
+     *
+     * 先整表清掉已构建节点块再重建戳表与计数：杜绝「`applyRuntimeCacheTier` 重武装把戳清零、
+     * 但旧块仍留在 `nodes[]` 里逃出预算」的记账漂移。稠密前缀游标一并归零，后续按需重放。
+     */
     fun armRuntimeNodeBudget(maxEntries: Int) {
         val budgetBlocks = ((maxEntries + BlockRefs.BLOCK - 1) / BlockRefs.BLOCK).coerceAtLeast(2)
-        runtimeBlockBudget = budgetBlocks
-        blockStamps = LongArray(nodes.blockCount)
-        blockClock = 0L
-        liveBlocks = 0
+        synchronized(nodeCacheLock) {
+            nodes.clear()
+            runtimeBlockBudget = budgetBlocks
+            blockStamps = LongArray(nodes.blockCount)
+            nodeFilledPerBlock = IntArray(nodes.blockCount)
+            blockClock = 0L
+            liveBlocks = 0
+            liveNodeEntries = 0
+            prefixBuiltThrough = -1
+        }
+        codeCacheBudget?.let { cb ->
+            if (registeredBudget !== cb) attachCodeCacheBudget(cb)
+        }
     }
 
-    /** 摸一块（读路径与填块路径都要调）：刷新访问戳。未武装（戳表未分配）零成本直返。 */
+    /** 摸一块（锁外读命中路径）：只刷已有戳，不给已逐出的 0 戳块写回戳（守住「有戳 ⟺ 已分配」）。 */
     private fun touchBlock(bi: Int) {
-        if (blockStamps.isEmpty()) return
+        if (blockStamps.isEmpty() || blockStamps[bi] == 0L) return
         blockStamps[bi] = ++blockClock
     }
 
-    /** 填块路径：新分配的块计入 [liveBlocks]，超预算就逐出最冷块（升序构建窗口内推迟）。 */
-    private fun touchBlockOnFill(bi: Int) {
+    /** 填块记账与块预算逐出（调用方须已持 [nodeCacheLock]）。 */
+    private fun touchBlockOnFillLocked(bi: Int, addedEntry: Boolean) {
         if (blockStamps.isEmpty()) return
-        if (blockStamps[bi] == 0L) liveBlocks++
-        touchBlock(bi)
-        // ascendingBuild 窗口的不变式是「被引用的子节点此刻必已就位」——窗口内逐出会把
-        // 本轮刚建好的块清掉，收尾的 nodes[index] 与后续 child 读取会撞「尚未构建」。
-        // 稠密前缀构建是罕见退路，超额允许暂时越过预算，构建收尾后由后续填块正常逐出。
-        if (!ascendingBuild && liveBlocks > runtimeBlockBudget) evictColdest()
+        // 新块必须先落戳再计 liveBlocks：读命中用的 touchBlock 对 0 戳直接返回，
+        // 若复用它写新块会让戳永远停在 0（liveBlocks 虚增、dropCachedNodes 漏清）。
+        val isNewBlock = blockStamps[bi] == 0L
+        blockStamps[bi] = ++blockClock
+        if (isNewBlock) liveBlocks++
+        if (addedEntry) {
+            nodeFilledPerBlock[bi]++
+            liveNodeEntries++
+        }
+        // ascendingBuild 窗口内不逐出：不变式是「被引用的子节点此刻必已就位」，超额允许暂时越预算，
+        // 构建收尾后由后续普通填块或统一预算协调器逐出。
+        if (!ascendingBuild && liveBlocks > runtimeBlockBudget) evictColdestLocked()
     }
 
-    /** 逐出最冷块（戳最小者）；每次填块至多调一次，扫描 O(块数)。 */
-    private fun evictColdest() {
-        // 稠密前缀区（0..prefixBuiltThrough）不逐出：ascendingBuild 的不变式是
-        // 「≤ 游标的节点必已就位」，逐出游标以下的块会让后续稠密构建引用低址节点时
-        // 撞「尚未构建」。游标只由罕见的深表达式退路推进，生产语料恒 -1，保护区近似空。
+    /** 逐出最冷一块（调用方须持 [nodeCacheLock]；纯叶子操作，不回调外部代码）。 */
+    private fun evictColdestLocked() {
         val protectedThrough = if (prefixBuiltThrough < 0) -1 else prefixBuiltThrough / BlockRefs.BLOCK
         var coldest = -1
         var coldestStamp = Long.MAX_VALUE
         for (i in blockStamps.indices) {
             if (i <= protectedThrough) continue
-            val s = blockStamps[i]
-            if (s != 0L && s < coldestStamp) {
-                coldestStamp = s
+            val st = blockStamps[i]
+            if (st != 0L && st < coldestStamp) {
+                coldestStamp = st
                 coldest = i
             }
         }
         if (coldest >= 0) {
             nodes.clearBlock(coldest)
             blockStamps[coldest] = 0L
+            liveNodeEntries -= nodeFilledPerBlock[coldest]
+            nodeFilledPerBlock[coldest] = 0
             liveBlocks--
             runtimeNodeEvictions++
         }
@@ -5467,69 +5378,66 @@ internal class RecordSource(
 
     /**
      * 堆压回收：把本表所有已分配的节点块整块清掉（稠密前缀保护区与升序构建窗口内不动），
-     * 返回清掉的块数。
-     *
-     * 三条不变式与 [evictColdest] 逐字同源：戳清零（「有戳 ⟺ 已分配」）、[liveBlocks] 递减、
-     * [runtimeNodeEvictions] 累计。清掉的块之后按需重放重建（[lazyEnsure] 走同一条记录字节），
-     * 因此解出的结点逐字段相同 —— 与 LRU 逐出的语义后果完全一致，只是触发源换成了堆水位。
-     *
-     * 升序构建窗口内直返 0：那一窗口的不变式是「≤ 游标的结点必已就位」，整块还回去会把
-     * 本轮刚建好的块清空（同 [touchBlockOnFill] 的禁区）。
+     * 返回清掉的块数。整块清空与计数扣减同持 [nodeCacheLock]，节点对象归持有者所有，语义不变。
      */
     fun dropCachedNodes(): Int {
-        if (blockStamps.isEmpty() || ascendingBuild) return 0
-        val protectedThrough = if (prefixBuiltThrough < 0) -1 else prefixBuiltThrough / BlockRefs.BLOCK
-        var cleared = 0
-        for (i in blockStamps.indices) {
-            if (i > protectedThrough && blockStamps[i] != 0L) {
-                nodes.clearBlock(i)
-                blockStamps[i] = 0L
-                liveBlocks--
-                cleared++
+        synchronized(nodeCacheLock) {
+            if (blockStamps.isEmpty() || ascendingBuild) return 0
+            val protectedThrough = if (prefixBuiltThrough < 0) -1 else prefixBuiltThrough / BlockRefs.BLOCK
+            var cleared = 0
+            for (i in blockStamps.indices) {
+                if (i > protectedThrough && blockStamps[i] != 0L) {
+                    nodes.clearBlock(i)
+                    blockStamps[i] = 0L
+                    liveNodeEntries -= nodeFilledPerBlock[i]
+                    nodeFilledPerBlock[i] = 0
+                    liveBlocks--
+                    cleared++
+                }
             }
+            runtimeNodeEvictions += cleared
+            return cleared
         }
-        runtimeNodeEvictions += cleared
-        return cleared
     }
 
-    /** 当前已分配（有戳）的节点块数（部分回收取配额用；O(块位表)，与 census 同口径）。 */
+    /** 当前已分配（有戳）的节点块数（部分回收取配额用）。 */
     fun liveNodeBlocks(): Int = liveBlocks
 
     /**
      * 部分回收：只清最冷的 [limit] 块（升序构建窗口与稠密前缀保护区不动），返回清掉的块数。
-     *
-     * 与 [dropCachedNodes] 的差别只有量：戳清零、[liveBlocks] 递减、[runtimeNodeEvictions]
-     * 累计三条同口径，清掉的块之后按需重放重建、解出的结点逐字段相同。
-     *
-     * 页中回收用它替代整表还（node 表没有「本窗口摸过」的位表，这里只按戳选最冷 ——
-     * 语句条目表那一侧才有二次机会位可跳过最近用过的块）。
+     * 由共享 `CodeCacheBudget` 或宿主堆压回收调用，线程安全与 `dropCachedNodes` 同口径。
      */
     fun dropColdestNodeBlocks(limit: Int): Int {
-        if (blockStamps.isEmpty() || ascendingBuild || limit <= 0) return 0
-        val protectedThrough = if (prefixBuiltThrough < 0) -1 else prefixBuiltThrough / BlockRefs.BLOCK
-        var cleared = 0
-        var exhausted = false
-        while (!exhausted && cleared < limit) {
-            var coldest = -1
-            var coldestStamp = Long.MAX_VALUE
-            for (i in blockStamps.indices) {
-                val s = blockStamps[i]
-                if (i > protectedThrough && s != 0L && s < coldestStamp) {
-                    coldestStamp = s
-                    coldest = i
+        if (limit <= 0) return 0
+        synchronized(nodeCacheLock) {
+            if (blockStamps.isEmpty() || ascendingBuild || limit <= 0) return 0
+            val protectedThrough = if (prefixBuiltThrough < 0) -1 else prefixBuiltThrough / BlockRefs.BLOCK
+            var cleared = 0
+            var exhausted = false
+            while (!exhausted && cleared < limit) {
+                var coldest = -1
+                var coldestStamp = Long.MAX_VALUE
+                for (i in blockStamps.indices) {
+                    val st = blockStamps[i]
+                    if (i > protectedThrough && st != 0L && st < coldestStamp) {
+                        coldestStamp = st
+                        coldest = i
+                    }
+                }
+                if (coldest < 0) {
+                    exhausted = true
+                } else {
+                    nodes.clearBlock(coldest)
+                    blockStamps[coldest] = 0L
+                    liveNodeEntries -= nodeFilledPerBlock[coldest]
+                    nodeFilledPerBlock[coldest] = 0
+                    liveBlocks--
+                    cleared++
                 }
             }
-            if (coldest < 0) {
-                exhausted = true
-            } else {
-                nodes.clearBlock(coldest)
-                blockStamps[coldest] = 0L
-                liveBlocks--
-                cleared++
-            }
+            runtimeNodeEvictions += cleared
+            return cleared
         }
-        runtimeNodeEvictions += cleared
-        return cleared
     }
 
     // ---- 惰性节点重建（M10-MEM）----------------------------------------------------
@@ -5616,8 +5524,12 @@ internal class RecordSource(
 
     /** LRU 记账随整表清空一并归零（戳清零 = 「有戳 ⟺ 已分配」不变式重新成立）。 */
     private fun resetRuntimeLruState() {
-        if (blockStamps.isNotEmpty()) blockStamps.fill(0L)
-        liveBlocks = 0
+        synchronized(nodeCacheLock) {
+            if (blockStamps.isNotEmpty()) blockStamps.fill(0L)
+            if (nodeFilledPerBlock.isNotEmpty()) nodeFilledPerBlock.fill(0)
+            liveBlocks = 0
+            liveNodeEntries = 0
+        }
     }
 
     /**
@@ -5650,8 +5562,18 @@ internal class RecordSource(
         ensureDepth++
         try {
             val built = readNode(StreamCursor(win, offsets.get(index), lazyFileSize), index)
-            nodes[index] = built
-            touchBlockOnFill(index shr BlockRefs.BLOCK_SHIFT)
+            val bi = index shr BlockRefs.BLOCK_SHIFT
+            // 统一预算准入（与语句条目表同一个 [CodeCacheBudget]）：只在要新分配 16,400 B 块背衬时
+            // 查保留线与总字节上界；不够先由协调器有界逐出冷块，仍不够直通返回 built、不写缓存表。
+            val budget = codeCacheBudget
+            if (budget == null || budget.admitBlock(nodes.hasBlock(bi))) {
+                synchronized(nodeCacheLock) {
+                    val added = nodes[index] == null
+                    nodes[index] = built
+                    touchBlockOnFillLocked(bi, added)
+                }
+                budget?.onCacheGrown()
+            }
             return built
         } finally {
             ensureDepth--
@@ -5672,8 +5594,12 @@ internal class RecordSource(
             // 稠密前缀（M-MEM1）：0..prefixBuiltThrough 必已非空，从游标后接着扫。
             for (j in (prefixBuiltThrough + 1).coerceAtLeast(0)..index) {
                 if (nodes[j] != null) continue
-                nodes[j] = readNode(StreamCursor(win, offsets.get(j), lazyFileSize), j)
-                touchBlockOnFill(j shr BlockRefs.BLOCK_SHIFT)
+                val node = readNode(StreamCursor(win, offsets.get(j), lazyFileSize), j)
+                synchronized(nodeCacheLock) {
+                    val added = nodes[j] == null
+                    nodes[j] = node
+                    touchBlockOnFillLocked(j shr BlockRefs.BLOCK_SHIFT, added)
+                }
             }
             if (index > prefixBuiltThrough) prefixBuiltThrough = index
         } finally {
@@ -6351,6 +6277,7 @@ private const val TOUCH_WORD_SIZE = 1 shl TOUCH_WORD_SHIFT
 
 /** 触及位图的字内掩码。 */
 private const val TOUCH_WORD_MASK = TOUCH_WORD_SIZE - 1
+private const val FLAT_BUDGET_CHECK_MASK = 1023
 
 /**
  * 名字 → 枚举的解析表（`FunctionCode` / `ArgType` / `OperatorCode`）。

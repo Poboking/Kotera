@@ -102,6 +102,10 @@ data class CbgLayerSnapshot(
     val baseHeightPx: Int = 0,
     val frames: List<CbgFrameGeometry> = emptyList(),
     val frameIndex: Int = 0,
+    val width: Int = 0,
+    val height: Int = 0,
+    val opacity: Int = 255,
+    val colorMatrix: FloatArray? = null,
 ) {
     companion object {
         /**
@@ -262,6 +266,8 @@ interface GraphicsSink {
         height: Int,
         opacity: Int,
         followScroll: Boolean,
+        /** 4×5 颜色矩阵（20 f32）；null = 无矩阵。存在时矩阵优先于 opacity（不双叠）。 */
+        colorMatrix: FloatArray? = null,
     ) {}
 
     /**

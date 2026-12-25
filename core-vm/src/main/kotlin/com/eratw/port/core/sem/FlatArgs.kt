@@ -261,6 +261,26 @@ internal class FlatArgs(private val src: FlatStmtSource, start: Int, private val
         return ArrayList<Expr?>(n).apply { repeat(n) { add(expr()) } }
     }
 
+    /**
+     * 同 [exprOptList] 但只收非空项：单次 `ArrayList` 分配、免二次 `filterNotNull` 拷贝。
+     * 计数/解引用校验与 [exprOptList] 完全同口径（同报错文案与槽位）。
+     */
+    fun exprNonNullList(): List<Expr> {
+        val n = count("exprOptList")
+        val out = ArrayList<Expr>(n)
+        repeat(n) {
+            val e = expr()
+            if (e != null) out.add(e)
+        }
+        return out
+    }
+
+    /** 按 [exprOptList] 的槽序跳过一段（不建列表；仍逐项做表达式下标校验，保真解码错误口径）。 */
+    fun skipExprOptList() {
+        val n = count("exprOptList")
+        repeat(n) { expr() }
+    }
+
     /** `n + n` 槽（对偶 `stringList`，如 `FuncLabelStmt.paramNames` / `SpSaveVarArgument.varNames`）。 */
     fun strList(): List<String> {
         val n = count("strList")

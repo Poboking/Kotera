@@ -1690,6 +1690,7 @@ internal object EngineProfileData {
     )
 
     val PORT_EXTENSIONS: Set<String> = setOf(
+        "CBGSETCIMG",
         "CHARA_TO_ENTITY",
         "ENTITY_ADD_REL",
         "ENTITY_CREATE",

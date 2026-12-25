@@ -490,6 +490,19 @@ object LiveSetCensus {
          * 缺省 -1 让既有构造点与既有用例逐字不变。
          */
         val nestedVmResident: Long = -1L,
+        /**
+         * 帧图片 RGBA 影子缓存（`CanvasConsoleView.frameImagePixels`）**当前**字节：wgpu 图片通道
+         * 把 sprite 的源子矩形转成 RGBA 后按 textureId 缓存，ByteArray 实付字节之和（真读数）。
+         *
+         * 为什么单独起账：这一项挂在 `render-canvas` 的视图里，不在 `gfxPool`/`spritePool` 的
+         * 负号段像素里，旧账面完全看不见它（2026-12-23 OOM 报告的「账面差」大头之一）。
+         * 它属于 Java 堆，进 [bookedSumBytes]；-1 = 宿主没接线，既有形状逐字不变。
+         */
+        val frameImageCacheBytes: Long = -1L,
+        /** 帧图片 RGBA 缓存当前条目数（-1 = 无读数）。 */
+        val frameImageCacheEntries: Long = -1L,
+        /** 帧图片 RGBA 缓存本会话累计 LRU 逐出次数（-1 = 无读数）。 */
+        val frameImageCacheEvictions: Long = -1L,
     ) {
         /** 字节 → MiB（负数原样返回 = 「无读数」哨兵，不折 0）。 */
         fun miB(bytes: Long): Long = if (bytes < 0L) bytes else bytes / BYTES_PER_MIB
@@ -600,6 +613,11 @@ object LiveSetCensus {
             buildString {
                 append(" ｜图形 Java：正号段像素 ").append(mibTag(gfxResidentPixelBytes)).append("MiB")
                 append(" 负号段 CSV ").append(mibTag(csvResidentPixelBytes)).append("MiB")
+                if (frameImageCacheBytes >= 0L) {
+                    append(" 帧图片缓存 ").append(mibTag(frameImageCacheBytes)).append("MiB/")
+                        .append(v(frameImageCacheEntries)).append(" 项/逐出 ")
+                        .append(v(frameImageCacheEvictions))
+                }
             },
             codeCacheText,
         )
@@ -653,7 +671,7 @@ object LiveSetCensus {
         /**
          * 进 [bookedSumBytes] 的字节项（去重口径）：装载侧四项 + 串池本体（[stringPoolChars] ×2，
          * 取不到随它给 -1）+ 运行侧**实占**全局整数 / 全局串格 / 角色整数（容量行）/ 角色串格 +
-         * 图形两段。
+         * 图形两段 + 帧图片缓存。
          *
          * **不入和**的三枚，逐个理由：[charaReserveBytes]（上两列的尾部子集，重复计）、
          * [charaIntPerCharBytes]（被乘数，只作每角色成本）、[globalIntBytes]（声明尺寸，与
@@ -671,6 +689,7 @@ object LiveSetCensus {
             charaStrBytes,
             gfxResidentPixelBytes,
             csvResidentPixelBytes,
+            frameImageCacheBytes,
         )
 
         /** 计数/未知统一成文：-1 写成 `-`。 */

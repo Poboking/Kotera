@@ -33,6 +33,7 @@ import com.eratw.port.core.fn.BlockingNativeMethod
 import com.eratw.port.core.fn.ColorNames
 import com.eratw.port.core.fn.EmDataPools
 import com.eratw.port.core.fn.NativeMethod
+import com.eratw.port.core.fn.readColorMatrixForLayer
 import com.eratw.port.core.fn.NativeParam
 import com.eratw.port.core.fn.SP_CHARA_CONFIG_IS_OFF
 import com.eratw.port.core.fn.SharpLinkTable
@@ -94,6 +95,7 @@ import com.eratw.port.core.stmt.VarDeclStmt
 import com.eratw.port.core.save.SaveDiagnostics
 import com.eratw.port.core.save.SaveWiring
 import com.eratw.port.core.save.formatDoubleG
+import com.eratw.port.core.vars.VariableCode
 import com.eratw.port.core.vars.VariableStore
 import com.eratw.port.core.vars.oorInstructionArg
 import com.eratw.port.core.code.ErbcFormat
@@ -105,12 +107,21 @@ import kotlin.math.pow
 import com.eratw.port.core.host.PortChars
 
 /**
- * PICKUPCHARA 实参判界的豁免名单：实参本身是这三个变量之一的引用时不判界
- * （Process.cs:1277-1280，`Identifier.Code` 按 VariableCode 比；本侧变量名大小写
- * 不敏感口径对齐全局解析，且用户变量不可能与系统变量重名 —— declareUserVar 拒绝）。
+ * PICKUPCHARA 实参判界的豁免：实参本身是 `VariableCode.MASTER/ASSI/TARGET` 系统变量引用时不判界
+ * （spec: Process.ScriptProc.cs:284 按 `Identifier.Code` 比较；`equals(ignoreCase)` 预筛免
+ * `uppercase()` 分配，再查解析结果的 VarDef.code 保持与 C# 同口径）。
  * 注意豁免的是**变量引用**而非取值：取 -1（未设置）是合法输入，交 PickUpChara 跳过。
  */
-private val PICKUP_CHARA_EXEMPT_VARS = setOf("MASTER", "ASSI", "TARGET")
+private fun isPickupExempt(term: Expr, store: VariableStore): Boolean {
+    if (term !is VarRef) return false
+    val code = when {
+        term.name.equals("MASTER", ignoreCase = true) -> VariableCode.MASTER
+        term.name.equals("ASSI", ignoreCase = true) -> VariableCode.ASSI
+        term.name.equals("TARGET", ignoreCase = true) -> VariableCode.TARGET
+        else -> -1
+    }
+    return code >= 0 && store.isSystemVarCode(term.name, code)
+}
 
 /**
  * long 域上界在 double 上的表示（恰为 2^63）。
@@ -136,6 +147,9 @@ private const val TIMES_OVERFLOW_PREFIX = "TIMES整数溢出: "
  * detekt 的 MagicNumber 闸，运行期文案仍由字符串模板原样渲染（B13）。
  */
 private const val SETCOLOR_CHANNEL_MAX = 255L
+
+/** SETIMAGELAYERL 颜色矩阵实参位（第 8 参，0 基下标 7）。 */
+private const val IMAGE_LAYER_MATRIX_ARG: Int = 7
 
 /**
  * BIT 族语句的位序号上界（long 域 64 位，合法 0..63）；越界时报出具体参数号与位号（B13）。
@@ -1013,7 +1027,7 @@ class StatementExecutor {
                 val nos = LongArray(terms.size)
                 for ((i, term) in terms.withIndex()) {
                     nos[i] = term.getIntValue(ctx.eval)
-                    val exempt = term is VarRef && term.name.uppercase() in PICKUP_CHARA_EXEMPT_VARS
+                    val exempt = isPickupExempt(term, ctx.variables)
                     if (!exempt && (nos[i] < 0 || nos[i] >= n)) {
                         throw CodeEE("命令PICKUPCHARA的第${i + 1}个参数的值(${nos[i]})超过角色列表的范围")
                     }
@@ -1493,7 +1507,7 @@ class StatementExecutor {
      */
     private fun argTerms(a: FlatArgs, code: FunctionCode): List<Expr> {
         openTag(a, code, ErbcFormat.ArgTag.EXPRESSION_ARRAY)
-        return a.exprOptList().filterNotNull()
+        return a.exprNonNullList()
     }
 
     /** 读 `ArgType.EXPRESSIONS` 形态的记录（每项 = 类型槽 + 表达式槽），返回非空项。 */
@@ -1572,6 +1586,11 @@ class StatementExecutor {
         val width = (terms.getOrNull(4)?.getIntValue(ctx.eval) ?: 0L).toInt()
         var height = (terms.getOrNull(5)?.getIntValue(ctx.eval) ?: 0L).toInt()
         val opacity = (terms.getOrNull(6)?.getIntValue(ctx.eval) ?: 255L).toInt()
+        // 第 8 参 CM_ARRAY：4×5 颜色矩阵（Instraction.Child.cs:4182 先读矩阵再 SetImageLayer）；
+        // 非引用 / 非整数数组 / 越界一律静默 null（与 CBG 同口径）。矩阵存在时优先于 opacity。
+        val colorMatrix = terms.getOrNull(IMAGE_LAYER_MATRIX_ARG)?.let {
+            readColorMatrixForLayer(ctx.variables, ctx.eval, it)
+        }
         if (height <= 0) {
             val sprite = ctx.variables.aux.peek<SpritePool>(SPRITE_SLOT)?.find(name)
             if (sprite != null && sprite.isCreated) height = sprite.height
@@ -1583,12 +1602,12 @@ class StatementExecutor {
             ImageLayerRegistry.Layer(
                 spriteName = name, depth = depth, lineNo = lineNo,
                 xpos = xpos, ypos = ypos, width = width, height = height,
-                opacity = opacity, followScroll = true,
+                opacity = opacity, followScroll = true, colorMatrix = colorMatrix,
             ),
         )
         // 与 aux 登记**并行**的渲染转发（守 ADR-005：不改既有登记语义）；宿主缺省实现空转。
         ctx.graphics.setImageLayer(
-            name, depth, lineNo, xpos, ypos, width, height, opacity, true,
+            name, depth, lineNo, xpos, ypos, width, height, opacity, true, colorMatrix,
         )
     }
 
@@ -2504,7 +2523,7 @@ class StatementExecutor {
         val n = minOf(parts.size, cap)
         for (i in 0 until n) {
             idx[dim - 1] = i.toLong()
-            ctx.variables.writeStr(destVarName, idx.copyOf(), parts[i])
+            ctx.variables.writeStr(destVarName, idx, parts[i])
         }
     }
 
@@ -2765,7 +2784,7 @@ class StatementExecutor {
         val n = minOf(parts.size, cap)
         for (i in 0 until n) {
             idx[dim - 1] = i.toLong()
-            ctx.variables.writeStr(destVarName, idx.copyOf(), parts[i])
+            ctx.variables.writeStr(destVarName, idx, parts[i])
         }
     }
 
@@ -3004,7 +3023,7 @@ class StatementExecutor {
     private fun execCallSharpFlat(a: FlatArgs, code: FunctionCode, ctx: ExecContext, stmtIndex: Int) {
         openTag(a, code, ErbcFormat.ArgTag.SP_CALL_SHARP)
         val funcNameTerm = a.expr()
-        a.exprOptList() // subNames：执行层不消费，按 encode 顺序跳过
+        a.skipExprOptList() // subNames：执行层不消费，按 encode 顺序跳过
         val rowArgs = a.exprOptList()
         callSharpRows(funcNameTerm, rowArgs, ctx, stmtIndex.toLong())
     }
@@ -3739,7 +3758,7 @@ class StatementExecutor {
             val nos = LongArray(terms.size)
             for ((i, term) in terms.withIndex()) {
                 nos[i] = term.getIntValue(ctx.eval)
-                val exempt = term is VarRef && term.name.uppercase() in PICKUP_CHARA_EXEMPT_VARS
+                val exempt = isPickupExempt(term, ctx.variables)
                 if (!exempt && (nos[i] < 0 || nos[i] >= n)) {
                     throw CodeEE("命令PICKUPCHARA的第${i + 1}个参数的值(${nos[i]})超过角色列表的范围")
                 }
@@ -4804,7 +4823,7 @@ class StatementExecutor {
         val n = minOf(parts.size, cap)
         for (i in 0 until n) {
             idx[dim - 1] = i.toLong()
-            ctx.variables.writeStr(arg.destVarName, idx.copyOf(), parts[i])
+            ctx.variables.writeStr(arg.destVarName, idx, parts[i])
         }
     }
 
@@ -5274,7 +5293,7 @@ class StatementExecutor {
         val n = minOf(parts.size, cap)
         for (i in 0 until n) {
             idx[dim - 1] = i.toLong()
-            ctx.variables.writeStr(arg.destVarName, idx.copyOf(), parts[i])
+            ctx.variables.writeStr(arg.destVarName, idx, parts[i])
         }
     }
 
@@ -5773,6 +5792,8 @@ internal class ImageLayerRegistry {
         val opacity: Int,
         /** L 版恒 true（`Instraction.Child.cs:4207` 的最后一个实参）。 */
         val followScroll: Boolean = true,
+        /** 4×5 颜色矩阵（20 f32）；null = 无矩阵。存在时矩阵优先于 opacity。 */
+        val colorMatrix: FloatArray? = null,
     )
 
     private val byDepth = LinkedHashMap<Long, Layer>()

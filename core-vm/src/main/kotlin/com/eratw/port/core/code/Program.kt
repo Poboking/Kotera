@@ -2,6 +2,7 @@ package com.eratw.port.core.code
 
 import com.eratw.port.core.expr.Expr
 import com.eratw.port.core.host.MemoryTier
+import com.eratw.port.core.loader.CodeCacheBudget
 import com.eratw.port.core.loader.RUNTIME_INTERN_FORM_BUDGET
 import com.eratw.port.core.loader.RUNTIME_INTERN_STRING_BUDGET
 import com.eratw.port.core.loader.RUNTIME_NODE_ENTRY_BUDGET
@@ -134,6 +135,9 @@ class FunctionInfo(
     private var labelNamesSlot: ArrayList<String>? = null
     private var labelPcsSlot: ArrayList<Int>? = null
 
+    /** 大标签表的惰性「标签名 → 首个下标」索引（小表不建，避免 HashMap 开销）。 */
+    private var labelIndexSlot: HashMap<String, Int>? = null
+
     /** 标签名表（空 = 共享 [emptyList]；读语义与旧 `ArrayList` 一致）。 */
     val labelNames: List<String> get() = labelNamesSlot ?: emptyList()
 
@@ -144,14 +148,40 @@ class FunctionInfo(
     val labelCount: Int get() = labelNamesSlot?.size ?: 0
 
     /**
+     * 标签名 → 首个下标（未定义返回 -1），与旧 `labelNames.indexOf(name)` 逐句等价。
+     * 标签数达到 [LABEL_INDEX_MIN] 后惰性建索引一次，供 GOTOFORM 等热路径 O(1) 查表。
+     */
+    fun labelIndex(name: String): Int {
+        val names = labelNamesSlot
+        if (names == null) return -1
+        return if (names.size < LABEL_INDEX_MIN) {
+            names.indexOf(name)
+        } else {
+            val map = labelIndexSlot ?: buildLabelIndex(names).also { labelIndexSlot = it }
+            map[name] ?: -1
+        }
+    }
+
+    private fun buildLabelIndex(names: List<String>): HashMap<String, Int> {
+        val map = HashMap<String, Int>(names.size * 2)
+        for (i in names.indices) {
+            // 与 List.indexOf 同口径：同名标签只记首个下标
+            if (!map.containsKey(names[i])) map[names[i]] = i
+        }
+        return map
+    }
+
+    /**
      * 追加一条标签（编译期 / 装载期专用）：两表同步增长，下标 = 追加序。
      * 装载侧按容器里的「名字、pc」成对调用，顺序即容器序（`ErbcReader.kt:233-236`）。
      */
     internal fun addLabel(name: String, pc: Int) {
         val names = labelNamesSlot ?: ArrayList<String>().also { labelNamesSlot = it }
         val pcs = labelPcsSlot ?: ArrayList<Int>().also { labelPcsSlot = it }
+        val idx = names.size
         names.add(name)
         pcs.add(pc)
+        labelIndexSlot?.let { map -> if (!map.containsKey(name)) map[name] = idx }
     }
 
     /**
@@ -159,13 +189,17 @@ class FunctionInfo(
      * 返回标签下标。写面语义与旧实现的 `indexOf` + 覆写逐句等价。
      */
     internal fun putLabel(name: String, pc: Int): Int {
-        val idx = labelNamesSlot?.indexOf(name) ?: -1
+        val idx = if (labelNamesSlot == null) -1 else labelIndex(name)
         if (idx >= 0) {
             labelPcsSlot!![idx] = pc
             return idx
         }
         addLabel(name, pc)
         return labelCount - 1
+    }
+
+    private companion object {
+        const val LABEL_INDEX_MIN = 8
     }
 }
 
@@ -407,6 +441,14 @@ internal interface LazyStatementPool : StatementCacheHooks {
     }
 
     /**
+     * 接共享的代码缓存字节预算协调器（`ConstantPool.armRuntimeCodeCacheBudgets` 统一调用）：
+     * 让本池语句条目表、段 3 节点表、规范表与串池和表达式侧段 2 节点表共用同一个
+     * 总字节上界与 `HeapReserve` 准入。缺省 no-op（非惰性池无独立运行期缓存）。
+     */
+    fun attachCodeCacheBudget(budget: CodeCacheBudget) {
+    }
+
+    /**
      * 堆压回收（[RuntimeCodeRelease]）：把条目缓存与节点缓存**整块**还回去，只留钉住表
      * 与稠密前缀保护区。缺省 no-op = 非惰性池（缓存随 Program 存亡，还了也省不下）。
      *
@@ -561,6 +603,10 @@ internal interface LazyExprSource {
      * 只盖表达式侧这一张节点表）。缺省 no-op = 非惰性档。
      */
     fun armRuntimeBudgets(nodeEntries: Int = RUNTIME_NODE_ENTRY_BUDGET) {
+    }
+
+    /** 接共享代码缓存字节预算协调器（语义同 [LazyStatementPool.attachCodeCacheBudget]）。 */
+    fun attachCodeCacheBudget(budget: CodeCacheBudget) {
     }
 
     /**
@@ -885,8 +931,15 @@ class ConstantPool(
         internForms: Int,
         internStrings: Int,
     ) {
+        // 一个 ConstantPool 的惰性缓存只建一个共享 CodeCacheBudget：先 attach（登记各表句柄与回调）、
+        // 再让各池武装自身条目档、最后 budget.arm 启用统一字节上界与保留线准入，次序保证武装瞬间
+        // 不会出现「已 armed 但节点表还没登记」的半状态。
+        val budget = CodeCacheBudget()
+        lazyStatements?.attachCodeCacheBudget(budget)
+        lazyExprs?.attachCodeCacheBudget(budget)
         lazyStatements?.armRuntimeBudgets(stmtEntries, nodeEntries, internForms, internStrings)
         lazyExprs?.armRuntimeBudgets(nodeEntries)
+        budget.arm(internForms = internForms, internStrings = internStrings)
         basePool?.armRuntimeCodeCacheBudgets(stmtEntries, nodeEntries, internForms, internStrings)
     }
 
@@ -3074,7 +3127,7 @@ class CodeBuilder(
 
     /** 标签名 → 下标（未定义返回 -1）。[funcIndex] 为绝对函数下标。 */
     fun labelIndex(funcIndex: Int, name: String): Int =
-        functions[funcIndex - functionBase].labelNames.indexOf(name.uppercase())
+        functions[funcIndex - functionBase].labelIndex(name.uppercase())
 
     /** 函数体解析完后回填帧大小。[index] 为绝对函数下标。 */
     fun setFunctionSlots(index: Int, slotCount: Int) {

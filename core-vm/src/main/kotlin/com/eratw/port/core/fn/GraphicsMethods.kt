@@ -7,6 +7,8 @@ import com.eratw.port.core.expr.Expr
 import com.eratw.port.core.expr.OperandType
 import com.eratw.port.core.expr.Value
 import com.eratw.port.core.expr.VarRef
+import com.eratw.port.core.vars.VariableStore
+import com.eratw.port.core.expr.VarInfo
 import com.eratw.port.core.font.FALLBACK_MEASURE_FONT_SIZE
 import com.eratw.port.core.font.FontAdvanceTable
 import com.eratw.port.core.font.FontSidecarCatalog
@@ -1120,18 +1122,21 @@ internal fun registerGraphicsMethods(r: BuiltinRegistry) {
         }
     }
 
-    // CBGSETSPRITE：4 参（name, x, y, depth）；Sprite 缺失/未创建 → 0（:7727-7745）。
-    int("CBGSETSPRITE", 4, 4) { c, a ->
-        val s = c.sprites().find(sv(a[0]))
-        if (s == null || !s.isCreated) {
-            0L
-        } else {
-            val (x, y) = readPoint("CBGSETSPRITE", a, 1)
-            val depth = checkDepth("CBGSETSPRITE", a, 3, 4)
-            c.cbg().add(CbgPool.Layer(depth, spriteName = s.name, x = x, y = y))
-            c.pushCbgLayers()
-            1L
-        }
+    // CBGSETSPRITE / CBGSETCIMG：1..8 参（name[, x, y, depth, width, height, opacity, CM]），
+    // 第 2 参起可省略（Creator.Method.cs:8852-8888，OmitStart=1）。第 8 位矩阵是任意数组引用，
+    // 与 GDRAWG 同型走 evalRef 保留 Expr；非法/越界矩阵按 ColorMatrixHelper 口径静默为 null。
+    for (cbgName in listOf("CBGSETSPRITE", "CBGSETCIMG")) {
+        r.register(
+            BuiltinMethod(
+                cbgName,
+                I,
+                1,
+                CBG_MAX_ARGS,
+                omitStart = 1,
+                evalRef = { c, e -> Value.IntV(cbgSetSprite(c, cbgName, CbgSpriteArgs.ofExprs(c, e))) },
+                eval = { c, a -> Value.IntV(cbgSetSprite(c, cbgName, CbgSpriteArgs.ofValues(c, a))) },
+            ),
+        )
     }
 
     // CBGSETBUTTONSPRITE：6 或 7 参（value, nameN, nameB, x, y, depth[, tooltip]）（:7773-7802）。
@@ -1395,6 +1400,139 @@ private class SpriteArgs private constructor(
 }
 
 /**
+ * CBGSETSPRITE / CBGSETCIMG 的参数读取（`Creator.Method.cs:8867-8888`）。
+ * 第 2 参起允许整体省略或单个留空，缺省口径照 C#：x/y=0、depth=1、width/height=0、
+ * opacity=255（即 1.0f）、矩阵缺省 null。
+ */
+private class CbgSpriteArgs private constructor(
+    private val ctx: EvalContext,
+    private val exprs: List<Expr?>?,
+    private val values: List<Value?>?,
+) {
+    val size: Int get() = values?.size ?: exprs!!.size
+    private val cache: Array<Value?>? = exprs?.let { arrayOfNulls<Value>(it.size) }
+
+    fun value(i: Int): Value? = values?.get(i) ?: if (cache != null) {
+        cache[i] ?: exprs!![i]?.toValue(ctx).also { cache[i] = it }
+    } else {
+        null
+    }
+
+    fun expr(i: Int): Expr? = exprs?.get(i)
+
+    fun isOmitted(i: Int): Boolean {
+        if (i >= size) return true
+        return if (exprs != null) exprs[i] == null else values!![i] == null
+    }
+
+    companion object {
+        fun ofExprs(c: EvalContext, e: List<Expr?>): CbgSpriteArgs = CbgSpriteArgs(c, e, null)
+        fun ofValues(c: EvalContext, a: List<Value?>): CbgSpriteArgs = CbgSpriteArgs(c, null, a)
+    }
+}
+
+private fun cbgSetSprite(c: BuiltinContext, name: String, args: CbgSpriteArgs): Long {
+    val sprite = c.sprites().find(sv(args.value(0)))
+    if (sprite == null || !sprite.isCreated) return 0L
+    fun optInt(i: Int, default: Int): Int {
+        if (args.isOmitted(i)) return default
+        val v = iv(args.value(i))
+        if (v < Int.MIN_VALUE || v > Int.MAX_VALUE) {
+            throw CodeEE("函数 $name：第 ${i + 1} 个参数超出 Int 范围（$v）")
+        }
+        return v.toInt()
+    }
+    val depth = optInt(CBG_ARG_DEPTH, CBG_DEFAULT_DEPTH)
+    if (depth == 0) {
+        throw CodeEE("函数 $name：第 4 个参数超出范围（0，允许 ${Int.MIN_VALUE}..${Int.MAX_VALUE} 且不为 0）")
+    }
+    val opacityInt = optInt(CBG_ARG_OPACITY, CBG_DEFAULT_OPACITY)
+    val matrix = if (args.isOmitted(CBG_ARG_MATRIX)) {
+        null
+    } else {
+        readCbgColorMatrix(c, args.expr(CBG_ARG_MATRIX))
+    }
+    c.cbg().add(
+        CbgPool.Layer(
+            depth = depth,
+            spriteName = sprite.name,
+            x = optInt(CBG_ARG_X, 0),
+            y = optInt(CBG_ARG_Y, 0),
+            width = optInt(CBG_ARG_WIDTH, 0),
+            height = optInt(CBG_ARG_HEIGHT, 0),
+            opacity = opacityInt / CBG_DEFAULT_OPACITY.toFloat(),
+            colorMatrix = matrix,
+        ),
+    )
+    c.pushCbgLayers()
+    return 1L
+}
+
+private const val CBG_MAX_ARGS: Int = 8
+private const val CBG_ARG_X: Int = 1
+private const val CBG_ARG_Y: Int = 2
+private const val CBG_ARG_DEPTH: Int = 3
+private const val CBG_ARG_WIDTH: Int = 4
+private const val CBG_ARG_HEIGHT: Int = 5
+private const val CBG_ARG_OPACITY: Int = 6
+private const val CBG_ARG_MATRIX: Int = 7
+private const val GDRAWSPRITE_MATRIX_ARG: Int = 6
+private const val GDRAWG_MATRIX_ARG: Int = 10
+private const val GDRAWG_MATRIX_ARGVNO: Int = 11
+private const val CBG_DEFAULT_DEPTH: Int = 1
+private const val CBG_DEFAULT_OPACITY: Int = 255
+private const val COLOR_MATRIX_SIDE: Int = 5
+private const val SKIA_MATRIX_ROWS: Int = 4
+private const val MATRIX_RANK_2D: Int = 2
+private const val MATRIX_RANK_3D: Int = 3
+
+private fun isCbgMatrixInfo(info: VarInfo?): Boolean =
+    info != null && info.operandType == OperandType.INT &&
+        (info.dimension == MATRIX_RANK_2D || info.dimension == MATRIX_RANK_3D) &&
+        !(info.isCharacterData && info.dimension == MATRIX_RANK_3D)
+
+/**
+ * CBG 颜色矩阵读取（`ColorMatrixHelper.ReadFromVariableTerm` + `ToSkia`）：
+ * 非数组引用 / 非整数数组 / 越界 / 角色三维数组一律静默 null；合法引用复用 [readColorMatrix]
+ * （元素 /256），再裁成 4×5 并把第 5 列偏移乘 255（`ColorMatrixHelper.cs:70-82`）。
+ */
+private fun readCbgColorMatrix(c: BuiltinContext, e: Expr?): FloatArray? =
+    readColorMatrixForLayer(c.store, c, e)
+
+/**
+ * SETIMAGELAYERL / CBG 共用的颜色矩阵读取：非数组引用 / 非整数数组 / 越界 / 角色三维数组
+ * 一律静默 null（不抛 CodeEE）；合法引用走 [readColorMatrix]（元素 /256），再裁成 4×5
+ * 并把第 5 列偏移乘 255（`ColorMatrixHelper.cs:70-82`）。
+ */
+internal fun readColorMatrixForLayer(store: VariableStore, eval: EvalContext, e: Expr?): FloatArray? {
+    val ref = e as? VarRef
+    val info = ref?.let { store.resolveVarInfo(it.name) }
+    val m = if (isCbgMatrixInfo(info)) {
+        val ctx = BuiltinEvalContext(eval, store)
+        try {
+            readColorMatrix("IMAGE", ctx, e, CBG_MAX_ARGS)
+        } catch (_: CodeEE) {
+            null
+        }
+    } else {
+        null
+    }
+    return m?.let(::cbgSkiaMatrix)
+}
+
+private fun cbgSkiaMatrix(m: FloatArray): FloatArray {
+    val out = FloatArray(SKIA_MATRIX_ROWS * COLOR_MATRIX_SIDE)
+    val offsetCol = COLOR_MATRIX_SIDE - 1
+    for (row in 0 until SKIA_MATRIX_ROWS) {
+        for (col in 0 until COLOR_MATRIX_SIDE) {
+            val v = m[row * COLOR_MATRIX_SIDE + col]
+            out[row * COLOR_MATRIX_SIDE + col] = if (col == offsetCol) v * CBG_DEFAULT_OPACITY else v
+        }
+    }
+    return out
+}
+
+/**
  * `GraphicsDrawSpriteMethod.GetIntValue` 的函数体（spec: FunctionMethodCreator.cs:7405-7445）。
  *
  * 求值顺序逐行照抄：图形编号（:7411）→ 未创建就 0（:7412-7415）→ Sprite 名（:7416）→
@@ -1443,7 +1581,7 @@ private fun gdrawSprite(c: BuiltinContext, args: SpriteArgs): Long {
             dy = r[1]
             dw = r[2]
             dh = r[3]
-            matrix = readColorMatrix("GDRAWSPRITE", c, args.expr(6))
+            matrix = readColorMatrix("GDRAWSPRITE", c, args.expr(GDRAWSPRITE_MATRIX_ARG))
         }
     }
     drawSpriteTo(g, s, dx, dy, dw, dh, matrix)
@@ -1723,7 +1861,7 @@ private fun gdrawG(c: BuiltinContext, args: GdrawGArgs): Long {
         dst.blitFrom(src, d[0], d[1], d[2], d[3], s[0], s[1], s[2], s[3])
         return 1L
     }
-    val matrix = readColorMatrix("GDRAWG", c, args.expr(10), 11)
+    val matrix = readColorMatrix("GDRAWG", c, args.expr(GDRAWG_MATRIX_ARG), GDRAWG_MATRIX_ARGVNO)
     dst.blitFrom(src, d[0], d[1], d[2], d[3], s[0], s[1], s[2], s[3], matrix)
     return 1L
 }

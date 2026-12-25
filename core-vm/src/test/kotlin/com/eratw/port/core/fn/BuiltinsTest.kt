@@ -412,9 +412,10 @@ class BuiltinPureTest {
         // ⇒ yaml 334 / 注册表 331。注册表缺的 3 条是尚未落成表达式内建的条目：
         // MAP_VALUES 未实现，DISABLE_INPUT_MACRO / ENABLE_INPUT_MACRO 在 fork 里是
         // DO_NOTHING 语句别名（OpcodeTable.kt 的 StatementAlias），本就不该进表达式内建表。
+        // 2026-12-25 CBG 颜色矩阵更新：CBGSETCIMG 入表并注册 ⇒ yaml 335 / 注册表 332，缺的 3 条不变。
         val notBuiltinFunctions = setOf("MAP_VALUES", "DISABLE_INPUT_MACRO", "ENABLE_INPUT_MACRO")
-        assertEquals(334, yamlNames.size)
-        assertEquals(331, Builtins.registry.size())
+        assertEquals(335, yamlNames.size)
+        assertEquals(332, Builtins.registry.size())
         val missing = yamlNames - Builtins.registry.names()
         val extra = Builtins.registry.names() - yamlNames
         assertEquals(notBuiltinFunctions, missing, "注册表缺少的只应是尚未落地的上游条目")

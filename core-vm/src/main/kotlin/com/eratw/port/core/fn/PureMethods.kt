@@ -25,6 +25,7 @@ import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.sqrt
 import com.eratw.port.core.host.PortChars
+import java.util.regex.Matcher
 /** CBRT 的指数 1/3（等价 `Math.cbrt` 的 `pow(x, 1.0/3.0)` 路径）。 */
 private const val CUBE_ROOT_EXPONENT = 1.0 / 3.0
 
@@ -1038,8 +1039,202 @@ private val unicodeInlineFlagSupported: Boolean =
  * flag 直接抛 `Syntax error in regexp pattern near index 3` —— 开场脚本 GET_TALENTNAME:369
  * 一调就整局启动失败。把 .NET 正则语义带进移植侧的地方一律经由本函数。
  */
-internal fun dotNetRegex(pattern: String): Regex =
-    if (unicodeInlineFlagSupported) Regex("(?U)$pattern") else Regex(pattern)
+internal fun dotNetRegex(pattern: String): Regex {
+    val cached = synchronized(regexCache) { regexCache[pattern] }
+    if (cached != null) return cached
+    val compiled = if (unicodeInlineFlagSupported) Regex("(?U)$pattern") else Regex(pattern)
+    synchronized(regexCache) { regexCache[pattern] = compiled }
+    return compiled
+}
+
+/** 4.981 `RegexFactory.cs:6-27` 的进程内缓存：有界 LRU，只缓存编译成功的不可变 Regex。 */
+private const val REGEX_CACHE_LIMIT = 256
+private const val REGEX_CACHE_INITIAL_CAPACITY = 64
+private const val REGEX_CACHE_LOAD_FACTOR = 0.75f
+private const val DECIMAL_RADIX = 10
+private const val NON_CAP_PREFIX_LEN = 3
+private const val LOOKBEHIND_PREFIX_LEN = 4
+private const val REGEXPMATCH_MAX_ARGS = 4
+
+private val regexCache = object : LinkedHashMap<String, Regex>(
+    REGEX_CACHE_INITIAL_CAPACITY,
+    REGEX_CACHE_LOAD_FACTOR,
+    true,
+) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Regex>?): Boolean =
+        size > REGEX_CACHE_LIMIT
+}
+
+/**
+ * .NET 正则的组编号映射：`toJava[dotNetNum] = Java Matcher 组下标`。
+ *
+ * .NET 的编号规则是**未命名捕获组先编 1..U，命名组其后编 U+1..**（按首次出现序）；
+ * Java `Pattern` 则按左括号出现序把命名/未命名统一编号 ⇒ 混用命名组时两者组号错位：
+ * `(?<b>x)(y)` 在 .NET 里 1=(y)、2=b，而 Java 里 1=b、2=(y)。本类负责一次性解析模式串
+ * 建立映射，供 `$N`/`${N}`/`$+` 与 REGEXPMATCH 写组共用。
+ */
+private class DotNetGroupMap(val toJava: IntArray, val named: Map<String, Int>) {
+    val count: Int get() = toJava.size
+}
+
+private fun dotNetGroupMap(pattern: String): DotNetGroupMap = DotNetGroupMapBuilder().build(pattern)
+
+private fun skipEscape(pattern: String, i: Int): Int = when {
+    i + 1 >= pattern.length -> i + 1
+    pattern[i + 1] != 'Q' -> i + 2
+    else -> {
+        val end = pattern.indexOf("\\E", i + 2)
+        if (end < 0) pattern.length else end + 2
+    }
+}
+
+private const val CLASS_UNTERMINATED = Int.MIN_VALUE
+
+/** 跳过 `[...]` 字符类（含 Java 嵌套字符类与 POSIX `[:name:]`，考虑 `\` 转义与首字符 `]`）。 */
+private fun skipCharClass(pattern: String, open: Int): Int {
+    var i = open + 1
+    if (i < pattern.length && pattern[i] == '^') i++
+    var depth = 1
+    var first = true
+    while (i < pattern.length && depth > 0) {
+        val step = charClassStep(pattern, i, first)
+        if (step == CLASS_UNTERMINATED) return pattern.length
+        if (step < 0) {
+            depth++
+            i -= step
+        } else if (step == 0) {
+            depth--
+            i++
+        } else {
+            i += step
+        }
+        first = false
+    }
+    return if (depth == 0) i else pattern.length
+}
+
+/**
+ * 字符类内单字符步进编码：正数 = 前进 N；负数 = 嵌套 `[`（前进 -N 且深度 +1）；
+ * 0 = 闭合 `]`（前进 1 且深度 -1）；[CLASS_UNTERMINATED] = POSIX 类未闭合。
+ */
+private fun charClassStep(pattern: String, i: Int, first: Boolean): Int {
+    val c = pattern[i]
+    val hasNext = i + 1 < pattern.length
+    return when {
+        c == '\\' -> 2
+        first && c == ']' -> 1
+        c == '[' && hasNext && pattern[i + 1] == ':' -> {
+            val end = pattern.indexOf(":]", i + 2)
+            if (end < 0) CLASS_UNTERMINATED else end + 2 - i
+        }
+        c == '[' && hasNext -> -1
+        c == ']' -> 0
+        else -> 1
+    }
+}
+
+private fun skipGroupComment(pattern: String, i: Int): Int {
+    val close = pattern.indexOf(')', i + NON_CAP_PREFIX_LEN)
+    return if (close < 0) pattern.length else close + 1
+}
+
+private fun skipFlagGroup(pattern: String, i: Int): Int {
+    var j = i + 2
+    while (j < pattern.length && pattern[j] != ':' && pattern[j] != ')') j++
+    return if (j < pattern.length) j + 1 else pattern.length
+}
+
+/** 扫描模式串建立 .NET→Java 组号映射（按 `(` 结构分派，单次线性扫描）。 */
+private class DotNetGroupMapBuilder {
+    private val unnamed = ArrayList<Int>()
+    private val namedOrder = ArrayList<Pair<String, Int>>()
+    private var javaIdx = 1
+
+    fun build(pattern: String): DotNetGroupMap {
+        var i = 0
+        while (i < pattern.length) {
+            i = scanUnit(pattern, i)
+        }
+        return finish()
+    }
+
+    private fun scanUnit(pattern: String, i: Int): Int {
+        val c = pattern[i]
+        return when {
+            c == '\\' -> skipEscape(pattern, i)
+            c == '[' -> skipCharClass(pattern, i)
+            c == '(' -> scanGroup(pattern, i)
+            else -> i + 1
+        }
+    }
+
+    private fun scanGroup(pattern: String, i: Int): Int = when {
+        i + 1 >= pattern.length -> i + 1
+        pattern[i + 1] != '?' -> {
+            unnamed.add(javaIdx)
+            javaIdx++
+            i + 1
+        }
+        else -> scanSpecialGroup(pattern, i)
+    }
+
+    private fun scanSpecialGroup(pattern: String, i: Int): Int {
+        if (i + 2 >= pattern.length) return i + 2
+        return when (pattern[i + 2]) {
+            ':', '=', '!', '>' -> i + NON_CAP_PREFIX_LEN
+            '<' -> scanAngleGroup(pattern, i)
+            '#' -> skipGroupComment(pattern, i)
+            '(' -> i + NON_CAP_PREFIX_LEN
+            else -> skipFlagGroup(pattern, i)
+        }
+    }
+
+    private fun scanAngleGroup(pattern: String, i: Int): Int {
+        val close = pattern.indexOf('>', i + NON_CAP_PREFIX_LEN)
+        val lookbehind = i + NON_CAP_PREFIX_LEN < pattern.length &&
+            (pattern[i + NON_CAP_PREFIX_LEN] == '=' || pattern[i + NON_CAP_PREFIX_LEN] == '!')
+        return when {
+            lookbehind -> i + LOOKBEHIND_PREFIX_LEN
+            close < 0 -> i + 2
+            else -> {
+                registerNamed(pattern.substring(i + NON_CAP_PREFIX_LEN, close))
+                close + 1
+            }
+        }
+    }
+
+    private fun registerNamed(name: String) {
+        if (namedOrder.none { it.first == name }) namedOrder.add(name to javaIdx)
+        javaIdx++
+    }
+
+    private fun finish(): DotNetGroupMap {
+        val unnamedCount = unnamed.size
+        val total = 1 + unnamedCount + namedOrder.size
+        val toJava = IntArray(total)
+        for (k in unnamed.indices) toJava[1 + k] = unnamed[k]
+        for (k in namedOrder.indices) toJava[1 + unnamedCount + k] = namedOrder[k].second
+        val named = HashMap<String, Int>(namedOrder.size * 2)
+        for ((name, jIdx) in namedOrder) named[name] = jIdx
+        return DotNetGroupMap(toJava, named)
+    }
+}
+
+/**
+ * .NET `Regex.Replace(input, replacement)` 的**替换语言**（substitution）片段。
+ * 一次 REPLACE 调用只用 [parseReplacement] 解析一次模板，所有匹配复用同一份片段
+ * （原实现每个匹配都重扫替换串并新建 StringBuilder）。[ReplToken.Group] 存的是
+ * **Java Matcher 组下标**（已按 [DotNetGroupMap] 从 .NET 组号/组名转换）。
+ */
+private sealed class ReplToken {
+    class Lit(val text: String) : ReplToken()
+    class Group(val index: Int) : ReplToken()
+    object WholeMatch : ReplToken()
+    object Prefix : ReplToken()
+    object Suffix : ReplToken()
+    object Input : ReplToken()
+    object LastGroup : ReplToken()
+}
 
 /**
  * .NET `Regex.Replace(input, replacement)` 的**替换语言**（substitution）展开。
@@ -1047,81 +1242,167 @@ internal fun dotNetRegex(pattern: String): Regex =
  * 于是 `$&` / `$$` / `$` 反引号 / `$'` / `$_` / `$+` / `${名}` / `$N` 全是语法；
  * JDK 的 `Matcher` 方言不同（`$&`、`$`` 等直接抛 IllegalArgumentException），故自己展开。
  *
- * 语法（本机 dotnet 8.0.421 net8.0 实测，20 条向量见 `StringPatchSpecTest`）：
- * - `$$` → `$`；`$&` → 整个匹配；`$0` / `${0}` → 整个匹配
+ * 语法（本机 dotnet 8.0.425 net8.0 实测）：
+ * - `$$` → `$`；`$&` / `$0` / `${0}` → 整个匹配
  * - `$` + 反引号 → 匹配**左侧**的整段原文；`$'` → 右侧；`$_` → 整段原文
- * - `$+` → 最后一个成功捕获的组（一个捕获组都没有时 .NET 回落到整个匹配）
- * - `$N` / `$NN` / `${N}` → 第 N 组；数字组号**整段解析、不逐位回退**（`$10` 只有 1 组 ⇒ 原样）
- * - `${名}` → 命名组；名字不存在、`}` 未闭合、`${}` 空名 ⇒ 整段原样输出
+ * - `$+` → **编号最大的捕获组**（未参与匹配为空串；无捕获组时回落到整个匹配）
+ * - `$N` / `${N}` → 第 N 组；数字为纯 ASCII 数字（允许前导零），整段解析、不逐位回退
+ *   （`$10` 只有 1 组 ⇒ 原样）；超过 Int32 上限在模板解析期即失败
+ * - `${名}` → 命名组；组存在但未参与匹配 ⇒ 空串；名字不存在 / `}` 未闭合 / `${}` ⇒ 原样输出
  * - `\` 没有转义语义；`$` 后跟其它字符 ⇒ `$` 原样
  */
-private fun dotNetExpand(input: String, m: MatchResult, replacement: String): String = buildString {
-    val groups = m.groups
-    var i = 0
-    while (i < replacement.length) {
+private class ReplacementParser(
+    private val replacement: String,
+    private val meta: DotNetGroupMap,
+) {
+    private val out = ArrayList<ReplToken>()
+    private val lit = StringBuilder()
+
+    fun parse(): MutableList<ReplToken> {
+        var i = 0
+        while (i < replacement.length) i = scanUnit(i)
+        flushLit()
+        return out
+    }
+
+    private fun flushLit() {
+        if (lit.isNotEmpty()) {
+            out.add(ReplToken.Lit(lit.toString()))
+            lit.setLength(0)
+        }
+    }
+
+    private fun emit(token: ReplToken) {
+        flushLit()
+        out.add(token)
+    }
+
+    private fun scanUnit(i: Int): Int {
         val c = replacement[i]
-        if (c != '$') {
-            append(c)
-            i++
-            continue
+        if (c != '$' || i + 1 >= replacement.length) {
+            lit.append(c)
+            return i + 1
         }
-        if (i + 1 >= replacement.length) {
-            append('$')
-            i++
-            continue
+        return scanDollar(i)
+    }
+
+    private fun scanDollar(i: Int): Int = when (replacement[i + 1]) {
+        '$' -> { lit.append('$'); i + 2 }
+        '&' -> { emit(ReplToken.WholeMatch); i + 2 }
+        '`' -> { emit(ReplToken.Prefix); i + 2 }
+        '\'' -> { emit(ReplToken.Suffix); i + 2 }
+        '_' -> { emit(ReplToken.Input); i + 2 }
+        '+' -> { emit(ReplToken.LastGroup); i + 2 }
+        '{' -> scanBrace(i)
+        else -> scanOtherToken(i, replacement[i + 1])
+    }
+
+    private fun scanOtherToken(i: Int, next: Char): Int = when {
+        next in '0'..'9' -> scanDigits(i)
+        else -> {
+            lit.append('$')
+            i + 1
         }
-        when (val n = replacement[i + 1]) {
-            '$' -> { append('$'); i += 2 }
-            '&' -> { append(m.value); i += 2 }
-            '`' -> { append(input.substring(0, m.range.first)); i += 2 }
-            '\'' -> { append(input.substring(m.range.last + 1)); i += 2 }
-            '_' -> { append(input); i += 2 }
-            '+' -> {
-                var last = m.value
-                for (g in 1 until groups.size) {
-                    val gr = groups[g] ?: continue
-                    if (gr.range != IntRange.EMPTY) last = gr.value
-                }
-                append(last)
-                i += 2
-            }
-            '{' -> {
-                val close = replacement.indexOf('}', i + 2)
-                if (close < 0) {
-                    append(replacement.substring(i))
-                    i = replacement.length
-                } else {
-                    val body = replacement.substring(i + 2, close)
-                    val num = body.toIntOrNull()
-                    val captured: String? = when {
-                        body.isEmpty() -> null
-                        num != null -> if (num in 0 until groups.size) groups[num]?.value ?: "" else null
-                        else -> runCatching { m.groups[body] }.getOrNull()?.let { gr -> gr.value ?: "" }
-                    }
-                    if (captured == null) append(replacement.substring(i, close + 1)) else append(captured)
-                    i = close + 1
-                }
-            }
-            in '0'..'9' -> {
-                var j = i + 1
-                while (j < replacement.length && replacement[j].isDigit()) j++
-                val num = replacement.substring(i + 1, j).toIntOrNull()
-                if (num != null && num < groups.size) {
-                    append(groups[num]?.value ?: "")
-                    i = j
-                } else {
-                    append(replacement.substring(i, j))
-                    i = j
-                }
-            }
-            else -> { append('$'); i++ }
+    }
+
+    private fun scanBrace(i: Int): Int {
+        val close = replacement.indexOf('}', i + 2)
+        if (close < 0) {
+            lit.append(replacement, i, replacement.length)
+            return replacement.length
+        }
+        val body = replacement.substring(i + 2, close)
+        val raw = replacement.substring(i, close + 1)
+        if (body.isEmpty()) {
+            lit.append(raw)
+        } else {
+            emitNamedOrNumbered(body, raw)
+        }
+        return close + 1
+    }
+
+    private fun emitNamedOrNumbered(body: String, raw: String) {
+        if (allAsciiDigits(body)) {
+            val num = parseGroupNumber(body)
+            if (num < meta.count) emit(ReplToken.Group(meta.toJava[num])) else lit.append(raw)
+        } else {
+            val javaIdx = meta.named[body]
+            if (javaIdx != null) emit(ReplToken.Group(javaIdx)) else lit.append(raw)
+        }
+    }
+
+    private fun scanDigits(i: Int): Int {
+        var j = i + 1
+        while (j < replacement.length && replacement[j] in '0'..'9') j++
+        val num = parseGroupNumber(replacement.substring(i + 1, j))
+        if (num < meta.count) emit(ReplToken.Group(meta.toJava[num])) else lit.append(replacement, i, j)
+        return j
+    }
+}
+
+private fun allAsciiDigits(s: String): Boolean {
+    for (i in s.indices) {
+        if (s[i] !in '0'..'9') return false
+    }
+    return true
+}
+
+/** 纯数字组号 → Int；超过 Int32 上限时与 .NET 同口径在模板解析期失败（归 CodeEE 诊断）。 */
+private fun parseGroupNumber(digits: String): Int {
+    var v = 0L
+    for (i in digits.indices) {
+        v = v * DECIMAL_RADIX + (digits[i] - '0')
+        if (v > Int.MAX_VALUE) throw CodeEE("REPLACE函数: 替换串中的组号超出上限($digits)")
+    }
+    return v.toInt()
+}
+
+private fun appendGroup(sb: StringBuilder, s: String, m: Matcher, index: Int) {
+    if (index == 0) {
+        sb.append(s, m.start(), m.end())
+        return
+    }
+    val start = m.start(index)
+    if (start >= 0) sb.append(s, start, m.end(index))
+}
+
+private fun appendToken(
+    sb: StringBuilder,
+    s: String,
+    m: Matcher,
+    token: ReplToken,
+    meta: DotNetGroupMap,
+) {
+    when (token) {
+        is ReplToken.Lit -> sb.append(token.text)
+        is ReplToken.Group -> appendGroup(sb, s, m, token.index)
+        ReplToken.WholeMatch -> sb.append(s, m.start(), m.end())
+        ReplToken.Prefix -> sb.append(s, 0, m.start())
+        ReplToken.Suffix -> sb.append(s, m.end(), s.length)
+        ReplToken.Input -> sb.append(s)
+        ReplToken.LastGroup -> {
+            if (meta.count <= 1) sb.append(s, m.start(), m.end())
+            else appendGroup(sb, s, m, meta.toJava[meta.count - 1])
         }
     }
 }
 
-/** 按 .NET 替换语言展开后替换（每个匹配一次展开，展开结果**不再二次展开**）。spec: :5687 */
-private fun replaceExpanded(regex: Regex, s: String, replacement: String): String =
-    regex.replace(s) { m -> dotNetExpand(s, m, replacement) }
+/** 按 .NET 替换语言展开后替换（每个匹配复用预解析模板，展开结果**不再二次展开**）。spec: :5687 */
+private fun replaceExpanded(regex: Regex, s: String, replacement: String): String {
+    val meta = dotNetGroupMap(regex.pattern)
+    val tokens = ReplacementParser(replacement, meta).parse()
+    val m = regex.toPattern().matcher(s)
+    if (!m.find()) return s
+    val sb = StringBuilder(s.length)
+    var last = 0
+    do {
+        sb.append(s, last, m.start())
+        for (t in tokens) appendToken(sb, s, m, t, meta)
+        last = m.end()
+    } while (m.find())
+    sb.append(s, last, s.length)
+    return sb.toString()
+}
 
 private fun compileReplaceRegex(from: String): Regex =
     try {
@@ -1168,9 +1449,25 @@ private fun replaceRef(c: BuiltinContext, e: List<Expr?>): String {
     ) {
         throw badReplaceArray()
     }
-    val items = List(c.store.getLength(ref.name)) { c.store.readStr(ref.name, longArrayOf(it.toLong())) }
+    // spec: Creator.Method.cs:6392-6415 —— 仅在匹配回调内按需取 `items[idx++]`，不预读整表
+    val len = c.store.getLength(ref.name)
+    val idxBuf = LongArray(1)
+    val m = regex.toPattern().matcher(s)
+    if (!m.find()) return s
+    val sb = StringBuilder(s.length)
+    var last = 0
     var idx = 0
-    return regex.replace(s) { if (idx < items.size) items[idx++] else "" }
+    do {
+        sb.append(s, last, m.start())
+        if (idx < len) {
+            idxBuf[0] = idx.toLong()
+            sb.append(c.store.readStr(ref.name, idxBuf))
+            idx++
+        }
+        last = m.end()
+    } while (m.find())
+    sb.append(s, last, s.length)
+    return sb.toString()
 }
 
 // ---------------------------------------------------------------------------
@@ -1180,51 +1477,68 @@ private fun replaceRef(c: BuiltinContext, e: List<Expr?>): String {
 private fun badRegexMatchArray(): CodeEE =
     CodeEE("函数 REGEXPMATCH 的第 4 个参数必须是 1 维字符串数组变量")
 
-/** 组数含 0 组（对应 .NET Regex.GetGroupNumbers().Length）。 */
-private fun regexGroupCount(regex: Regex): Int = regex.toPattern().matcher("").groupCount() + 1
+/** 组数含 0 组（对应 .NET Regex.GetGroupNumbers().Length；组号按 .NET 规则映射到 Java 下标）。 */
+private fun regexGroupCount(regex: Regex): Int = dotNetGroupMap(regex.pattern).count
 
-private fun regexMatches(s: String, pattern: String): Pair<Regex, List<MatchResult>> {
-    val regex = try {
-        dotNetRegex(pattern)
-    } catch (e: Exception) {
-        // spec: FunctionMethodCreator.cs:1002-1005 —— InvalidRegexArg（zhs emuera-zhs.xml:297）
-        throw CodeEE("REGEXPMATCH函数: 第2参数无法解析为正则表达式: ${e.message}")
-    }
-    return regex to regex.findAll(s).toList()
+private fun compileRegexpMatch(pattern: String): Regex = try {
+    dotNetRegex(pattern)
+} catch (e: IllegalArgumentException) {
+    // spec: FunctionMethodCreator.cs:1002-1005 —— InvalidRegexArg（zhs emuera-zhs.xml:297）
+    val err = CodeEE("REGEXPMATCH函数: 第2参数无法解析为正则表达式: ${e.message}")
+    err.initCause(e)
+    throw err
 }
 
-/** 组值按“匹配序 × 组序（含 0 组）”平铺；超出目标数组长度即停（spec: :1015-1031 Output）。 */
-private fun writeMatchGroups(
+/** 只计数（2 参形态 / 开关为 0 形态）：单遍 Matcher，不物化 List<MatchResult>。 */
+private fun countRegexpMatches(regex: Regex, s: String): Int {
+    val m = regex.toPattern().matcher(s)
+    var n = 0
+    while (m.find()) n++
+    return n
+}
+
+/**
+ * 单遍扫描并写组值：计数与按「匹配序 × 组序（0..组数-1）」平铺写出同时完成，
+ * 超出目标数组长度即停止写值（仍继续计数到全部匹配结束）。
+ * spec: Creator.Method.cs:886-899 Output —— 组值序 = GetGroupNames() 顺序（即 0..N 递增）。
+ */
+private fun scanAndWriteMatchGroups(
     c: BuiltinContext,
     regex: Regex,
-    matches: List<MatchResult>,
+    s: String,
     dest: String,
     cap: Int,
-) {
+): Int {
+    val meta = dotNetGroupMap(regex.pattern)
+    val m = regex.toPattern().matcher(s)
+    val idxBuf = LongArray(1)
+    var matches = 0
     var n = 0
-    for (m in matches) {
-        for (g in 0 until regexGroupCount(regex)) {
-            if (n >= cap) return
-            c.store.writeStr(dest, longArrayOf(n.toLong()), m.groups[g]?.value ?: "")
-            n++
+    while (m.find()) {
+        matches++
+        if (n < cap) {
+            var g = 0
+            while (g < meta.count && n < cap) {
+                idxBuf[0] = n.toLong()
+                c.store.writeStr(dest, idxBuf, m.group(meta.toJava[g]) ?: "")
+                n++
+                g++
+            }
         }
     }
+    return matches
 }
 
 /** 值路径：2 参只计数；3 参非 0 时写 RESULT:1（组数）与 RESULTS（spec: :1045-1054）。 */
 private fun regexMatchValue(c: BuiltinContext, a: List<Value?>): Long {
-    val (regex, matches) = regexMatches(
-        requiredStrArg(a, 0, "REGEXPMATCH"),
-        requiredStrArg(a, 1, "REGEXPMATCH"),
-    )
+    val s = requiredStrArg(a, 0, "REGEXPMATCH")
+    val regex = compileRegexpMatch(requiredStrArg(a, 1, "REGEXPMATCH"))
     if (a.size >= 4) throw CodeEE("函数 REGEXPMATCH 的第 3/4 个参数必须是变量引用（需要引用参数路径）")
     if (a.size >= 3 && optInt(a, 2, 0) != 0L) {
         c.store.writeInt("RESULT", longArrayOf(1), regexGroupCount(regex).toLong())
-        if (matches.isNotEmpty()) {
-            writeMatchGroups(c, regex, matches, "RESULTS", c.store.getLength("RESULTS"))
-        }
+        return scanAndWriteMatchGroups(c, regex, s, "RESULTS", c.store.getLength("RESULTS")).toLong()
     }
-    return matches.size.toLong()
+    return countRegexpMatches(regex, s).toLong()
 }
 
 /**
@@ -1240,16 +1554,17 @@ private fun regexMatchRef(c: BuiltinContext, e: List<Expr?>): Long {
     // 必填位空缺 → 装载期 ArgCanNotBeNull 文案（spec: FunctionMethod.cs:195-205，见 [replaceRef]）。
     fun arg(i: Int): String =
         sv(e[i]?.toValue(c) ?: throw CodeEE("REGEXPMATCH函数: 第${i + 1}个参数不能省略"))
-    val (regex, matches) = regexMatches(arg(0), arg(1))
+    val s = arg(0)
+    val regex = compileRegexpMatch(arg(1))
     if (e.size == 3) {
         // spec: :1047-1054 —— 第 3 参非 0 时 RESULT_ARRAY[1] = 组数（含 0 组），RESULTS 接组值
         if ((e[2]?.getIntValue(c) ?: 0L) != 0L) {
             c.store.writeInt("RESULT", longArrayOf(1), regexGroupCount(regex).toLong())
-            if (matches.isNotEmpty()) {
-                writeMatchGroups(c, regex, matches, "RESULTS", c.store.getLength("RESULTS"))
-            }
+            return scanAndWriteMatchGroups(c, regex, s, "RESULTS", c.store.getLength("RESULTS")).toLong()
         }
-    } else if (e.size == 4) {
+        return countRegexpMatches(regex, s).toLong()
+    }
+    if (e.size == REGEXPMATCH_MAX_ARGS) {
         val countRef = e[2] as? VarRef
             ?: throw CodeEE("函数 REGEXPMATCH 的第 3 个参数必须是整数变量")
         val idx = LongArray(countRef.indices.size) { countRef.indices[it].getIntValue(c) }
@@ -1261,17 +1576,9 @@ private fun regexMatchRef(c: BuiltinContext, e: List<Expr?>): Long {
         ) {
             throw badRegexMatchArray()
         }
-        if (matches.isNotEmpty()) {
-            writeMatchGroups(c, regex, matches, arrRef.name, c.store.getLength(arrRef.name))
-        }
-    } else if (e.size == 3 && (e[2]?.getIntValue(c) ?: 0L) != 0L) {
-        // 3 参开关非 0：与值路径 [regexMatchValue] 同一副作用的同一份口径（spec: :1047-1054）
-        c.store.writeInt("RESULT", longArrayOf(1), regexGroupCount(regex).toLong())
-        if (matches.isNotEmpty()) {
-            writeMatchGroups(c, regex, matches, "RESULTS", c.store.getLength("RESULTS"))
-        }
+        return scanAndWriteMatchGroups(c, regex, s, arrRef.name, c.store.getLength(arrRef.name)).toLong()
     }
-    return matches.size.toLong()
+    return countRegexpMatches(regex, s).toLong()
 }
 
 // ---------------------------------------------------------------------------

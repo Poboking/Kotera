@@ -651,6 +651,47 @@ class LineBufferConsoleSink(
     // 这一把监视器、还是 `toList` 这一段，只是把表达式体拆成块体，好让记录点落在监视器
     // **外侧**（LockWatch 类 KDoc 的叶锁不变式）。未挂载时 watch == null ⇒ 不取时钟、
     // 不进 LockWatch、零分配；tag = 本次拷出的行数（回答「UI 线程这一次快照搬了多少行才卡住」）。
+    /**
+     * 外部内核帧整表注入（Rust VM 桥专用）：原子替换显示行表，同步刷新
+     * [clientWidth]、[publishedLines]、[publishedOptions] 与 [revision]，并触发 [onFramePublished]。
+     * 外部内核已完成折行、段切分与按钮区间落列，本方法不再做二次排版。
+     */
+    fun applyExternalFrame(newLines: List<DisplayLine>, newClientWidth: Int = clientWidth) {
+        publishGateOpen = true
+        gateDirty = false
+        val effectiveWidth = if (newClientWidth > 0) newClientWidth else clientWidth
+        if (newLines == publishedLines && effectiveWidth == clientWidth) {
+            // 内容与列宽均未变（如 Rust 时间片停在冻结段内反复回读同一已发布快照帧）：
+            // 不 bump revision、不触发整表折行重排与重绘，只保持 displayLines 与之一致。
+            synchronized(displayLines) {
+                if (displayLines != newLines) {
+                    displayLines.clear()
+                    displayLines.addAll(newLines)
+                }
+            }
+            return
+        }
+        // 零临时分配求最大世代：旧实现 latMap 每帧新建整页按钮列表并 maxOfOrNull，纯浪费。
+        var maxGen: Long? = null
+        for (line in newLines) {
+            for (b in line.buttons) {
+                if (maxGen == null || b.generation > maxGen) maxGen = b.generation
+            }
+        }
+        synchronized(displayLines) {
+            if (newClientWidth > 0) clientWidth = newClientWidth
+            displayLines.clear()
+            displayLines.addAll(newLines)
+            // 外部整页替换：世代随本页按钮直接更新（允许回退到更小世代，防旧世代滞留导致选项为空）。
+            if (maxGen != null) lastButtonGeneration = maxGen
+        }
+        optionsDirty = true
+        publishedLines = newLines.toList()
+        publishOptionsIfDirty()
+        revision++
+        fireFramePublished()
+    }
+
     fun lines(): List<DisplayLine> {
         val watch = LockWatch.handleOrNull()
         val enterNs = if (watch === null) 0L else System.nanoTime()
@@ -2223,6 +2264,8 @@ class LineBufferConsoleSink(
             // lines()）。帧闸关闭（REDRAW 0 / 让出边界冻结）时只记脏：CLEARLINE 的逐行摘除
             // 中间态不发布，等解冻一次性上屏（原版 None 态 paint 早退，EmueraConsole.cs:1738-1741）。
             if (deleteRowsLocked(effective)) {
+                // CLEARLINE 先删后印段标记：整帧发布前禁止页中保活外发半页残帧（见字段 KDoc）。
+                clearLineDeletedInSegment = true
                 // 行集变了 ⇒ 帧口径的选项快照也要重算（与 revision 同一发布点，见 [publishedOptions]）。
                 optionsDirty = true
                 noteVisibleWriteLocked(progressNowMs)
@@ -2483,6 +2526,18 @@ class LineBufferConsoleSink(
     private var lastProgressPublishAtMs: Long? = null
 
     /**
+     * 本冻结段自上次整帧发布（[flushGateOnce]）以来是否发生过 [deleteLine]（CLEARLINE）真删行。
+     *
+     * 根因判据：页中保活的本职是给纯追加长段（如 EVENTTRAIN 连续打印进度）推中途新日志；一旦本段
+     * 已经 CLEARLINE 把上一页删掉，说明正处于「先清后印」整页重印中途，此刻把活表抓成 [publishedLines]
+     * 必然发出缺后半页的残帧，紧接着的让出整帧又会把它顶回去——两帧交替上屏就是每拍上下跳
+     * （动态地图 qol_MAP.ERB $MAP_LOOP：画完地图到物件データ算完之间产生 >150ms 静默）。
+     * 纯打印缓冲未落盘的临时行合并不走公开 [deleteLine]，不误伤普通 PRINTN 续写。
+     * 只由 VM 线程读写；整帧发布点清零。
+     */
+    private var clearLineDeletedInSegment: Boolean = false
+
+    /**
      * REPLICA 档键入回显那一笔可见写的序号（null = 没有待清的回显）。页中保活不得把
      * 「只有回显、脚本随后就 CLEARLINE」的中间态单独发布出去（[printEchoLine] 的发布
      * 相位契约）；回显之后一旦有新的可见写，序号越过它，保活恢复正常。只由 VM 线程读写。
@@ -2557,9 +2612,10 @@ class LineBufferConsoleSink(
      * 3. 最近一笔可见写仍是 [printEchoLine] 的回显行（[echoOnlySerial] 未被后续写越过）
      *    ⇒ no-op：回显必须与脚本随后的 CLEARLINE／重印在同一个发布边界成帧，不能被
      *    页中保活提前单发；
-     * 4. 距 [lastVisibleWriteAtMs] 不足 [PROGRESS_QUIET_MS] ⇒ no-op。静默期是为了避开
-     *    `CLEARLINE` 之后、重印到一半的中间态：原版长链里最常见的可见动作正是
-     *    「清行 → 再打印」，只按脏标发布会在清空那一瞬抓到一个空帧。
+     * 4. 本冻结段发生过 [deleteLine]（CLEARLINE）删行 ⇒ no-op（[clearLineDeletedInSegment]）：
+     *    先清后印的重印中途抓到的是缺后半页的半页残帧，紧接的让出整帧会把它顶回去，造成交替抖屏；
+     *    150ms 静默在慢机上跨不过物件データ式计算段，挡不住重印中间态，重印原子性由本判据负责；
+     * 5. 距 [lastVisibleWriteAtMs] 不足 [PROGRESS_QUIET_MS] ⇒ no-op（避开连续打印爆发段中间）。
      * 另外按 [PROGRESS_MIN_INTERVAL_MS] 节流：两次页中发布之间至少隔这么久，长链里
      * 每秒最多两帧，渲染层不会因为保活而高频重画。
      *
@@ -2572,6 +2628,7 @@ class LineBufferConsoleSink(
      */
     override fun publishProgressFrame() {
         if (publishGateOpen) return
+        if (clearLineDeletedInSegment) return
         val nowMs = progressClockMs()
         val serial = visibleWriteSerial
         if (serial <= lastPublishedVisibleSerial) return
@@ -2663,6 +2720,8 @@ class LineBufferConsoleSink(
      * 选项快照与 [revision] 在这里**同一刻**发布（见 [publishedOptions]）。
      */
     private fun flushGateOnce() {
+        // 每次整帧发布边界都标志一段新起点：上一段是否 CLEARLINE 过不再约束下一段。
+        clearLineDeletedInSegment = false
         // 逃生阀（frameGateEnabled=false）：闸恒开、写侧每次可见写已同步 [publishedLines]，
         // [frameSnapshot] 恒等于活表 —— 这条口径逐字不变，故不在这里抓帧。
         if (!frameGateEnabled) {
@@ -4016,6 +4075,9 @@ class LineBufferConsoleSink(
     ) {
         val sb = StringBuilder()
 
+        fun sameStyle(kind: Kind, fore: Int, style: Int, font: String): Boolean =
+            this.kind == kind && this.fore == fore && this.style == style && this.font == font
+
         fun build(): Segment = Segment(sb.toString(), fore, style, font, kind, htmlOption)
     }
 
@@ -4084,6 +4146,32 @@ class LineBufferConsoleSink(
             } else {
                 val b = SegBuilder(kind, fore, style, font)
                 b.sb.append(text)
+                segs.add(b)
+            }
+            col += width
+        }
+
+        /** [TextSpan] 区间排版：直接 append 源串切片，排版热循环免逐码位 substring 分配。 */
+        fun putRange(span: TextSpan, start: Int, end: Int, width: Int) {
+            val last = segs.lastOrNull()
+            if (last != null && last.sameStyle(span.kind, span.fore, span.style, span.font)) {
+                last.sb.append(span.text, start, end)
+            } else {
+                val b = SegBuilder(span.kind, span.fore, span.style, span.font)
+                b.sb.append(span.text, start, end)
+                segs.add(b)
+            }
+            col += width
+        }
+
+        /** [ButtonSpan] 区间排版（样式 Kind 固定为 [Kind.BUTTON]），语义同 [put]。 */
+        fun putRange(span: ButtonSpan, start: Int, end: Int, width: Int) {
+            val last = segs.lastOrNull()
+            if (last != null && last.sameStyle(Kind.BUTTON, span.fore, span.style, span.font)) {
+                last.sb.append(span.text, start, end)
+            } else {
+                val b = SegBuilder(Kind.BUTTON, span.fore, span.style, span.font)
+                b.sb.append(span.text, start, end)
                 segs.add(b)
             }
             col += width
@@ -4829,7 +4917,7 @@ class LineBufferConsoleSink(
                         // SETFONT 的宽度口径：按本段自己的字体问尺，不再一律走静态 CP932 网格。
                         val w = fontWidth.codePointCells(cp, span.font)
                         if (!nobr && width > 0 && cur.col > 0 && cur.col + w > width) newRow()
-                        cur.put(span.text.substring(i, i + n), w, span.kind, span.fore, span.style, span.font)
+                        cur.putRange(span, i, i + n, w)
                         i += n
                     }
                 }
@@ -4881,7 +4969,7 @@ class LineBufferConsoleSink(
                             newRow()
                         }
                         if (start < 0) start = cur.col
-                        cur.put(span.text.substring(i, i + n), w, Kind.BUTTON, span.fore, span.style, span.font)
+                        cur.putRange(span, i, i + n, w)
                         i += n
                     }
                     if (start >= 0) {
@@ -5459,8 +5547,9 @@ class LineBufferConsoleSink(
         const val DEFAULT_FONT_NAME = "ＭＳ ゴシック"
 
         /**
-         * 页中保活的静默期（毫秒）：距最近一次可见写不足该值就不抓新快照。目的是避开
-         * `CLEARLINE` 之后、重印到一半的中间态（原版长链最常见的可见动作是「清行 → 再打印」）。
+         * 页中保活的静默期（毫秒）：距最近一次可见写不足该值就不抓新快照，避开连续打印爆发段中间。
+         * 先清后印（CLEARLINE）段的整页重印中间态由 [clearLineDeletedInSegment] 单独整段拦截，
+         * 不再指望「静默 150ms」分辨重印是否画完（慢机上物件データ一次计算就会静默超 150ms）。
          */
         const val PROGRESS_QUIET_MS = 150L
 
