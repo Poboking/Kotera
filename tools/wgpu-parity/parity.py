@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P4-3 对拍驱动：生产编码器 → `.fir` → `eratw-desktop`（wgpu）→ 逐通道比较。
+"""P4-3 对拍驱动：生产编码器 → `.fir` → `fir-render`（wgpu 离屏）→ 逐通道比较。
 
 一条命令跑完全部场景，产出 `parity-report.md` / `parity-report.json` / 每场景差异图。
 
@@ -53,6 +53,8 @@ class Scene:
     glyphs: list[str] = field(default_factory=lambda: ["bitmap", "text"])
     # 焦点按钮的值（指针停在这颗按钮上）：空 = 无焦点。场景据此走生产命中链反查落点。
     focus: str = ""
+    # 单场景像素闸门容差（只有 `max(channel diff) <= tolerance` 才判绿）。
+    tolerance: int = TOLERANCE
 
 
 SCENES: list[Scene] = [
@@ -66,6 +68,13 @@ SCENES: list[Scene] = [
     Scene("btn-focus", 40, 23, 24, "Saitamaar", scene="buttons", glyphs=["bitmap"], focus="5"),
     # 按下（桌面无独立按下带：按下 = 指针就在按钮上，同 `ConsoleFrame.previousFocus` 口径）。
     Scene("btn-press", 40, 23, 24, "Saitamaar", scene="buttons", glyphs=["bitmap"], focus="1"),
+    # 渲染原语整屏像素参考（WGPU-VERIFY-01）：每类一个 256×192 场景，无文本（不依赖字形光栅）。
+    # 容差来自实测残差：img-scale/gradient 是双线性与渐变插值的 GPU 8-bit 舍入（≤2）；
+    # rounded 在 r=6 小圆角上解析切平面面积与圆弧二阶误差（≤3）；divmix 同 rounded（≤2）。
+    Scene("img-scale", 20, 10, 24, "Saitamaar", scene="images", glyphs=["bitmap"], tolerance=2),
+    Scene("rounded", 20, 10, 24, "Saitamaar", scene="rounded", glyphs=["bitmap"], tolerance=3),
+    Scene("gradient", 20, 10, 24, "Saitamaar", scene="gradient", glyphs=["bitmap"], tolerance=2),
+    Scene("divmix", 20, 10, 24, "Saitamaar", scene="divmix", glyphs=["bitmap"], tolerance=2),
 ]
 
 
@@ -76,13 +85,19 @@ def desktop_exe() -> Path:
         if p.is_file():
             return p
         sys.exit(f"{DESKTOP_ENV}={env} 不是文件")
+    # K11：旧 Rust crate `desktop`（bin `eratw-desktop`）已退役，FIR 离屏渲染迁到
+    # `eratw-tools` 的 `fir-render` bin（旗标兼容 --fir/--offscreen/--shot/--assets/--geom-out）。
+    # 环境变量名 ERATW_DESKTOP_EXE 保留（外部 CI/本机覆盖仍有效），值指向 fir-render 可执行文件。
     for cand in [
-        ROOT / "crates" / "target" / "release" / "eratw-desktop.exe",
-        ROOT / "crates" / "target" / "release" / "eratw-desktop",
+for cand in [
+        ROOT / "crates" / "target" / "release" / "fir-render.exe",
+        ROOT / "crates" / "target" / "release" / "fir-render",
+        ROOT / "crates" / "target" / "debug" / "fir-render.exe",
+        ROOT / "crates" / "target" / "debug" / "fir-render",
     ]:
         if cand.is_file():
             return cand
-    sys.exit("找不到 eratw-desktop（用 ERATW_DESKTOP_EXE 指定可执行文件）")
+    sys.exit("找不到 fir-render（先 cargo build -p eratw-tools --bin fir-render --release，或用 ERATW_DESKTOP_EXE 指定）")
 
 
 def build_tool() -> None:
@@ -227,7 +242,7 @@ def run_scene(sc: Scene, glyphs: str, exe: Path, launch: Path) -> dict:
     if host.returncode != 0:
         return {"scene": sc.key, "glyphs": glyphs, "ok": False, "error": host.stderr.strip()[-2000:]}
     stats = compare(out / "reference.png", shot, out / "diff.png")
-    pixel_ok = stats["max_diff"] <= TOLERANCE
+    pixel_ok = stats["max_diff"] <= sc.tolerance
     gate_kind = "pixel" if glyphs == "bitmap" else "geometry"
     gate_ok = pixel_ok
     gate_detail: dict = {}
@@ -241,6 +256,7 @@ def run_scene(sc: Scene, glyphs: str, exe: Path, launch: Path) -> dict:
         "gate_ok": gate_ok,
         "gate_detail": gate_detail,
         "scene_kind": sc.scene,
+        "tolerance": sc.tolerance,
         "cols": sc.cols,
         "rows": sc.rows,
         "size": sc.size,
@@ -341,7 +357,7 @@ def write_report(rows: list[dict], out_dir: Path) -> int:
             if failed and d.get("fail"):
                 mark = "红：" + "；".join(d["fail"])[:160]
         else:
-            gate_txt = "pixel ≤1"
+            gate_txt = f"pixel ≤{r.get('tolerance', TOLERANCE)}"
         lines.append(
             f"| {r['scene']} | {r['glyphs']} | {r['cols']}x{r['rows']}@{r['size']} | {gate_txt} | "
             f"({r['per_channel'][0]}, {r['per_channel'][1]}, {r['per_channel'][2]}, {r['per_channel'][3]}) | "

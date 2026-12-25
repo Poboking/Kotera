@@ -45,13 +45,18 @@ fun main(args: Array<String>) {
     val frame = when (opt.scene) {
         SceneKind.TEXT -> TextGridScene(opt).build()
         SceneKind.BUTTONS -> ButtonScene(opt).build()
+        SceneKind.IMAGES -> ImagesScene().build()
+        SceneKind.ROUNDED -> RoundedScene().build()
+        SceneKind.GRADIENT -> GradientScene().build()
+        SceneKind.DIVMIX -> DivMixScene().build()
+        SceneKind.FLIP -> FlipScene().build()
     }
     val reading = ParityWriter(opt, bench, frame).write()
     println(reading.line())
 }
 
-/** 场景种类。`text` = 纯文字网格；`buttons` = 控制台按钮行（生产 DisplayList 产出）。 */
-internal enum class SceneKind { TEXT, BUTTONS }
+/** 场景种类：text/buttons 是生产文本场景；images/rounded/gradient/divmix 是渲染原语整屏像素参考。 */
+internal enum class SceneKind { TEXT, BUTTONS, IMAGES, ROUNDED, GRADIENT, DIVMIX, FLIP }
 
 /** 字形来源：`text` = v4 文本段（Rust 光栅）；`bitmap` = AWT 位图随帧上传（S0 自包含）。 */
 internal enum class GlyphMode { TEXT, BITMAP }

@@ -78,7 +78,8 @@ internal class GlyphAtlasBaker(private val bench: GlyphBench) {
                         slot.w.toFloat(),
                         slot.h.toFloat(),
                     ),
-                    z = 0,
+                    // 字形为正文层：压在背景纯色片之上、正文后 CBG（z=500 量级）之下。
+                    z = GLYPH_Z,
                     colorArgb = p.fore,
                 ),
             )
@@ -153,6 +154,7 @@ internal class GlyphAtlasBaker(private val bench: GlyphBench) {
 
     private companion object {
         const val ATLAS_NAME = "parity-glyph-atlas"
+        const val GLYPH_Z: Short = 100
         const val GAP_PX = 1
         const val MAX_ATLAS_PX = 4096
         const val RGBA_BPP = 4
