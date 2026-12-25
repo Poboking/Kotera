@@ -1,0 +1,22 @@
+
+2026年4月27日
+修复彩色文字渲染偏细问题：
+	问题描述：SETCOLOR 后 PRINT 的彩色文字视觉上比黑白文字偏细、偏虚，尤其红色/蓝色等低通道覆盖颜色最为明显。
+	根本原因：
+		1. Skia 管线中 SKPaint 设置了 SrcIn ColorFilter，将子像素抗锯齿（Subpixel AA）降级为灰度抗锯齿。彩色文字本身只有部分通道有覆盖信息，降级后精度损失更严重。
+		2. GDI 管线中 CreateSkBitmapFromGdiBitmap 将 GDI+ 的 Straight Alpha 像素直接拷贝到 Skia 的 Premultiplied Alpha SKBitmap，未做预乘转换，导致半透明边缘像素 RGB 偏高。
+		3. GDI 渲染分支在透明背景 Bitmap 上使用 ClearTypeGridFit，ClearType 依赖不透明背景进行子像素混合，透明背景上会产生黑晕。
+
+	1. 修复 ConsoleStyledString.cs：
+		- DrawTo() 和 DrawToBitmap() 中移除 SKPaint 的 SrcIn ColorFilter（paint.Color 已足够设置文字颜色，ColorFilter 多余且有害）
+		- CreateSkBitmapFromGdiBitmap() 中添加 Straight Alpha → Premultiplied Alpha 逐像素转换，跳过 alpha=0 和 alpha=255 的像素以优化性能
+		- 修正 unsafe 像素拷贝变量名：Format32bppArgb 内存顺序为 B,G,R,A，将 r/b 变量名修正为实际对应的 b/r
+		- GDI 渲染分支 TextRenderingHint 从 ClearTypeGridFit 改为：光栅字体用 SingleBitPerPixelGridFit（原汁原味像素风），非光栅字体用 AntiAliasGridFit（避免透明背景上的 ClearType 黑晕）
+
+2026年4月26日
+新增命令：HTML_PRINTC, HTML_PRINTLC，基于像素的HTML制表命令
+	原版 PRINTC / PRINTLC 基于半角字符数计算填充空格，在非等距字体或使用 FONTSTYLE 等影响字宽的操作时，制表会严重错位。HTML_PRINTC / HTML_PRINTLC 利用 HTML_PRINT 已有的像素级文本测量能力，实现精确的像素制表。
+
+见手册
+
+新增命令：SQL_ESCAPE, SQL_P_EXECUTE_NONQUERY, SQL_P_EXECUTE_READER, SQL_P_EXECUTE_SCALAR_LONG, SQL_P_EXECUTE_SCALAR_STRING，SQL参数化查询与转义函数

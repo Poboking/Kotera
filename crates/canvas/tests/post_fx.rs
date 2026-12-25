@@ -90,6 +90,31 @@ fn identity_chain_roundtrips_within_quantization() {
     );
 }
 
+/// 半透明多色叠加在 sRGB 数值空间混合：场景纹理改 Rgba8Unorm 后，恒等后处理链
+/// 与直画的差异必须仍只有 8bit 量化级差（旧 sRGB 场景会在 sdRGB 空间混合，偏差远大于 2）。
+#[test]
+fn identity_chain_preserves_srgb_blend_of_translucent_layers() {
+    let Some(mut base) = headless(64) else { return };
+    let Some(mut post) = headless(64) else { return };
+    let mut b = FrameBuilder::new(64, 64);
+    b.background(0xFF10_2040);
+    b.rect(RectInst::solid(8.0, 8.0, 40.0, 40.0, 0x80FF_8040));
+    b.rect(RectInst::solid(20.0, 20.0, 30.0, 30.0, 0x8000_FF80));
+    let bytes = b.encode();
+    let frame = Frame::decode(&bytes).expect("decode");
+    base.submit_and_wait(&frame);
+    post.set_post(PostFx {
+        grade: 1.0,
+        ..PostFx::default()
+    });
+    post.submit_and_wait(&frame);
+    let (max, over2) = max_diff(&base.read_pixels(), &post.read_pixels());
+    assert!(
+        max <= 2 && over2 == 0,
+        "半透明叠加在恒等链只允许量化级差，实际 max={max} over2={over2}"
+    );
+}
+
 #[test]
 fn bloom_bleeds_light_outside_the_box() {
     let Some(mut base) = headless(32) else { return };

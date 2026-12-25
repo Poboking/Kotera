@@ -76,7 +76,7 @@ pub struct EratwSurfaceDesc {
 }
 
 impl EratwSurfaceDesc {
-    /// 离屏档描述符（测试与 `crates/desktop` 对拍用例共用，避免手写偏移）。
+    /// 离屏档描述符（测试与 FIR 离屏渲染对拍用例共用，避免手写偏移）。
     pub fn offscreen(width_px: u32, height_px: u32) -> Self {
         Self {
             struct_size: std::mem::size_of::<Self>() as u32,

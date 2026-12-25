@@ -766,6 +766,101 @@ pub unsafe extern "C" fn eratw_host_read_pixels(
     }
 }
 
+/// CAP-00 诊断：presenter 源纹理当前尺寸（`read_presented_source_rgba` 的长度判据）。
+///
+/// # Safety
+/// `out_w` / `out_h` 必须指向可写 `u32`。
+#[no_mangle]
+pub unsafe extern "C" fn eratw_host_presented_source_size(
+    host: *mut EratwHost,
+    out_w: *mut u32,
+    out_h: *mut u32,
+) -> i32 {
+    let Some(h) = host.as_ref() else {
+        return ERATW_E_INVALID_HANDLE;
+    };
+    let r = accomplish(Some(h), "eratw_host_presented_source_size", || {
+        if out_w.is_null() || out_h.is_null() {
+            return Err(Fail::new(ERATW_E_INVALID_ARG, "尺寸输出指针为空"));
+        }
+        let inner = h.lock();
+        let canvas = inner
+            .canvas
+            .as_ref()
+            .ok_or_else(|| Fail::new(ERATW_E_INVALID_HANDLE, "画布已销毁"))?;
+        let (w, hgt) = canvas.presented_source_size().ok_or_else(|| {
+            Fail::new(ERATW_E_SURFACE, "presenter 源纹理尚未建立（先提交一帧）")
+        })?;
+        unsafe {
+            *out_w = w;
+            *out_h = hgt;
+        }
+        Ok(())
+    });
+    match r {
+        Ok(()) => ERATW_OK,
+        Err(f) => f.code,
+    }
+}
+
+/// CAP-00 诊断：显式回读 presenter 源纹理为紧凑 RGBA8（`out_len` 必须等于 `w*h*4`）。
+///
+/// 与 `read_pixels` 不同：Android surface 档同样可用（读的是画进 `presenter.source` 的离屏
+/// 场景纹理，不依赖交换链后缓冲）；调用会做一次 GPU 同步等待，生产帧路径不调用它。
+///
+/// # Safety
+/// `out` 必须指向 `out_len` 字节可写内存。
+#[no_mangle]
+pub unsafe extern "C" fn eratw_host_read_presented_source_rgba(
+    host: *mut EratwHost,
+    out: *mut u8,
+    out_len: usize,
+) -> i32 {
+    let Some(h) = host.as_ref() else {
+        return ERATW_E_INVALID_HANDLE;
+    };
+    let r = accomplish(Some(h), "eratw_host_read_presented_source_rgba", || {
+        if out.is_null() {
+            return Err(Fail::new(ERATW_E_INVALID_ARG, "读回缓冲为空"));
+        }
+        let (size, pixels) = {
+            let mut inner = h.lock();
+            let canvas = inner
+                .canvas
+                .as_mut()
+                .ok_or_else(|| Fail::new(ERATW_E_INVALID_HANDLE, "画布已销毁"))?;
+            let Some(size) = canvas.presented_source_size() else {
+                return Err(Fail::new(
+                    ERATW_E_SURFACE,
+                    "presenter 源纹理尚未建立（先提交一帧）",
+                ));
+            };
+            let pixels = canvas.read_presented_source_rgba();
+            (size, pixels)
+        };
+        let (width, height) = size;
+        let want = width as usize * height as usize * 4;
+        if out_len != want {
+            return Err(Fail::new(
+                ERATW_E_INVALID_ARG,
+                format!("out_len {out_len} != presenter 源 {width}x{height} 的 {want}"),
+            ));
+        }
+        if pixels.len() != want {
+            return Err(Fail::new(
+                ERATW_E_SURFACE,
+                format!("回读字节 {} != {want}", pixels.len()),
+            ));
+        }
+        unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), out, want) };
+        Ok(())
+    });
+    match r {
+        Ok(()) => ERATW_OK,
+        Err(f) => f.code,
+    }
+}
+
 /// 只改表面像素尺寸（画布逻辑尺寸的唯一来源是 FrameIR 帧头）。
 #[no_mangle]
 pub unsafe extern "C" fn eratw_host_resize_surface(

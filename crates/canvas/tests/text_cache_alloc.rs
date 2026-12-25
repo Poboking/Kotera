@@ -50,9 +50,9 @@ fn reset_counters() {
 fn font_bytes() -> Vec<u8> {
     std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../assets/fonts/eratw-gothic-subset.ttf"
+        "/../../render/src/main/resources/fonts/sarasa-mono-sc-subset.ttf"
     ))
-    .expect("gothic 子集必须入库")
+    .expect("Sarasa 子集必须入库")
 }
 
 fn make_spec(text: &str, id: u32) -> RunSpec<'_> {
@@ -65,17 +65,29 @@ fn make_spec(text: &str, id: u32) -> RunSpec<'_> {
         italic: false,
         letter_spacing: 0.0,
         line_height: None,
-        wrap: false,
+        wrap: 2,
         align: 0,
         max_lines: None,
+        ellipsis: false,
+        balance: false,
+        pretty: false,
+        rtl: false,
+        first_indent: 0.0,
+        hanging_indent: 0.0,
+        tab_stop: 0.0,
+        features_on: 0,
+        features_off: 0,
         vertical: false,
+        fit_box: false,
+        lcd_subpixel: false,
+        cell_advances_px: None,
     }
 }
 
 #[test]
 fn layout_cache_hit_avoids_glyph_bitmap_deep_copy() {
     let mut engine = TextEngine::new();
-    let id = engine.register_font("MS Gothic", font_bytes());
+    let id = engine.register_font("Sarasa Mono SC", font_bytes());
 
     // 预热：第一次排版真实光栅 + 插入缓存。
     let warm = engine

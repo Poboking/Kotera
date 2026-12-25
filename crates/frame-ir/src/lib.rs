@@ -151,6 +151,29 @@ pub const TEXT_RUN_SIZE: usize = 60;
 /// §17.5 注音条目定长 24 B。
 pub const RUBY_SIZE: usize = 24;
 
+/// 帧头 `flags`(@6) bit0：quad 颜色矩阵扩展块存在位（CAP-70M）。
+///
+/// 可选尾段顺序：既有段（含 dirty）→ bit0 颜色矩阵块 → bit1 文本 advances 尾段。
+/// 解码器只按置位的已知位顺序消费，未知 flags 位不单独报错（但若启用脏段/可选尾段，
+/// 帧尾必须恰好消费完）。
+pub const MATRIX_FLAG_BIT: u16 = 0x0001;
+/// 头部 `flags`（@6）bit1：文本逐格目标前进宽可选尾段存在（CAP-51/54）。
+pub const HEADER_FLAG_TEXT_ADVANCES: u16 = 1 << 1;
+/// 一条颜色矩阵 = 4 行 × 5 列 = 20 个 `f32`（80 B LE）。
+pub const COLOR_MATRIX_FLOATS: usize = 20;
+/// 一条颜色矩阵在帧内的字节长度（20 × f32 LE）。
+pub const COLOR_MATRIX_SIZE: usize = COLOR_MATRIX_FLOATS * 4;
+/// 单帧颜色矩阵条数硬上限（协议 fail-closed，超限整帧拒收）。
+pub const MAX_COLOR_MATRICES: u32 = 4096;
+/// quad 矩阵下标侧表的「无矩阵」哨兵值（u32 全 1）。
+pub const MATRIX_INDEX_NONE: u32 = u32::MAX;
+
+/// 单帧带逐格 advances 的文本 run 条数硬上限（协议层 fail-closed：超限整帧拒绝）。
+pub const MAX_TEXT_ADV_RUNS: u32 = 4096;
+
+/// 单条 run 的 advances 个数硬上限（= 该 run 码点数；超限整帧拒绝）。
+pub const MAX_TEXT_ADV_PER_RUN: u32 = 4096;
+
 /// 帧内实例的布局。**可解码布局 = v4 / v5**（v5 脏段协议见 [`DirtyRect`]）；
 /// V1/V2/V3 仅保留给历史常量与测试取证，[`Layout::of`] 不再返回它们。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -230,6 +253,10 @@ pub enum AtlasFormat {
     /// 图集页纹理恒为 Rgba8Unorm，上传时由 `atlas::to_rgba8` 补 A=255 —— 线格式
     /// 与页纹理格式的唯一换算点在那里，别在别处再按 4 B/px 假设一次。
     Msdf = 2,
+    /// LCD 亚像素字形覆盖度：RGB 三通道分别是 R/G/B 子像素覆盖率（3 B/px，无 alpha）。
+    /// 图集页仍为 Rgba8Unorm，上传时补 A=255；必须配合独立 LCD 混合管线（Color＝文字色，
+    /// 目标按通道衰减 `1 - coverage`），不能走灰度覆盖路径。
+    Subpixel = 3,
 }
 
 impl AtlasFormat {
@@ -238,6 +265,7 @@ impl AtlasFormat {
             0 => Ok(Self::Rgba8),
             1 => Ok(Self::R8),
             2 => Ok(Self::Msdf),
+            3 => Ok(Self::Subpixel),
             other => Err(FrameError::BadFormat(other)),
         }
     }
@@ -248,6 +276,7 @@ impl AtlasFormat {
             Self::Rgba8 => 4,
             // 光栅器按 channels=3 输出 w*h*3（无 alpha）；与 Rgba8 的 4 B/px 不同。
             Self::Msdf => 3,
+            Self::Subpixel => 3,
             Self::R8 => 1,
         }
     }
@@ -274,6 +303,12 @@ pub mod mode {
     pub const ROUNDED: u8 = 6;
     /// 两停点线性渐变（[quad_flags::GRADIENT]）：`uv.xyz` 是终点色、`uv.w` 是轴。
     pub const GRADIENT: u8 = 3;
+    /// 彩色字形（COLR/COLRv1/emoji）：图集是 **RGBA 直通 alpha**，保留字形自带颜色，
+    /// 只乘组不透明度（不染色，避免把 emoji/彩色字形变成单色剪影）。
+    pub const COLOR_GLYPH: u8 = 7;
+    /// LCD RGB 亚像素字形：图集是 **RGB 三通道覆盖率**，必须走 LCD 专用混合管线
+    /// （片元输出覆盖率，管线以文字色为混合常量、目标按 `1 - coverage` 逐通道衰减）。
+    pub const LCD_GLYPH: u8 = 8;
 }
 
 /// 上传条目的 flags 位（v1 `UploadMeta.flags` 语义化，不改布局）。
@@ -319,6 +354,14 @@ pub mod quad_flags {
     /// 线序必须与 `crates/canvas/src/shader.wgsl` mode 6 的取法一致 —— `lr = select(vec2(stop.x, stop.z),
     /// vec2(stop.y, axis), lpos.x > .5)`、`rad = select(lr.x, lr.y, lpos.y > .5)`；CSS 的 LT/RT/RB/LB 要重排成它），
     pub const ROUNDED: u8 = 1 << 2;
+
+    /// 绕矩形中心旋转（bit3）：`blend` 字节编码 0..255 → 0..2π（0 = 不旋转）。
+    /// 与旧 Canvas 水平/垂直翻转可由 UV 交换表达互补，给二游级 UI 的倾斜卡片/旋转立绘留位。
+    pub const ROTATE: u8 = 1 << 3;
+
+    /// CAP-42：独立纹理按**最近邻**采样（Point / 像素风 / 1:1 贴图档）；未置位仍走双线性 + 三线性 mip。
+    /// 只对 [`TEX_STANDALONE`] 有意义；图集块由格式（位图字形 Nearest / MSDF Linear）自决。
+    pub const NEAREST: u8 = 1 << 4;
 }
 
 /// 字形实例 flags 位。
@@ -1208,6 +1251,33 @@ pub enum FrameError {
         at: usize,
         extra: usize,
     },
+    /// bit0 颜色矩阵块：条数超过 [`MAX_COLOR_MATRICES`]（fail-closed）。
+    ColorMatrixTooMany {
+        count: u32,
+        max: u32,
+    },
+    /// bit0 颜色矩阵块：4 字节对齐填充位非 0。
+    ColorMatrixPaddingNonZero {
+        at: usize,
+    },
+    /// bit0 颜色矩阵块：flag 置位但矩阵条数为 0（非法）。
+    ColorMatrixCountZero,
+    /// bit0 颜色矩阵块：某 quad 的矩阵下标既非 [`MATRIX_INDEX_NONE`] 又越出矩阵表。
+    ColorMatrixIndexOutOfRange {
+        quad: u32,
+        index: u32,
+        count: u32,
+    },
+    /// bit1 文本 advances 尾段：条目引用的 run 下标越界。
+    TextAdvancesOutOfRange {
+        run: u32,
+        runs: u32,
+    },
+    /// bit1 文本 advances 尾段：条数或单条个数超过硬上限。
+    TextAdvancesTooMany {
+        count: u32,
+        max: u32,
+    },
 }
 
 impl fmt::Display for FrameError {
@@ -1325,6 +1395,32 @@ impl fmt::Display for FrameError {
                 f,
                 "FrameIR v5 has {extra} trailing byte(s) after the last section (at {at})"
             ),
+            Self::ColorMatrixTooMany { count, max } => write!(
+                f,
+                "FrameIR color matrix block has {count} matrices, exceeding limit {max}"
+            ),
+            Self::ColorMatrixPaddingNonZero { at } => {
+                write!(f, "FrameIR color matrix block padding at {at} must be 0")
+            }
+            Self::ColorMatrixCountZero => {
+                write!(f, "FrameIR color matrix block flag set but matrix count is 0")
+            }
+            Self::ColorMatrixIndexOutOfRange {
+                quad,
+                index,
+                count,
+            } => write!(
+                f,
+                "FrameIR quad {quad} matrix index {index} outside 0..{count}"
+            ),
+            Self::TextAdvancesOutOfRange { run, runs } => write!(
+                f,
+                "FrameIR text advances entry references run {run} outside 0..{runs}"
+            ),
+            Self::TextAdvancesTooMany { count, max } => write!(
+                f,
+                "FrameIR text advances count {count} exceeds limit {max}"
+            ),
         }
     }
 }
@@ -1353,6 +1449,16 @@ pub mod text_style_flags {
     pub const BALANCE: u32 = 1 << 8;
     /// bit9 pretty。
     pub const PRETTY: u32 = 1 << 9;
+}
+
+/// v3 文本样式 reserved `extra` 字段位（保留区首次启用位，其余位仍为 0）。
+pub mod text_style_extra {
+    /// bit0：单字形 run 的覆盖图横向缩放到 `TextRun.box.w`（等价旧 Canvas `textScaleX`）。
+    pub const FIT_BOX: u32 = 1 << 0;
+    /// bit1：请求 LCD RGB 亚像素字形（R/G/B 子像素覆盖率分别混合）。
+    /// 默认关闭以保持旧 Canvas 灰度抗锯齿的同口径；需要更高横向清晰度或后续二游级 UI
+    /// 文字时由编码侧显式打开。
+    pub const LCD_SUBPIXEL: u32 = 1 << 1;
 }
 
 /// v3 文本 run flags 位（§17.4）。
@@ -1594,6 +1700,13 @@ pub struct FrameBuilder {
     rubies: Vec<Ruby>,
     // —— v5 脏段（仅 Layout::V5 写出）——
     dirty_rects: Vec<DirtyRect>,
+    // —— bit0 颜色矩阵块（CAP-70M）——
+    /// 已去重的颜色矩阵表（位模式全等即同一条）。
+    color_matrices: Vec<[f32; COLOR_MATRIX_FLOATS]>,
+    /// 与 quad 段一一对应的矩阵下标；[MATRIX_INDEX_NONE] = 该 quad 无矩阵。
+    quad_matrix: Vec<u32>,
+    // —— bit1 可选尾段：逐格目标前进宽（按 text_runs 下标关联；空 = 不写尾段、flags bit1=0）——
+    text_advances: Vec<(u32, Vec<f32>)>,
 }
 
 impl FrameBuilder {
@@ -1679,6 +1792,34 @@ impl FrameBuilder {
 
     pub fn ruby_count(&self) -> usize {
         self.rubies.len()
+    }
+
+    /// 登记一条文本 run 的逐格目标前进宽（物理 px，码点序与该 run 文本一致）。
+    ///
+    /// 空切片等价未登记；只有非空登记时编码器才置头部 `flags` bit1 并追加自描述尾段。
+    /// `run_index` 必须是 [`Self::text_run`] 已登记的下标（调用方保证）。
+    pub fn text_advances(&mut self, run_index: u32, advances: &[f32]) -> &mut Self {
+        if !advances.is_empty() {
+            self.text_advances
+                .push((run_index, advances.to_vec()));
+        }
+        self
+    }
+
+    /// bit1 尾段占位字节数。块起点对齐到 4 B（前端 0..3 个 0x00 pad），再是 `u32 n` + 条目体；
+    /// pad 取决于尾段之前的总长度 `base`（与 encode 时 `out.len()` 对齐口径一致）。
+    fn text_advances_bytes(&self, base: usize) -> usize {
+        if self.text_advances.is_empty() {
+            return 0;
+        }
+        let body = 4
+            + self
+                .text_advances
+                .iter()
+                .map(|(_, v)| 8 + v.len() * 4)
+                .sum::<usize>();
+        let pad = (4 - base % 4) % 4;
+        pad + body
     }
 
     pub fn header_mut(&mut self) -> &mut Header {
@@ -1825,10 +1966,46 @@ impl FrameBuilder {
     }
 
     pub fn quad(&mut self, q: QuadInst) -> &mut Self {
+        self.quad_matrix(q, MATRIX_INDEX_NONE)
+    }
+
+    /// 追加一条带颜色矩阵的 quad；`matrix_index` 来自 [`Self::add_color_matrix`]，
+    /// 传 [`MATRIX_INDEX_NONE`] 与 [`Self::quad`] 等价（普通 alpha 路径）。
+    pub fn quad_matrix(&mut self, q: QuadInst, matrix_index: u32) -> &mut Self {
         let index = self.quads.len() as u32;
         self.quads.push(q);
+        self.quad_matrix.push(matrix_index);
         self.draw_cmd(cmd_op::QUAD, index);
         self
+    }
+
+    /// 登记一条颜色矩阵（20 个 `f32`，4 行 × 5 列行优先），返回表内下标；
+    /// 位模式完全相同的矩阵按首次出现顺序去重。
+    ///
+    /// 恒等矩阵 / null / 长度非 20 的过滤由生产侧完成（CAP-70M 编码口径）；本方法只做
+    /// 去重与上限 fail-closed。
+    pub fn add_color_matrix(&mut self, m: &[f32]) -> Result<u32, FrameError> {
+        if m.len() != COLOR_MATRIX_FLOATS {
+            return Err(FrameError::ColorMatrixTooMany {
+                count: self.color_matrices.len() as u32,
+                max: MAX_COLOR_MATRICES,
+            });
+        }
+        for (i, existing) in self.color_matrices.iter().enumerate() {
+            if existing.iter().zip(m.iter()).all(|(a, b)| a.to_bits() == b.to_bits()) {
+                return Ok(i as u32);
+            }
+        }
+        if self.color_matrices.len() as u32 >= MAX_COLOR_MATRICES {
+            return Err(FrameError::ColorMatrixTooMany {
+                count: self.color_matrices.len() as u32,
+                max: MAX_COLOR_MATRICES,
+            });
+        }
+        let mut row = [0f32; COLOR_MATRIX_FLOATS];
+        row.copy_from_slice(m);
+        self.color_matrices.push(row);
+        Ok((self.color_matrices.len() - 1) as u32)
     }
 
     pub fn rect(&mut self, r: RectInst) -> &mut Self {
@@ -1964,7 +2141,7 @@ impl FrameBuilder {
 
     pub fn total_size(&self) -> usize {
         let l = self.layout;
-        l.header_size()
+        let pre = l.header_size()
             + self.uploads.len() * UPLOAD_META_SIZE
             + self.upload_data.len()
             + self.quads.len() * l.quad_size()
@@ -1980,7 +2157,19 @@ impl FrameBuilder {
                 self.dirty_rects.len() * DIRTY_RECT_SIZE
             } else {
                 0
-            }
+            };
+        let after_matrix = pre + self.matrix_block_size(pre);
+        after_matrix + self.text_advances_bytes(after_matrix)
+    }
+
+    /// bit0 颜色矩阵块字节数（无矩阵 = 0；含 0..3 字节对齐填充 + 计数 + 矩阵表 + quad 下标侧表）。
+    /// `pre` = 块之前既有段的总字节数，用于把 `n_color_matrices` 起点对齐到 4 字节。
+    fn matrix_block_size(&self, pre: usize) -> usize {
+        if self.color_matrices.is_empty() {
+            return 0;
+        }
+        let pad = (4 - pre % 4) % 4;
+        pad + 4 + self.color_matrices.len() * COLOR_MATRIX_SIZE + self.quads.len() * 4
     }
 
     pub fn encode(&self) -> Vec<u8> {
@@ -2025,6 +2214,14 @@ impl FrameBuilder {
         };
         h.dirty_flags = 0;
         h.reserved4 = 0;
+        let has_matrices = !self.color_matrices.is_empty();
+        h.flags = 0;
+        if has_matrices {
+            h.flags |= MATRIX_FLAG_BIT;
+        }
+        if !self.text_advances.is_empty() {
+            h.flags |= HEADER_FLAG_TEXT_ADVANCES;
+        }
         debug_assert_eq!(
             self.group_depth(),
             0,
@@ -2114,6 +2311,34 @@ impl FrameBuilder {
                 r.encode(&mut out);
             }
         }
+        // bit0 颜色矩阵扩展块：紧跟既有段之后，位于 bit1 之前。
+        if has_matrices {
+            let pad = (4 - out.len() % 4) % 4;
+            out.extend(std::iter::repeat(0u8).take(pad));
+            put_u32(&mut out, self.color_matrices.len() as u32);
+            for m in &self.color_matrices {
+                for v in m {
+                    put_f32(&mut out, *v);
+                }
+            }
+            for idx in &self.quad_matrix {
+                put_u32(&mut out, *idx);
+            }
+        }
+        // bit1 文本 advances 可选尾段：bit0 块之后；自描述、4 B 对齐。
+        // 布局：0..3 个 0x00 对齐 pad → u32 n → 条目 [u32 run_index, u32 count, count×f32]。
+        if !self.text_advances.is_empty() {
+            let pad = (4 - out.len() % 4) % 4;
+            out.extend(std::iter::repeat(0u8).take(pad));
+            put_u32(&mut out, self.text_advances.len() as u32);
+            for (run_index, advances) in &self.text_advances {
+                put_u32(&mut out, *run_index);
+                put_u32(&mut out, advances.len() as u32);
+                for v in advances {
+                    put_f32(&mut out, *v);
+                }
+            }
+        }
         debug_assert_eq!(out.len(), self.total_size());
         out
     }
@@ -2152,6 +2377,11 @@ pub struct Frame<'a> {
     rubies: &'a [u8],
     // —— v5 脏段（v4 恒空切片）——
     dirty_rects: &'a [u8],
+    // —— bit0 颜色矩阵块（无矩阵时恒空切片）——
+    color_matrices: &'a [u8],
+    quad_matrix_indices: &'a [u8],
+    // —— bit1 文本 advances 尾段（flags bit1=0 时为空；按下标取 Option）——
+    text_advances: Vec<Option<Vec<f32>>>,
 }
 
 impl<'a> Frame<'a> {
@@ -2284,7 +2514,69 @@ impl<'a> Frame<'a> {
             (&[][..], off)
         };
         off = next;
-        if layout.has_dirty() && off != bytes.len() {
+        // 可选尾段统一顺序：基础段（含 dirty）→ bit0 颜色矩阵块 → bit1 文本 advances 块。
+        let has_matrices = header.flags & MATRIX_FLAG_BIT != 0;
+        let (color_matrices, quad_matrix_indices) = if has_matrices {
+            let pad = (4 - off % 4) % 4;
+            let header_end = off
+                .checked_add(pad)
+                .and_then(|v| v.checked_add(4))
+                .ok_or(FrameError::Overflow("color_matrices header"))?;
+            if header_end > bytes.len() {
+                return Err(FrameError::Overflow("color_matrices header"));
+            }
+            for b in &bytes[off..off + pad] {
+                if *b != 0 {
+                    return Err(FrameError::ColorMatrixPaddingNonZero { at: off });
+                }
+            }
+            off += pad;
+            let count = rd_u32(bytes, off);
+            off += 4;
+            if count == 0 {
+                return Err(FrameError::ColorMatrixCountZero);
+            }
+            if count > MAX_COLOR_MATRICES {
+                return Err(FrameError::ColorMatrixTooMany {
+                    count,
+                    max: MAX_COLOR_MATRICES,
+                });
+            }
+            let (mats, next) = take(
+                bytes,
+                off,
+                count,
+                COLOR_MATRIX_SIZE,
+                "color_matrices",
+            )?;
+            off = next;
+            let n_quads = header.n_quads as usize;
+            let (indices, next) = take(bytes, off, n_quads as u32, 4, "quad_matrix_indices")?;
+            off = next;
+            for qi in 0..n_quads {
+                let idx = rd_u32(indices, qi * 4);
+                if idx != MATRIX_INDEX_NONE && idx >= count {
+                    return Err(FrameError::ColorMatrixIndexOutOfRange {
+                        quad: qi as u32,
+                        index: idx,
+                        count,
+                    });
+                }
+            }
+            (mats, indices)
+        } else {
+            (&[][..], &[][..])
+        };
+
+        let has_advances = header.flags & HEADER_FLAG_TEXT_ADVANCES != 0;
+        let n_runs = header.reserved0 as usize;
+        let text_advances = if has_advances {
+            decode_text_advances(bytes, off, n_runs)?
+        } else {
+            (Vec::new(), off)
+        };
+        off = text_advances.1;
+        if (layout.has_dirty() || has_matrices || has_advances) && off != bytes.len() {
             return Err(FrameError::TrailingBytes {
                 at: off,
                 extra: bytes.len() - off,
@@ -2307,6 +2599,9 @@ impl<'a> Frame<'a> {
             text_strings,
             rubies,
             dirty_rects,
+            color_matrices,
+            quad_matrix_indices,
+            text_advances: text_advances.0,
         };
         frame.validate_uploads()?;
         frame.validate_dirty()?;
@@ -2608,6 +2903,30 @@ impl<'a> Frame<'a> {
         QuadInst::decode(&self.quads[i * n..(i + 1) * n], self.layout)
     }
 
+    /// 颜色矩阵条数（无矩阵块时恒 0）。
+    pub fn color_matrix_count(&self) -> usize {
+        self.color_matrices.len() / COLOR_MATRIX_SIZE
+    }
+
+    /// 第 `i` 条颜色矩阵（20 个 `f32`，4 行 × 5 列行优先；越界即 panic）。
+    pub fn color_matrix(&self, i: usize) -> [f32; COLOR_MATRIX_FLOATS] {
+        let b = &self.color_matrices[i * COLOR_MATRIX_SIZE..(i + 1) * COLOR_MATRIX_SIZE];
+        let mut out = [0f32; COLOR_MATRIX_FLOATS];
+        for (k, slot) in out.iter_mut().enumerate() {
+            *slot = rd_f32(b, k * 4);
+        }
+        out
+    }
+
+    /// 第 `quad_i` 条 quad 绑定的矩阵下标；[`MATRIX_INDEX_NONE`] = 该 quad 无矩阵。
+    pub fn quad_matrix_index(&self, quad_i: usize) -> u32 {
+        if self.quad_matrix_indices.is_empty() {
+            MATRIX_INDEX_NONE
+        } else {
+            rd_u32(self.quad_matrix_indices, quad_i * 4)
+        }
+    }
+
     pub fn rect(&self, i: usize) -> RectInst {
         let n = self.layout.rect_size();
         RectInst::decode(&self.rects[i * n..(i + 1) * n], self.layout)
@@ -2707,6 +3026,12 @@ impl<'a> Frame<'a> {
         TextRun::decode(&self.text_runs[i * n..(i + 1) * n])
     }
 
+    /// 第 `i` 条文本 run 的逐格目标前进宽（物理 px，码点序与该 run 文本一致）；
+    /// bit1 尾段缺省（`flags` bit1=0 或该 run 未登记）时返回 `None`。
+    pub fn text_advances(&self, i: usize) -> Option<&[f32]> {
+        self.text_advances.get(i).and_then(|v| v.as_deref())
+    }
+
     pub fn ruby(&self, i: usize) -> Ruby {
         let n = RUBY_SIZE;
         Ruby::decode(&self.rubies[i * n..(i + 1) * n])
@@ -2745,6 +3070,72 @@ fn take<'a>(
         return Err(FrameError::Overflow(name));
     }
     Ok((&bytes[off..end], end))
+}
+
+/// 解码 bit1 文本 advances 尾段（CAP-51/54）。
+///
+/// 布局：0..3 个 `0x00` 对齐 pad（块起点对齐 4 B）→ `u32 n` →
+/// 条目 `[u32 run_index, u32 count, count×f32 目标前进宽 px]`。返回按下标索引的表与新偏移。
+fn decode_text_advances(
+    bytes: &[u8],
+    off: usize,
+    n_runs: usize,
+) -> Result<(Vec<Option<Vec<f32>>>, usize), FrameError> {
+    let pad = (4 - off % 4) % 4;
+    if off.checked_add(pad).ok_or(FrameError::Overflow("text_advances pad"))? > bytes.len() {
+        return Err(FrameError::Overflow("text_advances pad"));
+    }
+    if bytes[off..off + pad].iter().any(|&p| p != 0) {
+        return Err(FrameError::TrailingBytes { at: off, extra: pad });
+    }
+    let mut off = off + pad;
+    if off + 4 > bytes.len() {
+        return Err(FrameError::Overflow("text_advances count"));
+    }
+    let n = rd_u32(bytes, off);
+    off += 4;
+    if n > MAX_TEXT_ADV_RUNS {
+        return Err(FrameError::TextAdvancesTooMany {
+            count: n,
+            max: MAX_TEXT_ADV_RUNS,
+        });
+    }
+    let mut table: Vec<Option<Vec<f32>>> = vec![None; n_runs];
+    for _ in 0..n {
+        if off + 8 > bytes.len() {
+            return Err(FrameError::Overflow("text_advances entry"));
+        }
+        let run_index = rd_u32(bytes, off);
+        off += 4;
+        let count = rd_u32(bytes, off);
+        off += 4;
+        if run_index as usize >= n_runs {
+            return Err(FrameError::TextAdvancesOutOfRange {
+                run: run_index,
+                runs: n_runs as u32,
+            });
+        }
+        if count > MAX_TEXT_ADV_PER_RUN {
+            return Err(FrameError::TextAdvancesTooMany {
+                count,
+                max: MAX_TEXT_ADV_PER_RUN,
+            });
+        }
+        let len = count as usize;
+        let data_end = off
+            .checked_add(len * 4)
+            .ok_or(FrameError::Overflow("text_advances data"))?;
+        if data_end > bytes.len() {
+            return Err(FrameError::Overflow("text_advances data"));
+        }
+        let mut values = Vec::with_capacity(len);
+        for _ in 0..len {
+            values.push(rd_f32(bytes, off));
+            off += 4;
+        }
+        table[run_index as usize] = Some(values);
+    }
+    Ok((table, off))
 }
 
 // ---------------------------------------------------------------------------

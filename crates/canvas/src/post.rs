@@ -9,8 +9,9 @@
 //!
 //! ## 颜色口径（容易错的一层）
 //!
-//! - 场景纹理固定 `Rgba8UnormSrgb`：实例着色器输出的是「sRGB 数字」，写进 sRGB 目标由硬件
-//!   编码一次、采样时再解码回线性 —— 后处理内部一切运算都在线性空间；
+//! - 场景纹理固定 `Rgba8Unorm`：实例着色器直写 sRGB 数字、不做线性化，场景内 alpha
+//!   混合保持和旧 Canvas 一样的 sRGB 数值空间口径；后处理采样 scene 时在着色器里
+//!   `decode_srgb` 转线性，之后 bloom/调色/染色/暗角全部在线性空间；
 //! - bloom 各级 `Rgba16Float`（线性、可 >1，加法累加不早停）；
 //! - 合成写目标：目标是 sRGB 变体则硬件编码（`encode_gamma = 0`），是 Unorm 变体
 //!   （headless 离屏）则由片元按精确 sRGB 传输函数手工编（`encode_gamma = 1`）。
@@ -103,8 +104,8 @@ impl PostFx {
 }
 
 
-/// 场景纹理格式：sRGB 存储，采样即线性。
-pub(crate) const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// 场景纹理格式：**Unorm**（存 sRGB 数字，2D 混合与旧 Canvas 同口径）；后处理采样时手工解码。
+pub(crate) const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// bloom 级数（每级半分辨率）。
 const BLOOM_LEVELS: usize = 4;

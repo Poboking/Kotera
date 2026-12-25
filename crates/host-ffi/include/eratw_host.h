@@ -261,6 +261,12 @@ int32_t eratw_host_request_capture(EratwHost *host);
 /* out_len 必须等于当前表面 width*height*4；Android surface 返回 ERATW_E_UNSUPPORTED。
  * Win32 返回最近一次显式请求所抓的帧；未请求或已取走时返回 ERATW_E_SURFACE。 */
 int32_t eratw_host_read_pixels(EratwHost *host, uint8_t *out, size_t out_len);
+/* CAP-00 诊断（生产每帧路径不调用）：
+ * presented_source_size 写回 presenter 源纹理尺寸（尚未提交过帧返回 ERATW_E_SURFACE）；
+ * read_presented_source_rgba 显式回读该源纹理为紧凑 RGBA8（out_len 必须等于 w*h*4），
+ * Android surface 档同样可用（读离屏源纹理，不依赖交换链后缓冲），调用做一次 GPU 同步等待。 */
+int32_t eratw_host_presented_source_size(EratwHost *host, uint32_t *out_w, uint32_t *out_h);
+int32_t eratw_host_read_presented_source_rgba(EratwHost *host, uint8_t *out, size_t out_len);
 /* 只改表面像素尺寸；画布逻辑尺寸的唯一来源是 FrameIR 帧头。 */
 int32_t eratw_host_resize_surface(EratwHost *host, uint32_t width, uint32_t height);
 

@@ -12,6 +12,7 @@ imgio.workspace = true
 wgpu.workspace = true
 cosmic-text.workspace = true
 swash.workspace = true
+unicode-script = "0.5.9"
 bytemuck.workspace = true
 pollster.workspace = true
 log.workspace = true

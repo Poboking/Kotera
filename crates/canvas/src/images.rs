@@ -139,6 +139,8 @@ struct ImageTex {
     /// 保住纹理句柄：同句柄同尺寸换代要 `write_texture` 回同一张纹理。
     texture: wgpu::Texture,
     bind_group: wgpu::BindGroup,
+    /// CAP-42：同一张纹理的「最近邻」采样档 bind group（`quad_flags::NEAREST` 时换绑）。
+    bind_group_point: wgpu::BindGroup,
     /// 整条 mip 链的显存字节。
     bytes: u64,
     /// base 一层字节（压缩比读数用）。
@@ -150,6 +152,21 @@ struct ImageTex {
     last_used: u64,
     /// base 层被 v5 脏补丁改过、派生 mip 链尚未重建（采样 >0 级可能读到旧像素）。
     mip_stale: bool,
+    /// RGBA8 条目的 CPU 侧预乘 base 副本（仅多级 mip 时保留）：v5 脏补丁合入后据此重算整条
+    /// mip 链并重写 GPU 高层（CAP-40）。
+    cpu_base: Option<Vec<u8>>,
+    /// RGBA8 条目 base 像素内容哈希：`upsert_rgba8` 同内容早退，避免每帧重复建 mip/上传。
+    content_hash: u64,
+}
+
+/// 内容指纹（FNV-1a 64）：只用于同内容早退，碰撞时还有 `cpu_base` 逐字节复核兜底。
+fn hash64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
 }
 
 /// v5 脏矩形补丁的结果。
@@ -301,7 +318,7 @@ impl ImageStore {
         queue: &wgpu::Queue,
         layout: &wgpu::BindGroupLayout,
         globals: &wgpu::Buffer,
-        samplers: &[wgpu::Sampler; 3],
+        samplers: &[wgpu::Sampler; 6],
         name: &str,
         handle: u64,
         generation: u32,
@@ -403,7 +420,7 @@ impl ImageStore {
         queue: &wgpu::Queue,
         layout: &wgpu::BindGroupLayout,
         globals: &wgpu::Buffer,
-        samplers: &[wgpu::Sampler; 3],
+        samplers: &[wgpu::Sampler; 6],
         bundle: &AssetBundle,
     ) -> (u32, u32, u32) {
         let (mut up, mut skip, mut rej) = (0u32, 0u32, 0u32);
@@ -429,7 +446,7 @@ impl ImageStore {
         queue: &wgpu::Queue,
         layout: &wgpu::BindGroupLayout,
         globals: &wgpu::Buffer,
-        samplers: &[wgpu::Sampler; 3],
+        samplers: &[wgpu::Sampler; 6],
         entry: &AssetEntry,
     ) -> Result<bool, String> {
         if entry.validate().is_err() {
@@ -460,12 +477,25 @@ impl ImageStore {
             let mut out = Vec::with_capacity(src.levels.len());
             for (i, data) in src.levels.iter().enumerate() {
                 let (w, h) = asset_level_dims(entry.width, entry.height, i as u32);
-                out.push((w, h, data.to_vec()));
+                out.push((w, h, premultiply_rgba8(data).unwrap_or_else(|| data.to_vec())));
             }
             self.fallbacks += 1;
             // 解码产物是局部所有权，单独走一条安装路径。
             return self.install_owned(
                 device, queue, layout, globals, samplers, entry, TexFormat::Rgba8, true, out,
+            );
+        } else if storage == TexFormat::Rgba8 {
+            // 旧资源带直接带 RGBA8（直通 alpha）：预乘后上传，与 KTX2/内联路径同口径。
+            let src = entry
+                .variant(TexFormat::Rgba8)
+                .expect("pick_variant 只返回存在的变体");
+            let mut out = Vec::with_capacity(src.levels.len());
+            for (i, data) in src.levels.iter().enumerate() {
+                let (w, h) = asset_level_dims(entry.width, entry.height, i as u32);
+                out.push((w, h, premultiply_rgba8(data).unwrap_or_else(|| data.to_vec())));
+            }
+            return self.install_owned(
+                device, queue, layout, globals, samplers, entry, TexFormat::Rgba8, false, out,
             );
         } else {
             entry
@@ -509,7 +539,7 @@ impl ImageStore {
         queue: &wgpu::Queue,
         layout: &wgpu::BindGroupLayout,
         globals: &wgpu::Buffer,
-        samplers: &[wgpu::Sampler; 3],
+        samplers: &[wgpu::Sampler; 6],
         entry: &AssetEntry,
         storage: TexFormat,
         decoded: bool,
@@ -539,8 +569,10 @@ impl ImageStore {
         Ok(true)
     }
 
-    /// 上传/重写一张 RGBA8 直通 alpha 纹理（旧帧内联路径，**恒无损**）。
+    /// 上传/重写一张 RGBA8 纹理（旧帧内联路径，**全不透明时恒无损**）。
     ///
+    /// 入参是直通 alpha（编码侧 `argbToRgba` 口径）；这里统一预乘后上传，
+    /// 与 KTX2 资源、旧 Canvas 的预乘 `Bitmap` 保持同一过滤/混合空间。
     /// 这条路径保留是为了兼容「字节随帧走」的老合同；新代码应走 [`Self::apply_bundle`]。
     #[allow(clippy::too_many_arguments)]
     pub fn upsert_rgba8(
@@ -549,7 +581,7 @@ impl ImageStore {
         queue: &wgpu::Queue,
         layout: &wgpu::BindGroupLayout,
         globals: &wgpu::Buffer,
-        samplers: &[wgpu::Sampler; 3],
+        samplers: &[wgpu::Sampler; 6],
         id: u64,
         width: u32,
         height: u32,
@@ -565,9 +597,32 @@ impl ImageStore {
             return false;
         }
         // 同 id 同尺寸同代（内联路径无 generation 概念，视为 0）⇒ 原地重写。
-        let chain = build_mip_chain(width, height, pixels);
+        // 直通 alpha 入参先预乘：全不透明时零拷贝，半透明时分配一份预乘副本。
+        let premul = premultiply_rgba8(pixels);
+        let base: &[u8] = premul.as_deref().unwrap_or(pixels);
+        let hash = hash64(base);
+        // CAP-40 早退：同 id / 同尺寸 / 同存储 / 同内容（逐字节复核）⇒ 只刷新 LRU，不重建 mip、
+        // 不重写 GPU（编码侧周期重发同一张图时不再每帧白烧一次 CPU 建链 + 上传）。
+        if let Some(e) = self.entries.get(&id) {
+            let same = e.storage == TexFormat::Rgba8
+                && e.width == width
+                && e.height == height
+                && e.generation == 0
+                && e.semantic == TexSemantic::Linear
+                && e.wrap == WrapMode::Clamp
+                && e.content_hash == hash
+                && e.cpu_base.as_deref().map_or(true, |b| b == base);
+            if same {
+                let frame = self.frame;
+                let e = self.entries.get_mut(&id).expect("checked above");
+                e.last_used = frame;
+                self.touched += 1;
+                return true;
+            }
+        }
+        let chain = build_mip_chain(width, height, base);
         let mut levels: Vec<(u32, u32, &[u8])> = Vec::with_capacity(chain.len() + 1);
-        levels.push((width, height, pixels));
+        levels.push((width, height, base));
         for (w, h, d) in &chain {
             levels.push((*w, *h, d.as_slice()));
         }
@@ -639,6 +694,9 @@ impl ImageStore {
             return PatchOutcome::Miss;
         }
         let frame = self.frame;
+        // 补丁入参同样是直通 alpha：写进预乘纹理前先预乘，口径与整幅上传一致。
+        let premul = premultiply_rgba8(pixels);
+        let pixels = premul.as_deref().unwrap_or(pixels);
         let e = self.entries.get_mut(&id).expect("checked above");
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -660,7 +718,32 @@ impl ImageStore {
             },
         );
         e.last_used = frame;
-        e.mip_stale = true;
+        // CAP-40：把补丁合入 CPU base 副本并同步重算/重写派生 mip 链，清 stale —— 否则独立
+        // 纹理的 Linear mipmap 采样（缩放立绘/CBG）会一直采到补丁前的旧高层像素（残影）。
+        let width = e.width;
+        let height = e.height;
+        let levels = e.levels;
+        if let Some(base) = e.cpu_base.as_mut() {
+            let row_bytes = w as usize * 4;
+            let stride = width as usize * 4;
+            for row in 0..h as usize {
+                let src = &pixels[row * row_bytes..(row + 1) * row_bytes];
+                let dst_off = (y as usize + row) * stride + x as usize * 4;
+                base[dst_off..dst_off + row_bytes].copy_from_slice(src);
+            }
+        }
+        if let Some(base) = e.cpu_base.as_deref() {
+            let chain = build_mip_chain(width, height, base);
+            let max_writes = (levels as usize).saturating_sub(1);
+            for (i, (lw, lh, data)) in chain.iter().take(max_writes).enumerate() {
+                write_level(queue, &e.texture, (i + 1) as u32, *lw, *lh, TexFormat::Rgba8, data);
+            }
+            e.content_hash = hash64(base);
+            e.mip_stale = false;
+        } else {
+            // 单级纹理没有派生链可陈旧；多级却无 CPU base 不应发生（仅为保守起见保留标记）。
+            e.mip_stale = levels > 1;
+        }
         PatchOutcome::Applied
     }
 
@@ -671,7 +754,7 @@ impl ImageStore {
         queue: &wgpu::Queue,
         layout: &wgpu::BindGroupLayout,
         globals: &wgpu::Buffer,
-        samplers: &[wgpu::Sampler; 3],
+        samplers: &[wgpu::Sampler; 6],
         spec: Install<'_>,
     ) -> Result<(), String> {
         let writable = asset_writable_levels(spec.storage, spec.width, spec.height);
@@ -710,6 +793,17 @@ impl ImageStore {
             e.semantic = spec.semantic;
             e.last_used = self.frame;
             e.mip_stale = false;
+            if spec.storage == TexFormat::Rgba8 {
+                e.content_hash = hash64(spec.levels[0].2);
+                e.cpu_base = if level_count > 1 {
+                    Some(spec.levels[0].2.to_vec())
+                } else {
+                    None
+                };
+            } else {
+                e.content_hash = 0;
+                e.cpu_base = None;
+            }
             self.used_bytes = self.used_bytes.saturating_sub(old) + bytes;
             self.peak_bytes = self.peak_bytes.max(self.used_bytes);
             self.uploaded += 1;
@@ -737,12 +831,20 @@ impl ImageStore {
             write_level(queue, &tex, i as u32, *w, *h, spec.storage, d);
         }
         let view = tex.create_view(&Default::default());
+        let wrap_i = wrap_index(spec.wrap);
         let bind_group = make_bind_group(
             device,
             layout,
             globals,
             &view,
-            &samplers[wrap_index(spec.wrap)],
+            &samplers[wrap_i * SAMPLER_TIERS],
+        );
+        let bind_group_point = make_bind_group(
+            device,
+            layout,
+            globals,
+            &view,
+            &samplers[wrap_i * SAMPLER_TIERS + 1],
         );
         self.entries.insert(
             spec.handle,
@@ -757,12 +859,23 @@ impl ImageStore {
                 levels: level_count,
                 texture: tex,
                 bind_group,
+                bind_group_point,
                 bytes,
                 base_bytes: spec.storage.surface_bytes(spec.width, spec.height),
                 generation: spec.generation,
                 decoded: spec.decoded,
                 last_used: self.frame,
                 mip_stale: false,
+                cpu_base: if spec.storage == TexFormat::Rgba8 && level_count > 1 {
+                    Some(spec.levels[0].2.to_vec())
+                } else {
+                    None
+                },
+                content_hash: if spec.storage == TexFormat::Rgba8 {
+                    hash64(spec.levels[0].2)
+                } else {
+                    0
+                },
             },
         );
         self.used_bytes += bytes;
@@ -787,8 +900,11 @@ impl ImageStore {
     }
 
     /// 取 bind group（只读；触摸由 [Self::touch] 单独做）。缺失 ⇒ `None`。
-    pub fn bind_group_of(&self, id: u64) -> Option<&wgpu::BindGroup> {
-        self.entries.get(&id).map(|e| &e.bind_group)
+    /// CAP-42：`point=true` 取最近邻档，`false` 取双线性 + 三线性 mip 档。
+    pub fn bind_group_for(&self, id: u64, point: bool) -> Option<&wgpu::BindGroup> {
+        self.entries
+            .get(&id)
+            .map(|e| if point { &e.bind_group_point } else { &e.bind_group })
     }
 
     /// 该纹理的实际尺寸（诊断 / 测试用）。
@@ -816,6 +932,29 @@ impl ImageStore {
     /// 该纹理的派生 mip 链是否因 v5 脏补丁而 stale（诊断 / 测试用）。
     pub fn mip_stale_of(&self, id: u64) -> Option<bool> {
         self.entries.get(&id).map(|e| e.mip_stale)
+    }
+
+    /// 诊断 / 测试：取 CPU 侧重建的 mip 链某一级 `(level, x, y)` 的 RGBA8 像素（RGBA8 条目）。
+    ///
+    /// 内容与 `patch_rgba8` 实际重写进 GPU 高层的是同一份 `build_mip_chain` 输出，用于断言
+    /// 补丁后高层确实不再是旧颜色（CAP-40 验收）。
+    pub fn mip_pixel_of(&self, id: u64, level: u32, x: u32, y: u32) -> Option<[u8; 4]> {
+        let e = self.entries.get(&id)?;
+        let base = e.cpu_base.as_deref()?;
+        if level == 0 {
+            if x >= e.width || y >= e.height {
+                return None;
+            }
+            let i = ((y * e.width + x) * 4) as usize;
+            return Some([base[i], base[i + 1], base[i + 2], base[i + 3]]);
+        }
+        let chain = build_mip_chain(e.width, e.height, base);
+        let (lw, lh, d) = chain.get((level - 1) as usize)?;
+        if x >= *lw || y >= *lh {
+            return None;
+        }
+        let i = ((y * *lw + x) * 4) as usize;
+        Some([d[i], d[i + 1], d[i + 2], d[i + 3]])
     }
 
     /// 该纹理最近一次上传 / 触摸 / 补丁时的帧号（诊断 / 测试用）。
@@ -904,6 +1043,9 @@ pub fn wgpu_format(storage: TexFormat, semantic: TexSemantic) -> wgpu::TextureFo
     }
 }
 
+/// 采样档数（CAP-42：每档 WrapMode 下 Linear / Nearest 两套采样器）。
+pub const SAMPLER_TIERS: usize = 2;
+
 fn wrap_index(wrap: WrapMode) -> usize {
     match wrap {
         WrapMode::Clamp => 0,
@@ -984,11 +1126,32 @@ pub fn mip_levels(width: u32, height: u32) -> u32 {
     asset_mip_levels(width, height)
 }
 
+/// 直通 alpha RGBA8 图 → 预乘 alpha。
+///
+/// 全不透明（alpha 全 255）时返回 `None`，调用方可零拷贝直接用原切片。
+/// 预乘在 8 位数值空间做（与 Android `Bitmap` 默认 `premultiplied` 一致），
+/// 这样硬件线性过滤、mip 生成、压缩块插值全都在预乘空间，透明像素的 RGB
+/// 不会混进可见边缘（旧 Canvas 的 Bitmap 本身就是预乘存储）。
+pub fn premultiply_rgba8(pixels: &[u8]) -> Option<Vec<u8>> {
+    if pixels.chunks_exact(4).all(|p| p[3] == 255) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(pixels.len());
+    for p in pixels.chunks_exact(4) {
+        let a = p[3] as u32;
+        out.push(((p[0] as u32 * a + 127) / 255) as u8);
+        out.push(((p[1] as u32 * a + 127) / 255) as u8);
+        out.push(((p[2] as u32 * a + 127) / 255) as u8);
+        out.push(p[3]);
+    }
+    Some(out)
+}
+
 /// 一级盒式降采样（2×2 平均；奇数边取 floor，最小 1）。
 ///
-/// **在预乘空间平均**：纹理是直通 alpha（编码侧 `argbToRgba` 不预乘），直接平均 RGBA 会让
-/// 透明边兜着「半亮不透明的颜色」混进可见区（黑边/白边）。先乘 alpha 再平均、再除回去，
-/// 等价于对预乘图做盒式滤波 —— 与后续片元里的 `rgb * a` 同一空间。
+/// 输入/输出都是**预乘 alpha**（上传前所有 RGBA8 已预乘、KTX2 打包端已预乘）。
+/// 预乘空间直接做四通道平均就是正确的盒式滤波：等价于旧 Canvas 对预乘
+/// `Bitmap` 缩小时的加权平均，不会把透明边的 RGB 混进可见区。
 fn downsample_premul(width: u32, height: u32, src: &[u8]) -> (u32, u32, Vec<u8>) {
     let w = (width / 2).max(1);
     let h = (height / 2).max(1);
@@ -1008,26 +1171,17 @@ fn downsample_premul(width: u32, height: u32, src: &[u8]) -> (u32, u32, Vec<u8>)
                         continue;
                     }
                     let i = ((sy * width + sx) * 4) as usize;
-                    let a = src[i + 3] as u32;
-                    acc[0] += src[i] as u32 * a / 255;
-                    acc[1] += src[i + 1] as u32 * a / 255;
-                    acc[2] += src[i + 2] as u32 * a / 255;
-                    acc[3] += a;
+                    for ch in 0..4 {
+                        acc[ch] += src[i + ch] as u32;
+                    }
                     n += 1;
                 }
             }
             let i = ((y * w + x) * 4) as usize;
-            let a = (acc[3] / n.max(1)) as u8;
-            if a == 0 {
-                continue;
+            let n = n.max(1);
+            for ch in 0..4 {
+                out[i + ch] = ((acc[ch] + n / 2) / n) as u8;
             }
-            for ch in 0..3 {
-                let premul = acc[ch] / n.max(1);
-                // 反预乘：premul / (a/255)，夹到 255。
-                let straight = (premul * 255 + (a as u32) / 2) / a as u32;
-                out[i + ch] = straight.min(255) as u8;
-            }
-            out[i + 3] = a;
         }
     }
     (w, h, out)

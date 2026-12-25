@@ -142,6 +142,40 @@ fn second_frame_touches_instead_of_reuploading() {
     assert_eq!(c.read_pixels(), once, "零字节触摸后像素必须逐字节相同");
 }
 
+/// WGPU-VERIFY-02：显存预算内的纹理不会因「下一帧没用它」被立刻淘汰——设置页往返后
+/// `imageBytes` 保留的是 LRU 缓存（一张 1200×1200 RGBA8 含 mip 链恰 7,679,680 B），不是泄漏。
+#[test]
+fn unused_texture_stays_resident_within_budget_and_is_reused() {
+    let Some(mut c) = headless(8, 1 << 20) else { return };
+
+    let mut b1 = FrameBuilder::new(8, 8);
+    b1.background(BG);
+    b1.upload_persistent_rgba8(7, 2, 2, &TEXELS);
+    b1.quad(quad(7, 0.0, 0.0, 2.0, 2.0, 0));
+    let s1 = submit(&mut c, &b1.encode());
+    assert_eq!(s1.image_uploads, 1);
+    assert_eq!(s1.image_bytes, 20);
+
+    // 第二帧完全不提这张图：预算内保留（不淘汰、不改字节账）。
+    let mut b2 = FrameBuilder::new(8, 8);
+    b2.background(BG);
+    let s2 = submit(&mut c, &b2.encode());
+    assert_eq!(s2.image_uploads, 0);
+    assert_eq!(s2.image_evicted, 0, "预算内不做无谓淘汰");
+    assert_eq!(s2.image_bytes, 20, "离开画面但仍在缓存，字节账保留");
+
+    // 第三帧回来：只 touch，不重传，像素仍正确。
+    let mut b3 = FrameBuilder::new(8, 8);
+    b3.background(BG);
+    b3.touch_texture(7);
+    b3.quad(quad(7, 0.0, 0.0, 2.0, 2.0, 0));
+    let s3 = submit(&mut c, &b3.encode());
+    assert_eq!(s3.image_uploads, 0, "缓存命中不重传");
+    assert_eq!(s3.image_touched, 1);
+    assert_eq!(s3.image_misses, 0);
+    assert_eq!(px(&c.read_pixels(), 8, 0, 0), [255, 0, 0, 255]);
+}
+
 #[test]
 fn oversize_texture_is_rejected_not_thrashed() {
     let Some(mut c) = headless(4, 12) else { return };
@@ -263,4 +297,38 @@ fn missing_texture_receipt_is_deduped_and_truncated() {
     assert_eq!(s2.missing_texture_ids[0], 100);
     assert_eq!(*s2.missing_texture_ids.last().unwrap(), 131);
     assert!(s2.missing_texture_ids_truncated);
+}
+
+/// CAP-42：独立纹理采样档位分离 —— 缺省（双线性 + 三线性 mip）放大 2× 时相邻 texel 混合，
+/// `quad_flags::NEAREST` 时同一像素严格取最近 texel（像素风 / 1:1 贴图不糊边）。
+#[test]
+fn nearest_flag_switches_standalone_texture_to_point_sampling() {
+    let Some(mut c) = headless(8, 1 << 20) else { return };
+
+    let mut linear_frame = FrameBuilder::new(8, 8);
+    linear_frame.background(BG);
+    linear_frame.upload_persistent_rgba8(7, 2, 2, &TEXELS);
+    // 2×2 → 4×4 放大：像素 (1,1) 中心落在 2×2 图片的四 texel 交汇处，线性采样必混色。
+    linear_frame.quad(quad(7, 0.0, 0.0, 4.0, 4.0, 0));
+    submit(&mut c, &linear_frame.encode());
+    let linear_px = px(&c.read_pixels(), 8, 1, 1);
+    assert_ne!(
+        linear_px,
+        [255, 0, 0, 255],
+        "线性档下 (1,1) 应混入邻 texel，不是纯红"
+    );
+
+    let mut point_frame = FrameBuilder::new(8, 8);
+    point_frame.background(BG);
+    point_frame.touch_texture(7);
+    let mut q = quad(7, 0.0, 0.0, 4.0, 4.0, 0);
+    q.flags |= quad_flags::NEAREST;
+    point_frame.quad(q);
+    let stats = submit(&mut c, &point_frame.encode());
+    assert_eq!(stats.image_misses, 0);
+    let point_px = px(&c.read_pixels(), 8, 1, 1);
+    assert_eq!(
+        point_px, [255, 0, 0, 255],
+        "NEAREST 档下 (1,1) 必须严格取左上红色 texel"
+    );
 }

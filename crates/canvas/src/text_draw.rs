@@ -10,8 +10,9 @@
 //!   （半径超限截断、效果掩码零尺寸、效果图集耗尽被跳过），正常效果渲染不计退化。
 //! - 文本几何（每 run 的 bounds）回传给 Kotlin 做自由排版命中；控制台半角格列命中不在此处。
 
-use frame_ir::{mode as gmode, text_style_flags, AtlasFormat, Frame, TextRun, TextStyle};
-use crate::text_engine::MAX_EFFECT_RADIUS;
+use frame_ir::{mode as gmode, text_style_flags, AtlasFormat, Clip, Frame, TextRun, TextStyle};
+use std::borrow::Cow;
+use crate::text_engine::{LineRuleMetrics, MAX_EFFECT_RADIUS};
 use crate::{push_inst, Canvas, InstSpec, Run, Slot};
 
 const STYLE_ITALIC: u32 = 1 << 0;
@@ -47,6 +48,7 @@ fn glyph_atlas_id(
     x_bin: u8,
     y_bin: u8,
     flags: u32,
+    lcd: bool,
 ) -> u64 {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
@@ -60,6 +62,7 @@ fn glyph_atlas_id(
     x_bin.hash(&mut h);
     y_bin.hash(&mut h);
     flags.hash(&mut h);
+    lcd.hash(&mut h);
     h.finish()
 }
 
@@ -106,7 +109,7 @@ impl Canvas {
         height: u32,
         data: &[u8],
         color: u32,
-        run: &TextRun,
+        clip: &Clip,
         alpha: f32,
         additive: bool,
         premul: bool,
@@ -126,7 +129,7 @@ impl Canvas {
         };
         let (u0, v0, u1, v1) = self.atlas.uv(&atlas_rect);
         let inst = InstSpec::new(rect, [u0, v0, u1, v1], color, gmode::COVERAGE)
-            .clip(&run.clip)
+            .clip(clip)
             .group(alpha, additive, premul);
         push_inst(&mut self.scratch, inst);
         let slot = Slot::Atlas { page, linear: false };
@@ -139,6 +142,7 @@ impl Canvas {
                 slot,
                 start: *inst_idx,
                 end: *inst_idx + 1,
+                lcd: None,
             });
             *cur_slot = Some(slot);
         }
@@ -147,6 +151,165 @@ impl Canvas {
             report.uploaded += 1;
         }
         true
+    }
+
+    /// 发射彩色字形（RGBA 直通 alpha）实例：保留字形自带颜色，不乘 run 颜色。
+    /// 仅投影/描边/发光等基于覆盖掩码的效果跳过（彩色 COLR/emoji 无单通道掩码）。
+    #[allow(clippy::too_many_arguments)]
+    fn emit_color_glyph_layer(
+        &mut self,
+        gid: u64,
+        rect: [f32; 4],
+        width: u32,
+        height: u32,
+        data: &[u8],
+        clip: &Clip,
+        alpha: f32,
+        additive: bool,
+        premul: bool,
+        inst_idx: &mut u32,
+        cur_slot: &mut Option<Slot>,
+        report: &mut TextDrawReport,
+    ) -> bool {
+        let need = width as usize * height as usize * 4;
+        if data.len() < need {
+            return false;
+        }
+        let fresh = !self.atlas.contains(gid);
+        let Some((page, atlas_rect)) = self.atlas.insert(
+            gid,
+            width,
+            height,
+            AtlasFormat::Rgba8,
+            &data[..need],
+        ) else {
+            return false;
+        };
+        let (u0, v0, u1, v1) = self.atlas.uv(&atlas_rect);
+        let inst = InstSpec::new(rect, [u0, v0, u1, v1], 0xFFFF_FFFF, gmode::COLOR_GLYPH)
+            .clip(clip)
+            .group(alpha, additive, premul);
+        push_inst(&mut self.scratch, inst);
+        let slot = Slot::Atlas { page, linear: false };
+        if *cur_slot == Some(slot) {
+            if let Some(last) = self.runs.last_mut() {
+                last.end = *inst_idx + 1;
+            }
+        } else {
+            self.runs.push(Run {
+                slot,
+                start: *inst_idx,
+                end: *inst_idx + 1,
+                lcd: None,
+            });
+            *cur_slot = Some(slot);
+        }
+        *inst_idx += 1;
+        if fresh {
+            report.uploaded += 1;
+        }
+        true
+    }
+
+    /// 发射 LCD RGB 亚像素字形实例：图集三通道是 R/G/B 子像素覆盖率。
+    /// 同槽同文字 RGB 的连续字形合并为同一 run；记录文字 RGB 供管线 `set_blend_constant`。
+    #[allow(clippy::too_many_arguments)]
+    fn emit_lcd_glyph_layer(
+        &mut self,
+        gid: u64,
+        rect: [f32; 4],
+        width: u32,
+        height: u32,
+        data: &[u8],
+        color: u32,
+        clip: &Clip,
+        alpha: f32,
+        inst_idx: &mut u32,
+        cur_slot: &mut Option<Slot>,
+        report: &mut TextDrawReport,
+    ) -> bool {
+        let need = width as usize * height as usize * 3;
+        if data.len() < need {
+            return false;
+        }
+        let fresh = !self.atlas.contains(gid);
+        let Some((page, atlas_rect)) =
+            self.atlas
+                .insert(gid, width, height, AtlasFormat::Subpixel, &data[..need])
+        else {
+            return false;
+        };
+        let (u0, v0, u1, v1) = self.atlas.uv(&atlas_rect);
+        let inst = InstSpec::new(rect, [u0, v0, u1, v1], color, gmode::LCD_GLYPH)
+            .clip(clip)
+            .group(alpha, false, false);
+        push_inst(&mut self.scratch, inst);
+        let slot = Slot::Atlas { page, linear: false };
+        let rgb = color & 0x00FF_FFFF;
+        let merged = match self.runs.last_mut() {
+            Some(last) if last.slot == slot && last.lcd == Some(rgb) => {
+                last.end = *inst_idx + 1;
+                true
+            }
+            _ => false,
+        };
+        if !merged {
+            self.runs.push(Run {
+                slot,
+                start: *inst_idx,
+                end: *inst_idx + 1,
+                lcd: Some(rgb),
+            });
+        }
+        // LCD 段走独立管线，后续普通/实心实例不得续写进来。
+        *cur_slot = None;
+        *inst_idx += 1;
+        if fresh {
+            report.uploaded += 1;
+        }
+        true
+    }
+
+    /// 发射文本实心装饰线（下划线/删除线）：始终走普通管线，必要时另起一段普通 run。
+    #[allow(clippy::too_many_arguments)]
+    fn emit_text_solid(
+        &mut self,
+        rect: [f32; 4],
+        color: u32,
+        clip: &Clip,
+        alpha: f32,
+        additive: bool,
+        premul: bool,
+        inst_idx: &mut u32,
+        cur_slot: &mut Option<Slot>,
+    ) {
+        let inst = InstSpec::new(rect, [0.0, 0.0, 0.0, 0.0], color, gmode::SOLID)
+            .clip(clip)
+            .group(alpha, additive, premul);
+        push_inst(&mut self.scratch, inst);
+        let extend_normal = self
+            .runs
+            .last()
+            .is_some_and(|r| r.lcd.is_none() && *cur_slot == Some(r.slot));
+        if extend_normal {
+            if let Some(last) = self.runs.last_mut() {
+                last.end = *inst_idx + 1;
+            }
+        } else {
+            let slot = self
+                .runs
+                .last()
+                .map(|r| r.slot)
+                .unwrap_or(Slot::Atlas { page: 0, linear: false });
+            self.runs.push(Run {
+                slot,
+                start: *inst_idx,
+                end: *inst_idx + 1,
+                lcd: None,
+            });
+            *cur_slot = Some(slot);
+        }
+        *inst_idx += 1;
     }
 
     /// 命令流未引用的旧 v4 run 兜底：命令流之后按 run 序补画（行为与兼容旧帧一致）。
@@ -200,6 +363,16 @@ impl Canvas {
         report: &mut TextDrawReport,
     ) -> TextRunGeometry {
         let run: TextRun = frame.text_run(ri);
+        // 行盒裁剪：字形/效果一旦超出本条 run 的盒（纵向溢出到下行、横向越出段盒），
+        // 在片元层裁掉，不侵占下一行的命中/绘制区。盒宽/高 ≤0 时裁剪盒失活（等价不裁），
+        // 再与帧显式携带的 run.clip 求交，取更紧的一侧。
+        let row_box = Clip::rect(
+            run.box_[0],
+            run.box_[1],
+            run.box_[0] + run.box_[2],
+            run.box_[1] + run.box_[3],
+        );
+        let eff_clip = row_box.intersect(run.clip);
         let style = frame.text_style(run.style_id as usize);
         let text = frame.text_string(run);
         let size_px = style.size_q as f32 / 16.0;
@@ -214,6 +387,8 @@ impl Canvas {
         let shadow_dx = style.shadow_dx as f32;
         let shadow_dy = style.shadow_dy as f32;
         let has_shadow = shadow_dx != 0.0 || shadow_dy != 0.0;
+        // bit1 尾段：逐格目标前进宽（码点序与本 run 文本一致）；缺省 = 自然排版路径。
+        let cell_advances = frame.text_advances(ri);
 
         let spec = crate::text_engine::RunSpec {
             text,
@@ -225,10 +400,30 @@ impl Canvas {
             letter_spacing: style.letter_spacing_q as f32 / 16.0,
             line_height: (style.line_height_q > 0)
                 .then(|| style.line_height_q as f32 / 16.0),
-            wrap: run.flags & STYLE_WRAP != 0,
-            align: style.align,
+            wrap: if run.flags & STYLE_WRAP == 0 {
+                2
+            } else {
+                style.wrap.min(2)
+            },
+            align: if style.flags & text_style_flags::JUSTIFY != 0 {
+                3
+            } else {
+                style.align.min(3)
+            },
             max_lines: (style.max_lines > 0).then_some(u32::from(style.max_lines)),
+            ellipsis: style.flags & text_style_flags::ELLIPSIS != 0,
+            balance: style.flags & text_style_flags::BALANCE != 0,
+            pretty: style.flags & text_style_flags::PRETTY != 0,
+            rtl: style.flags & text_style_flags::RTL != 0,
+            first_indent: style.first_indent_q as f32 / 16.0,
+            hanging_indent: style.hanging_indent_q as f32 / 16.0,
+            tab_stop: style.tab_stop_q as f32 / 16.0,
+            features_on: style.features_on,
+            features_off: style.features_off,
             vertical: style.flags & text_style_flags::VERTICAL != 0,
+            fit_box: style.extra & frame_ir::text_style_extra::FIT_BOX != 0,
+            lcd_subpixel: style.extra & frame_ir::text_style_extra::LCD_SUBPIXEL != 0,
+            cell_advances_px: cell_advances.map(Cow::Borrowed),
         };
         let layout = match self.text_engine.layout(&spec) {
             Ok(l) => l,
@@ -241,6 +436,24 @@ impl Canvas {
                 };
             }
         };
+        // 单字形横向贴合（旧 Canvas `textScaleX = advance*halfCell / measured`）：以盒左沿为
+        // 锚点把覆盖图横向缩到 `box.w`；普通 run 的 scale 恒为 1（输出逐字节不变）。
+        // 格位模式（`cell_advances_px` 非空）不再整盒拉伸：压缩只发生在单字形局部 scale_x。
+        // CAP-50：排版输出相对盒左上角，发射时统一加回 `run.box_[0]/box_[1]` 原点。
+        let origin_x = run.box_[0];
+        let origin_y = run.box_[1];
+        let fit_scale = if spec.fit_box
+            && cell_advances.is_none()
+            && run.box_[2] > 0.0
+            && layout.bounds[2] > 0.0
+        {
+            run.box_[2] / layout.bounds[2]
+        } else {
+            1.0
+        };
+        let sx = |x: f32| origin_x + x * fit_scale;
+        let sy = |y: f32| origin_y + y;
+        let sw = |w: f32| w * fit_scale;
         let has_visible_glyph = layout
             .glyphs
             .iter()
@@ -272,9 +485,77 @@ impl Canvas {
                 continue;
             }
             let gid = glyph_atlas_id(
-                g.font_id, g.glyph_id, g.size_px, g.weight, g.rotated, g.italic, g.x_bin, g.y_bin,
+                g.font_id,
+                g.glyph_id,
+                g.size_px,
+                g.weight,
+                g.rotated,
+                g.italic,
+                g.x_bin,
+                g.y_bin,
                 g.flags,
+                raster.subpixel,
             );
+            // 覆盖掩码（投影/描边/发光/加色/预乘组）与 LCD 三通道图集分槽：
+            // 同一字形在同一帧里可能同时以两种格式入图集，共用键会导致第二次 insert 失败。
+            let cov_gid = if raster.subpixel {
+                glyph_atlas_id(
+                    g.font_id,
+                    g.glyph_id,
+                    g.size_px,
+                    g.weight,
+                    g.rotated,
+                    g.italic,
+                    g.x_bin,
+                    g.y_bin,
+                    g.flags,
+                    false,
+                )
+            } else {
+                gid
+            };
+
+            // 彩色字形（COLR/emoji）：RGBA 直通 alpha 原样上屏；覆盖掩码类效果（投影/描边/
+            // 发光/粗体叠画）对彩色图无定义，跳过。单色字形继续走下面的覆盖度路径。
+            if raster.color {
+                if !self.emit_color_glyph_layer(
+                    gid,
+                    [sx(g.x), sy(g.y), sw(raster.width as f32 * g.scale_x), raster.height as f32],
+                    raster.width,
+                    raster.height,
+                    &raster.data,
+                    &eff_clip,
+                    alpha,
+                    additive,
+                    premul,
+                    inst_idx,
+                    cur_slot,
+                    report,
+                ) {
+                    note_effect_fallback(report);
+                }
+                continue;
+            }
+
+            // LCD 填充走独立管线（仅普通组）；效果层/加色/预乘组仍用灰度覆盖度。
+            // CAP-52：粗体（weight >= 600）改用四向膨胀掩码（对称增厚、重心不右移），
+            // 不再向右偏移重画一份实例；LCD 粗体退化为灰度膨胀掩码单次填充。
+            let bold_r = if style.weight >= 600 {
+                ((size_px / 24.0).round() as u32).max(1)
+            } else {
+                0
+            };
+            let bold_mask = (bold_r > 0 && !raster.color)
+                .then(|| self.text_engine.dilated_raster(g, bold_r));
+            let use_lcd = raster.subpixel && !additive && !premul && bold_mask.is_none();
+            let needs_coverage = (raster.subpixel
+                && (!use_lcd
+                    || has_shadow
+                    || glow_r > 0
+                    || (outline_r > 0 && style.outline_color >> 24 != 0)))
+                || bold_mask.is_some();
+            let coverage = needs_coverage.then(|| self.text_engine.coverage_for(g));
+            let cov = coverage.as_deref().unwrap_or(raster);
 
             // 1) 投影：偏移副本先画（复用本字形覆盖掩码，不新增图集条目；负偏移合法）。
             //    颜色 alpha 为 0 时与 `effects.rs` 同口径退化为不透明黑。
@@ -285,18 +566,18 @@ impl Canvas {
                     0xFF00_0000
                 };
                 if !self.emit_coverage_layer(
-                    gid,
+                    cov_gid,
                     [
-                        g.x + shadow_dx,
-                        g.y + shadow_dy,
-                        raster.width as f32,
-                        raster.height as f32,
+                        sx(g.x) + shadow_dx,
+                        sy(g.y) + shadow_dy,
+                        sw(cov.width as f32),
+                        cov.height as f32,
                     ],
-                    raster.width,
-                    raster.height,
-                    &raster.data,
+                    cov.width,
+                    cov.height,
+                    &cov.data,
                     shadow_color,
-                    &run,
+                    &eff_clip,
                     alpha,
                     additive,
                     premul,
@@ -322,20 +603,20 @@ impl Canvas {
                         note_effect_fallback(report);
                         continue;
                     }
-                    let layer_gid = effect_atlas_id(gid, r as u16);
+                    let layer_gid = effect_atlas_id(cov_gid, r as u16);
                     if !self.emit_coverage_layer(
                         layer_gid,
                         [
-                            g.x - r as f32,
-                            g.y - r as f32,
-                            mask.width as f32,
+                            sx(g.x - r as f32),
+                            sy(g.y) - r as f32,
+                            sw(mask.width as f32),
                             mask.height as f32,
                         ],
                         mask.width,
                         mask.height,
                         &mask.data,
                         color,
-                        &run,
+                        &eff_clip,
                         alpha,
                         additive,
                         premul,
@@ -352,20 +633,20 @@ impl Canvas {
             if outline_r > 0 && style.outline_color >> 24 != 0 {
                 let mask = self.text_engine.dilated_raster(g, outline_r);
                 if mask.width != 0 && mask.height != 0 {
-                    let layer_gid = effect_atlas_id(gid, outline_r as u16);
+                    let layer_gid = effect_atlas_id(cov_gid, outline_r as u16);
                     if !self.emit_coverage_layer(
                         layer_gid,
                         [
-                            g.x - outline_r as f32,
-                            g.y - outline_r as f32,
-                            mask.width as f32,
+                            sx(g.x - outline_r as f32),
+                            sy(g.y) - outline_r as f32,
+                            sw(mask.width as f32),
                             mask.height as f32,
                         ],
                         mask.width,
                         mask.height,
                         &mask.data,
                         style.outline_color,
-                        &run,
+                        &eff_clip,
                         alpha,
                         additive,
                         premul,
@@ -380,34 +661,349 @@ impl Canvas {
                 }
             }
 
-            // 4) 填充本体（垫在所有效果层之上）。
-            if self.emit_coverage_layer(
-                gid,
-                [g.x, g.y, raster.width as f32, raster.height as f32],
-                raster.width,
-                raster.height,
-                &raster.data,
-                run.color_argb,
-                &run,
-                alpha,
-                additive,
-                premul,
-                inst_idx,
-                cur_slot,
-                report,
-            ) {
+            // 4) 填充本体（垫在所有效果层之上）：LCD 模式逐通道混合，其余走灰度覆盖度。
+            //    粗体用膨胀掩码一次性填充（掩码四周各扩 bold_r，落点左上外移同量）。
+            let fill_rect = if let Some(m) = bold_mask.as_deref() {
+                let r = bold_r as f32;
+                [sx(g.x - r), sy(g.y) - r, sw(m.width as f32), m.height as f32]
+            } else {
+                [sx(g.x), sy(g.y), sw(raster.width as f32 * g.scale_x), raster.height as f32]
+            };
+            let filled = if use_lcd {
+                self.emit_lcd_glyph_layer(
+                    gid,
+                    fill_rect,
+                    raster.width,
+                    raster.height,
+                    &raster.data,
+                    run.color_argb,
+                    &eff_clip,
+                    alpha,
+                    inst_idx,
+                    cur_slot,
+                    report,
+                )
+            } else if let Some(m) = bold_mask.as_deref() {
+                // 与描边/发光一样走效果槽位（避免与普通填充的 `cov_gid` 撞槽）。
+                let layer_gid = effect_atlas_id(cov_gid, 0x8000 | bold_r as u16);
+                self.emit_coverage_layer(
+                    layer_gid,
+                    fill_rect,
+                    m.width,
+                    m.height,
+                    &m.data,
+                    run.color_argb,
+                    &eff_clip,
+                    alpha,
+                    additive,
+                    premul,
+                    inst_idx,
+                    cur_slot,
+                    report,
+                )
+            } else {
+                self.emit_coverage_layer(
+                    cov_gid,
+                    fill_rect,
+                    cov.width,
+                    cov.height,
+                    &cov.data,
+                    run.color_argb,
+                    &eff_clip,
+                    alpha,
+                    additive,
+                    premul,
+                    inst_idx,
+                    cur_slot,
+                    report,
+                )
+            };
+            if filled {
                 report.glyphs += 1;
+            } else {
+                note_effect_fallback(report);
+            }
+        }
+        // 5) 下划线/删除线/上划线：旧 Canvas Paint 的 underline/strike 位 + FrameIR OVERLINE。
+        // 横排按请求族字体度量逐行画；竖排按列度量画纵向线，不再退回整盒单线。
+        // 装饰线只用显式 run.clip，不再叠行盒裁剪：行盒是给字形/效果防纵向溢出的，
+        // 上划线按字体 ascent 可合法落在行盒顶上方（尤其 body > line_height 的字体），
+        // 叠行盒会把 1px 上划线整条裁掉。
+        let bounds = layout.bounds;
+        let line_flags = text_style_flags::UNDERLINE
+            | text_style_flags::STRIKETHROUGH
+            | text_style_flags::OVERLINE;
+        if has_visible_glyph && style.flags & line_flags != 0 {
+            if !layout.vertical_rules.is_empty() {
+                for rule in &layout.vertical_rules {
+                    let thickness = rule.stroke_size.max(1.0);
+                    let y0 = sy(rule.top);
+                    let len = rule.bottom - rule.top;
+                    if len <= 0.0 {
+                        continue;
+                    }
+                    if style.flags & text_style_flags::UNDERLINE != 0 {
+                        self.emit_text_solid(
+                            [sx(rule.underline_x), y0, thickness, len],
+                            run.color_argb,
+                            &run.clip,
+                            alpha,
+                            additive,
+                            premul,
+                            inst_idx,
+                            cur_slot,
+                        );
+                    }
+                    if style.flags & text_style_flags::STRIKETHROUGH != 0 {
+                        self.emit_text_solid(
+                            [sx(rule.strikeout_x), y0, thickness, len],
+                            run.color_argb,
+                            &run.clip,
+                            alpha,
+                            additive,
+                            premul,
+                            inst_idx,
+                            cur_slot,
+                        );
+                    }
+                    if style.flags & text_style_flags::OVERLINE != 0 {
+                        self.emit_text_solid(
+                            [sx(rule.underline_x) + thickness, y0, thickness, len],
+                            run.color_argb,
+                            &run.clip,
+                            alpha,
+                            additive,
+                            premul,
+                            inst_idx,
+                            cur_slot,
+                        );
+                    }
+                }
+            } else {
+                let fallback;
+                let rules: &[LineRuleMetrics] = if layout.line_rules.is_empty() {
+                    // 无逐行度量的兜底：整盒一条，基线用盒内 0.88 比例近似。
+                    let thickness = (size_px / 18.0).max(1.0);
+                    let ascent = bounds[3] * 0.88;
+                    fallback = [LineRuleMetrics {
+                        left: bounds[0],
+                        right: bounds[0] + bounds[2],
+                        baseline: bounds[1] + ascent - thickness,
+                        ascent,
+                        underline_offset: 0.0,
+                        strikeout_offset: -bounds[3] * 0.33,
+                        stroke_size: thickness,
+                    }];
+                    &fallback
+                } else {
+                    &layout.line_rules
+                };
+                for rule in rules {
+                    let x0 = sx(rule.left);
+                    let x1 = sx(rule.right);
+                    let w = sw(rule.right - rule.left);
+                    let thickness = rule.stroke_size.max(1.0);
+                    if !(x1 > x0) || w <= 0.0 {
+                        continue;
+                    }
+                    if style.flags & text_style_flags::UNDERLINE != 0 {
+                        let y = sy(rule.baseline + rule.underline_offset);
+                        self.emit_text_solid(
+                            [x0, y, w, thickness],
+                            run.color_argb,
+                            &run.clip,
+                            alpha,
+                            additive,
+                            premul,
+                            inst_idx,
+                            cur_slot,
+                        );
+                    }
+                    if style.flags & text_style_flags::STRIKETHROUGH != 0 {
+                        let y = sy(rule.baseline + rule.strikeout_offset);
+                        self.emit_text_solid(
+                            [x0, y, w, thickness],
+                            run.color_argb,
+                            &run.clip,
+                            alpha,
+                            additive,
+                            premul,
+                            inst_idx,
+                            cur_slot,
+                        );
+                    }
+                    if style.flags & text_style_flags::OVERLINE != 0 {
+                        let y = sy(rule.baseline - rule.ascent - thickness - 1.0);
+                        self.emit_text_solid(
+                            [x0, y, w, thickness],
+                            run.color_argb,
+                            &run.clip,
+                            alpha,
+                            additive,
+                            premul,
+                            inst_idx,
+                            cur_slot,
+                        );
+                    }
+                }
             }
         }
         report.runs += 1;
+
+        // 6) Ruby 注音（FrameIR v3 富文本段）：按 base 字节区间取 cluster 几何，在基线上方
+        // 居中排一行小号注释。旧 Canvas 没有 ruby；这是新渲染层的富文本能力。
+        if has_visible_glyph && frame.ruby_count() > 0 {
+            let pool = frame.text_pool();
+            for rbi in 0..frame.ruby_count() {
+                let ruby = frame.ruby(rbi);
+                if ruby.run_index as usize != ri || ruby.base_len == 0 || ruby.anno_len == 0 {
+                    continue;
+                }
+                let a0 = ruby.anno_off as usize;
+                let a1 = a0.saturating_add(ruby.anno_len as usize);
+                let Some(anno) = pool.get(a0..a1).and_then(|b| std::str::from_utf8(b).ok())
+                else {
+                    continue;
+                };
+                let base_start = ruby.base_off;
+                let base_end = ruby.base_off.saturating_add(ruby.base_len);
+                let mut bx0 = f32::INFINITY;
+                let mut bx1 = f32::NEG_INFINITY;
+                let mut by0 = f32::INFINITY;
+                let mut by1 = f32::NEG_INFINITY;
+                for span in &layout.cluster_spans {
+                    if span.end > base_start && span.start < base_end {
+                        bx0 = bx0.min(span.x0);
+                        bx1 = bx1.max(span.x1);
+                        by0 = by0.min(span.y0);
+                        by1 = by1.max(span.y1);
+                    }
+                }
+                if !bx0.is_finite() || !(bx1 > bx0) {
+                    bx0 = layout.bounds[0];
+                    bx1 = layout.bounds[0] + layout.bounds[2];
+                    by0 = layout.bounds[1];
+                    by1 = layout.bounds[1] + layout.bounds[3];
+                }
+                // cluster 几何是相对盒左上角的（CAP-50），ruby 盒子要加回屏幕原点。
+                bx0 += origin_x;
+                bx1 += origin_x;
+                by0 += origin_y;
+                by1 += origin_y;
+                let permille = if ruby.size_permille == 0 {
+                    500u32
+                } else {
+                    u32::from(ruby.size_permille)
+                };
+                let anno_size = (size_px * permille as f32 / 1000.0).max(4.0);
+                let anno_lh = anno_size * 1.25;
+                let anno_box = if spec.vertical {
+                    [bx1 + 2.0, by0, anno_lh * 2.0, (by1 - by0).max(anno_lh)]
+                } else {
+                    [
+                        bx0,
+                        by0 - anno_lh - 1.0,
+                        (bx1 - bx0).max(1.0),
+                        anno_lh,
+                    ]
+                };
+                let anno_spec = crate::text_engine::RunSpec {
+                    text: anno,
+                    box_: anno_box,
+                    font_id: style.font_id,
+                    size_px: anno_size,
+                    weight: style.weight,
+                    italic: spec.italic,
+                    letter_spacing: 0.0,
+                    line_height: Some(anno_lh),
+                    wrap: 2,
+                    align: 1,
+                    max_lines: Some(1),
+                    ellipsis: false,
+                    balance: false,
+                    pretty: false,
+                    rtl: spec.rtl,
+                    first_indent: 0.0,
+                    hanging_indent: 0.0,
+                    tab_stop: spec.tab_stop,
+                    features_on: spec.features_on,
+                    features_off: spec.features_off,
+                    vertical: false,
+                    fit_box: false,
+                    lcd_subpixel: false,
+                    cell_advances_px: None,
+                };
+                let Ok(anno_layout) = self.text_engine.layout(&anno_spec) else {
+                    continue;
+                };
+                // anno_layout 同样相对 `anno_box` 左上角（CAP-50），加回 `anno_box[0..2]`。
+                let anno_ox = anno_box[0];
+                let anno_oy = anno_box[1];
+                for g in &anno_layout.glyphs {
+                    let raster = &g.raster;
+                    if raster.width == 0 || raster.height == 0 {
+                        continue;
+                    }
+                    let gid = glyph_atlas_id(
+                        g.font_id,
+                        g.glyph_id,
+                        g.size_px,
+                        g.weight,
+                        g.rotated,
+                        g.italic,
+                        g.x_bin,
+                        g.y_bin,
+                        g.flags,
+                        raster.subpixel,
+                    );
+                    let rect = [anno_ox + g.x, anno_oy + g.y, raster.width as f32, raster.height as f32];
+                    // ruby 注音按基线抬升到盒顶之上，不吃行盒裁剪（只受帧显式 clip 约束）。
+                    if raster.color {
+                        self.emit_color_glyph_layer(
+                            gid,
+                            rect,
+                            raster.width,
+                            raster.height,
+                            &raster.data,
+                            &run.clip,
+                            alpha,
+                            additive,
+                            premul,
+                            inst_idx,
+                            cur_slot,
+                            report,
+                        );
+                    } else {
+                        self.emit_coverage_layer(
+                            gid,
+                            rect,
+                            raster.width,
+                            raster.height,
+                            &raster.data,
+                            run.color_argb,
+                            &run.clip,
+                            alpha,
+                            additive,
+                            premul,
+                            inst_idx,
+                            cur_slot,
+                            report,
+                        );
+                    }
+                }
+            }
+        }
+
         self.text_engine.effect_fallbacks = self
             .text_engine
             .effect_fallbacks
             .saturating_add(report.effect_fallbacks.saturating_sub(fallback_before));
 
+        let lb = layout.bounds;
         TextRunGeometry {
             run_index: ri as u32,
-            bounds: layout.bounds,
+            // 回传 Kotlin 做命中：bounds 是屏幕绝对坐标（排版输出相对盒左上角 ⇒ 加回原点）。
+            bounds: [origin_x + lb[0], origin_y + lb[1], lb[2], lb[3]],
             lines: layout.lines,
         }
     }
@@ -421,40 +1017,44 @@ mod tests {
     /// 撞槽位时后到的光栅会直接命中旧条目（不上传），屏幕上就会画成别的分箱/直立体。
     #[test]
     fn glyph_atlas_id_separates_subpixel_bins_italic_and_flags() {
-        let base = glyph_atlas_id(7, 42, 24.0, 400, false, false, 0, 0, 0);
+        let base = glyph_atlas_id(7, 42, 24.0, 400, false, false, 0, 0, 0, false);
         assert_eq!(
             base,
-            glyph_atlas_id(7, 42, 24.0, 400, false, false, 0, 0, 0),
+            glyph_atlas_id(7, 42, 24.0, 400, false, false, 0, 0, 0, false),
             "同输入必须稳定"
         );
         for (name, got) in [
             (
                 "x_bin",
-                glyph_atlas_id(7, 42, 24.0, 400, false, false, 2, 0, 0),
+                glyph_atlas_id(7, 42, 24.0, 400, false, false, 2, 0, 0, false),
             ),
             (
                 "y_bin",
-                glyph_atlas_id(7, 42, 24.0, 400, false, false, 0, 3, 0),
+                glyph_atlas_id(7, 42, 24.0, 400, false, false, 0, 3, 0, false),
             ),
             (
                 "italic",
-                glyph_atlas_id(7, 42, 24.0, 400, false, true, 0, 0, 0),
+                glyph_atlas_id(7, 42, 24.0, 400, false, true, 0, 0, 0, false),
             ),
             (
                 "flags",
-                glyph_atlas_id(7, 42, 24.0, 400, false, false, 0, 0, 1),
+                glyph_atlas_id(7, 42, 24.0, 400, false, false, 0, 0, 1, false),
             ),
             (
                 "rotated",
-                glyph_atlas_id(7, 42, 24.0, 400, true, false, 0, 0, 0),
+                glyph_atlas_id(7, 42, 24.0, 400, true, false, 0, 0, 0, false),
             ),
             (
                 "weight",
-                glyph_atlas_id(7, 42, 24.0, 700, false, false, 0, 0, 0),
+                glyph_atlas_id(7, 42, 24.0, 700, false, false, 0, 0, 0, false),
             ),
             (
                 "glyph",
-                glyph_atlas_id(7, 43, 24.0, 400, false, false, 0, 0, 0),
+                glyph_atlas_id(7, 43, 24.0, 400, false, false, 0, 0, 0, false),
+            ),
+            (
+                "lcd",
+                glyph_atlas_id(7, 42, 24.0, 400, false, false, 0, 0, 0, true),
             ),
         ] {
         assert_ne!(base, got, "{name} 必须改变图集键");
@@ -463,7 +1063,7 @@ mod tests {
 
     #[test]
     fn effect_atlas_id_separates_radius_from_fill_slot() {
-        let base = glyph_atlas_id(7, 42, 24.0, 400, false, false, 0, 0, 0);
+        let base = glyph_atlas_id(7, 42, 24.0, 400, false, false, 0, 0, 0, false);
         assert_eq!(effect_atlas_id(base, 3), effect_atlas_id(base, 3));
         assert_ne!(effect_atlas_id(base, 3), base);
         assert_ne!(effect_atlas_id(base, 3), effect_atlas_id(base, 4));

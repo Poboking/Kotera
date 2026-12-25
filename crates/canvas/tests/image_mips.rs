@@ -4,7 +4,7 @@
 //! 后半段走 headless 离屏，断言「8×8 棋盘缩到 1×1」读出中灰（单级双线性会读出纯黑或纯白，
 //! 那正是走动时频闪的成因），并保证 1:1 档与 mip 链引入前逐像素相同。
 
-use canvas::images::{build_mip_chain, mip_levels};
+use canvas::images::{build_mip_chain, mip_levels, premultiply_rgba8};
 use canvas::{Canvas, CanvasConfig};
 use frame_ir::{quad_flags, Frame, FrameBuilder, QuadInst};
 
@@ -15,6 +15,17 @@ fn mip_levels_counts_down_to_single_pixel() {
     assert_eq!(mip_levels(3, 5), 3, "非 2 的幂按最长边取 log2 上取整档");
     assert_eq!(mip_levels(256, 256), 9);
     assert_eq!(mip_levels(1024, 4), 11, "1×N 条带同样到底");
+}
+
+/// WGPU-VERIFY-02 数字归因：设置页往返后 `imageBytes=7,679,680` 恰好等于一张
+/// 1200×1200 RGBA8 独立纹理的整条 mip 链（不是多张泄漏叠加；预算 64 MiB 下由 ImageStore 缓存保留）。
+#[test]
+fn settings_page_residual_bytes_match_one_1200_square_mip_chain() {
+    assert_eq!(mip_levels(1200, 1200), 11);
+    assert_eq!(
+        frame_ir::asset_upload_bytes(frame_ir::TexFormat::Rgba8, 1200, 1200),
+        7_679_680
+    );
 }
 
 #[test]
@@ -43,19 +54,53 @@ fn mip_chain_averages_four_texels_per_level() {
 
 #[test]
 fn mip_chain_averages_in_premultiplied_space() {
-    // 一个不透明红 + 三个全透明**白**：直通 alpha 直接平均会把白 RGB 混进可见通道（白边）；
-    // 预乘平均反预乘后，RGB 必须仍是红、alpha = 255/4 ≈ 63。
-    let src: [u8; 16] = [
+    // 直通输入：一个不透明红 + 三个全透明**白**。上传前预乘后，透明像素的 RGB 归零，
+    // mip 在预乘空间直接平均 ⇒ 输出仍是纯红（不再被透明像素的白拉灰），alpha = 255/4 ≈ 63。
+    let straight: [u8; 16] = [
         255, 0, 0, 255, //
         255, 255, 255, 0, //
         255, 255, 255, 0, //
         255, 255, 255, 0,
     ];
-    let chain = build_mip_chain(2, 2, &src);
+    let premul = premultiply_rgba8(&straight).expect("有半透明/全透明像素时必须产出预乘副本");
+    let chain = build_mip_chain(2, 2, &premul);
     let (_, _, px) = &chain[0];
-    assert!(px[0] >= 250, "红通道不该被透明像素拉亮/拉灰：{}", px[0]);
-    assert!(px[1] <= 2 && px[2] <= 2, "绿蓝通道混进了透明像素的 RGB：{:?}", px);
+    assert!(px[0] >= 62 && px[0] <= 64, "预乘红的平均值应 ≈63：{:?}", px);
+    assert!(px[1] <= 1 && px[2] <= 1, "透明像素的白色不应混进预乘 RGB：{:?}", px);
     assert!((62..=64).contains(&px[3]), "覆盖率应为 255/4：{}", px[3]);
+
+    // 全不透明零拷贝：不分配、返回 None。
+    let opaque: [u8; 8] = [1, 2, 3, 255, 4, 5, 6, 255];
+    assert!(premultiply_rgba8(&opaque).is_none());
+}
+
+#[test]
+fn scaled_image_does_not_bleed_transparent_rgb() {
+    // 2×2：左上不透明红，其余全透明**白**（直通口径）。放大到 4×4 时，硬件双线性在
+    // 红边与透明白之间插值；旧口径会对直通 RGB 插值再预乘，边缘泛粉（G/B ≈ 48）。
+    // 预乘后上传，透明像素 RGB 已归零，边缘只能读出纯红（G/B ≈ 0）。
+    let Some(mut c) = headless(4) else { return };
+    let straight: [u8; 16] = [
+        255, 0, 0, 255, //
+        255, 255, 255, 0, //
+        255, 255, 255, 0, //
+        255, 255, 255, 0,
+    ];
+    let mut b = FrameBuilder::new(4, 4);
+    b.background(BG);
+    b.upload_persistent_rgba8(21, 2, 2, &straight);
+    let mut q = quad(21, 0.0, 0.0, 4.0, 4.0);
+    q.flags = quad_flags::TEX_STANDALONE;
+    b.quad(q);
+    submit(&mut c, &b.encode());
+    let buf = c.read_pixels();
+    let edge = px(&buf, 4, 1, 0);
+    assert!(edge[0] > 130, "红边仍应有覆盖：{:?}", edge);
+    assert!(
+        edge[1] <= 2 && edge[2] <= 2,
+        "透明像素的白色渗进了红边（预期纯红，实际 {:?}）",
+        edge
+    );
 }
 
 #[test]

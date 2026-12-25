@@ -195,7 +195,11 @@ fn dirty_patch_subregion_exact_pixels_and_accounting() {
     assert_eq!(s2.image_formats, formats0);
     assert_eq!(c.images().size_of(id), Some((W, H)), "目标尺寸不变");
     assert_eq!(c.images().generation_of(id), Some(0), "补丁不换代");
-    assert_eq!(c.images().mip_stale_of(id), Some(true), "补丁必须标 mip stale");
+    assert_eq!(
+        c.images().mip_stale_of(id),
+        Some(false),
+        "CAP-40：补丁合入后同步重建 mip 链（不再 stale）",
+    );
     let last1 = c.images().last_used_of(id).expect("驻留");
     assert!(last1 > last0, "补丁必须刷新 last_used");
 

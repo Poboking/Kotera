@@ -302,6 +302,53 @@ fn zstd_supercompressed_ktx2_decodes_identically_and_uploads() {
 }
 
 #[test]
+fn etc1s_pack_transcodes_to_every_storage_tier() {
+    // 混合分发里 4095/4150 张是 ETC1S：必须确认 ETC1S 容器能直转到四档存储类，
+    // 且每一级输出字节数严格等于显存账本口径（4×4 块 16 B；RGBA8 为 4 B/texel）。
+    let pixels = art(W, H);
+    let surface = imgio::Surface::new(imgio::Format::Rgba8Unorm, W, H, &pixels).expect("surface");
+    let mut enc = imgio::basis::BasisEncodeOptions::default();
+    enc.codec = imgio::basis::BasisCodec::Etc1s;
+    enc.mipmaps = true;
+    enc.threads = 1;
+    enc.srgb = false;
+    let ktx2 = imgio::ktx2::encode_basis(&[surface], &enc, &Default::default()).expect("encode etc1s");
+    let file = imgio::ktx2::Ktx2File::parse(&ktx2).expect("parse etc1s");
+    assert_eq!((file.width(), file.height()), (W, H));
+
+    let tiers = [
+        (imgio::Format::Rgba8Unorm, TexFormat::Rgba8),
+        (imgio::Format::Etc2Rgba, TexFormat::Etc2Rgba8),
+        (imgio::Format::Bc7Unorm, TexFormat::Bc7),
+        (
+            imgio::Format::Astc(imgio::AstcBlock::B4x4, imgio::AstcKind::Unorm),
+            TexFormat::Astc4x4,
+        ),
+    ];
+    for (imgio_fmt, ir_fmt) in tiers {
+        assert!(
+            file.can_transcode_to(imgio_fmt),
+            "ETC1S 源必须可转到 {ir_fmt:?}（{}）",
+            file.tex_format().map(|t| format!("{t:?}")).unwrap_or_default()
+        );
+        let writable = asset_writable_levels(ir_fmt, W, H) as u32;
+        assert!(writable >= 1, "{ir_fmt:?} 至少首级必须可写");
+        let mut total = 0usize;
+        for level in 0..writable.min(file.level_count()) {
+            let (w, h) = file.level_dim(level);
+            let out = file
+                .transcode_to_buffer(level, 0, 0, imgio_fmt)
+                .unwrap_or_else(|e| panic!("{ir_fmt:?} 第 {level} 级转码失败: {e}"));
+            let blocks = w.div_ceil(4) * h.div_ceil(4);
+            let want = if ir_fmt == TexFormat::Rgba8 { (w * h * 4) as usize } else { (blocks * 16) as usize };
+            assert_eq!(out.len(), want, "{ir_fmt:?} 第 {level} 级字节数不符（{w}x{h}）");
+            total += out.len();
+        }
+        assert!((total as u64) <= asset_upload_bytes(ir_fmt, W, H), "{ir_fmt:?} 转码输出超过账本上限");
+    }
+}
+
+#[test]
 fn frame_carries_handles_only_regardless_of_texture_size() {
     // 同一句柄、独立纹理 256×256：帧字节 = 固定头 + 一个 quad + 一条 draw 命令，
     // 与纹理尺寸无关。

@@ -2,9 +2,9 @@
 //
 // 管线约定：
 // - 全屏三角不带顶点缓冲（`vi` 直接出 NDC 三点）；
-// - 场景先画到 `Rgba8UnormSrgb` 场景纹理（硬件解码回线性），bloom 各级在 `Rgba16Float`
-//   里累加（线性、可 >1），合成时写回目标格式；目标是 sRGB 时由硬件编码，非 sRGB 目标
-//   由片元手工编（`encode_gamma`），两条口径都不会二次 gamma。
+// - 场景先画到 `Rgba8Unorm` 场景纹理（存 sRGB 数字，2D 混合保持旧 Canvas 的 sRGB 数值口径）；
+//   后处理采样时用 `decode_srgb` 转线性，bloom 各级在 `Rgba16Float` 里累加（线性、可 >1），
+//   合成时写回目标格式；目标是 sRGB 时由硬件编码，非 sRGB 目标由片元手工编（`encode_gamma`）。
 // - 所有 pass 共用一份 `Post` uniform（bloom/grade/vignette 强度、tint、阈值、编码开关）。
 
 struct Post {
@@ -53,10 +53,23 @@ fn box4(uv: vec2<f32>) -> vec3<f32> {
     return c * 0.25;
 }
 
-/// 第一级降采样：带软阈值（只让亮部进 bloom）。
+/// sRGB 传输函数逆变换（场景纹理是 Unorm，存的是 sRGB 数字）。
+fn decode_srgb(c: vec3<f32>) -> vec3<f32> {
+    let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    let lo = x / 12.92;
+    let hi = pow((x + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+    return select(hi, lo, x <= vec3<f32>(0.04045));
+}
+
+/// 第一级降采样：场景纹理先解码到线性，再做带软阈值的盒式降采样。
 @fragment
 fn fs_down_threshold(in: VsOut) -> @location(0) vec4<f32> {
-    var c = box4(in.uv);
+    let t = texel();
+    var c = decode_srgb(textureSample(src_tex, src_smp, in.uv + vec2<f32>(-t.x, -t.y)).rgb);
+    c = c + decode_srgb(textureSample(src_tex, src_smp, in.uv + vec2<f32>(t.x, -t.y)).rgb);
+    c = c + decode_srgb(textureSample(src_tex, src_smp, in.uv + vec2<f32>(-t.x, t.y)).rgb);
+    c = c + decode_srgb(textureSample(src_tex, src_smp, in.uv + vec2<f32>(t.x, t.y)).rgb);
+    c = c * 0.25;
     let lum = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
     let f = max(lum - u.p2.x, 0.0) / max(lum, 0.0001);
     c = c * f;
@@ -96,7 +109,7 @@ fn encode_srgb(c: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
-    var c = textureSample(src_tex, src_smp, in.uv).rgb;
+    var c = decode_srgb(textureSample(src_tex, src_smp, in.uv).rgb);
     if (u.bloom > 0.0) {
         c = c + textureSample(bloom_tex, src_smp, in.uv).rgb * u.bloom;
     }

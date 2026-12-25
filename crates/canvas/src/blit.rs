@@ -5,24 +5,24 @@
 //! 任意表面尺寸会让「同一场景在不同屏幕上构图不同」；正确做法是画布尺寸固定、
 //! 上屏做等比映射并留黑边，于是 DPR / 分辨率只影响清晰度，不影响取景。
 //!
-//! 采样一律 `Nearest`：像素画放大时不需要插值；等比且放大倍率取整（[`fit_rect`] 内的
-//! `floor`），像素网格才不会抖。表面尺寸与画布尺寸相同时**根本不走这里**（调用方直画，
-//! 逐字节与旧路径相同）。
+//! 采样用 `Linear`（CAP-41）：非整数缩放（窗口过渡/不同 DPR）下文字笔画不再丢、不会因
+//! 放大取整倍率在四周突然留出大面积黑边。表面尺寸与画布尺寸相同时**根本不走这里**
+//! （调用方直画），逐字节与旧路径相同；UV 此时精确 1:1。
 
-/// 等比适配矩形：返回目标像素坐标系里的 `(x, y, w, h)`，居中、放大取整倍率。
+/// 等比适配矩形：返回目标像素坐标系里的 `(x, y, w, h)`，居中、连续缩放（不向下取整）。
+///
+/// 缩放系数取 `min(dstW/srcW, dstH/srcH)` 保持纵横比；铺满可用区域的那一边贴边，
+/// 余量按 `floor` 取整居中（像素对齐，避免半像素黑缝）。
 pub fn fit_rect(src: (u32, u32), dst: (u32, u32)) -> [f32; 4] {
     let (sw, sh) = (src.0.max(1) as f32, src.1.max(1) as f32);
     let (dw, dh) = (dst.0.max(1) as f32, dst.1.max(1) as f32);
-    let raw = (dw / sw).min(dh / sh);
-    // 放大时取整倍率（2.4× → 2×）：非整数缩放会让像素行宽不一致，观感是「抖」。
-    // 缩小时保留分数倍率（整除会丢内容），此时只能靠 Nearest 采样。
-    let scale = if raw >= 1.0 { raw.floor() } else { raw };
+    let scale = (dw / sw).min(dh / sh);
     let w = (sw * scale).clamp(1.0, dw);
     let h = (sh * scale).clamp(1.0, dh);
     [((dw - w) * 0.5).floor(), ((dh - h) * 0.5).floor(), w, h]
 }
 
-/// 上屏 blit 管线：一条全屏两三角形 + `Nearest` 采样，绑定源 = 画布纹理。
+/// 上屏 blit 管线：一条全屏两三角形 + `Linear` 采样，绑定源 = 画布纹理。
 pub struct Presenter {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
@@ -110,8 +110,9 @@ impl Presenter {
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
+            // CAP-41：非整数缩放要保住笔画连续性 ⇒ 线性采样（源纹理只有 1 级 mip，mip 过滤不参与）。
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Nearest,
             ..Default::default()
         });
@@ -151,7 +152,10 @@ impl Presenter {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            // COPY_SRC：场景纹理是窗口帧的回读源（截图/对拍直接从它读回，不经交换链后缓冲）。
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
             texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2),
         });

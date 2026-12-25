@@ -155,62 +155,69 @@ pub fn colorize_mask(mask: &[u8], w: u32, h: u32, color: u32) -> Vec<u8> {
     out
 }
 
-/// 最大滤波膨胀（方形窗口，半径 r），用于从本体 mask 派生外发光。
-pub fn dilate(mask: &[u8], w: usize, h: usize, r: usize) -> Vec<u8> {
-    let mut tmp = vec![0u8; w * h];
-    for y in 0..h {
-        for x in 0..w {
-            let mut m = 0u8;
-            let x0 = x.saturating_sub(r);
-            let x1 = (x + r).min(w - 1);
-            for xx in x0..=x1 {
-                m = m.max(mask[y * w + xx]);
-            }
-            tmp[y * w + x] = m;
-        }
+/// 圆盘结构元滤波：`max == true` 取窗口最大值（膨胀），否则取最小值（腐蚀）。
+/// 窗口为欧氏圆 `dx² + dy² <= r²`，越界像素不参与（与原方形滤波的边界口径一致）。
+fn disk_filter(mask: &[u8], w: usize, h: usize, r: usize, max: bool) -> Vec<u8> {
+    if r == 0 {
+        return mask.to_vec();
     }
-    let mut out = vec![0u8; w * h];
-    for y in 0..h {
-        for x in 0..w {
-            let mut m = 0u8;
-            let y0 = y.saturating_sub(r);
-            let y1 = (y + r).min(h - 1);
-            for yy in y0..=y1 {
-                m = m.max(tmp[yy * w + x]);
+    let mut out = vec![if max { 0u8 } else { 255u8 }; w * h];
+    if w == 0 || h == 0 {
+        return out;
+    }
+    let rr = r as i64 * r as i64;
+    for dy in -(r as i32)..=r as i32 {
+        let rem = rr - dy as i64 * dy as i64;
+        if rem < 0 {
+            continue;
+        }
+        let mut hx = (rem as f64).sqrt() as i64;
+        while (hx + 1) * (hx + 1) <= rem {
+            hx += 1;
+        }
+        while hx * hx > rem {
+            hx -= 1;
+        }
+        let hx = hx.max(0) as usize;
+        for y in 0..h {
+            let sy = y as i32 - dy;
+            if sy < 0 || sy >= h as i32 {
+                continue;
             }
-            out[y * w + x] = m;
+            let srow = &mask[sy as usize * w..sy as usize * w + w];
+            let drow = &mut out[y * w..y * w + w];
+            for x in 0..w {
+                let x0 = x.saturating_sub(hx);
+                let x1 = (x + hx).min(w - 1);
+                let mut m = if max { 0u8 } else { 255u8 };
+                for &v in &srow[x0..=x1] {
+                    if max {
+                        m = m.max(v);
+                    } else {
+                        m = m.min(v);
+                    }
+                }
+                if max {
+                    if m > drow[x] {
+                        drow[x] = m;
+                    }
+                } else if m < drow[x] {
+                    drow[x] = m;
+                }
+            }
         }
     }
     out
 }
 
-/// 最小滤波腐蚀（方形窗口，半径 r），用于从本体 mask 派生内侧描边。
+/// 圆盘最大滤波膨胀（欧氏半径 r），用于从本体 mask 派生外发光。
+pub fn dilate(mask: &[u8], w: usize, h: usize, r: usize) -> Vec<u8> {
+    disk_filter(mask, w, h, r, true)
+}
+
+/// 圆盘最小滤波腐蚀（欧氏半径 r），用于从本体 mask 派生内侧描边。
 pub fn erode(mask: &[u8], w: usize, h: usize, r: usize) -> Vec<u8> {
-    let mut tmp = vec![255u8; w * h];
-    for y in 0..h {
-        for x in 0..w {
-            let mut m = 255u8;
-            let x0 = x.saturating_sub(r);
-            let x1 = (x + r).min(w - 1);
-            for xx in x0..=x1 {
-                m = m.min(mask[y * w + xx]);
-            }
-            tmp[y * w + x] = m;
-        }
-    }
-    let mut out = vec![255u8; w * h];
-    for y in 0..h {
-        for x in 0..w {
-            let mut m = 255u8;
-            let y0 = y.saturating_sub(r);
-            let y1 = (y + r).min(h - 1);
-            for yy in y0..=y1 {
-                m = m.min(tmp[yy * w + x]);
-            }
-            out[y * w + x] = m;
-        }
-    }
-    out
+    disk_filter(mask, w, h, r, false)
 }
 
 /// 平移 mask（屏幕坐标 y 向下；越界丢弃）。
@@ -513,7 +520,7 @@ pub trait TextPath {
     fn tangent_at(&self, t: f32) -> Option<(f32, f32)>;
 }
 
-/// 未实现桩：所有采样返回 `None`，供接线前的类型与单测占位。
+/// 未实现桩：所有采样返回 `None`，保留给接线前的类型占位（新代码用下面的具体实现）。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct UnimplementedTextPath;
 
@@ -523,6 +530,157 @@ impl TextPath for UnimplementedTextPath {
     }
     fn tangent_at(&self, _t: f32) -> Option<(f32, f32)> {
         None
+    }
+}
+
+/// 折线路径：按**弧长归一化**的参数 `t∈[0,1]` 采样，供曲线文字/沿路径动画使用。
+/// 至少 2 个点且总长 > 0 才构造成功；重折点/零长段在累计长度里自动忽略。
+#[derive(Clone, Debug)]
+pub struct PolylineTextPath {
+    points: Vec<(f32, f32)>,
+    /// `cumulative[i]` = 从起点到 `points[i]` 的弧长；单调不减，末项 = 总长。
+    cumulative: Vec<f32>,
+    total: f32,
+}
+
+impl PolylineTextPath {
+    pub fn new(points: &[(f32, f32)]) -> Option<Self> {
+        if points.len() < 2 {
+            return None;
+        }
+        let mut cumulative = Vec::with_capacity(points.len());
+        cumulative.push(0.0f32);
+        let mut acc = 0.0f32;
+        for pair in points.windows(2) {
+            let (x0, y0) = pair[0];
+            let (x1, y1) = pair[1];
+            acc += ((x1 - x0).powi(2) + (y1 - y0).powi(2)).sqrt();
+            cumulative.push(acc);
+        }
+        if !(acc > 0.0) || !acc.is_finite() {
+            return None;
+        }
+        Some(Self {
+            points: points.to_vec(),
+            cumulative,
+            total: acc,
+        })
+    }
+
+    pub fn total_length(&self) -> f32 {
+        self.total
+    }
+
+    fn segment_at(&self, t: f32) -> Option<usize> {
+        if !(0.0..=1.0).contains(&t) || !t.is_finite() {
+            return None;
+        }
+        let target = t * self.total;
+        // 二分找到 cumulative[i] <= target 的最大 i，段 = i（末点归最后一段）。
+        let mut lo = 0usize;
+        let mut hi = self.points.len() - 1;
+        while lo + 1 < hi {
+            let mid = (lo + hi) / 2;
+            if self.cumulative[mid] <= target {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        Some(lo)
+    }
+}
+
+impl TextPath for PolylineTextPath {
+    fn point_at(&self, t: f32) -> Option<(f32, f32)> {
+        let i = self.segment_at(t)?;
+        let (x0, y0) = self.points[i];
+        let (x1, y1) = self.points[i + 1];
+        let seg = self.cumulative[i + 1] - self.cumulative[i];
+        if seg <= f32::EPSILON {
+            return Some((x1, y1));
+        }
+        let u = ((t * self.total - self.cumulative[i]) / seg).clamp(0.0, 1.0);
+        Some((x0 + (x1 - x0) * u, y0 + (y1 - y0) * u))
+    }
+
+    fn tangent_at(&self, t: f32) -> Option<(f32, f32)> {
+        let i = self.segment_at(t)?;
+        let (x0, y0) = self.points[i];
+        let (x1, y1) = self.points[i + 1];
+        let dx = x1 - x0;
+        let dy = y1 - y0;
+        let len = (dx * dx + dy * dy).sqrt();
+        if len <= f32::EPSILON {
+            // 零长段（重折点）：向后找第一条非零段，找不到则向前。
+            for j in (i + 1)..self.points.len().saturating_sub(1) {
+                let (ax, ay) = self.points[j];
+                let (bx, by) = self.points[j + 1];
+                let l = ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt();
+                if l > f32::EPSILON {
+                    return Some(((bx - ax) / l, (by - ay) / l));
+                }
+            }
+            return Some((1.0, 0.0));
+        }
+        Some((dx / len, dy / len))
+    }
+}
+
+/// 椭圆弧路径：圆心 `(cx, cy)`、半径 `(rx, ry)`，从 `start_angle` 扫过 `sweep_angle`
+///（弧度，正 = 屏幕坐标 y 向下时的顺时针）；`t∈[0,1]` 线性映射到角度。
+#[derive(Clone, Copy, Debug)]
+pub struct ArcTextPath {
+    pub cx: f32,
+    pub cy: f32,
+    pub rx: f32,
+    pub ry: f32,
+    pub start_angle: f32,
+    pub sweep_angle: f32,
+}
+
+impl ArcTextPath {
+    pub fn new(cx: f32, cy: f32, rx: f32, ry: f32, start_angle: f32, sweep_angle: f32) -> Option<Self> {
+        if rx.abs() <= f32::EPSILON
+            || ry.abs() <= f32::EPSILON
+            || sweep_angle.abs() <= f32::EPSILON
+            || !sweep_angle.is_finite()
+        {
+            return None;
+        }
+        Some(Self {
+            cx,
+            cy,
+            rx,
+            ry,
+            start_angle,
+            sweep_angle,
+        })
+    }
+}
+
+impl TextPath for ArcTextPath {
+    fn point_at(&self, t: f32) -> Option<(f32, f32)> {
+        if !(0.0..=1.0).contains(&t) || !t.is_finite() {
+            return None;
+        }
+        let a = self.start_angle + self.sweep_angle * t;
+        Some((self.cx + self.rx * a.cos(), self.cy + self.ry * a.sin()))
+    }
+
+    fn tangent_at(&self, t: f32) -> Option<(f32, f32)> {
+        if !(0.0..=1.0).contains(&t) || !t.is_finite() {
+            return None;
+        }
+        let a = self.start_angle + self.sweep_angle * t;
+        let sign = if self.sweep_angle >= 0.0 { 1.0 } else { -1.0 };
+        let dx = -self.rx * a.sin() * sign;
+        let dy = self.ry * a.cos() * sign;
+        let len = (dx * dx + dy * dy).sqrt();
+        if len <= f32::EPSILON {
+            return None;
+        }
+        Some((dx / len, dy / len))
     }
 }
 
@@ -648,6 +806,37 @@ mod tests {
         let row_y = 8usize;
         let any_gap = (2..32).any(|x| frame.rgba[(row_y * 40 + x) * 4 + 3] == 0);
         assert!(any_gap, "虚线应有间隔");
+    }
+
+    #[test]
+    fn polyline_text_path_samples_by_arc_length() {
+        let p = PolylineTextPath::new(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)]).unwrap();
+        assert_eq!(p.total_length(), 20.0);
+        assert_eq!(p.point_at(0.0), Some((0.0, 0.0)));
+        assert_eq!(p.point_at(0.25), Some((5.0, 0.0)));
+        assert_eq!(p.point_at(0.5), Some((10.0, 0.0)));
+        assert_eq!(p.point_at(0.75), Some((10.0, 5.0)));
+        assert_eq!(p.point_at(1.0), Some((10.0, 10.0)));
+        assert_eq!(p.tangent_at(0.25), Some((1.0, 0.0)));
+        assert_eq!(p.tangent_at(0.75), Some((0.0, 1.0)));
+        assert!(p.point_at(-0.01).is_none());
+        assert!(p.point_at(1.01).is_none());
+        assert!(PolylineTextPath::new(&[(1.0, 1.0), (1.0, 1.0)]).is_none(), "零长路径无效");
+    }
+
+    #[test]
+    fn arc_text_path_samples_point_and_tangent() {
+        let p = ArcTextPath::new(0.0, 0.0, 10.0, 10.0, 0.0, std::f32::consts::FRAC_PI_2).unwrap();
+        let (x0, y0) = p.point_at(0.0).unwrap();
+        assert!((x0 - 10.0).abs() < 1e-5 && y0.abs() < 1e-5);
+        let (x1, y1) = p.point_at(1.0).unwrap();
+        assert!(x1.abs() < 1e-4 && (y1 - 10.0).abs() < 1e-4, "终点在 (0,10): ({x1},{y1})");
+        let (tx, ty) = p.tangent_at(0.0).unwrap();
+        assert!(tx.abs() < 1e-5 && (ty - 1.0).abs() < 1e-5, "起点切向 (0,1): ({tx},{ty})");
+        let (tx1, ty1) = p.tangent_at(1.0).unwrap();
+        assert!((tx1 + 1.0).abs() < 1e-4 && ty1.abs() < 1e-4, "终点切向 (-1,0): ({tx1},{ty1})");
+        assert!(p.point_at(2.0).is_none());
+        assert!(ArcTextPath::new(0.0, 0.0, 0.0, 10.0, 0.0, 1.0).is_none());
     }
 
     #[test]

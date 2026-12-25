@@ -314,8 +314,11 @@ fn dispatch_input_validates_prefix_kind_and_text_limit() {
 fn register_font_with_bundled_saitamaar_is_non_negative() {
     // 历史坑：族名 id 是 32 位 FNV-1a 哈希，`Saitamaar` 的最高位为 1；原样回传就成了
     // 「成功返回负数」，与错误码共用符号位。v2 口径 = 返回 id & 0x7FFF_FFFF。
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/eratw-aa-subset.ttf");
-    let ttf = std::fs::read(path).expect("读不到随包字体 assets/fonts/eratw-aa-subset.ttf");
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../render/src/main/resources/fonts/saitamaar-subset.ttf"
+    );
+    let ttf = std::fs::read(path).expect("读不到随包字体 render/src/main/resources/fonts/saitamaar-subset.ttf");
     let host = offscreen(8, 8);
     let family = b"Saitamaar";
     let id = unsafe {

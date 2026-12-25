@@ -399,6 +399,14 @@ fn to_rgba8(format: AtlasFormat, w: u32, h: u32, data: &[u8]) -> Option<Vec<u8>>
             }
             Some(out)
         }
+        // LCD 亚像素覆盖度也是 RGB 三通道（R/G/B 子像素覆盖率），A 补 255。
+        AtlasFormat::Subpixel => {
+            let mut out = Vec::with_capacity(px * 4);
+            for c in data.chunks_exact(3) {
+                out.extend_from_slice(&[c[0], c[1], c[2], 255]);
+            }
+            Some(out)
+        }
         AtlasFormat::R8 => {
             let mut out = Vec::with_capacity(px * 4);
             for &v in data {

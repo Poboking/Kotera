@@ -1,0 +1,12 @@
+	SQL_ESCAPE：将字符串中的单引号转义为双单引号，用于拼接 SQL 时的安全处理。
+	SQL_P_EXECUTE_* 系列：支持参数化查询，使用 @0, @1, @2... 占位符绑定参数值，彻底避免 SQL 注入风险。
+
+	修复 SqlManager.cs：
+		- ExecuteNonQuery / ExecuteReader / ExecuteScalarLong / ExecuteScalarString 新增 string[] paramValues 可选参数
+		- 参数化查询使用 SQLite 原生参数绑定机制（@0, @1, @2...），参数值不会被解释为 SQL 代码
+		- 新增 Escape() 静态方法，将 ' 转义为 ''
+
+
+见手册
+
+新增命令：MAP_VALUES, MAP_MERGE, MAP_REMOVEIF, MAP_FINDKEY, MAP_TOSTRING, MAP_FROMSTRING，MAP增强函数集

@@ -27,10 +27,10 @@ fn headless() -> Option<Canvas> {
 fn register(c: &mut Canvas) {
     let font = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../assets/fonts/eratw-gothic-subset.ttf"
+        "/../../render/src/main/resources/fonts/sarasa-mono-sc-subset.ttf"
     ))
-    .expect("字体子集必须随仓库");
-    c.register_font("eratw-gothic", font);
+    .expect("Sarasa 子集必须随仓库");
+    c.register_font("Sarasa Mono SC", font);
 }
 
 fn encode_frame(style: TextStyle, text: &str) -> Vec<u8> {

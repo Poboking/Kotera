@@ -195,6 +195,12 @@ pub struct CanvasConfig {
     pub texture_policy: images::FormatPolicy,
     /// 强制后端（None = 全部）。
     pub backends: Option<wgpu::Backends>,
+    /// 文本排版缓存条目预算（CAP-50 有界 LRU）。
+    pub text_layout_budget: usize,
+    /// 字形光栅缓存条目预算（CAP-50 有界 LRU）。
+    pub text_raster_budget: usize,
+    /// 效果外扩掩码缓存条目预算（CAP-50 有界 LRU）。
+    pub text_effect_raster_budget: usize,
 }
 
 impl CanvasConfig {
@@ -207,6 +213,9 @@ impl CanvasConfig {
             image_budget_bytes: 64 * 1024 * 1024,
             texture_policy: images::FormatPolicy::Auto,
             backends: None,
+            text_layout_budget: text_engine::DEFAULT_LAYOUT_BUDGET,
+            text_raster_budget: text_engine::DEFAULT_RASTER_BUDGET,
+            text_effect_raster_budget: text_engine::DEFAULT_EFFECT_RASTER_BUDGET,
         }
     }
 }
@@ -236,6 +245,10 @@ pub struct Canvas {
     /// 场景管线：与 [Self::pipeline] 同着色器同布局，只有目标格式不同（`Rgba8UnormSrgb`）。
     /// 后处理开时实例先画进场景纹理，再由 [Self::post] 合成到真目标。
     pipeline_scene: wgpu::RenderPipeline,
+    /// LCD RGB 亚像素字形专用管线：片元输出三通道覆盖率，管线以混合常量提供文字色，
+    /// 目标逐通道 `dst * (1 - cov)` 衰减（灰度管线做不到逐通道 coverage）。
+    pipeline_lcd: wgpu::RenderPipeline,
+    pipeline_lcd_scene: wgpu::RenderPipeline,
     /// 后处理链（M4）；参数全 0 时**一次都不会被调用**，走 [Self::render_with_view]。
     post: post::PostChain,
     /// 上屏等比映射（R7）：表面尺寸 ≠ 画布尺寸时先画进画布尺寸的源纹理再 blit。
@@ -244,12 +257,18 @@ pub struct Canvas {
     /// 共用是「一条 pipeline 画所有东西」的前提 —— 换图只是换 bind group，不换管线。
     bind_layout: wgpu::BindGroupLayout,
     globals: wgpu::Buffer,
+    /// 颜色矩阵表 group 1 布局 / 存储 buffer / bind group（空表绑 dummy 1-f32）。
+    matrix_layout: wgpu::BindGroupLayout,
+    matrix_buffer: wgpu::Buffer,
+    matrix_group: wgpu::BindGroup,
+    /// 当前 matrix_buffer 已容纳的 f32 个数（增长时重建 buffer）。
+    matrix_len: usize,
     /// 图集逐页、逐采样档的 bind group：[page][0] = Nearest（位图字形 1:1 命中 texel），
     /// [page][1] = Linear（MSDF 必须双线性，否则距离场量化为阶梯、width 归零成硬边）。
     atlas_groups: Vec<[wgpu::BindGroup; 2]>,
     /// 独立纹理采样器（按 `WrapMode` 三档：Clamp / Repeat / Mirror，全部 Linear + 三线性 mip）。
     /// 与字形的 `Nearest` 分家。`[0]` 同时给图集的 MSDF 页用（线性采样距离场）。
-    image_samplers: [wgpu::Sampler; 3],
+    image_samplers: [wgpu::Sampler; 6],
     inst_buf: wgpu::Buffer,
     inst_cap: u64,
 
@@ -278,7 +297,8 @@ pub struct Canvas {
 enum Slot {
     /// 图集第 page 页、按 linear 选采样档（MSDF 必须双线性，见 atlas_groups）。
     Atlas { page: u32, linear: bool },
-    Image(u64),
+    /// 独立纹理 id + 采样档（CAP-42：`point=true` 走最近邻，否则双线性 + 三线性 mip）。
+    Image { id: u64, point: bool },
 }
 
 /// 一段连续、同纹理的实例区间 `[start, end)`。
@@ -287,6 +307,8 @@ struct Run {
     slot: Slot,
     start: u32,
     end: u32,
+    /// `Some(rgb)` = LCD 亚像素字形段；rgb 是混合常量用的文字三分量（忽略 alpha，alpha 走实例色）。
+    lcd: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -458,23 +480,59 @@ impl Canvas {
         //
         // R13：按 `WrapMode` 枚举三档（顺序 = images::wrap_index）。语义（sRGB/Linear）不在这
         // ——它落在纹理格式上，采样器只管环绕与滤波。
-        let make_image_sampler = |label: &'static str, mode: wgpu::AddressMode| {
-            device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some(label),
-                address_mode_u: mode,
-                address_mode_v: mode,
-                address_mode_w: mode,
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                mipmap_filter: wgpu::MipmapFilterMode::Linear,
-                ..Default::default()
-            })
+        //
+        // CAP-42：每档 WrapMode 下再分两套**采样档**（顺序 = wrap*2 + tier）：
+        // [0] 双线性 + 三线性 mip（普通立绘/CBG/照片，缩放平滑）；
+        // [1] 最近邻 + mip 最近邻（`quad_flags::NEAREST`：像素风 / 1:1 贴图，不糊边）。
+        let make_image_sampler =
+            |label: &'static str, mode: wgpu::AddressMode, point: bool| {
+                let filter = if point {
+                    wgpu::FilterMode::Nearest
+                } else {
+                    wgpu::FilterMode::Linear
+                };
+                let mip = if point {
+                    wgpu::MipmapFilterMode::Nearest
+                } else {
+                    wgpu::MipmapFilterMode::Linear
+                };
+                device.create_sampler(&wgpu::SamplerDescriptor {
+                    label: Some(label),
+                    address_mode_u: mode,
+                    address_mode_v: mode,
+                    address_mode_w: mode,
+                    mag_filter: filter,
+                    min_filter: filter,
+                    mipmap_filter: mip,
+                    ..Default::default()
+                })
+            };
+        let mut image_samplers_vec = Vec::with_capacity(6);
+        for (mode, suffix) in [
+            (wgpu::AddressMode::ClampToEdge, "clamp"),
+            (wgpu::AddressMode::Repeat, "repeat"),
+            (wgpu::AddressMode::MirrorRepeat, "mirror"),
+        ] {
+            let (lin, pt): (&'static str, &'static str) = match suffix {
+                "clamp" => (
+                    "eratw-image-sampler-clamp",
+                    "eratw-image-sampler-clamp-point",
+                ),
+                "repeat" => (
+                    "eratw-image-sampler-repeat",
+                    "eratw-image-sampler-repeat-point",
+                ),
+                _ => (
+                    "eratw-image-sampler-mirror",
+                    "eratw-image-sampler-mirror-point",
+                ),
+            };
+            image_samplers_vec.push(make_image_sampler(lin, mode, false));
+            image_samplers_vec.push(make_image_sampler(pt, mode, true));
+        }
+        let Ok(image_samplers) = <[wgpu::Sampler; 6]>::try_from(image_samplers_vec) else {
+            unreachable!("image_samplers 恰好 6 档");
         };
-        let image_samplers = [
-            make_image_sampler("eratw-image-sampler-clamp", wgpu::AddressMode::ClampToEdge),
-            make_image_sampler("eratw-image-sampler-repeat", wgpu::AddressMode::Repeat),
-            make_image_sampler("eratw-image-sampler-mirror", wgpu::AddressMode::MirrorRepeat),
-        ];
         let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("eratw-bind-layout"),
             entries: &[
@@ -511,6 +569,34 @@ impl Canvas {
             size: 16,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
+        });
+        // group 1：帧内颜色矩阵表（只读 storage）。空表绑定 1-f32 dummy，避免 0 尺寸 buffer 校验。
+        let matrix_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("eratw-matrix-layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let matrix_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("eratw-color-matrices"),
+            size: 4,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let matrix_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("eratw-matrix-group"),
+            layout: &matrix_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: matrix_buffer.as_entire_binding(),
+            }],
         });
         // 图集逐页 × 逐采样档 bind group（globals 不变，只有 sampler/纹理不同）：
         // 位图字形走 Nearest（1:1 命中 texel），MSDF 走 Linear（距离场滤波才是连续函数）。
@@ -551,7 +637,7 @@ impl Canvas {
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("eratw-pipeline-layout"),
-            bind_group_layouts: &[Some(&bind_layout)],
+            bind_group_layouts: &[Some(&bind_layout), Some(&matrix_layout)],
             immediate_size: 0,
         });
         let attrs = [
@@ -599,10 +685,30 @@ impl Canvas {
                 offset: 80,
                 shader_location: 7,
             },
+            // pad[2]：绕实例中心旋转弧度（0 = 不旋转）；复用尾部 pad 槽，不扩 stride。
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32,
+                offset: 88,
+                shader_location: 8,
+            },
+            // slot 23（offset 92）：颜色矩阵表下标 u32（0xFFFFFFFF = 无矩阵），按位打包。
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Uint32,
+                offset: 92,
+                shader_location: 9,
+            },
         ];
         let pipeline = instance_pipeline(&device, &shader, &pipeline_layout, &attrs, format);
         // 场景管线：后处理路径把实例画进 sRGB 场景纹理（硬件解码回线性，链内全程线性）。
         let pipeline_scene = instance_pipeline(
+            &device,
+            &shader,
+            &pipeline_layout,
+            &attrs,
+            post::SCENE_FORMAT,
+        );
+        let pipeline_lcd = instance_lcd_pipeline(&device, &shader, &pipeline_layout, &attrs, format);
+        let pipeline_lcd_scene = instance_lcd_pipeline(
             &device,
             &shader,
             &pipeline_layout,
@@ -644,16 +750,30 @@ impl Canvas {
             ),
             pipeline,
             pipeline_scene,
+            pipeline_lcd,
+            pipeline_lcd_scene,
             post,
             // 上屏等比映射（R7）：表面尺寸 ≠ 画布尺寸时才被调用，同尺寸直接画零开销。
             presenter,
             bind_layout,
             globals,
+            matrix_layout,
+            matrix_buffer,
+            matrix_group,
+            matrix_len: 1,
             atlas_groups,
             image_samplers,
             inst_buf,
             inst_cap,
-            text_engine: text_engine::TextEngine::new(),
+            text_engine: {
+                let mut te = text_engine::TextEngine::new();
+                te.set_cache_budgets(
+                    cfg.text_layout_budget,
+                    cfg.text_raster_budget,
+                    cfg.text_effect_raster_budget,
+                );
+                te
+            },
             last_text_geometry: Vec::new(),
             scratch: Vec::new(),
             order: Vec::new(),
@@ -821,6 +941,25 @@ impl Canvas {
         )
     }
 
+    /// 运行期注册一张解码好的 RGBA8 位图，按 `handle` 句柄去重：同句柄同尺寸复用纹理、
+    /// 只重写像素；尺寸/长度非法或超预算则拒绝驻留（引用它的 quad 记 `image_misses`）。
+    ///
+    /// 供宿主解码链（GfxBlobStore）直接喂纹理，不必把字节塞进帧上传段；帧里的独立纹理
+    /// quad 用同一句柄引用。与 [`upload_assets`] / [`upload_ktx2`] 同一座 `ImageStore`。
+    pub fn upload_rgba8(&mut self, handle: u64, width: u32, height: u32, pixels: &[u8]) -> bool {
+        self.images.upsert_rgba8(
+            &self.device,
+            &self.queue,
+            &self.bind_layout,
+            &self.globals,
+            &self.image_samplers,
+            handle,
+            width,
+            height,
+            pixels,
+        )
+    }
+
     /// 本端纹理能力（压缩档探测结果）。
     pub fn texture_caps(&self) -> images::PlatformCaps {
         self.images.caps()
@@ -860,6 +999,39 @@ impl Canvas {
         self.submit_inner(frame, true)
     }
 
+    /// 把帧内颜色矩阵表（20 f32/条，LE 落位）写入 group 1 存储 buffer；空表保留 dummy 绑定。
+    fn sync_matrix_buffer(&mut self, frame: &Frame) {
+        let count = frame.color_matrix_count();
+        let total_f32 = count * frame_ir::COLOR_MATRIX_FLOATS;
+        if total_f32 == 0 {
+            return;
+        }
+        let mut data: Vec<f32> = Vec::with_capacity(total_f32);
+        for i in 0..count {
+            let m = frame.color_matrix(i);
+            data.extend_from_slice(&m);
+        }
+        let bytes = bytemuck::cast_slice::<f32, u8>(&data);
+        if total_f32 > self.matrix_len {
+            self.matrix_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("eratw-color-matrices"),
+                size: bytes.len() as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.matrix_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("eratw-matrix-group"),
+                layout: &self.matrix_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.matrix_buffer.as_entire_binding(),
+                }],
+            });
+            self.matrix_len = total_f32;
+        }
+        self.queue.write_buffer(&self.matrix_buffer, 0, bytes);
+    }
+
     fn submit_inner(&mut self, frame: &Frame, wait: bool) -> FrameStats {
         let t0 = Instant::now();
         let probe_on = probe::enabled();
@@ -869,6 +1041,7 @@ impl Canvas {
         // 0) 帧首：推进独立纹理的帧号并把陈旧纹理淘汰回预算内
         self.images.begin_frame();
         self.atlas.begin_frame();
+        self.sync_matrix_buffer(frame);
 
         // 1) 上传：图集块（字形/小图标）+ 独立纹理（图片/立绘/CBG）+ 缺失的 SDF 字形
         let mut uploads = 0u32;
@@ -1074,9 +1247,15 @@ impl Canvas {
                     // `blend` 字节只对渐变有定义（终点 alpha）；其余模式非零 = 未定义态，
                     // 记账而不是静默丢弃（契约锚 Kotlin `FrameIr.kt:692`）。
                     let is_gradient = q.flags & frame_ir::quad_flags::GRADIENT != 0;
-                    if !is_gradient && q.blend != 0 {
+                    let rotate = q.flags & frame_ir::quad_flags::ROTATE != 0 && !is_gradient;
+                    if !is_gradient && !rotate && q.blend != 0 {
                         stats.blend_ignored += 1;
                     }
+                    let rot = if rotate {
+                        q.blend as f32 * std::f32::consts::TAU / 255.0
+                    } else {
+                        0.0
+                    };
                     if q.flags & frame_ir::quad_flags::ROUNDED != 0 {
                         // 圆角纯色块：不采样纹理，四角半径走 uv（与渐变共用 uv 槽，互斥）。
                         push_inst(
@@ -1088,10 +1267,11 @@ impl Canvas {
                                     q.color,
                                     gmode::ROUNDED,
                                 )
+                                .rot(rot)
                                 .clip(&q.clip),
                             ),
                         );
-                    } else if q.flags & frame_ir::quad_flags::GRADIENT != 0 {
+                    } else if is_gradient {
                         // 两停点渐变：不采样纹理，走图集槽（bind group 无所谓，着色器不读）。
                         push_inst(
                             &mut self.scratch,
@@ -1113,12 +1293,19 @@ impl Canvas {
                             stats.note_missing_texture(q.id);
                             continue;
                         }
-                        slot = Slot::Image(q.id);
+                        slot = Slot::Image {
+                            id: q.id,
+                            point: q.flags & frame_ir::quad_flags::NEAREST != 0,
+                        };
                         let (u0, v0, u1, v1) = if q.u0 == 0.0 && q.v0 == 0.0 && q.u1 == 0.0 && q.v1 == 0.0
                         {
                             (0.0, 0.0, 1.0, 1.0)
                         } else {
                             (q.u0, q.v0, q.u1, q.v1)
+                        };
+                        let matrix_slot = match frame.quad_matrix_index(i as usize) {
+                            frame_ir::MATRIX_INDEX_NONE => 0,
+                            idx => idx + 1,
                         };
                         push_inst(
                             &mut self.scratch,
@@ -1129,7 +1316,9 @@ impl Canvas {
                                     q.color,
                                     gmode::TEXTURE,
                                 )
-                                .clip(&q.clip),
+                                .rot(rot)
+                                .clip(&q.clip)
+                                .matrix_slot(matrix_slot),
                             ),
                         );
                     } else {
@@ -1148,6 +1337,10 @@ impl Canvas {
                         } else {
                             (q.u0, q.v0, q.u1, q.v1)
                         };
+                        let matrix_slot = match frame.quad_matrix_index(i as usize) {
+                            frame_ir::MATRIX_INDEX_NONE => 0,
+                            idx => idx + 1,
+                        };
                         push_inst(
                             &mut self.scratch,
                             inherit(
@@ -1157,25 +1350,123 @@ impl Canvas {
                                     q.color,
                                     gmode::TEXTURE,
                                 )
-                                .clip(&q.clip),
+                                .rot(rot)
+                                .clip(&q.clip)
+                                .matrix_slot(matrix_slot),
                             ),
                         );
                     }
                 }
                 InstKind::Rect(i) => {
                     let r = frame.rect(i as usize);
-                    push_inst(
-                        &mut self.scratch,
-                        inherit(
-                            InstSpec::new(
-                                [r.x, r.y, r.w, r.h],
-                                [0.0, 0.0, 0.0, 0.0],
-                                r.color,
-                                gmode::SOLID,
-                            )
-                            .clip(&r.clip),
-                        ),
-                    );
+                    let g_off = r.gradient_off as usize;
+                    let g_cnt = r.gradient_count as usize;
+                    let total_g = frame.header.n_gradients as usize;
+                    if g_cnt >= 2 && g_off <= total_g && g_cnt <= total_g - g_off {
+                        // R6 原始线格式：单 Rect + GradientStop 段 + 片元插值。
+                        // 按停点位置拆成相邻两停点段（与 QUAD_FLAG_GRADIENT 同口径），sRGB 数值空间插值。
+                        let mut stops: Vec<(f32, [f32; 4])> = (0..g_cnt)
+                            .map(|k| {
+                                let s = frame.gradient(g_off + k);
+                                let c = s.color;
+                                (
+                                    s.pos.clamp(0.0, 1.0),
+                                    [
+                                        ((c >> 16) & 0xFF) as f32 / 255.0,
+                                        ((c >> 8) & 0xFF) as f32 / 255.0,
+                                        (c & 0xFF) as f32 / 255.0,
+                                        ((c >> 24) & 0xFF) as f32 / 255.0,
+                                    ],
+                                )
+                            })
+                            .collect();
+                        stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+                        let mut bounds: Vec<f32> = vec![0.0];
+                        bounds.extend(stops.iter().map(|(p, _)| *p));
+                        bounds.push(1.0);
+                        let sample = |x: f32| -> [f32; 4] {
+                            if x <= stops[0].0 {
+                                return stops[0].1;
+                            }
+                            for w in stops.windows(2) {
+                                let (p0, c0) = w[0];
+                                let (p1, c1) = w[1];
+                                if x <= p1 {
+                                    let k = if p1 > p0 { (x - p0) / (p1 - p0) } else { 0.0 };
+                                    return [
+                                        c0[0] + (c1[0] - c0[0]) * k,
+                                        c0[1] + (c1[1] - c0[1]) * k,
+                                        c0[2] + (c1[2] - c0[2]) * k,
+                                        c0[3] + (c1[3] - c0[3]) * k,
+                                    ];
+                                }
+                            }
+                            stops[stops.len() - 1].1
+                        };
+                        let start_idx = inst_idx;
+                        for w in bounds.windows(2) {
+                            let (a, b) = (w[0], w[1]);
+                            if b <= a {
+                                continue;
+                            }
+                            let ca = sample(a);
+                            let cb = sample(b);
+                            push_inst(
+                                &mut self.scratch,
+                                inherit(
+                                    InstSpec::new(
+                                        [r.x + a * r.w, r.y, (b - a) * r.w, r.h],
+                                        [cb[0], cb[1], cb[2], 0.0],
+                                        0,
+                                        gmode::GRADIENT,
+                                    )
+                                    .extra(cb[3])
+                                    .clip(&r.clip),
+                                ),
+                            );
+                            // 起点色写入 color 槽（push_inst 需要 ARGB 八位；此处用直通 f32 覆盖）。
+                            if let Some(last) = self.scratch.chunks_exact_mut(24).last() {
+                                last[8] = ca[0];
+                                last[9] = ca[1];
+                                last[10] = ca[2];
+                                last[11] = ca[3] * queued.alpha;
+                            }
+                            inst_idx += 1;
+                        }
+                        if inst_idx > start_idx {
+                            let slot_here = Slot::Atlas {
+                                page: 0,
+                                linear: false,
+                            };
+                            if cur_slot == Some(slot_here) {
+                                if let Some(last) = self.runs.last_mut() {
+                                    last.end = inst_idx;
+                                }
+                            } else {
+                                self.runs.push(Run {
+                                    slot: slot_here,
+                                    start: start_idx,
+                                    end: inst_idx,
+                                    lcd: None,
+                                });
+                                cur_slot = Some(slot_here);
+                            }
+                            accounted = true;
+                        }
+                    } else {
+                        push_inst(
+                            &mut self.scratch,
+                            inherit(
+                                InstSpec::new(
+                                    [r.x, r.y, r.w, r.h],
+                                    [0.0, 0.0, 0.0, 0.0],
+                                    r.color,
+                                    gmode::SOLID,
+                                )
+                                .clip(&r.clip),
+                            ),
+                        );
+                    }
                 }
             }
             // run 记账：同槽续段、异槽开新段（文本 run 已在 emit_text_run 内记账，跳过）。
@@ -1189,6 +1480,7 @@ impl Canvas {
                             slot,
                             start: inst_idx,
                             end: inst_idx + 1,
+                            lcd: None,
                         });
                         cur_slot = Some(slot);
                     }
@@ -1213,9 +1505,10 @@ impl Canvas {
         if text_report.no_font {
             stats.text_no_font = 1;
         }
-        // sRGB 目标（或后处理的 sRGB 场景纹理）会让硬件再编码一次：给本帧全部实例挂上
-        // 线性化标志，把 sRGB 数字转线性后再写，最终像素与 Canvas 直写数值一致。
-        if !self.post.fx.is_off() || is_srgb_format(self.format) {
+        // 只有「后处理关 + 目标是 sRGB」时，实例直接写 sRGB 目标才需要片元先把 sRGB 数字
+        // 转线性、交给硬件再编码一次。后处理场景纹理固定 Rgba8Unorm（见 post.rs）：
+        // 场景内混合保持 sRGB 数值空间（与旧 Canvas 一致），由后处理着色器在采样时解码。
+        if self.post.fx.is_off() && is_srgb_format(self.format) {
             for inst in self.scratch.chunks_exact_mut(24) {
                 inst[14] = f32::from_bits(inst[14].to_bits() | EFFECT_LINEARIZE);
             }
@@ -1265,17 +1558,12 @@ impl Canvas {
         } else if self.surface.is_some() {
             match self.acquire_surface() {
                 Some((tex, v)) => {
+                    // 窗口场景固定先画进画布尺寸的持久源纹理，再 blit 上屏：
+                    // 回读永远走这张源纹理（与离屏 offscreen 同一条路径），不依赖交换链
+                    // 后缓冲是否暴露 COPY_SRC，也不受 DPI/表面缩放影响。
                     let want = (self.width, self.height);
-                    let have = self
-                        .surface_cfg
-                        .as_ref()
-                        .map(|c| (c.width, c.height))
-                        .unwrap_or(want);
-                    if have != want {
-                        self.presenter
-                            .ensure_source(&self.device, self.format, want);
-                        present = true;
-                    }
+                    self.presenter.ensure_source(&self.device, self.format, want);
+                    present = true;
                     Target::Surface(tex, v)
                 }
                 None => Target::None,
@@ -1403,24 +1691,37 @@ impl Canvas {
         }
     }
 
-    /// 抓当前提交目标的内容。surface 目标要求 surface 能力位含 `COPY_SRC`，否则返回 `None`
-    /// （调用方必须把 `None` 当「这台机器截不了上屏帧」，不许拿离屏帧冒充）。
+    /// 抓当前提交目标的内容。窗口目标回读持久场景源纹理（与离屏同路径）；源纹理尚未
+    /// 建出（首次提交前）时返回 `None`。
     fn grab_target(&self, target: &Target, fp: &mut probe::FrameProbe) -> Option<Capture> {
         match target {
             Target::Offscreen(_) => {
                 let tex = self.offscreen.as_ref()?;
                 Some(self.read_texture(tex, self.format, self.width, self.height, false, fp))
             }
-            Target::Surface(tex, _) => {
-                if !self.surface_usages.contains(wgpu::TextureUsages::COPY_SRC) {
-                    log::warn!("surface 能力位不含 COPY_SRC，无法抓取上屏帧");
-                    return None;
-                }
-                let format = tex.texture.format();
-                let (w, h) = (tex.texture.width(), tex.texture.height());
-                Some(self.read_texture(&tex.texture, format, w, h, true, fp))
-            }
+            Target::Surface(_, _) => self.readback_source(fp),
             Target::None => None,
+        }
+    }
+
+    /// 回读窗口持久场景源纹理（画布尺寸）。源纹理未建出时返回 `None`。
+    fn readback_source(&self, fp: &mut probe::FrameProbe) -> Option<Capture> {
+        let tex = self.presenter.source_texture()?;
+        let (w, h) = self.presenter.source_size()?;
+        Some(self.read_texture(tex, self.format, w, h, true, fp))
+    }
+
+    /// 回读当前场景帧（不触发新提交）：离屏读 `offscreen`，窗口读持久场景源纹理。
+    ///
+    /// 与 `--shot` 离屏终帧走同一条 `read_texture` 归一化路径；调用方拿到的就是
+    /// 刚画进场景、即将上屏的那一帧像素副本。
+    pub fn capture_scene(&mut self) -> Option<Capture> {
+        let mut fp = probe::FrameProbe::default();
+        if self.offscreen_view.is_some() {
+            let tex = self.offscreen.as_ref()?;
+            Some(self.read_texture(tex, self.format, self.width, self.height, false, &mut fp))
+        } else {
+            self.readback_source(&mut fp)
         }
     }
 
@@ -1430,7 +1731,8 @@ impl Canvas {
         frame: &Frame,
         stats: &mut FrameStats,
     ) {
-        let bg = clear_color(frame, !self.post.fx.is_off() || is_srgb_format(self.format));
+        let direct_srgb = self.post.fx.is_off() && is_srgb_format(self.format);
+        let bg = clear_color(frame, direct_srgb);
         if self.post.fx.is_off() {
             // 后处理全关：原路径照旧，一像素不多一步 —— 逐字节与 M3 相同。
             let mut encoder = self
@@ -1440,14 +1742,17 @@ impl Canvas {
                 });
             draw_instances(
                 &self.pipeline,
+                &self.pipeline_lcd,
                 &self.inst_buf,
                 &self.runs,
                 &self.atlas_groups,
                 &self.images,
+                &self.matrix_group,
                 stats.instances,
                 &mut encoder,
                 view,
                 bg,
+                direct_srgb,
                 stats,
             );
             self.queue.submit(Some(encoder.finish()));
@@ -1461,7 +1766,9 @@ impl Canvas {
             ref runs,
             ref atlas_groups,
             ref images,
+            ref matrix_group,
             ref pipeline_scene,
+            ref pipeline_lcd_scene,
             ref mut post,
             width,
             height,
@@ -1469,6 +1776,7 @@ impl Canvas {
             ..
         } = *self;
         let instances = stats.instances;
+        let final_bg = clear_color(frame, is_srgb_format(format));
         post.render(
             device,
             queue,
@@ -1476,18 +1784,21 @@ impl Canvas {
             height,
             view,
             format,
-            bg,
+            final_bg,
             |encoder, scene_view| {
                 draw_instances(
                     pipeline_scene,
+                    pipeline_lcd_scene,
                     inst_buf,
                     runs,
                     atlas_groups,
                     images,
+                    matrix_group,
                     instances,
                     encoder,
                     scene_view,
                     bg,
+                    false,
                     stats,
                 );
             },
@@ -1518,6 +1829,30 @@ impl Canvas {
             &mut probe::FrameProbe::default(),
         )
             .rgba
+    }
+
+    /// CAP-00 诊断/测试：显式回读「刚画进 presenter.source 的场景纹理」为紧凑 RGBA8
+    /// （宽 = `presented_source_size().0`、高 = `.1`，行主序）。surface 档在 Android 上同样可用
+    /// —— 它经 `copy_texture_to_buffer` + map 读回离屏源纹理，不依赖交换链后缓冲暴露 COPY_SRC。
+    ///
+    /// 只在显式诊断调用时做 GPU 同步等待；生产 `submit` 每帧路径一个字节都不碰它。
+    pub fn read_presented_source_rgba(&mut self) -> Vec<u8> {
+        let mut fp = probe::FrameProbe::default();
+        if let Some(tex) = self.offscreen.clone() {
+            return self
+                .read_texture(&tex, self.format, self.width, self.height, false, &mut fp)
+                .rgba;
+        }
+        self.readback_source(&mut fp).map(|c| c.rgba).unwrap_or_default()
+    }
+
+    /// CAP-00 诊断：`read_presented_source_rgba()` 返回缓冲的 `(width, height)`。
+    /// 离屏档 = 画布尺寸；surface 档 = presenter 源纹理尺寸（未提交过帧前为 `None`）。
+    pub fn presented_source_size(&self) -> Option<(u32, u32)> {
+        if self.offscreen.is_some() {
+            return Some((self.width, self.height));
+        }
+        self.presenter.source_size()
     }
 
     /// 把任意纹理读回成 RGBA8 行主序（去行填充 + BGRA→RGBA）。
@@ -1702,18 +2037,103 @@ fn instance_pipeline(
     })
 }
 
+/// LCD 亚像素管线：颜色混合因子用 `Constant`（文字色）+ `OneMinusSrc`（片元输出覆盖率），
+/// 即 `dst.rgb * (1 - cov.rgb) + color.rgb * cov.rgb`；alpha = `cov_a + dst.a*(1-cov_a)`，
+/// 在透明目标上同样得到正确的合成 alpha（不透明目标保持 1）。
+fn instance_lcd_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    attrs: &[wgpu::VertexAttribute],
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("eratw-pipeline-lcd"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: INST_STRIDE,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: attrs,
+            })],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            strip_index_format: None,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            unclipped_depth: false,
+            conservative: false,
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState {
+                    color: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::Constant,
+                        dst_factor: wgpu::BlendFactor::OneMinusSrc,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                    alpha: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::One,
+                        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                }),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// 把 ARGB 的文字 RGB 转成 LCD 混合常量（仅目标/场景为 sRGB 时需线性化）。
+fn lcd_blend_color(rgb: u32, linearize: bool) -> wgpu::Color {
+    let ch = |v: u32| {
+        let c = (v & 0xFF) as f64 / 255.0;
+        if linearize {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        } else {
+            c
+        }
+    };
+    wgpu::Color {
+        r: ch(rgb >> 16),
+        g: ch(rgb >> 8),
+        b: ch(rgb),
+        a: 1.0,
+    }
+}
+
 /// 一帧的实例落笔（清屏 + 逐 run 换 bind group + draw）。两条路径（直画 / 场景纹理）共用。
 #[allow(clippy::too_many_arguments)]
 fn draw_instances(
     pipeline: &wgpu::RenderPipeline,
+    pipeline_lcd: &wgpu::RenderPipeline,
     inst_buf: &wgpu::Buffer,
     runs: &[Run],
     atlas_groups: &[[wgpu::BindGroup; 2]],
     images: &images::ImageStore,
+    matrix_group: &wgpu::BindGroup,
     instances: u32,
     encoder: &mut wgpu::CommandEncoder,
     view: &wgpu::TextureView,
     clear: wgpu::Color,
+    linearize_lcd: bool,
     stats: &mut FrameStats,
 ) {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1737,17 +2157,27 @@ fn draw_instances(
     }
     pass.set_pipeline(pipeline);
     pass.set_vertex_buffer(0, inst_buf.slice(..));
+    pass.set_bind_group(1, matrix_group, &[]);
+    let mut lcd_active = false;
     for run in runs {
         let group = match run.slot {
             Slot::Atlas { page, linear } => atlas_groups
                 .get(page as usize)
                 .map(|g| &g[usize::from(linear)]),
-            Slot::Image(id) => images.bind_group_of(id),
+            Slot::Image { id, point } => images.bind_group_for(id, point),
         };
         let Some(group) = group else {
             // 纹理在记账与录制之间被淘汰（理论上不可达：本帧用过的永不淘汰）。
             continue;
         };
+        let is_lcd = run.lcd.is_some();
+        if is_lcd != lcd_active {
+            pass.set_pipeline(if is_lcd { pipeline_lcd } else { pipeline });
+            lcd_active = is_lcd;
+        }
+        if let Some(rgb) = run.lcd {
+            pass.set_blend_constant(lcd_blend_color(rgb, linearize_lcd));
+        }
         pass.set_bind_group(0, group, &[]);
         pass.draw(0..6, run.start..run.end);
         stats.draw_calls += 1;
@@ -2101,12 +2531,16 @@ struct InstSpec {
     clip: [f32; 4],
     /// 圆角半径（px）。
     clip_r: f32,
+    /// 绕实例中心旋转弧度（0 = 不旋转）。
+    rot: f32,
     /// 组不透明度（0..1），乘进颜色 alpha；1.0 = 无组。
     alpha: f32,
     /// 所在组是否加色。
     additive: bool,
     /// 所在组是否声明「颜色已预乘」（着色器不再乘 alpha）。
     premul: bool,
+    /// 颜色矩阵槽位：`0` = 无矩阵；`N>0` = 矩阵表下标 `N-1`（1 基，避免默认槽写 NaN 位模式）。
+    matrix_slot: u32,
 }
 
 impl InstSpec {
@@ -2120,14 +2554,21 @@ impl InstSpec {
             effects: 0,
             clip: [0.0; 4],
             clip_r: 0.0,
+            rot: 0.0,
             alpha: 1.0,
             additive: false,
             premul: false,
+            matrix_slot: 0,
         }
     }
 
     fn extra(mut self, extra: f32) -> Self {
         self.extra = extra;
+        self
+    }
+
+    fn rot(mut self, rot: f32) -> Self {
+        self.rot = rot;
         self
     }
 
@@ -2143,6 +2584,12 @@ impl InstSpec {
         self.alpha = alpha;
         self.additive = additive;
         self.premul = premul;
+        self
+    }
+
+    /// 挂上帧内颜色矩阵槽位（`0` = 无矩阵；`N>0` = 矩阵表下标 `N-1`）。
+    fn matrix_slot(mut self, slot: u32) -> Self {
+        self.matrix_slot = slot;
         self
     }
 }
@@ -2173,7 +2620,10 @@ fn push_inst(out: &mut Vec<f32>, s: InstSpec) {
     out.push(0.0);
     out.extend_from_slice(&s.clip);
     out.push(s.clip_r);
-    out.extend_from_slice(&[0.0, 0.0, 0.0]);
+    out.push(0.0); // slot 21 pad（offset 84）
+    out.push(s.rot); // slot 22
+    // slot 23（offset 92）：颜色矩阵槽位，按 u32 位打包进 f32 槽位（0 = 无矩阵）。
+    out.push(f32::from_bits(s.matrix_slot));
 }
 
 fn f32_slice_as_bytes(v: &[f32]) -> &[u8] {

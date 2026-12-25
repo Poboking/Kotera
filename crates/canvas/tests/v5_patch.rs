@@ -135,7 +135,11 @@ fn dirty_patch_writes_subregion_and_preserves_accounting() {
     assert_eq!(s2.image_base_bytes, base0, "补丁不改 base 层字节账");
     assert_eq!(s2.image_formats, s1.image_formats);
     assert_eq!(c.images().generation_of(id), Some(0), "补丁不换代");
-    assert_eq!(c.images().mip_stale_of(id), Some(true), "mip 链必须标 stale");
+    assert_eq!(
+        c.images().mip_stale_of(id),
+        Some(false),
+        "CAP-40：补丁合入后同步重建 mip 链，不再留 stale",
+    );
     let last1 = c.images().last_used_of(id).expect("驻留");
     assert!(last1 > last0, "补丁必须刷新 last_used");
 
@@ -361,4 +365,50 @@ fn multiple_dirty_patches_apply_in_upload_order() {
             assert_eq!(px_at(&got, x, y), want, "像素 ({x},{y})");
         }
     }
+}
+
+/// CAP-40：补丁后高层 mip 内容必须真的更新（不只是 `mip_stale_of == false` 字段）。
+#[test]
+fn dirty_patch_rebuilds_mip_chain_content() {
+    let Some(mut c) = headless(FormatPolicy::Force(TexFormat::Rgba8)) else {
+        return;
+    };
+    let id = 0x5EED_00A1u64;
+    // 16×16：左半红、右半蓝。
+    let mut img = Vec::with_capacity((W * H * 4) as usize);
+    for _y in 0..H {
+        for x in 0..W {
+            img.extend_from_slice(if x < W / 2 { &RED } else { &BLUE });
+        }
+    }
+    render(&mut c, &v5_full(id, &img));
+    assert_eq!(c.images().mip_stale_of(id), Some(false));
+    // 4×4（level 2）左上像素 = 左半红区域的降采样结果，红占优。
+    let before = c.images().mip_pixel_of(id, 2, 0, 0).expect("RGBA8 保留 CPU mip 链");
+    assert!(before[0] > 200 && before[2] < 60, "补丁前 mip 应为红：{before:?}");
+    let before_r = c.images().mip_pixel_of(id, 2, 3, 0).expect("右上像素");
+    assert!(before_r[2] > 200 && before_r[0] < 60, "补丁前 mip 右上应为蓝：{before_r:?}");
+
+    // 把左半改绿：mip 高层同区域必须不再是旧红色。
+    let patch = solid(W / 2, H, GREEN);
+    let s = render(&mut c, &v5_patch(id, W as u16, H as u16, 0, 0, (W / 2) as u16, H as u16, &patch));
+    assert_eq!(s.image_patches, 1);
+    assert_eq!(c.images().mip_stale_of(id), Some(false), "补丁后 stale 必须清零");
+    let after = c.images().mip_pixel_of(id, 2, 0, 0).expect("补丁后 mip");
+    assert!(after[1] > 200 && after[0] < 60, "补丁后 mip 左半应为绿（不是旧红）：{after:?}");
+    let after_r = c.images().mip_pixel_of(id, 2, 3, 0).expect("右上像素");
+    assert!(after_r[2] > 200 && after_r[1] < 60, "未补丁的右半蓝不应被破坏：{after_r:?}");
+
+    // GPU 侧：把 16×16 纹理缩到 2×2 采样（走高层 mip），左上像素应采到补丁后的绿而非旧红。
+    let mut b = FrameBuilder::new_v5(W, H);
+    b.background(BG);
+    b.upload_dirty_rgba8(id, W as u16, H as u16, 0, 0, (W / 2) as u16, H as u16, &patch);
+    let mut small = quad(id);
+    small.dw = 2.0;
+    small.dh = 2.0;
+    b.quad(small);
+    let _ = render(&mut c, &b.encode());
+    let got = c.read_pixels();
+    let tl = px_at(&got, 0, 0);
+    assert!(tl[1] > 150 && tl[0] < 100, "缩采样左上应按新 mip 呈绿，而不是旧红：{tl:?}");
 }

@@ -25,8 +25,10 @@
 //! | `submitFrame(handle, frameIr): Int` | `0` 成功，`-1` FrameIR 解码失败，`-2` 句柄无效 |
 //! | `readPixels(handle): ByteArray` | RGBA8 行主序；Android surface 档恒返回空（host 报不支持） |
 //! | `resize(handle, w, h)` | 幂等 |
+//! | `setPost(handle, fx): Int` | 后处理 7 float；`0` 成功，`-1` 参数被拒，`-2` 句柄无效 |
 //! | `uploadAssets(handle, bundle): IntArray` | 恒 3 项 `[uploaded, skipped, rejected]`，失败全 `-1` |
 //! | `setTexturePolicy(handle, format): Int` | `0` 成功，`-1` 档位非法，`-2` 句柄无效 |
+//! | `uploadKtx2(handle, id, gen, ktx2): Int` | 带外 KTX2 贴图；`0` 成功，`-1` 字节/参数错，`-2` 句柄无效 |
 //! | `lastStats(handle): LongArray` | 旧 15 项前缀（[`STATS_LEN`]）+ 2 项淘汰回执头 + 32 项缺纹理 id + 2 项文字效果尾（[`STATS_WIRE_LEN`]） |
 //! | `lastTextGeometry(handle): FloatArray` | 每条文本 run 5 项 `runIndex,x0,y0,x1,y1`；无帧 = 空 |
 //! | `lastError(handle): String` | 句柄无效时回落到「最近一次 create 失败原因」 |
@@ -37,9 +39,10 @@
 //!
 //! # 线程
 //!
-//! 十一个方法都是 **static native**（Rust 第二参是 `JClass`，Kotlin 侧必须 `@JvmStatic`），
-//! 因此可以从任意线程进入。同一句柄的并发访问由 host 内部的互斥量串行化 + 本层
-//! [`Session::last_error`] 自己的小锁；本层**不**再套一层渲染态互斥（那是 host 的责任）。
+//! 十四个方法都是 **static native**（`WgpuNative` 逐帧 11 个 + `WgpuNativeAssets` 资产 3 个；
+//! Rust 第二参是 `JClass`，Kotlin 侧必须 `@JvmStatic`），因此可以从任意线程进入。同一句柄的
+//! 并发访问由 host 内部的互斥量串行化 + 本层 [`Session::last_error`] 自己的小锁；本层**不**再
+//! 套一层渲染态互斥（那是 host 的责任）。
 
 use std::ffi::{c_char, c_void, CStr};
 use std::mem::size_of;
@@ -48,13 +51,13 @@ use std::sync::{Mutex, MutexGuard};
 // 依赖包名 `host-ffi`，但 crate 标识来自 `[lib] name = "eratw_host_ffi"`（与 C 库名同源）。
 use eratw_host_ffi::{
     eratw_host_adapter_summary, eratw_host_create, eratw_host_destroy, eratw_host_last_error,
-    eratw_host_last_stats, eratw_host_read_pixels, eratw_host_register_font,
+    eratw_host_last_stats, eratw_host_presented_source_size, eratw_host_read_pixels,
+    eratw_host_read_presented_source_rgba, eratw_host_register_font,
     eratw_host_resize_surface, eratw_host_set_post_fx, eratw_host_set_texture_policy,
     eratw_host_submit_frame, eratw_host_text_geometry, eratw_host_upload_assets,
-    eratw_host_upload_ktx2, EratwFrameStats,
-    EratwHost, EratwSurfaceDesc, ERATW_E_INVALID_HANDLE, ERATW_E_LIMIT, ERATW_E_UNSUPPORTED,
-    ERATW_HOST_ABI_VERSION, ERATW_MISSING_TEXTURE_IDS_CAP, ERATW_OK,
-    ERATW_SURFACE_ANDROID_NATIVE_WINDOW,
+    eratw_host_upload_ktx2, EratwFrameStats, EratwHost, EratwSurfaceDesc, ERATW_E_INVALID_HANDLE,
+    ERATW_E_LIMIT, ERATW_E_UNSUPPORTED, ERATW_HOST_ABI_VERSION, ERATW_MISSING_TEXTURE_IDS_CAP,
+    ERATW_OK, ERATW_SURFACE_ANDROID_NATIVE_WINDOW,
 };
 use jni::errors::{Result as JniResult, ThrowRuntimeExAndDefault};
 use jni::objects::{JByteArray, JClass, JFloatArray, JObject, JString};
@@ -156,7 +159,7 @@ impl Session {
     }
 
     fn lock(&self) -> MutexGuard<'_, String> {
-        // 中毒继续用：持锁期间的 panic 已被上层 catch_unwind 兜住（host 侧同理）。
+        // 中毒继续用：持锁期间的 panic 已由 guard_jni / host accomplish 截住。
         self.last_error.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -194,16 +197,72 @@ unsafe fn session<'a>(handle: jlong) -> Option<&'a Session> {
 }
 
 fn set_create_error(msg: impl Into<String>) {
-    if let Ok(mut slot) = LAST_CREATE_ERROR.lock() {
-        *slot = msg.into();
-    }
+    *LAST_CREATE_ERROR.lock().unwrap_or_else(|e| e.into_inner()) = msg.into();
 }
 
 fn create_error() -> String {
     LAST_CREATE_ERROR
         .lock()
-        .map(|g| g.clone())
-        .unwrap_or_default()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+fn panic_detail(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_owned()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "（非字符串 panic 负载）".to_owned()
+    }
+}
+
+/// JNI `extern "system"` 边界的 panic 闸。
+///
+/// 上层 `host-ffi` 的 C ABI 内部虽有 `catch_unwind`，但本层在调用 host **前后**做的 JNI 解码、
+/// `Vec`/`Box` 分配与句柄转换不在 host 闸内；本层 panic 一旦逃出 `extern "system"` 就会直接
+/// abort 进程。这里统一截住并映射回 Kotlin 面既有失败哨兵（不改 `0/-1/-2` 返回码契约）。
+fn guard_jni<T>(body: impl FnOnce() -> T, on_panic: impl FnOnce(String) -> T) -> T {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
+        Ok(v) => v,
+        Err(payload) => on_panic(panic_detail(payload.as_ref())),
+    }
+}
+
+/// 需要在 panic 兜底分支重新借用 `&mut Env` 写非空返回值（如非空 `jstring`、
+/// `[-1,-1,-1]` 数组）的 JNI 导出版本。
+///
+/// 内层 `catch_unwind` 按值消耗闭包并在 `let` 语句结束时 drop，主体闭包对 `env` 的可变
+/// 借用随之释放，`on_panic` 可安全重借；兜底分支自身若再 panic 也由第二层闸截住回 `T::default()`。
+fn guard_jni_env<'local, T>(
+    mut env: EnvUnowned<'local>,
+    body: impl FnOnce(&mut Env<'_>) -> T,
+    on_panic: impl FnOnce(&mut Env<'_>, String) -> T,
+) -> T
+where
+    T: Default,
+{
+    let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        env.with_env(|e| -> JniResult<T> { Ok(body(e)) })
+            .resolve::<ThrowRuntimeExAndDefault>()
+    }));
+    match first {
+        Ok(v) => v,
+        Err(payload) => {
+            let detail = panic_detail(payload.as_ref());
+            let second = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                env.with_env(|e| -> JniResult<T> { Ok(on_panic(e, detail)) })
+                    .resolve::<ThrowRuntimeExAndDefault>()
+            }));
+            second.unwrap_or_default()
+        }
+    }
+}
+
+fn set_session_panic_error(handle: jlong, msg: String) {
+    if let Some(s) = unsafe { session(handle) } {
+        s.set_error(msg);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -635,19 +694,14 @@ fn do_upload_assets(env: &mut Env<'_>, handle: jlong, bytes: JByteArray<'_>) -> 
         return write_failed_assets(env);
     }
     let mut counts = [0u32; ASSET_UPLOAD_LEN];
-    let rc = unsafe {
-        eratw_host_upload_assets(s.host, raw.as_ptr(), raw.len(), counts.as_mut_ptr())
-    };
+    let rc =
+        unsafe { eratw_host_upload_assets(s.host, raw.as_ptr(), raw.len(), counts.as_mut_ptr()) };
     if rc != ERATW_OK {
         record(s, rc);
         return write_failed_assets(env);
     }
     s.clear_error();
-    let vals: [jint; ASSET_UPLOAD_LEN] = [
-        counts[0] as jint,
-        counts[1] as jint,
-        counts[2] as jint,
-    ];
+    let vals: [jint; ASSET_UPLOAD_LEN] = [counts[0] as jint, counts[1] as jint, counts[2] as jint];
     match write_ints(env, &vals) {
         Ok(a) => a,
         Err(_) => std::ptr::null_mut(),
@@ -681,7 +735,13 @@ fn do_upload_ktx2(
         return -1;
     }
     let rc = unsafe {
-        eratw_host_upload_ktx2(s.host, texture_id as u64, generation as u32, raw.as_ptr(), raw.len())
+        eratw_host_upload_ktx2(
+            s.host,
+            texture_id as u64,
+            generation as u32,
+            raw.as_ptr(),
+            raw.len(),
+        )
     };
     settle(s, rc)
 }
@@ -718,6 +778,33 @@ fn do_set_texture_policy(handle: jlong, format: jint) -> jint {
 }
 
 // ---------------------------------------------------------------------------
+// JNI 导出名单（契约测试 `jni_exports_match_kotlin_external_funs` 与
+// render-wgpu jvmMain 的 `JniWgpuNative.kt` 逐方法核对；改符号必须双端同改）
+// ---------------------------------------------------------------------------
+
+/// 本 crate 导出的 14 个 JNI 符号（`WgpuNative` 逐帧 11 个 + `WgpuNativeAssets` 资产 3 个）。
+///
+/// 符号名按 JNI 约定逐字符对应 Kotlin `com.eratw.port.render.wgpu.WgpuNative` /
+/// `WgpuNativeAssets`（render-wgpu KMP 模块 jvmMain 源集，Android/JVM 共用）。
+pub const JNI_EXPORTS: &[&str] = &[
+    "Java_com_eratw_port_render_wgpu_WgpuNative_create",
+    "Java_com_eratw_port_render_wgpu_WgpuNative_destroy",
+    "Java_com_eratw_port_render_wgpu_WgpuNative_registerFont",
+    "Java_com_eratw_port_render_wgpu_WgpuNative_submitFrame",
+    "Java_com_eratw_port_render_wgpu_WgpuNative_readPixels",
+    "Java_com_eratw_port_render_wgpu_WgpuNative_readPresentedSourceRgba",
+    "Java_com_eratw_port_render_wgpu_WgpuNative_resize",
+    "Java_com_eratw_port_render_wgpu_WgpuNative_setPost",
+    "Java_com_eratw_port_render_wgpu_WgpuNative_lastStats",
+    "Java_com_eratw_port_render_wgpu_WgpuNative_lastTextGeometry",
+    "Java_com_eratw_port_render_wgpu_WgpuNative_lastError",
+    "Java_com_eratw_port_render_wgpu_WgpuNative_adapterSummary",
+    "Java_com_eratw_port_render_wgpu_WgpuNativeAssets_uploadAssets",
+    "Java_com_eratw_port_render_wgpu_WgpuNativeAssets_setTexturePolicy",
+    "Java_com_eratw_port_render_wgpu_WgpuNativeAssets_uploadKtx2",
+];
+
+// ---------------------------------------------------------------------------
 // 导出的 JNI 符号
 // ---------------------------------------------------------------------------
 #[no_mangle]
@@ -728,8 +815,18 @@ pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_create<'local>
     width_px: jint,
     height_px: jint,
 ) -> jlong {
-    env.with_env(|env| -> JniResult<jlong> { Ok(do_create(env, surface, width_px, height_px)) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    guard_jni(
+        || {
+            env.with_env(|env| -> JniResult<jlong> {
+                Ok(do_create(env, surface, width_px, height_px))
+            })
+            .resolve::<ThrowRuntimeExAndDefault>()
+        },
+        |msg| {
+            set_create_error(format!("create JNI 层 Rust panic：{msg}"));
+            0
+        },
+    )
 }
 
 #[no_mangle]
@@ -738,12 +835,17 @@ pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_destroy<'local
     _class: JClass<'local>,
     handle: jlong,
 ) {
-    let _ = env
-        .with_env(|_env| -> JniResult<()> {
-            do_destroy(handle);
-            Ok(())
-        })
-        .resolve::<ThrowRuntimeExAndDefault>();
+    guard_jni(
+        || {
+            let _ = env
+                .with_env(|_env| -> JniResult<()> {
+                    do_destroy(handle);
+                    Ok(())
+                })
+                .resolve::<ThrowRuntimeExAndDefault>();
+        },
+        |_msg| {},
+    )
 }
 
 #[no_mangle]
@@ -754,8 +856,18 @@ pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_registerFont<'
     family: JString<'local>,
     ttf: JByteArray<'local>,
 ) -> jint {
-    env.with_env(|env| -> JniResult<jint> { Ok(do_register_font(env, handle, family, ttf)) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    guard_jni(
+        || {
+            env.with_env(|env| -> JniResult<jint> {
+                Ok(do_register_font(env, handle, family, ttf))
+            })
+            .resolve::<ThrowRuntimeExAndDefault>()
+        },
+        |msg| {
+            set_session_panic_error(handle, format!("registerFont JNI 层 Rust panic：{msg}"));
+            -1
+        },
+    )
 }
 
 #[no_mangle]
@@ -765,8 +877,16 @@ pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_submitFrame<'l
     handle: jlong,
     frame_ir: JByteArray<'local>,
 ) -> jint {
-    env.with_env(|env| -> JniResult<jint> { Ok(do_submit(env, handle, frame_ir)) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    guard_jni(
+        || {
+            env.with_env(|env| -> JniResult<jint> { Ok(do_submit(env, handle, frame_ir)) })
+                .resolve::<ThrowRuntimeExAndDefault>()
+        },
+        |msg| {
+            set_session_panic_error(handle, format!("submitFrame JNI 层 Rust panic：{msg}"));
+            -1
+        },
+    )
 }
 
 #[no_mangle]
@@ -775,8 +895,76 @@ pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_readPixels<'lo
     _class: JClass<'local>,
     handle: jlong,
 ) -> jbyteArray {
-    env.with_env(|_env| -> JniResult<jbyteArray> { Ok(do_read_pixels(handle)) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    guard_jni(
+        || {
+            env.with_env(|_env| -> JniResult<jbyteArray> { Ok(do_read_pixels(handle)) })
+                .resolve::<ThrowRuntimeExAndDefault>()
+        },
+        |msg| {
+            set_session_panic_error(handle, format!("readPixels JNI 层 Rust panic：{msg}"));
+            std::ptr::null_mut()
+        },
+    )
+}
+
+/// CAP-00 诊断：会话无关地显式回读 presenter 源纹理 RGBA8（Android surface 档可用）。
+fn do_read_presented_source_rgba(env: &mut Env<'_>, handle: jlong) -> jbyteArray {
+    let Some(s) = (unsafe { session(handle) }) else {
+        return std::ptr::null_mut();
+    };
+    let mut w: u32 = 0;
+    let mut h: u32 = 0;
+    let rc = unsafe { eratw_host_presented_source_size(s.host, &mut w, &mut h) };
+    if rc != ERATW_OK {
+        record(s, rc);
+        return std::ptr::null_mut();
+    }
+    let need = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+    let mut buf = vec![0u8; need];
+    let rc =
+        unsafe { eratw_host_read_presented_source_rgba(s.host, buf.as_mut_ptr(), buf.len()) };
+    if rc != ERATW_OK {
+        record(s, rc);
+        return std::ptr::null_mut();
+    }
+    s.clear_error();
+    let signed: Vec<i8> = buf.iter().map(|&b| b as i8).collect();
+    let arr = match env.new_byte_array(need) {
+        Ok(a) => a,
+        Err(e) => {
+            s.set_error(format!("readPresentedSourceRgba 分配失败: {e}"));
+            return std::ptr::null_mut();
+        }
+    };
+    #[allow(deprecated)]
+    if let Err(e) = env.set_byte_array_region(&arr, 0, &signed) {
+        s.set_error(format!("readPresentedSourceRgba 回传失败: {e}"));
+        return std::ptr::null_mut();
+    }
+    arr.into_raw()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_readPresentedSourceRgba<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> jbyteArray {
+    guard_jni(
+        || {
+            env.with_env(|env| -> JniResult<jbyteArray> {
+                Ok(do_read_presented_source_rgba(env, handle))
+            })
+            .resolve::<ThrowRuntimeExAndDefault>()
+        },
+        |msg| {
+            set_session_panic_error(
+                handle,
+                format!("readPresentedSourceRgba JNI 层 Rust panic：{msg}"),
+            );
+            std::ptr::null_mut()
+        },
+    )
 }
 
 #[no_mangle]
@@ -787,12 +975,19 @@ pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_resize<'local>
     width_px: jint,
     height_px: jint,
 ) {
-    let _ = env
-        .with_env(|_env| -> JniResult<()> {
-            do_resize(handle, width_px, height_px);
-            Ok(())
-        })
-        .resolve::<ThrowRuntimeExAndDefault>();
+    guard_jni(
+        || {
+            let _ = env
+                .with_env(|_env| -> JniResult<()> {
+                    do_resize(handle, width_px, height_px);
+                    Ok(())
+                })
+                .resolve::<ThrowRuntimeExAndDefault>();
+        },
+        |msg| {
+            set_session_panic_error(handle, format!("resize JNI 层 Rust panic：{msg}"));
+        },
+    )
 }
 
 #[no_mangle]
@@ -802,19 +997,33 @@ pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_setPost<'local
     handle: jlong,
     fx: JFloatArray<'local>,
 ) -> jint {
-    env.with_env(|env| -> JniResult<jint> { Ok(do_set_post(env, handle, &fx)) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    guard_jni(
+        || {
+            env.with_env(|env| -> JniResult<jint> { Ok(do_set_post(env, handle, &fx)) })
+                .resolve::<ThrowRuntimeExAndDefault>()
+        },
+        |msg| {
+            set_session_panic_error(handle, format!("setPost JNI 层 Rust panic：{msg}"));
+            -1
+        },
+    )
 }
 
 #[no_mangle]
 pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNativeAssets_uploadAssets<'local>(
-    mut env: EnvUnowned<'local>,
+    env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
     bundle: JByteArray<'local>,
 ) -> jintArray {
-    env.with_env(|env| -> JniResult<jintArray> { Ok(do_upload_assets(env, handle, bundle)) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    guard_jni_env(
+        env,
+        |env| do_upload_assets(env, handle, bundle),
+        |env, msg| {
+            set_session_panic_error(handle, format!("uploadAssets JNI 层 Rust panic：{msg}"));
+            write_failed_assets(env)
+        },
+    )
 }
 
 #[no_mangle]
@@ -824,8 +1033,16 @@ pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNativeAssets_setTextu
     handle: jlong,
     format: jint,
 ) -> jint {
-    env.with_env(|_env| -> JniResult<jint> { Ok(do_set_texture_policy(handle, format)) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    guard_jni(
+        || {
+            env.with_env(|_env| -> JniResult<jint> { Ok(do_set_texture_policy(handle, format)) })
+                .resolve::<ThrowRuntimeExAndDefault>()
+        },
+        |msg| {
+            set_session_panic_error(handle, format!("setTexturePolicy JNI 层 Rust panic：{msg}"));
+            -1
+        },
+    )
 }
 
 #[no_mangle]
@@ -837,10 +1054,18 @@ pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNativeAssets_uploadKt
     generation: jint,
     ktx2: JByteArray<'local>,
 ) -> jint {
-    env.with_env(|env| -> JniResult<jint> {
-        Ok(do_upload_ktx2(env, handle, texture_id, generation, &ktx2))
-    })
-    .resolve::<ThrowRuntimeExAndDefault>()
+    guard_jni(
+        || {
+            env.with_env(|env| -> JniResult<jint> {
+                Ok(do_upload_ktx2(env, handle, texture_id, generation, &ktx2))
+            })
+            .resolve::<ThrowRuntimeExAndDefault>()
+        },
+        |msg| {
+            set_session_panic_error(handle, format!("uploadKtx2 JNI 层 Rust panic：{msg}"));
+            -1
+        },
+    )
 }
 
 #[no_mangle]
@@ -849,8 +1074,16 @@ pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_lastStats<'loc
     _class: JClass<'local>,
     handle: jlong,
 ) -> jlongArray {
-    env.with_env(|env| -> JniResult<jlongArray> { Ok(do_last_stats(env, handle)) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    guard_jni(
+        || {
+            env.with_env(|env| -> JniResult<jlongArray> { Ok(do_last_stats(env, handle)) })
+                .resolve::<ThrowRuntimeExAndDefault>()
+        },
+        |msg| {
+            set_session_panic_error(handle, format!("lastStats JNI 层 Rust panic：{msg}"));
+            std::ptr::null_mut()
+        },
+    )
 }
 
 #[no_mangle]
@@ -859,28 +1092,56 @@ pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_lastTextGeomet
     _class: JClass<'local>,
     handle: jlong,
 ) -> jfloatArray {
-    env.with_env(|env| -> JniResult<jfloatArray> { Ok(do_last_text_geometry(env, handle)) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    guard_jni(
+        || {
+            env.with_env(|env| -> JniResult<jfloatArray> { Ok(do_last_text_geometry(env, handle)) })
+                .resolve::<ThrowRuntimeExAndDefault>()
+        },
+        |msg| {
+            set_session_panic_error(handle, format!("lastTextGeometry JNI 层 Rust panic：{msg}"));
+            std::ptr::null_mut()
+        },
+    )
 }
 
 #[no_mangle]
 pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_lastError<'local>(
-    mut env: EnvUnowned<'local>,
+    env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
 ) -> jstring {
-    env.with_env(|env| -> JniResult<jstring> { Ok(do_last_error(env, handle)) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    guard_jni_env(
+        env,
+        |env| do_last_error(env, handle),
+        |env, msg| {
+            let text = format!("lastError JNI 层 Rust panic：{msg}");
+            set_session_panic_error(handle, text.clone());
+            match env.new_string(text) {
+                Ok(s) => s.into_raw(),
+                Err(_) => std::ptr::null_mut(),
+            }
+        },
+    )
 }
 
 #[no_mangle]
 pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_adapterSummary<'local>(
-    mut env: EnvUnowned<'local>,
+    env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
 ) -> jstring {
-    env.with_env(|env| -> JniResult<jstring> { Ok(do_adapter_summary(env, handle)) })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    guard_jni_env(
+        env,
+        |env| do_adapter_summary(env, handle),
+        |env, msg| {
+            let text = format!("（adapterSummary JNI 层 Rust panic：{msg}）");
+            set_session_panic_error(handle, format!("adapterSummary JNI 层 Rust panic：{msg}"));
+            match env.new_string(text) {
+                Ok(s) => s.into_raw(),
+                Err(_) => std::ptr::null_mut(),
+            }
+        },
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -940,11 +1201,20 @@ mod tests {
         assert_eq!(STATS_LEN, 15);
         assert_eq!(vals.len(), STATS_WIRE_LEN);
         assert_eq!(STATS_WIRE_LEN, 51);
-        assert_eq!(vals[..STATS_LEN], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+        assert_eq!(
+            vals[..STATS_LEN],
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        );
         assert_eq!(vals[STATS_LEN], 0, "无缺纹理时 count=0");
         assert_eq!(vals[STATS_LEN + 1], 0);
-        assert_eq!(vals[STATS_LEN + STATS_TAIL_COUNT + ERATW_MISSING_TEXTURE_IDS_CAP], 0);
-        assert_eq!(vals[STATS_LEN + STATS_TAIL_COUNT + ERATW_MISSING_TEXTURE_IDS_CAP + 1], 0);
+        assert_eq!(
+            vals[STATS_LEN + STATS_TAIL_COUNT + ERATW_MISSING_TEXTURE_IDS_CAP],
+            0
+        );
+        assert_eq!(
+            vals[STATS_LEN + STATS_TAIL_COUNT + ERATW_MISSING_TEXTURE_IDS_CAP + 1],
+            0
+        );
     }
 
     #[test]
@@ -969,7 +1239,11 @@ mod tests {
         assert_eq!(vals[STATS_LEN + 4], 0, "count 之后的位置必须保持 0");
         let effect_tail = STATS_LEN + STATS_TAIL_COUNT + ERATW_MISSING_TEXTURE_IDS_CAP;
         assert_eq!(vals[effect_tail], 31, "effect_runs 追加在 wire 尾部");
-        assert_eq!(vals[effect_tail + 1], 32, "effect_fallbacks 追加在 wire 尾部");
+        assert_eq!(
+            vals[effect_tail + 1],
+            32,
+            "effect_fallbacks 追加在 wire 尾部"
+        );
     }
 
     #[test]
@@ -992,5 +1266,149 @@ mod tests {
         assert_eq!(size_of::<EratwSurfaceDesc>(), 48);
         assert_eq!(size_of::<EratwFrameStats>(), 416);
         assert_eq!(eratw_host_ffi::eratw_host_abi_version(), 0x0002_0000);
+    }
+
+    #[test]
+    fn jni_exports_match_kotlin_external_funs() {
+        // Kotlin 真源在 render-wgpu 模块的 main 源集（公开仓扁平布局，Android/JVM 共用）；
+        // 一个文件含 WgpuNative（逐帧）与 WgpuNativeAssets（资产）两个 object。
+        const KOTLIN_SRC: &str = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../render-wgpu/src/main/kotlin/com/eratw/port/render/wgpu/JniWgpuNative.kt"
+        ));
+        let mut kotlin: Vec<String> = KOTLIN_SRC
+            .lines()
+            .filter_map(|line| {
+                let pos = line.find("external fun ")?;
+                let tail = &line[pos + "external fun ".len()..];
+                Some(
+                    tail.chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect(),
+                )
+            })
+            .collect();
+        kotlin.sort();
+
+        let mut rust: Vec<String> = JNI_EXPORTS
+            .iter()
+            .map(|sym| {
+                // 先剥长前缀 WgpuNativeAssets_，再剥 WgpuNative_；方法名在两 object 间全局唯一。
+                for prefix in [
+                    "Java_com_eratw_port_render_wgpu_WgpuNativeAssets_",
+                    "Java_com_eratw_port_render_wgpu_WgpuNative_",
+                ] {
+                    if let Some(rest) = sym.strip_prefix(prefix) {
+                        return rest.to_string();
+                    }
+                }
+                panic!("导出符号 {sym} 不匹配任一 WgpuNative JNI 类前缀");
+            })
+            .collect();
+        rust.sort();
+
+        assert_eq!(
+            rust, kotlin,
+            "JniWgpuNative.kt 的 external fun 与 android-jni JNI_EXPORTS 必须逐方法一致"
+        );
+        assert_eq!(
+            kotlin.len(),
+            15,
+            "WgpuNative 12 + WgpuNativeAssets 3 共 15 个 JNI 方法"
+        );
+        assert!(
+            KOTLIN_SRC.contains("System.loadLibrary(LIBRARY_NAME)"),
+            "Kotlin 必须经 LIBRARY_NAME 装载 JNI 产物"
+        );
+        assert!(
+            KOTLIN_SRC.contains("LIBRARY_NAME = \"eratw_wgpu\""),
+            "Kotlin LIBRARY_NAME 必须等于 android-jni cdylib 产物名 eratw_wgpu"
+        );
+        const CRATE_MANIFEST: &str =
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
+        assert!(
+            CRATE_MANIFEST.contains("name = \"eratw_wgpu\""),
+            "android-jni [lib] name 必须为 eratw_wgpu（liberatw_wgpu.so）"
+        );
+    }
+
+    #[test]
+    fn guard_catches_panic_into_fallback_value() {
+        let h = guard_jni(
+            || -> jlong { panic!("create session alloc boom") },
+            |msg| {
+                set_create_error(format!("create JNI 层 Rust panic：{msg}"));
+                0
+            },
+        );
+        assert_eq!(h, 0);
+        assert!(create_error().contains("create session alloc boom"));
+        let ok_h = guard_jni(|| 123i64, |_| 0);
+        assert_eq!(ok_h, 123);
+    }
+
+    #[test]
+    fn panic_detail_handles_non_string_payload() {
+        let h = guard_jni(
+            || -> jlong { std::panic::panic_any(99usize) },
+            |msg| {
+                set_create_error(msg);
+                0
+            },
+        );
+        assert_eq!(h, 0);
+        assert!(create_error().contains("非字符串"));
+    }
+
+    #[test]
+    fn every_jni_export_body_has_guard_jni() {
+        let src = include_str!("lib.rs");
+        let parts: Vec<&str> = src.split("#[no_mangle]").collect();
+        let prefix = "pub extern \"system\" fn ";
+        let mut found: Vec<String> = Vec::new();
+        for part in parts.iter().skip(1) {
+            if let Some(pos) = part.find(prefix) {
+                let rest = &part[pos + prefix.len()..];
+                let name: String = rest
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                assert!(
+                    part.contains("guard_jni(") || part.contains("guard_jni_env("),
+                    "导出 {name} 未包 guard_jni / guard_jni_env"
+                );
+                found.push(name);
+            }
+        }
+        let mut expected: Vec<String> = JNI_EXPORTS.iter().map(|s| (*s).to_owned()).collect();
+        found.sort();
+        expected.sort();
+        assert_eq!(found, expected, "JNI 导出集合与 guard 检查集合不一致");
+    }
+
+    #[test]
+    fn non_null_abi_exports_use_env_aware_fallbacks() {
+        let src = include_str!("lib.rs");
+        for (name, marker) in [
+            (
+                "Java_com_eratw_port_render_wgpu_WgpuNative_lastError",
+                "env.new_string(text)",
+            ),
+            (
+                "Java_com_eratw_port_render_wgpu_WgpuNative_adapterSummary",
+                "env.new_string(text)",
+            ),
+            (
+                "Java_com_eratw_port_render_wgpu_WgpuNativeAssets_uploadAssets",
+                "write_failed_assets(env)",
+            ),
+        ] {
+            let part = src
+                .split("#[no_mangle]")
+                .find(|p| p.contains(&format!("fn {name}<")))
+                .unwrap_or_else(|| panic!("缺少导出 {name}"));
+            assert!(part.contains("guard_jni_env("), "{name} 未用 guard_jni_env");
+            assert!(part.contains(marker), "{name} 兜底未写非空哨兵 {marker}");
+        }
     }
 }
