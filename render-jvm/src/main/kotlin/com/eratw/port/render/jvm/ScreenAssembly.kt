@@ -299,7 +299,7 @@ class ScreenAssembly(
      * 2. 内容原点 = 画布原点（桌面没有内容留白/内边距），故原点只加列游标与 `shapeShift`
      *    （桌面 `shapeShiftPx = ShapePositionShift.of(fontPixelSize)`，与 `SceneTextStyle` 同值）。
      */
-    private fun inlineSceneQuads(commands: List<DrawCmd>, plan: RowLayout.Plan?): FrameInlineScene {
+    internal fun inlineSceneQuads(commands: List<DrawCmd>, plan: RowLayout.Plan?): FrameInlineScene {
         if (plan == null) return FrameInlineScene(emptyList())
         val focused = focusedButtonNow()
         val quads = ArrayList<SceneQuad>()
@@ -448,7 +448,7 @@ class ScreenAssembly(
      * 为什么不能只画首片：eraTW 标题图是 `SPRITECREATE "TW_titleNNN", RM_TITLE, 0, N*16, 1041, 16`
      * 切出的 35 张 16px 切片，只画首片就只剩最上面一条（2026-10-25 真机实测）。
      */
-    private fun bandInlineQuads(
+    internal fun bandInlineQuads(
         image: InlineGraphic.Image,
         bands: List<String>,
         originLeft: Float,

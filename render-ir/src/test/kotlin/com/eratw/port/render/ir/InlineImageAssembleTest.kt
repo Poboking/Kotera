@@ -125,7 +125,10 @@ class InlineImageAssembleTest {
             images.scene.singleOrNull { it.image.resource == image.resource },
             "内联图四边形没进 FrameImages.scene（装配器把平台缝丢了）",
         )
-        assertEquals(inlineZ, quad.z, "内联图 z 必须落在正文之下那一档")
+        assertTrue(
+            quad.z < images.mainTextZ,
+            "平台缝给的 z 只作层标签：装配后仍落在正文层之下（紧凑重编号后的 LAYER_INLINE 档，CAP-13）",
+        )
         assertEquals(2 * metrics.cellPixelWidth, quad.dst.x, "落点从列游标的图形原点起算")
         assertEquals(image.widthPx.toFloat(), quad.dst.w)
         assertEquals(image.heightPx.toFloat(), quad.dst.h)

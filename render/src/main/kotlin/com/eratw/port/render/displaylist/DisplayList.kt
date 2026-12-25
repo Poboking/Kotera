@@ -595,6 +595,7 @@ class DisplayList(
                 DrawCmd(
                     row, start, end, run.fore, run.back, run.styleMask, run.kind, glyphs,
                     focusFore = run.focusFore,
+                    glyphAdvancesCells = glyphAdvances(visible, run.fontName),
                 ),
             )
             col += cells
@@ -693,6 +694,37 @@ class DisplayList(
                 out.add(GlyphKey(run.fontName, run.styleMask, ch.code))
                 i += 1
             }
+        }
+        return out
+    }
+
+    /**
+     * 逐字形前进格数：与 [glyphKeys] 同一码位切分（代理对合一个码位），宽度读同一把
+     * [FontWidthRuler]，让 wgpu 逐字形铺装与旧 Canvas 的 `metricOf` 同源。
+     */
+    private fun glyphAdvances(expandedText: String, fontName: String): FloatArray {
+        var count = 0
+        var n = 0
+        while (n < expandedText.length) {
+            val ch = expandedText[n]
+            n += if (isSurrogatePair(expandedText, n)) 2 else 1
+            count++
+        }
+        val out = FloatArray(count)
+        var i = 0
+        var k = 0
+        while (i < expandedText.length) {
+            val ch = expandedText[i]
+            val cp: Int
+            if (isSurrogatePair(expandedText, i)) {
+                cp = Character.toCodePoint(ch, expandedText[i + 1])
+                i += 2
+            } else {
+                cp = ch.code
+                i += 1
+            }
+            out[k] = fontWidth.advanceCells(cp, fontName)
+            k++
         }
         return out
     }

@@ -36,6 +36,8 @@ class DrawCmdShapeTest {
 RunKind::class.java,
 List::class.java,
 InlineGraphic::class.java,
+            // 逐字形前进格数是纯数值宽度（与 glyphs 同长），不是文本载体；只允许这一个数组字段。
+            FloatArray::class.java,
         )
         val offenders = fields.filter { it.type !in allowed }.map { "${it.name}:${it.type.name}" }
         assertTrue(offenders.isEmpty(), "DrawCmd 出现越界字段类型：$offenders")
@@ -52,7 +54,7 @@ com.eratw.port.render.TextRun::class.java,
 com.eratw.port.render.DisplayRow::class.java,
         )
         val offenders = DrawCmd::class.java.declaredFields
-            .filter { it.type in textCarriers || it.type.isArray }
+            .filter { it.type in textCarriers || (it.type.isArray && it.type != FloatArray::class.java) }
             .map { it.name }
         assertTrue(offenders.isEmpty(), "绘制命令里不该有文本（原版绘制阶段只遍历既有节点，spec: ConsoleDisplayLine.cs:118-125）：$offenders")
     }

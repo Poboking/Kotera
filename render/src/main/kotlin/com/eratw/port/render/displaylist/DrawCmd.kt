@@ -389,9 +389,51 @@ data class DrawCmd(
     val graphic: InlineGraphic? = null,
     /** 焦点态字色；见类文档的 `focusFore` 条。默认 = `Config.FocusColor`。 */
     val focusFore: Int = TextRun.DEFAULT_FOCUS_COLOR,
+    /**
+     * 逐字形前进格数（半角格为单位，与 [glyphs] 同长；由显示列表用 `FontWidthRuler` 算好）。
+     *
+     * null = 旧构造点/合成命令：编码器按整体字形排版；非 null 时 wgpu 编码器逐字形铺装
+     * 并把目标前进宽写进文本盒，由渲染侧横向贴合（等价旧 Canvas 的 `textScaleX`）。
+     */
+    val glyphAdvancesCells: FloatArray? = null,
 ) {
     init {
         require(row >= 0) { "DrawCmd.row 不得为负：row=$row" }
         require(colStart in 0..colEnd) { "列区间非法：[$colStart, $colEnd)" }
+    }
+
+    // data class 默认对数组字段做引用比较；逐字形前进宽是值语义，必须按内容比较，
+    // 否则同一帧两次 render / 快照对拍会因数组实例不同而误判不等。
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is DrawCmd) return false
+        return row == other.row &&
+            colStart == other.colStart &&
+            colEnd == other.colEnd &&
+            fore == other.fore &&
+            back == other.back &&
+            styleMask == other.styleMask &&
+            kind == other.kind &&
+            glyphs == other.glyphs &&
+            graphic == other.graphic &&
+            focusFore == other.focusFore &&
+            (glyphAdvancesCells == null && other.glyphAdvancesCells == null ||
+                glyphAdvancesCells != null && other.glyphAdvancesCells != null &&
+                glyphAdvancesCells.contentEquals(other.glyphAdvancesCells))
+    }
+
+    override fun hashCode(): Int {
+        var result = row
+        result = 31 * result + colStart
+        result = 31 * result + colEnd
+        result = 31 * result + fore
+        result = 31 * result + (back ?: 0)
+        result = 31 * result + styleMask
+        result = 31 * result + kind.hashCode()
+        result = 31 * result + glyphs.hashCode()
+        result = 31 * result + (graphic?.hashCode() ?: 0)
+        result = 31 * result + focusFore
+        result = 31 * result + (glyphAdvancesCells?.contentHashCode() ?: 0)
+        return result
     }
 }

@@ -82,6 +82,33 @@ object FrameIrIds {
         return h
     }
 
+    /**
+     * 带**源矩形**的独立纹理 id（RGBA8 路只上传 sprite 的 src 子矩形时用）：
+     * FNV-1a 64 over `"texr\0" || resource(utf8) || srcX(LE32) || srcY(LE32) || w(LE32) || h(LE32)`。
+     *
+     * 同一资源名的不同子矩形（动画 sprite 逐帧换 `srcX/srcY`、同尺寸不同帧）必须拿到不同显存键，
+     * 否则后一帧会被当成「同一张纹理只 touch」而卡在第一帧。与整图 [textureId] 用不同域前缀，
+     * 64 位哈希不会与整图 id 撞（渲染核心只把 id 当不透明键）。
+     */
+    fun textureRegionId(resource: String, srcX: Int, srcY: Int, widthPx: Int, heightPx: Int): Long {
+        var h = FNV64_OFFSET
+        for (b in TEXTURE_REGION_DOMAIN) {
+            h = h xor (b.toLong() and BYTE_MASK_L)
+            h *= FNV64_PRIME
+        }
+        for (b in resource.toByteArray(Charsets.UTF_8)) {
+            h = h xor (b.toLong() and BYTE_MASK_L)
+            h *= FNV64_PRIME
+        }
+        for (v in intArrayOf(srcX, srcY, widthPx, heightPx)) {
+            for (b in u32Le(v)) {
+                h = h xor (b.toLong() and BYTE_MASK_L)
+                h *= FNV64_PRIME
+            }
+        }
+        return h
+    }
+
     private fun u32Le(v: Int): ByteArray {
         val out = ByteArray(U32_BYTES)
         for (i in 0 until U32_BYTES) out[i] = ((v ushr (i * SHIFT_8)) and BYTE_MASK).toByte()
@@ -90,4 +117,8 @@ object FrameIrIds {
 
     /** `"tex\0"` —— 独立纹理的哈希域前缀，与字形（字体名开头）天然不撞。 */
     private val TEXTURE_DOMAIN = byteArrayOf('t'.code.toByte(), 'e'.code.toByte(), 'x'.code.toByte(), 0)
+
+    /** `"texr\0"` —— 带源矩形的独立纹理域前缀（与整图 [TEXTURE_DOMAIN] 分开）。 */
+    private val TEXTURE_REGION_DOMAIN =
+        byteArrayOf('t'.code.toByte(), 'e'.code.toByte(), 'x'.code.toByte(), 'r'.code.toByte(), 0)
 }

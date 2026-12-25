@@ -9,6 +9,19 @@ data class FrameSnapshot(
     val backgroundColor: Int,
     /** 本帧图片/场景（不可变；像素字节是脱离 Bitmap 的副本）。 */
     val images: FrameImages = FrameImages.EMPTY,
+    /** 内容区左沿（主正文/主内联图形原点）。 */
+    val contentLeftPx: Float = 0f,
+    /** 主内联图形的 `ShapePositionShift`。 */
+    val shapeShiftPx: Int = 0,
+    /** 整帧内容区裁剪盒（[Clip.NONE] = 不裁剪）。 */
+    val frameClip: Clip = Clip.NONE,
+    /**
+     * 本帧行顶快照（不可变副本，元素 = 绘制口径行顶像素，Float 保精度）。
+     *
+     * CAP-11：编码器只读这份快照，禁止在泵线程回查 View 字段（跨线程竞态 + `.toInt()`
+     * 截断）。空数组 = 老路径（测试/桌面直连编码器的构造回调）。
+     */
+    val rowTops: FloatArray = FloatArray(0),
 )
 
 /** 编码结果的消费者（S1 = JNI 上传给 Rust 核心；测试 = 记数/阻塞）。 */

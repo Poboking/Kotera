@@ -161,6 +161,12 @@ data class DecodedFrame(
     val commands: List<DecodedCommand>,
     val text: DecodedText = DecodedText.EMPTY,
     val dirtyRects: List<FrameIrDirtyRect> = emptyList(),
+    /** bit0 颜色矩阵表（20 f32/条）；无矩阵块时为空。 */
+    val colorMatrices: List<FloatArray> = emptyList(),
+    /** 逐 quad 的矩阵下标（[FrameIr.MATRIX_INDEX_NONE] = 无矩阵），与 [quads] 同序。 */
+    val quadMatrixIndices: List<Int> = emptyList(),
+    /** bit1 尾段的文本 advances 记录（按帧内原始条目序保留，供 `encodeDecoded` 逐字节往返）。 */
+    val textAdvances: List<FrameIrTextAdvance> = emptyList(),
 )
 
 /**
@@ -339,8 +345,79 @@ private class FrameDecoder(private val bytes: ByteArray) {
         } else {
             null
         }
-        if (layout.hasDirty && cursor != bytes.size.toLong()) {
-            failFormat("v5 帧尾有 ${bytes.size - cursor} B 未消费")
+
+        // 可选尾段统一顺序：基础段（含 dirty）→ bit0 颜色矩阵块 → bit1 文本 advances 块。
+        val hasMatrices = (header.flags and FrameIr.MATRIX_FLAG_BIT) != 0
+        val tailReader = LeReader(bytes, cursor.toInt(), bytes.size)
+        val colorMatrices: List<FloatArray>
+        val quadMatrixIndices: List<Int>
+        if (hasMatrices) {
+            val pad = (FrameIr.MATRIX_BLOCK_ALIGN - tailReader.position() % FrameIr.MATRIX_BLOCK_ALIGN) %
+                FrameIr.MATRIX_BLOCK_ALIGN
+            repeat(pad) {
+                if (tailReader.u8() != 0) failFormat("颜色矩阵块对齐填充非 0")
+            }
+            val count = tailReader.u32u()
+            if (count == 0L) failFormat("颜色矩阵块 flag 置位但矩阵条数为 0")
+            if (count > FrameIr.MAX_COLOR_MATRICES) {
+                failFormat("颜色矩阵条数 $count 超过上限 ${FrameIr.MAX_COLOR_MATRICES}")
+            }
+            val mats = ArrayList<FloatArray>(count.toInt())
+            repeat(count.toInt()) {
+                val m = FloatArray(FrameIr.COLOR_MATRIX_FLOATS)
+                for (k in m.indices) m[k] = tailReader.f32()
+                mats += m
+            }
+            val nQuads = counts.instances.quads.toInt()
+            val indices = ArrayList<Int>(nQuads)
+            val noneRaw = FrameIr.MATRIX_INDEX_NONE.toUInt().toLong()
+            repeat(nQuads) {
+                val raw = tailReader.u32u()
+                indices += if (raw == noneRaw) {
+                    FrameIr.MATRIX_INDEX_NONE
+                } else {
+                    if (raw >= count) failFormat("quad $it 矩阵下标 $raw 越界（共 $count 条矩阵）")
+                    raw.toInt()
+                }
+            }
+            colorMatrices = mats
+            quadMatrixIndices = indices
+        } else {
+            colorMatrices = emptyList()
+            quadMatrixIndices = emptyList()
+        }
+
+        val textAdvances: List<FrameIrTextAdvance>
+        if ((header.flags and FrameIr.HEADER_FLAG_TEXT_ADVANCES) != 0) {
+            val pad = (FrameIr.MATRIX_BLOCK_ALIGN - tailReader.position() % FrameIr.MATRIX_BLOCK_ALIGN) %
+                FrameIr.MATRIX_BLOCK_ALIGN
+            repeat(pad) {
+                if (tailReader.u8() != 0) failFormat("文本 advances 尾段对齐填充非 0")
+            }
+            val n = tailReader.u32u()
+            if (n > FrameIr.MAX_TEXT_ADV_RUNS) {
+                failFormat("文本 advances 条数 $n 超过上限 ${FrameIr.MAX_TEXT_ADV_RUNS}")
+            }
+            val entries = ArrayList<FrameIrTextAdvance>(n.toInt())
+            repeat(n.toInt()) {
+                val runIndex = tailReader.u32u()
+                val count = tailReader.u32u()
+                if (runIndex >= counts.textRuns) {
+                    failFormat("文本 advances runIndex=$runIndex 越界（共 ${counts.textRuns} 条 run）")
+                }
+                if (count > FrameIr.MAX_TEXT_ADV_PER_RUN) {
+                    failFormat("单条 run advances 个数 $count 超过上限 ${FrameIr.MAX_TEXT_ADV_PER_RUN}")
+                }
+                val arr = FloatArray(count.toInt())
+                for (k in arr.indices) arr[k] = tailReader.f32()
+                entries += FrameIrTextAdvance(runIndex.toInt(), arr)
+            }
+            textAdvances = entries
+        } else {
+            textAdvances = emptyList()
+        }
+        if (tailReader.position() != bytes.size) {
+            failFormat("帧尾有 ${bytes.size - tailReader.position()} B 未消费")
         }
 
         val uploadList = readUploads(uploads, counts.uploads.toInt(), counts.uploadBytes.toInt())
@@ -354,7 +431,7 @@ private class FrameDecoder(private val bytes: ByteArray) {
             DirtyValidator(uploadList, dirtyList, counts).validate()
         }
 
-        val quadList = readQuads(quads, counts.instances.quads.toInt(), layout)
+        val quadList = readQuads(quads, counts.instances.quads.toInt(), layout, colorMatrices, quadMatrixIndices)
         val rectList = readRects(rects, counts.instances.rects.toInt(), layout, counts.instances.gradients)
         val specList = readSpecs(specs, counts.instances.specs.toInt())
         val commandList = if (commands == null) {
@@ -387,6 +464,9 @@ private class FrameDecoder(private val bytes: ByteArray) {
             commands = commandList,
             text = text,
             dirtyRects = dirtyList,
+            colorMatrices = colorMatrices,
+            quadMatrixIndices = quadMatrixIndices,
+            textAdvances = textAdvances,
         )
     }
 
@@ -528,7 +608,13 @@ private class FrameDecoder(private val bytes: ByteArray) {
         return out
     }
 
-    private fun readQuads(reader: LeReader, count: Int, layout: FrameLayout): List<QuadInstSpec> {
+    private fun readQuads(
+        reader: LeReader,
+        count: Int,
+        layout: FrameLayout,
+        matrices: List<FloatArray>,
+        matrixIndices: List<Int>,
+    ): List<QuadInstSpec> {
         val out = ArrayList<QuadInstSpec>(count)
         repeat(count) {
             val id = reader.u64()
@@ -539,7 +625,13 @@ private class FrameDecoder(private val bytes: ByteArray) {
             val flags = reader.u8()
             val blend = reader.u8()
             val clip = readClip(reader, layout)
-            out += QuadInstSpec(id, dst, uv, colorArgb, z, flags, blend, clip)
+            val matrixIndex = matrixIndices.getOrElse(it) { FrameIr.MATRIX_INDEX_NONE }
+            val colorMatrix = if (matrixIndex == FrameIr.MATRIX_INDEX_NONE) {
+                null
+            } else {
+                matrices[matrixIndex]
+            }
+            out += QuadInstSpec(id, dst, uv, colorArgb, z, flags, blend, clip, colorMatrix)
         }
         return out
     }
@@ -763,6 +855,9 @@ private class LeReader(
 ) {
 
     private var position: Int = start
+
+    /** 当前游标偏移（帧内绝对位置，供尾部块对齐与帧尾对账）。 */
+    fun position(): Int = position
 
     /** 本游标尚未消费的字节（`upload_data` 段整体切片用）。 */
     fun rest(): ByteArray = bytes.copyOfRange(position, end)

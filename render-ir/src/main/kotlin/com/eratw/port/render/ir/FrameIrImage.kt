@@ -20,10 +20,12 @@ import com.eratw.port.render.displaylist.DrawCmd
  * 没换就只给 null。
  *
  * @property resource 资源名（诊断 / 内联图按名解析的键）
- * @property textureId 显存键，见 [FrameIrIds.textureId]（资源名 + 纹理尺寸）
- * @property tex 整张纹理的像素尺寸（UV 的分母）
+ * @property textureId 显存键，见 [FrameIrIds.textureId] / [FrameIrIds.textureRegionId]（资源名 + 纹理尺寸/源矩形）
+ * @property tex 纹理的像素尺寸（UV 的分母）
  * @property src 源子矩形（位图像素；整张图时 = 0,0,W,H）
  * @property pixels 整张纹理的 RGBA8 行主序字节；null = 仅触摸
+ * @property naturalWidthPx 裁切前源图的自然宽（背景 coverBox / 图片层缺省尺寸吃它，不吃纹理尺寸）
+ * @property naturalHeightPx 裁切前源图的自然高
  */
 class FrameImage(
     val resource: String,
@@ -31,6 +33,8 @@ class FrameImage(
     val tex: TexSize,
     val src: SourceBox,
     val pixels: ByteArray?,
+    val naturalWidthPx: Int = tex.width,
+    val naturalHeightPx: Int = tex.height,
 ) {
     val texWidthPx: Int get() = tex.width
     val texHeightPx: Int get() = tex.height
@@ -45,6 +49,9 @@ class FrameImage(
         require(src.left >= 0 && src.top >= 0) { "源矩形原点为负：(${src.left},${src.top})（$resource）" }
         require(src.left + src.width <= tex.width && src.top + src.height <= tex.height) {
             "源矩形越界：(${src.left},${src.top}) ${src.width}x${src.height} 超出 ${tex.width} x ${tex.height}（$resource）"
+        }
+        require(naturalWidthPx > 0 && naturalHeightPx > 0) {
+            "自然尺寸非法：${naturalWidthPx}x$naturalHeightPx（$resource）"
         }
         if (pixels != null) {
             require(pixels.size == tex.width * tex.height * RGBA_BPP) {
@@ -71,22 +78,34 @@ class SourceBox(val left: Int, val top: Int, val width: Int, val height: Int)
  * 画面级图的落点是视图侧按归并序（`CbgDrawOrder.merge`）定好的 —— 后者把「谁压谁」
  * 的知识留在拥有它的那一层（视图），编码器只照着画。
  *
- * @property z painter's order；映射口径见 `CanvasConsoleView` 的 `Z_*` 常量
+ * @property colorArgb 顶点色 RGB（脚本色可能只带 `0xRRGGBB`；alpha 走 [opacity]）
+ * @property opacity 顶点色 alpha（0..255；0 = 显式全透明，255 = 不透明缺省），由编码器写进顶点色高 8 位
  * @property flipX 水平镜像（脚本给负宽）
  * @property flipY 垂直镜像（脚本给负高）
  */
 class SceneQuad(
     val image: FrameImage,
     val dst: FloatRect,
-    val z: Short,
+    /** 绘制 z（装配器末端紧凑重编号会改写，见 CAP-13）。 */
+    var z: Short,
     val colorArgb: Int = OPAQUE_WHITE,
     val flipX: Boolean = false,
     val flipY: Boolean = false,
     /** 父容器裁剪（v2 每实例 clip，编解码见 [Clip]）；[Clip.NONE] = 不裁剪。 */
     val clip: Clip = Clip.NONE,
+    val opacity: Int = OPAQUE_ALPHA,
+    /**
+     * 4×5 颜色矩阵（20 个 f32，行优先；第 5 列为 0..255 刻度偏移，shader 内除 255 归一）。
+     *
+     * null / 长度非 20 / 恒等矩阵 → 该 quad 走普通 alpha 路径，不进矩阵表；非空有效矩阵时
+     * 装配层已把 [opacity] 置为不透明（矩阵分支不再叠 opacity / 顶点 tint，见 C#
+     * `EmueraConsole.cs:1977-1980`、`ImageLayerManager.cs:129-138` 矩阵优先于 Opacity）。
+     */
+    val colorMatrix: FloatArray? = null,
 ) {
     companion object {
         const val OPAQUE_WHITE: Int = 0xFFFFFFFF.toInt()
+        const val OPAQUE_ALPHA: Int = 255
     }
 }
 
@@ -106,7 +125,7 @@ class SceneQuad(
 class SceneSolid(
     val dst: FloatRect,
     val colorArgb: Int,
-    val z: Short,
+    var z: Short,
     val radiusPx: FloatArray? = null,
     val gradientArgb: IntArray? = null,
     val clip: Clip = Clip.NONE,
@@ -131,9 +150,11 @@ class SceneText(
     val originX: Float,
     val rowTopPx: Float,
     val colorArgb: Int,
-    val z: Short,
+    var z: Short,
     val clip: Clip = Clip.NONE,
     val vertical: Boolean = false,
+    /** 逐字形前进格数（旧 Canvas 逐字 `drawText + textScaleX` 的输入；null = 整段整形）。 */
+    val glyphAdvancesCells: FloatArray? = null,
 ) {
     companion object {
         /** 一条显示列表命令 → 字形段（正文路径的缺省口径：前景色 + 不裁剪 + 横排）。 */
@@ -162,6 +183,11 @@ class FrameImages(
     val scene: List<SceneQuad> = emptyList(),
     val solids: List<SceneSolid> = emptyList(),
     val texts: List<SceneText> = emptyList(),
+    /**
+     * 主正文/主内联图形所在 z 档（CAP-13）：场景装配末端把各逻辑层紧凑重编号后，正文层
+     * 的边界值由装配器给出。直接构造 `FrameImages` 的手工夹具缺省 0 = 老口径。
+     */
+    val mainTextZ: Short = 0,
 ) {
     val isEmpty: Boolean get() = scene.isEmpty() && solids.isEmpty() && texts.isEmpty()
 

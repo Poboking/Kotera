@@ -33,8 +33,16 @@ class WgpuFrameSink(private val renderer: WgpuRenderer) : FrameIrSink {
 
     private var lastGenerationValue: Long = 0L
 
-    /** 上一次成功交给原生的 FrameIR 字节；用于跳过「内容未变、只有 generation 前进」的空转帧。 */
-    private var lastPresentedBytes: ByteArray? = null
+    /**
+     * 上一次成功交给原生的帧内容指纹（长度 + 64 位 FNV-1a，忽略帧头 generation）；
+     * 用于跳过「内容未变、只有 generation 前进」的空转帧。
+     *
+     * 旧实现长期持有上一帧整份字节（含上传像素，大帧数十 MB）；改存定长指纹后这份常驻
+     * Java 堆开销归零。碰撞概率 2^-64（另有长度校验），命中碰撞只会多跳过一帧、内容再变即恢复。
+     */
+    private var lastPresentedSize: Int = -1
+
+    private var lastPresentedDigest: Long = 0L
 
     private var dedupedCount: Long = 0L
 
@@ -59,7 +67,8 @@ class WgpuFrameSink(private val renderer: WgpuRenderer) : FrameIrSink {
     fun resetDedup() {
         lock.lock()
         try {
-            lastPresentedBytes = null
+            lastPresentedSize = -1
+            lastPresentedDigest = 0L
         } finally {
             lock.unlock()
         }
@@ -75,10 +84,10 @@ class WgpuFrameSink(private val renderer: WgpuRenderer) : FrameIrSink {
     }
 
     override fun onFrame(bytes: ByteArray, snapshot: FrameSnapshot) {
+        val digest = frameContentDigest(bytes)
         val sameAsPresented = lock.lock().let {
             try {
-                val previous = lastPresentedBytes
-                previous != null && sameFrameContent(previous, bytes)
+                lastPresentedSize == bytes.size && lastPresentedDigest == digest
             } finally {
                 lock.unlock()
             }
@@ -99,11 +108,13 @@ class WgpuFrameSink(private val renderer: WgpuRenderer) : FrameIrSink {
             lastGenerationValue = snapshot.generation
             if (accepted) {
                 submittedCount++
-                lastPresentedBytes = bytes
+                lastPresentedSize = bytes.size
+                lastPresentedDigest = digest
             } else {
                 rejectedCount++
                 // 拒绝后原生屏上没有这帧（或 surface 已重建）：下一帧必须重新提交。
-                lastPresentedBytes = null
+                lastPresentedSize = -1
+                lastPresentedDigest = 0L
             }
         } finally {
             lock.unlock()
@@ -114,15 +125,19 @@ class WgpuFrameSink(private val renderer: WgpuRenderer) : FrameIrSink {
         /** FrameIR 帧头：u32 magic + u16 version + u16 flags 之后是 u64 generation（FrameIr.kt:98）。 */
         const val GENERATION_START = 8
         const val GENERATION_END = 16
+        const val FNV64_OFFSET = -0x340d631b7bdddcdbL // 0xcbf29ce484222325
+        const val FNV64_PRIME = 0x100000001b3L
+        const val BYTE_MASK_L = 0xFFL
 
-        fun sameFrameContent(a: ByteArray, b: ByteArray): Boolean {
-            var same = a.size == b.size
-            var i = 0
-            while (same && i < a.size) {
-                if (i !in GENERATION_START until GENERATION_END && a[i] != b[i]) same = false
-                i++
+        /** 内容指纹：FNV-1a 64，跳过帧头 generation 的 8 字节（与旧逐字节比对的忽略口径相同）。 */
+        fun frameContentDigest(bytes: ByteArray): Long {
+            var h = FNV64_OFFSET
+            for (i in bytes.indices) {
+                if (i in GENERATION_START until GENERATION_END) continue
+                h = h xor (bytes[i].toLong() and BYTE_MASK_L)
+                h *= FNV64_PRIME
             }
-            return same
+            return h
         }
     }
 }

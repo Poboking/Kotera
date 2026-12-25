@@ -73,6 +73,12 @@ interface WgpuNativePort : WgpuAssetPort {
     /** 读回 RGBA8 行主序像素；失败返回 `null`。 */
     fun readPixels(handle: Long): ByteArray?
 
+    /**
+     * CAP-00 诊断：显式回读 presenter 源纹理的 RGBA8 像素（surface 档同样可用；调用做一次
+     * GPU 同步等待，**禁止**在生产每帧路径调用）。不支持或失败返回 `null`。
+     */
+    fun readPresentedSourceRgba(handle: Long): ByteArray? = null
+
     /** 下发后处理参数（会话级，`WgpuPostFx.toFloats()` 的 7 个 float）；`0` = 成功。 */
     fun setPost(handle: Long, fx: FloatArray): Int
 

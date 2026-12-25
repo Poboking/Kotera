@@ -134,6 +134,15 @@ class WgpuRenderer(
     }
 
     /**
+     * CAP-00 诊断/测试：显式回读 presenter 源纹理 RGBA8（Android surface 档也可用）。
+     * 会做一次 GPU 同步等待，仅限调试通道与测试 helper 调用，不要放进每帧路径。
+     */
+    fun readPresentedSourceRgba(): ByteArray =
+        handle.borrow(ByteArray(0), "readPresentedSourceRgba") { h ->
+            port.readPresentedSourceRgba(h) ?: ByteArray(0)
+        }
+
+    /**
      * 设置后处理参数（整帧 bloom / grade / LUT 强度 / tint / vignette）。
      *
      * 未就绪时只记录，下次 [attach] 生效；参数非法（NaN / 负强度）由原生拒收并写 [lastError]。

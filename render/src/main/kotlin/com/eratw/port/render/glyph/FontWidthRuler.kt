@@ -160,6 +160,10 @@ class FontWidthRuler(
 
         override fun cells(text: String, fontName: String): Int =
             widthRoundedCells(text, fontName)
+
+        override fun advanceCells(codePoint: Int, fontName: String): Float =
+            if (codePoint == '\t'.code) CellWidth.TAB_CELLS.toFloat()
+            else this@FontWidthRuler.advanceCells(codePoint, fontName)
     }
 
     private fun compute(codePoint: Int, family: String): Float {

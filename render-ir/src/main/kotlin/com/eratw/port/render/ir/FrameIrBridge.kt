@@ -21,7 +21,11 @@ class FrameIrBridge(
     private val widthPx: Int,
     private val heightPx: Int,
     metrics: CellMetrics,
-    rowTopPx: (row: Int) -> Int,
+    /**
+     * 旧直连行顶回调（测试/无快照调用方）；生产接线改由 [publish] 传 `rowTops` 快照，
+     * 编码器见快照非空就用快照，**不再回调读 View 字段**（CAP-11）。
+     */
+    rowTopPx: (row: Int) -> Int = { 0 },
     entryOf: (GlyphKey, Int) -> GlyphEntry?,
     sink: FrameIrSink,
     dirty: FrameIrDirtyConfig = FrameIrDirtyConfig.DISABLED,
@@ -49,6 +53,10 @@ class FrameIrBridge(
                     generation = snapshot.generation,
                     backgroundColor = snapshot.backgroundColor,
                     images = snapshot.images,
+                    contentLeftPx = snapshot.contentLeftPx,
+                    shapeShiftPx = snapshot.shapeShiftPx,
+                    frameClip = snapshot.frameClip,
+                    rowTops = snapshot.rowTops,
                 )
             } finally {
                 commandPool.release(snapshot.commands)
@@ -71,6 +79,11 @@ class FrameIrBridge(
         generation: Long,
         backgroundColor: Int,
         images: FrameImages = FrameImages.EMPTY,
+        contentLeftPx: Float = 0f,
+        shapeShiftPx: Int = 0,
+        frameClip: Clip = Clip.NONE,
+        /** 本帧行顶快照（UI 线程当帧取，桥内**拷一份**后才交给泵线程，见 CAP-11）。 */
+        rowTops: FloatArray = FloatArray(0),
     ): Boolean {
         // 拷进池内复用缓冲（禁止 alias 调用方的 commands）；FrameSnapshot 每帧一个包装对象，
         // 命令容器本身稳态不分配。
@@ -80,6 +93,11 @@ class FrameIrBridge(
             generation = generation,
             backgroundColor = backgroundColor,
             images = images,
+            contentLeftPx = contentLeftPx,
+            shapeShiftPx = shapeShiftPx,
+            frameClip = frameClip,
+            // 行顶数组必须脱离调用方（下一帧会覆盖同一只缓冲），DOUBLE-CHECK：空 = 不拷。
+            rowTops = if (rowTops.isEmpty()) FloatArray(0) else rowTops.copyOf(),
         )
         val dropped = pump.publish(snapshot)
         commandPool.published(buffer, dropped)

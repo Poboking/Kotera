@@ -277,6 +277,7 @@ class GraphicsSinkBridge(
         height: Int,
         opacity: Int,
         followScroll: Boolean,
+        colorMatrix: FloatArray?,
     ) {
         layer.setImageLayer(
             GraphicsLayer.ImageLayerSnapshot(
@@ -289,6 +290,7 @@ class GraphicsSinkBridge(
                 height = height,
                 opacity = opacity,
                 followScroll = followScroll,
+                colorMatrix = colorMatrix,
             ),
         )
         onImage?.invoke(spriteName)

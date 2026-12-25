@@ -210,10 +210,12 @@ class RecordingGraphicsSink(private val recorder: RenderEventRecorder) : Graphic
     override fun setImageLayer(
         spriteName: String, depth: Long, lineNo: Int, xpos: Int, ypos: Int,
         width: Int, height: Int, opacity: Int, followScroll: Boolean,
+        colorMatrix: FloatArray?,
     ) {
+        val matrixJson = colorMatrix?.joinToString(",", prefix = "[", postfix = "]") ?: "null"
         recorder.recordGraphics(
             "setImageLayer",
-            """{"spriteName":${j(spriteName)},"depth":$depth,"lineNo":$lineNo,"xpos":$xpos,"ypos":$ypos,"width":$width,"height":$height,"opacity":$opacity,"followScroll":$followScroll}""",
+            """{"spriteName":${j(spriteName)},"depth":$depth,"lineNo":$lineNo,"xpos":$xpos,"ypos":$ypos,"width":$width,"height":$height,"opacity":$opacity,"followScroll":$followScroll,"colorMatrix":$matrixJson}""",
         )
     }
 

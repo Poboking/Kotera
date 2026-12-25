@@ -113,6 +113,12 @@ data class FrameSceneGeometry(
     val scriptFontPixelSize: Int,
     val shapeShiftPx: Int,
     val area: PixelArea,
+    /**
+     * 客户区像素高（CAP-14）：CBG/立绘的下沿锚点基准（旧 Canvas `cbgQuad` 与 C# `CBG`
+     * destRect 的 `window.RenderHeight - destH` 都吃客户区高，而非 View 物理高）。
+     * 缺省 = [heightPx]，不破坏既有测试构造；Android `CanvasConsoleView` 传 `clientHeightPx()`。
+     */
+    val clientHeightPx: Int = heightPx,
 )
 
 /** 一帧的输入；把 8 个来源收成一个请求对象，避免装配函数参数膨胀。 */
@@ -123,6 +129,19 @@ class FrameSceneRequest(
     val imageLayers: List<GraphicsLayer.ImageLayerSnapshot>,
     val commands: List<DrawCmd>,
     val screen: com.eratw.port.render.view.ConsoleScreen,
+    /** 主控制台每命令 chrome（按钮按下/非按钮 back/TEXT_BGC）；null = 旧行为（只画字形）。 */
+    val mainChrome: FrameMainChrome? = null,
+)
+
+/**
+ * 主控制台正文的逐命令 chrome 输入：与 Canvas `drawCmd` 同一份语义
+ * （[com.eratw.port.render.view.RunChrome.backgroundFill] + `ImageLayerGeometry.textBackground*`）。
+ */
+class FrameMainChrome(
+    val pressRow: Int = -1,
+    val pressLo: Int = 0,
+    val pressHi: Int = 0,
+    val textBackground: GraphicsLayer.TextBgSnapshot? = null,
 )
 
 /**
@@ -147,8 +166,6 @@ class FrameIrSceneAssembler(
      */
     private val overlayText: (() -> List<SceneText>)? = null,
 ) {
-    private val widthPx: Int get() = geometry.widthPx
-    private val heightPx: Int get() = geometry.heightPx
     private val metrics: CellMetrics get() = geometry.metrics
     private val scriptFontPixelSize: Int get() = geometry.scriptFontPixelSize
     private val shapeShiftPx: Int get() = geometry.shapeShiftPx
@@ -158,10 +175,62 @@ class FrameIrSceneAssembler(
     private val areaHeightPx: Float get() = geometry.area.height
     private val areaBottom: Float get() = geometry.area.bottom
 
+    /**
+     * 装配暂存：三类实例 + 一份全局画笔槽表。
+     *
+     * 槽表记录 `(逻辑层, 追加序)`，[finish] 末端按 `(层, 序)` 稳定排序并连续重编号 z
+     * （CAP-13）：所有调用点只打**逻辑层标签**，不再各自拿魔法起始数累加 —— 任意规模
+     * （>40000 子项）都不回绕、不撞层，正文层边界值经 [FrameImages.mainTextZ] 交编码器。
+     */
     private class Sink {
         val quads = ArrayList<SceneQuad>()
         val solids = ArrayList<SceneSolid>()
         val texts = ArrayList<SceneText>()
+        private class Slot(val layer: Int, val order: Long, val kind: Int, val index: Int)
+
+        private val slots = ArrayList<Slot>()
+        private var order = 0L
+
+        fun addQuad(layer: Int, item: SceneQuad) {
+            quads.add(item)
+            slots.add(Slot(layer, order++, KIND_QUAD, quads.size - 1))
+        }
+
+        fun addSolid(layer: Int, item: SceneSolid) {
+            solids.add(item)
+            slots.add(Slot(layer, order++, KIND_SOLID, solids.size - 1))
+        }
+
+        fun addText(layer: Int, item: SceneText) {
+            texts.add(item)
+            slots.add(Slot(layer, order++, KIND_TEXT, texts.size - 1))
+        }
+
+        fun finish(): FrameImages {
+            if (slots.isEmpty()) return FrameImages.EMPTY
+            slots.sortWith(Comparator { a, b ->
+                var c = a.layer.compareTo(b.layer)
+                if (c == 0) c = a.order.compareTo(b.order)
+                c
+            })
+            // 正文层边界 = 所有「正文层之前」的槽数，且**永久预留一个 z 槽**给编码器发的主正文/
+        // 内联 rect（正文层之后的首个装配项顺延一格），避免正文与正文后首项撞 z。
+            val beforeText = slots.count { it.layer < LAYER_MAIN_TEXT }
+            val mainTextZ = compactZ(beforeText)
+            for (i in slots.indices) {
+                val z = compactZ(i + if (slots[i].layer >= LAYER_MAIN_TEXT) 1 else 0)
+                val s = slots[i]
+                when (s.kind) {
+                    KIND_QUAD -> quads[s.index].z = z
+                    KIND_SOLID -> solids[s.index].z = z
+                    else -> texts[s.index].z = z
+                }
+            }
+            return FrameImages(quads, solids, texts, mainTextZ)
+        }
+
+        private fun compactZ(index: Int): Short =
+            (Z_START + index).coerceAtMost(Z_MAX).toShort()
     }
 
     /**
@@ -175,16 +244,12 @@ class FrameIrSceneAssembler(
         nowMs: Long = System.nanoTime() / NANOS_PER_MILLI,
     ): FrameImages {
         val sink = Sink()
-        addBackground(sink.quads, request.background)
-        addSceneLayers(sink, request, nowMs)
-        addImageLayers(sink.quads, request.imageLayers, request.screen, layout, request.commands)
+        addBackground(sink, request.background)
+        addSceneLayers(sink, request, layout, nowMs)
         addInline(sink, request, layout)
-        overlayText?.invoke()?.let { sink.texts.addAll(it) }
-        return if (sink.quads.isEmpty() && sink.solids.isEmpty() && sink.texts.isEmpty()) {
-            FrameImages.EMPTY
-        } else {
-            FrameImages(sink.quads, sink.solids, sink.texts)
-        }
+        addMainChrome(sink, request, layout)
+        overlayText?.invoke()?.let { list -> for (t in list) sink.addText(LAYER_OVERLAY, t) }
+        return sink.finish()
     }
 
     /**
@@ -211,22 +276,88 @@ class FrameIrSceneAssembler(
             minArtRowHeightPx = RowLayout.MIN_ART_ROW_HEIGHT_PX,
         )
         val scene = provider.inlineScene(request.commands, plan)
-        sink.quads.addAll(scene.quads)
-        sink.texts.addAll(scene.texts)
+        // 平台缝用 z 提示层：逃逸段（旧 Z_INLINE_ESCAPED=500）在正文之后，其余内联图在正文之下。
+        for (q in scene.quads) {
+            sink.addQuad(if (q.z.toInt() >= ESCAPED_Z_HINT) LAYER_ESCAPED else LAYER_INLINE, q)
+        }
+        for (t in scene.texts) {
+            sink.addText(if (t.z.toInt() >= ESCAPED_Z_HINT) LAYER_ESCAPED else LAYER_INLINE, t)
+        }
+    }
+
+    /**
+     * 主控制台逐命令 chrome：按下高亮/非按钮 back 底色 + TEXT_BGC 文字衬底。
+     *
+     * z 取 [MAIN_CHROME_Z]（正文 z=0 之下、内联图 z=-100 之上），顺序与旧 `drawCmd`
+     * 一致：先底色、再文字衬底；两者都不含整帧裁剪，由编码器套上内容区 clip。
+     */
+    private fun addMainChrome(sink: Sink, request: FrameSceneRequest, layout: RowLayout.Plan?) {
+        val chrome = request.mainChrome ?: return
+        val plan = layout ?: return
+        for (cmd in request.commands) {
+            if (cmd.graphic == null && cmd.row in plan.tops.indices) {
+                addMainChromeForCmd(sink, cmd, plan, chrome)
+            }
+        }
+    }
+
+    /** 单条主控制台命令的底色 + TEXT_BGC 衬底（无有效矩形时什么都不铺）。 */
+    private fun addMainChromeForCmd(
+        sink: Sink,
+        cmd: DrawCmd,
+        plan: RowLayout.Plan,
+        chrome: FrameMainChrome,
+    ) {
+        val row = cmd.row
+        val rowTop = plan.tops[row]
+        val rowHeight = plan.heights.getOrNull(row) ?: metrics.lineHeight.toFloat()
+        val left = areaLeft + cmd.colStart * metrics.cellPixelWidth
+        val right = areaLeft + cmd.colEnd * metrics.cellPixelWidth
+        if (right <= left || rowHeight <= 0f) return
+        val pressed = cmd.kind == com.eratw.port.render.RunKind.BUTTON &&
+            row == chrome.pressRow && cmd.colStart < chrome.pressHi && chrome.pressLo < cmd.colEnd
+        com.eratw.port.render.view.RunChrome.backgroundFill(cmd, pressed)?.let { argb ->
+            sink.addSolid(
+                LAYER_CHROME,
+                SceneSolid(
+                    FloatRect(left, rowTop, right - left, rowHeight),
+                    argb,
+                    0,
+                ),
+            )
+        }
+        chrome.textBackground?.let { textBg ->
+            val rect = ImageLayerGeometry.textBackgroundRect(left, rowTop, right, rowTop + rowHeight)
+            val argb = ImageLayerGeometry.textBackgroundArgb(textBg.rgb, textBg.opacityPercent)
+            sink.addSolid(
+                LAYER_CHROME,
+                SceneSolid(
+                    FloatRect(
+                        rect[RECT_LEFT],
+                        rect[RECT_TOP],
+                        rect[RECT_RIGHT] - rect[RECT_LEFT],
+                        rect[RECT_BOTTOM] - rect[RECT_TOP],
+                    ),
+                    argb,
+                    0,
+                ),
+            )
+        }
     }
 
     /** 背景层：清屏色之上、一切之下；逐层 alpha 叠，与 Canvas `bakedBackground` 同序。 */
-    private fun addBackground(quads: MutableList<SceneQuad>, layers: List<GraphicsLayer.BgPlacement>) {
+    private fun addBackground(sink: Sink, layers: List<GraphicsLayer.BgPlacement>) {
         for (i in layers.indices) {
             val placement = layers[i]
             val image = images.image(placement.resource, upload = i == 0) ?: continue
             val box = GraphicGeometry.coverBox(
                 areaWidthPx,
                 areaHeightPx,
-                image.texWidthPx.toFloat(),
-                image.texHeightPx.toFloat(),
+                image.naturalWidthPx.toFloat(),
+                image.naturalHeightPx.toFloat(),
             )
-            quads.add(
+            sink.addQuad(
+                LAYER_BG,
                 SceneQuad(
                     image = image,
                     dst = FloatRect(
@@ -235,38 +366,85 @@ class FrameIrSceneAssembler(
                         box[GraphicGeometry.PLACE_W],
                         box[GraphicGeometry.PLACE_H],
                     ),
-                    z = (Short.MIN_VALUE + 1 + i).toShort(),
-                    colorArgb = withAlpha(WHITE_RGB, placement.opacity),
+                    z = 0,
+                    colorArgb = WHITE_RGB,
+                    opacity = placement.opacity,
                 ),
             )
         }
     }
 
-    /** CBG / 立绘 / div 覆盖块：共用 [CbgDrawOrder.merge] 的归并序。 */
-    private fun addSceneLayers(sink: Sink, request: FrameSceneRequest, nowMs: Long) {
+    /**
+     * CBG / 立绘 / div / SETIMAGELAYERL 图层：共用一张 depth 序（CAP-71）。
+     *
+     * 权威 = 蛇版 4.981 `EmueraConsole.cs:1939-2028` 的 `allDepths`：
+     * 每个 depth 档先画 ImageLayer、再画 CBG（同档 CBG 先于 div/正文），
+     * depth 0 档画正文（正文后同一档的 escaped/div），depth < 0 档统一落到正文之后。
+     * 旧实现把 ImageLayer 一律压到最顶（`LAYER_IMAGE_LAYERS`），depth 与 CBG/正文无交集；
+     * 现在 imageLayer 按自己的 `depth` 插进 [CbgDrawOrder.merge] 的步骤流里。
+     */
+    private fun addSceneLayers(
+        sink: Sink,
+        request: FrameSceneRequest,
+        layout: RowLayout.Plan?,
+        nowMs: Long,
+    ) {
         val groups = listOf(
             request.scene.cbgLayers,
             request.scene.sprites,
             request.div.behind,
             request.div.front,
         )
-        if (groups.all { it.isEmpty() }) return
-        val z = SceneZ()
-        for (step in CbgDrawOrder.merge(
+        val hasImageLayers = request.imageLayers.isNotEmpty()
+        if (groups.all { it.isEmpty() } && !hasImageLayers) return
+        val imageEntries = if (hasImageLayers) {
+            imageLayerEntries(request.imageLayers, request.screen, layout, request.commands)
+        } else {
+            emptyList()
+        }
+        val steps = CbgDrawOrder.merge(
             cbgLayers = request.scene.cbgLayers,
             divBehind = request.div.behind,
             divFront = request.div.front,
             textDepth = 0,
             sprites = request.scene.sprites,
-        )) {
-            when (step) {
-                is CbgDrawOrder.Step.Text -> z.textSeen = true
-                is CbgDrawOrder.Step.Cbg -> cbgQuad(request.scene, step.layer, nowMs, z)?.let {
-                    sink.quads.add(it)
-                }
-                is CbgDrawOrder.Step.Sprite -> addSprite(sink.quads, step.placement, z)
-                is CbgDrawOrder.Step.Div -> addDiv(sink, step, request.screen, z)
+        )
+        var pending = 0
+        var textSeen = false
+        fun layerNow(): Int = if (textSeen) LAYER_AFTER_TEXT else LAYER_BEFORE_TEXT
+        fun emitImageLayers(minDepth: Long) {
+            while (pending < imageEntries.size && imageEntries[pending].depth >= minDepth) {
+                sink.addQuad(layerNow(), imageEntries[pending].quad)
+                pending++
             }
+        }
+        for (step in steps) {
+            emitImageLayers(step.depth.toLong())
+            val layer = layerNow()
+            if (step is CbgDrawOrder.Step.Text) {
+                textSeen = true
+            } else {
+                addDepthStep(sink, request, step, layer, nowMs)
+            }
+        }
+        // 归并步骤走完仍未消费的图层（depth 低于所有步骤）一律在正文之后。
+        emitImageLayers(Long.MIN_VALUE)
+    }
+
+    private fun addDepthStep(
+        sink: Sink,
+        request: FrameSceneRequest,
+        step: CbgDrawOrder.Step,
+        layer: Int,
+        nowMs: Long,
+    ) {
+        when (step) {
+            is CbgDrawOrder.Step.Cbg -> cbgQuad(request.scene, step.layer, nowMs)?.let {
+                sink.addQuad(layer, it)
+            }
+            is CbgDrawOrder.Step.Sprite -> addSprite(sink, step.placement, layer)
+            is CbgDrawOrder.Step.Div -> addDiv(sink, step, request.screen, layer)
+            is CbgDrawOrder.Step.Text -> Unit
         }
     }
 
@@ -274,7 +452,6 @@ class FrameIrSceneAssembler(
         scene: ScreenScene,
         layer: CbgLayerSnapshot,
         nowMs: Long,
-        z: SceneZ,
     ): SceneQuad? {
         val frame = CbgDrawOrder.frameGeometry(layer, if (layer.frames.isEmpty()) null else nowMs)
         val noFrame = layer.frameIndex == CbgLayerSnapshot.NO_FRAME
@@ -293,17 +470,18 @@ class FrameIrSceneAssembler(
         } else {
             null
         }
-        return image?.let { cbgQuadFor(it, layer, frame, z) }
+        return image?.let { cbgQuadFor(it, layer, frame) }
     }
 
     private fun cbgQuadFor(
         image: FrameImage,
         layer: CbgLayerSnapshot,
         frame: CbgFrameGeometry?,
-        z: SceneZ,
     ): SceneQuad? {
-        val widthScript = frame?.widthPx ?: layer.widthPx.takeIf { it > 0 } ?: image.srcWidthPx
-        val heightScript = frame?.heightPx ?: layer.heightPx.takeIf { it > 0 } ?: image.srcHeightPx
+        val widthScript = layer.width.takeIf { it > 0 }
+            ?: frame?.widthPx ?: layer.widthPx.takeIf { it > 0 } ?: image.srcWidthPx
+        val heightScript = layer.height.takeIf { it > 0 }
+            ?: frame?.heightPx ?: layer.heightPx.takeIf { it > 0 } ?: image.srcHeightPx
         val anchorScript = layer.baseHeightPx.takeIf { it > 0 }
             ?: layer.heightPx.takeIf { it > 0 }
             ?: heightScript
@@ -316,7 +494,7 @@ class FrameIrSceneAssembler(
             ).toFloat()
             val dy = areaTop +
                 metrics.scriptPixels(layer.y + (frame?.offsetY ?: 0), scriptFontPixelSize).toFloat() +
-                heightPx - metrics.scriptPixels(anchorScript, scriptFontPixelSize).toFloat()
+                geometry.clientHeightPx - metrics.scriptPixels(anchorScript, scriptFontPixelSize).toFloat()
             SceneQuad(
                 image,
                 FloatRect(
@@ -325,27 +503,30 @@ class FrameIrSceneAssembler(
                     metrics.scriptPixels(widthScript, scriptFontPixelSize).toFloat(),
                     metrics.scriptPixels(heightScript, scriptFontPixelSize).toFloat(),
                 ),
-                z.next().toShort(),
+                0,
+                opacity = layer.opacity,
+                colorMatrix = layer.colorMatrix,
             )
         }
     }
 
-    /** 立绘：`ScreenComposer.drawSprite` 的下沿锚定同式；像素源走同一取图口。 */
-    private fun addSprite(quads: MutableList<SceneQuad>, placement: SpritePlacement, z: SceneZ) {
+    /** 立绘：`ScreenComposer.drawSprite` 的下沿锚定同式（`canvasHeightPx + y - h`）；客户区高口径见 CAP-14。 */
+    private fun addSprite(sink: Sink, placement: SpritePlacement, layer: Int) {
         val image = images.image(placement.name, upload = true) ?: return
         val h = image.srcHeightPx
         val w = image.srcWidthPx
         if (w <= 0 || h <= 0) return
-        quads.add(
+        sink.addQuad(
+            layer,
             SceneQuad(
                 image,
                 FloatRect(
                     areaLeft + placement.xPx.toFloat(),
-                    areaTop + (heightPx + placement.yPx - h).toFloat(),
+                    areaTop + (geometry.clientHeightPx + placement.yPx - h).toFloat(),
                     w.toFloat(),
                     h.toFloat(),
                 ),
-                z.next().toShort(),
+                0,
             ),
         )
     }
@@ -355,7 +536,7 @@ class FrameIrSceneAssembler(
         sink: Sink,
         step: CbgDrawOrder.Step.Div,
         screen: com.eratw.port.render.view.ConsoleScreen,
-        z: SceneZ,
+        layer: Int,
     ) {
         val geometry = DivScenePlanner.Geometry(
             areaLeft,
@@ -364,28 +545,41 @@ class FrameIrSceneAssembler(
             metrics.lineHeight.toFloat(),
             shapeShiftPx,
         )
+        // 块内相对序由规划器给（0 起）；全局 z 由 Sink 末端紧凑重编号统一落（CAP-13），
+        // 这里只按规划器的输出顺序追加，不再从魔法起始数累加、也不会 Short 回绕。
         val planned = DivScenePlanner.planBlock(
             block = step.block,
             blockIndex = step.blockIndex,
             focus = DivScenePlanner.Focus(screen.focusedDiv(), screen.pressedDiv()),
             g = geometry,
-            zStart = z.next() - 1,
+            zStart = 0,
         )
         for (item in planned.items) {
             when (item) {
-                is DivScenePlanner.Solid -> sink.solids.add(
+                is DivScenePlanner.Solid -> sink.addSolid(
+                    layer,
                     SceneSolid(item.dst, item.colorArgb, item.z, item.radiusPx, item.gradientArgb, item.clip),
                 )
-                is DivScenePlanner.Text -> sink.texts.add(
-                    SceneText(item.glyphs, item.originX, item.rowTop, item.colorArgb, item.z, item.clip),
+                is DivScenePlanner.Text -> sink.addText(
+                    layer,
+                    SceneText(
+                        item.glyphs,
+                        item.originX,
+                        item.rowTop,
+                        item.colorArgb,
+                        item.z,
+                        item.clip,
+                        glyphAdvancesCells = item.advances,
+                    ),
                 )
                 is DivScenePlanner.Picture -> {
                     // 子行 <img>：与 Canvas `drawDivImage` 同式取帧 + 落位；缺帧才退 ALT 文本。
-                    val placed = addDivPicture(sink.quads, item)
+                    val placed = addDivPicture(sink, layer, item)
                     if (!placed) {
                         val alt = DivScenePlanner.altItem(item, item.image.altText.orEmpty(), geometry)
                         if (alt != null) {
-                            sink.texts.add(
+                            sink.addText(
+                                layer,
                                 SceneText(alt.glyphs, alt.originX, alt.rowTop, alt.colorArgb, alt.z, alt.clip),
                             )
                         }
@@ -393,7 +587,6 @@ class FrameIrSceneAssembler(
                 }
             }
         }
-        z.advanceTo(planned.nextZ)
     }
 
     /**
@@ -403,9 +596,9 @@ class FrameIrSceneAssembler(
      * 落位与 Canvas 同式：`inlineSize` 定框 → `spriteDestRect` 吃 DestBase/动画偏移；div 子行不缩
      * （缩放系数恒 1）；内容盒裁剪走 [DivScenePlanner.Picture.clip]。
      */
-    private fun addDivPicture(quads: MutableList<SceneQuad>, picture: DivScenePlanner.Picture): Boolean {
+    private fun addDivPicture(sink: Sink, layer: Int, picture: DivScenePlanner.Picture): Boolean {
         val quad = divPictureQuad(picture)
-        if (quad != null) quads.add(quad)
+        if (quad != null) sink.addQuad(layer, quad)
         return quad != null
     }
 
@@ -471,15 +664,19 @@ class FrameIrSceneAssembler(
         }
     }
 
-    /** `SETIMAGELAYERL` 图层：正文之后，公式见 [ImageLayerGeometry.layerBoxPxExact]。 */
-    private fun addImageLayers(
-        quads: MutableList<SceneQuad>,
+    /** 一条已定位的 ImageLayer 图层：depth + 待落场景四边形（CAP-71）。 */
+    private data class ImageLayerEntry(val depth: Long, val quad: SceneQuad)
+
+    /**
+     * `SETIMAGELAYERL` 图层：按 [GraphicsLayer.ImageLayerSnapshot.depth] 稳定降序给出条目，
+     * 几何公式见 [ImageLayerGeometry.layerBoxPxExact]。
+     */
+    private fun imageLayerEntries(
         layers: List<GraphicsLayer.ImageLayerSnapshot>,
         screen: com.eratw.port.render.view.ConsoleScreen,
         layout: RowLayout.Plan?,
         commands: List<DrawCmd>,
-    ) {
-        if (layers.isEmpty()) return
+    ): List<ImageLayerEntry> {
         val plan = layout ?: RowLayout.plan(
             cmds = commands,
             windowRows = screen.visibleRows().size,
@@ -488,46 +685,48 @@ class FrameIrSceneAssembler(
             lineHeightPx = metrics.lineHeight.toFloat(),
             minArtRowHeightPx = RowLayout.MIN_ART_ROW_HEIGHT_PX,
         )
+        val out = ArrayList<ImageLayerEntry>(layers.size)
         for (i in layers.indices) {
             val snap = layers[i]
-            if (snap.lineNo in plan.tops.indices) {
-                addOneImageLayer(quads, snap, plan, screen, i)
-            }
+            if (snap.lineNo !in plan.tops.indices) continue
+            val quad = imageLayerQuad(snap, plan, screen) ?: continue
+            out.add(ImageLayerEntry(snap.depth, quad))
         }
+        // 同 depth 保持入参序（稳定降序）：C# `GetDepths` 同档按管理器序逐个画。
+        return if (out.size <= 1) out else out.sortedByDescending { it.depth }
     }
 
-    private fun addOneImageLayer(
-        quads: MutableList<SceneQuad>,
+    private fun imageLayerQuad(
         snap: GraphicsLayer.ImageLayerSnapshot,
         plan: RowLayout.Plan,
         screen: com.eratw.port.render.view.ConsoleScreen,
-        index: Int,
-    ) {
-        val image = images.image(snap.spriteName, upload = true) ?: return
+    ): SceneQuad? {
+        val image = images.image(snap.spriteName, upload = true) ?: return null
         // SETIMAGELAYERL 的 xpos/ypos/width/height 与 CBG/HTML img 同为脚本 px，
         // 场景四边形吃设备 px：统一经 CellMetrics.scriptPixels 折算（与 cbgQuadFor 同尺）。
-        val widthScript = GraphicGeometry.inlineSize(snap.width, image.texWidthPx)
-        val heightScript = GraphicGeometry.inlineSize(snap.height, image.texHeightPx)
+        val widthScript = GraphicGeometry.inlineSize(snap.width, image.naturalWidthPx)
+        val heightScript = GraphicGeometry.inlineSize(snap.height, image.naturalHeightPx)
         val targetW = metrics.scriptPixels(widthScript, scriptFontPixelSize).toFloat()
         val targetH = metrics.scriptPixels(heightScript, scriptFontPixelSize).toFloat()
-        if (targetW <= 0f || targetH <= 0f) return
-        val droppedHeadRows = (screen.visibleRows().size - plan.tops.size).coerceAtLeast(0)
-        val anchorRing = screen.visibleRowBase + droppedHeadRows + snap.lineNo
-        val box = ImageLayerGeometry.layerBoxPxExact(
-            contentLeftPx = areaLeft,
-            imageHeightPx = targetH,
-            lineHeightPx = metrics.lineHeight.toFloat(),
-            linesBelowAnchor = ImageLayerGeometry.linesBelowAnchor(
-                screen.viewport.bottomRingIndex(),
-                anchorRing,
-            ),
-            shapeShiftPx = shapeShiftPx,
-            xpos = metrics.scriptPixels(snap.xpos, scriptFontPixelSize),
-            ypos = metrics.scriptPixels(snap.ypos, scriptFontPixelSize),
-            targetWidthPx = targetW,
-            targetHeightPx = targetH,
-        )
-        quads.add(
+        return if (targetW <= 0f || targetH <= 0f) {
+            null
+        } else {
+            val droppedHeadRows = (screen.visibleRows().size - plan.tops.size).coerceAtLeast(0)
+            val anchorRing = screen.visibleRowBase + droppedHeadRows + snap.lineNo
+            val box = ImageLayerGeometry.layerBoxPxExact(
+                contentLeftPx = areaLeft,
+                imageHeightPx = targetH,
+                lineHeightPx = metrics.lineHeight.toFloat(),
+                linesBelowAnchor = ImageLayerGeometry.linesBelowAnchor(
+                    screen.viewport.bottomRingIndex(),
+                    anchorRing,
+                ),
+                shapeShiftPx = shapeShiftPx,
+                xpos = metrics.scriptPixels(snap.xpos, scriptFontPixelSize),
+                ypos = metrics.scriptPixels(snap.ypos, scriptFontPixelSize),
+                targetWidthPx = targetW,
+                targetHeightPx = targetH,
+            )
             SceneQuad(
                 image,
                 FloatRect(
@@ -536,36 +735,43 @@ class FrameIrSceneAssembler(
                     box[GraphicGeometry.PLACE_W],
                     box[GraphicGeometry.PLACE_H],
                 ),
-                (IMAGE_LAYER_Z_START + index).toShort(),
-                colorArgb = withAlpha(WHITE_RGB, snap.opacity),
-            ),
-        )
-    }
-
-    /** 归并序的 z 游标：正文前递减档 / 正文后递增档。 */
-    private class SceneZ {
-        var under = UNDER_START
-        var over = OVER_START
-        var textSeen = false
-
-        fun next(): Int = if (textSeen) over++ else under++
-
-        fun advanceTo(next: Int) {
-            if (textSeen) over = next else under = next
+                0,
+                colorArgb = WHITE_RGB,
+                opacity = snap.opacity,
+                colorMatrix = snap.colorMatrix,
+            )
         }
     }
 
     private companion object {
         const val NANOS_PER_MILLI = 1_000_000L
         const val WHITE_RGB = 0xFFFFFF
-        const val UNDER_START = -2000
-        const val OVER_START = 1000
-        const val IMAGE_LAYER_Z_START = 2000
-        const val ALPHA_MIN = 0
-        const val ALPHA_MAX = 255
-        const val ALPHA_SHIFT = 24
 
-        fun withAlpha(rgb: Int, opacity: Int): Int =
-            ((opacity.coerceIn(ALPHA_MIN, ALPHA_MAX) shl ALPHA_SHIFT) or rgb)
+        /** 逻辑层（CAP-13）：层序严格按旧 Canvas `drawScreen`/`drawTextPasses` 的画笔序。 */
+        const val LAYER_BG = 0
+        const val LAYER_BEFORE_TEXT = 1
+        const val LAYER_INLINE = 2
+        const val LAYER_CHROME = 3
+
+        /** 主正文/主内联图形层（编码器按 [FrameImages.mainTextZ] 发）。 */
+        const val LAYER_MAIN_TEXT = 4
+        const val LAYER_OVERLAY = 5
+        const val LAYER_ESCAPED = 6
+        const val LAYER_AFTER_TEXT = 7
+
+        /** 紧凑 z 编号起点与上限：顶部 `Short.MAX_VALUE-2/-1` 留给 busy 横带。 */
+        const val Z_START = Short.MIN_VALUE + 1
+        const val Z_MAX = Short.MAX_VALUE - 3
+
+        /** 平台内联缝用该 z 提示逃逸段（旧 `Z_INLINE_ESCAPED=500`）。 */
+        const val ESCAPED_Z_HINT = 500
+
+        const val KIND_QUAD = 0
+        const val KIND_SOLID = 1
+        const val KIND_TEXT = 2
+        private const val RECT_LEFT: Int = 0
+        private const val RECT_TOP: Int = 1
+        private const val RECT_RIGHT: Int = 2
+        private const val RECT_BOTTOM: Int = 3
     }
 }

@@ -92,6 +92,8 @@ class GraphicsLayer(
         val height: Int,
         val opacity: Int,
         val followScroll: Boolean,
+        /** 4×5 颜色矩阵（20 f32）；null = 无矩阵。存在时矩阵优先于 opacity。 */
+        val colorMatrix: FloatArray? = null,
     )
 
     /**

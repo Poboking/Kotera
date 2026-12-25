@@ -2,6 +2,8 @@
 package com.eratw.port.render.adapter
 
 import com.eratw.port.core.host.DisplayDivBlock
+import com.eratw.port.core.host.FontDisplayWidth
+import com.eratw.port.core.host.StaticFontDisplayWidth
 import com.eratw.port.render.TextRun
 import com.eratw.port.render.displaylist.DrawCmd
 import com.eratw.port.render.glyph.CellMetrics
@@ -81,6 +83,8 @@ class DivOverlayPlanner(
      * [CellMetrics.lineHeight]，读数逐值不变）。
      */
     private val scriptLineHeightPx: Int = 0,
+    /** 子行逐字形前进量所用的尺；缺省静态网格（headless/测试），壳层传真实 ruler。 */
+    private val fontWidth: FontDisplayWidth = StaticFontDisplayWidth,
 ) {
 
     /** 画布矩形（设备像素，块锚定坐标系内）。 */
@@ -223,7 +227,7 @@ class DivOverlayPlanner(
             for (child in block.children) {
                 // 逻辑子行 → 折行后的可视行（HM :698 的 subDiv 档）；每条可视行占一个
                 // 行高（原版 Lines 数组逐行 +LineHeight，CDP :196-203），后续子行顺延。
-                for (row in DivChildDraw.wrap(childFlattener, child.html, scaledSubWidth, metrics)) {
+                for (row in DivChildDraw.wrap(childFlattener, child.html, scaledSubWidth, metrics, fontWidth)) {
                     children.add(
                         ChildRow(
                             html = child.html,

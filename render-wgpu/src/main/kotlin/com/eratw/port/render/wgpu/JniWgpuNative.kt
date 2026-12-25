@@ -99,6 +99,13 @@ internal object WgpuNative {
     external fun readPixels(handle: Long): ByteArray
 
     /**
+     * CAP-00 诊断：显式回读 presenter 源纹理 RGBA8（surface 档可用，调用做一次 GPU 同步等待）。
+     * 尚未提交过帧或失败返回空数组。
+     */
+    @JvmStatic
+    external fun readPresentedSourceRgba(handle: Long): ByteArray
+
+    /**
      * 下发后处理参数（会话级，不是逐帧）：[WgpuPostFx.toFloats] 的 7 个 float。
      *
      * @return `0` 成功；`-1` 参数被拒（长度/NaN/负强度，原因进 [lastError]）；`-2` 句柄无效。
@@ -236,6 +243,13 @@ internal class JniWgpuPort : WgpuNativePort, WgpuAssetPort by JniWgpuAssetPort {
 
     override fun readPixels(handle: Long): ByteArray? =
         if (!ensureLoaded()) null else WgpuNative.readPixels(handle).takeIf { it.isNotEmpty() }
+
+    override fun readPresentedSourceRgba(handle: Long): ByteArray? =
+        if (!ensureLoaded()) {
+            null
+        } else {
+            WgpuNative.readPresentedSourceRgba(handle).takeIf { it.isNotEmpty() }
+        }
 
     override fun setPost(handle: Long, fx: FloatArray): Int =
         if (!ensureLoaded()) FAILED else WgpuNative.setPost(handle, fx)

@@ -9,9 +9,15 @@ package com.eratw.port.render.ir
  *
  * 本类只做顺序写，不做随机读；小端整数写入口径见 [le16]/[le32]/[le64]。
  */
-internal class ByteBuf(initialCapacity: Int = DEFAULT_CAPACITY) {
+internal class ByteBuf(initialCapacity: Int = DEFAULT_CAPACITY, exactCapacity: Boolean = false) {
 
-    private var bytes: ByteArray = ByteArray(alignTo8(initialCapacity.coerceAtLeast(DEFAULT_CAPACITY)))
+    private var bytes: ByteArray = ByteArray(
+        if (exactCapacity) {
+            initialCapacity.coerceAtLeast(0)
+        } else {
+            alignTo8(initialCapacity.coerceAtLeast(DEFAULT_CAPACITY))
+        },
+    )
     private var written: Int = 0
 
     /** 已写入的有效字节数。 */
@@ -46,6 +52,14 @@ internal class ByteBuf(initialCapacity: Int = DEFAULT_CAPACITY) {
 
     /** 返回有效字节的副本（等价旧 `toByteArray`）。 */
     fun toByteArray(): ByteArray = bytes.copyOf(written)
+
+    /**
+     * 交出有效字节：缓冲容量恰好等于有效长度时**直接返回底层数组**（零拷贝），否则照旧拷贝截断。
+     *
+     * 调用后本缓冲不得再写入（帧编码的 `encode()` 是最后一个动作，builder 随即弃用）。
+     * 配合 `exactCapacity = true` 构造，可省掉整帧一次全量复制（大帧 = 数十 MB）。
+     */
+    fun releaseArray(): ByteArray = if (written == bytes.size) bytes else bytes.copyOf(written)
 
     private fun ensureCapacity(minCapacity: Int) {
         if (minCapacity <= bytes.size) return

@@ -8,6 +8,15 @@ private const val MSDF_BPP = 3
 /** 段间对齐（upload_data 之后按 4 字节补齐）。 */
 private const val SECTION_ALIGN = 4
 
+/** bit1 文本 advances 尾段：`u32 n` 字段字节数。 */
+private const val ADV_COUNT_FIELD_BYTES = 4
+
+/** bit1 条目头：`u32 run_index` + `u32 count`。 */
+private const val ADV_ENTRY_HEADER_BYTES = 8
+
+/** 单个 f32 目标前进宽所占字节数。 */
+private const val ADV_F32_BYTES = 4
+
 /**
  * 帧布局：默认写 **v4**；[V5] 显式启用 144 B 头与尾部脏矩形段。
  *
@@ -151,6 +160,12 @@ class FrameIrBuilder private constructor(
     private val rubies = ByteBuf()
     private val commands = FrameIrCommandStream(layout.hasCmds)
     private val dirtyRects = ArrayList<FrameIrDirtyRect>()
+    // —— bit0 颜色矩阵块（CAP-70M）——
+    private val colorMatrices = ArrayList<FloatArray>()
+    private val quadMatrixIndex = ArrayList<Int>()
+
+    /** bit1 尾段：每条带逐格目标前进宽的文本 run（按下标关联；空 = 不写尾段、flags bit1=0）。 */
+    private val textAdvances = ArrayList<FrameIrTextAdvance>()
 
     private var quadCount = 0
     private var rectCount = 0
@@ -182,10 +197,22 @@ class FrameIrBuilder private constructor(
         private class Span(val off: Int, val len: Int)
 
         private val metas = ArrayList<Meta>()
-        private val data = ByteBuf()
+
+        /**
+         * 上传像素块：**只持调用方像素数组的引用**，不在这里再拷一份 `data` 流。
+         *
+         * 旧实现先把每个 `pixels` 写进 `ByteBuf data`（翻倍扩容 + 整份复制），编码时再
+         * `data.appendTo(out)`、最后 `out.toByteArray()` 又拷一遍 ⇒ 单帧上传数据峰值约 3×。
+         * 帧编码在泵线程一次调用内同步完成（`FrameIrPump` 的 encoder 回调），数组在
+         * `writeTo` 读完前不会变；调用方（视图帧图缓存 / 脏补丁生产者）都按只读数组传递。
+         */
+        private val chunks = ArrayList<ByteArray>()
+
+        /** `upload_data` 段累计字节数（每块按 [SECTION_ALIGN] 对齐后计）。 */
+        private var dataBytes: Int = 0
 
         val metaCount: Int get() = metas.size
-        val dataSize: Int get() = data.size
+        val dataSize: Int get() = dataBytes
 
         /** 图集块（R8 覆盖度 / MSDF / RGBA8 直通）。 */
         fun add(id: Long, w: Int, h: Int, format: Int, pixels: ByteArray) {
@@ -212,7 +239,7 @@ class FrameIrBuilder private constructor(
          * 不触摸的纹理在预算紧张时会被渲染核心按 LRU 淘汰，下次用就得重传整张图。
          */
         fun touch(id: Long) {
-            metas += Meta(id, 0, 0, FrameIr.FORMAT_RGBA8, Span(data.size, 0), FrameIr.UPLOAD_FLAG_PERSISTENT)
+            metas += Meta(id, 0, 0, FrameIr.FORMAT_RGBA8, Span(dataBytes, 0), FrameIr.UPLOAD_FLAG_PERSISTENT)
         }
 
         /**
@@ -305,13 +332,22 @@ class FrameIrBuilder private constructor(
                 out.le32(m.span.off)
                 out.le32(m.span.len)
             }
-            data.appendTo(out)
+            for (c in chunks) {
+                out.write(c)
+                var pad = c.size % SECTION_ALIGN
+                if (pad != 0) {
+                    pad = SECTION_ALIGN - pad
+                    for (i in 0 until pad) out.write(0)
+                }
+            }
         }
 
+        /** 记下像素数组的引用与对齐后的段内偏移（不复制字节；段内布局与旧 `data` 流逐字节相同）。 */
         private fun append(pixels: ByteArray): Span {
-            val off = data.size
-            data.write(pixels)
-            while (data.size % SECTION_ALIGN != 0) data.write(0)
+            val off = dataBytes
+            val pad = (SECTION_ALIGN - pixels.size % SECTION_ALIGN) % SECTION_ALIGN
+            dataBytes += pixels.size + pad
+            chunks += pixels
             return Span(off, pixels.size)
         }
     }
@@ -333,10 +369,39 @@ class FrameIrBuilder private constructor(
         quads.write(spec.flags and BYTE_MASK)
         quads.write(spec.blend and BYTE_MASK)
         writeClip(quads, layout, spec.clip)
+        quadMatrixIndex += registerColorMatrix(spec.colorMatrix)
         quadCount++
         commands.draw(FrameIr.CMD_OP_QUAD, index)
         return this
     }
+
+    /**
+     * 登记一条颜色矩阵并返回表内下标；恒等 / null / 长度非 20 返回 [FrameIr.MATRIX_INDEX_NONE]。
+     * 位模式全等的矩阵按首次出现顺序去重。
+     */
+    private fun registerColorMatrix(matrix: FloatArray?): Int {
+        val slot = when {
+            matrix == null || matrix.size != FrameIr.COLOR_MATRIX_FLOATS || isIdentityMatrix(matrix) ->
+                FrameIr.MATRIX_INDEX_NONE
+            else -> {
+                val existing = colorMatrices.indexOfFirst { it.contentEquals(matrix) }
+                if (existing >= 0) {
+                    existing
+                } else {
+                    require(colorMatrices.size < FrameIr.MAX_COLOR_MATRICES) {
+                        "颜色矩阵条数超过上限 ${FrameIr.MAX_COLOR_MATRICES}"
+                    }
+                    colorMatrices += matrix.copyOf()
+                    colorMatrices.size - 1
+                }
+            }
+        }
+        return slot
+    }
+
+    private fun isIdentityMatrix(m: FloatArray): Boolean =
+        FrameIr.IDENTITY_DIAGONAL.all { m[it] == FrameIr.IDENTITY_SCALE } &&
+            m.indices.all { k -> k in FrameIr.IDENTITY_DIAGONAL || m[k] == 0f }
 
     /** 纯色矩形实例。`clip` 是画布空间圆角盒（[Clip.NONE] = 不裁剪）。 */
     fun rect(r: FloatRect, colorArgb: Int, z: Short = 0, clip: Clip = Clip.NONE): FrameIrBuilder {
@@ -404,6 +469,23 @@ class FrameIrBuilder private constructor(
         textRunCount++
         commands.draw(FrameIr.CMD_OP_TEXT, index)
         return index
+    }
+
+    /**
+     * 登记一条文本 run 的逐格目标前进宽（物理 px，码点序与该 run 文本一致；CAP-51/54）。
+     *
+     * 非空登记时编码器才置头部 `flags` bit1 并在既有段之后追加自描述尾段；空切片等价未登记。
+     * `runIndex` 必须是 [`textRun`] 刚返回的下标。
+     */
+    fun textAdvances(runIndex: Int, advances: FloatArray) {
+        require(runIndex in 0 until textRunCount) { "textAdvances runIndex=$runIndex 越界" }
+        require(advances.size <= FrameIr.MAX_TEXT_ADV_PER_RUN) {
+            "单条 run advances 个数 ${advances.size} 超过上限 ${FrameIr.MAX_TEXT_ADV_PER_RUN}"
+        }
+        require(textAdvances.size < FrameIr.MAX_TEXT_ADV_RUNS) {
+            "带 advances 的 run 条数超过上限 ${FrameIr.MAX_TEXT_ADV_RUNS}"
+        }
+        if (advances.isNotEmpty()) textAdvances += FrameIrTextAdvance(runIndex, advances)
     }
 
     /** 把一段 UTF-8 追加进字符串池，返回 `(off, len)`。 */
@@ -482,22 +564,28 @@ class FrameIrBuilder private constructor(
         return this
     }
 
-    fun totalBytes(): Int =
-        layout.headerSize + uploads.metaCount * FrameIr.UPLOAD_META_SIZE + uploads.dataSize +
+    fun totalBytes(): Int {
+        val pre = layout.headerSize + uploads.metaCount * FrameIr.UPLOAD_META_SIZE + uploads.dataSize +
             quadCount * layout.quadSize + rectCount * layout.rectSize +
             gradientCount * FrameIr.GRADIENT_STOP_SIZE + specCount * FrameIr.SPEC_SIZE +
             commands.count * FrameIr.CMD_SIZE +
             textStyleCount * FrameIr.TEXT_STYLE_SIZE + textRunCount * FrameIr.TEXT_RUN_SIZE +
             textStrings.size + rubyCount * FrameIr.RUBY_SIZE +
             if (layout.hasDirty) dirtyRects.size * FrameIr.DIRTY_RECT_SIZE else 0
+        val afterMatrix = pre + colorMatrixTailBytes(pre, colorMatrices.size, quadMatrixIndex.size)
+        return afterMatrix + textAdvancesTailBytes(afterMatrix, textAdvances)
+    }
 
     fun encode(): ByteArray {
         if (layout.hasDirty) uploads.validateDirty(dirtyRects)
         val cmdCount = commands.count
-        val out = ByteBuf(totalBytes())
+        val out = ByteBuf(totalBytes(), exactCapacity = true)
         out.le32(FrameIr.MAGIC)
         out.le16(version)
-        out.le16(0)
+        out.le16(
+            (if (colorMatrices.isNotEmpty()) FrameIr.MATRIX_FLAG_BIT else 0) or
+                (if (textAdvances.isNotEmpty()) FrameIr.HEADER_FLAG_TEXT_ADVANCES else 0),
+        )
         out.le64(generation)
         out.le64(screenKey)
         out.le32(widthPx)
@@ -556,8 +644,12 @@ class FrameIrBuilder private constructor(
                 out.le16(r.pad)
             }
         }
+        // 可选尾段统一顺序：bit0 颜色矩阵块在前，bit1 文本 advances 尾段在后。
+        writeColorMatrixTail(out, colorMatrices, quadMatrixIndex)
+        writeTextAdvancesTail(out, textAdvances)
         check(out.size == totalBytes()) { "frame ${out.size} != ${totalBytes()}" }
-        return out.toByteArray()
+        // 精确分配时容量 == 有效长度：直接交出底层数组，不再整帧再拷一份（见 ByteBuf.releaseArray）。
+        return out.releaseArray()
     }
 
     private val version: Int
@@ -609,6 +701,52 @@ private fun writeTextClip(buf: ByteBuf, clip: Clip) {
     buf.le32(clip.radius.toRawBits())
 }
 
+/** bit0 颜色矩阵块字节数（无矩阵 = 0；含对齐填充 + `u32 count` + 矩阵表 + quad 下标表）。 */
+internal fun colorMatrixTailBytes(base: Int, matrixCount: Int, quadCount: Int): Int {
+    if (matrixCount == 0) return 0
+    val pad = (FrameIr.MATRIX_BLOCK_ALIGN - base % FrameIr.MATRIX_BLOCK_ALIGN) % FrameIr.MATRIX_BLOCK_ALIGN
+    return pad + FrameIr.U32_BYTES + matrixCount * FrameIr.COLOR_MATRIX_SIZE +
+        quadCount * FrameIr.U32_BYTES
+}
+
+/** bit0 颜色矩阵块写出：与 [colorMatrixTailBytes] 同源，供 builder 与 `encodeDecoded` 共用。 */
+internal fun writeColorMatrixTail(
+    out: ByteBuf,
+    matrices: List<FloatArray>,
+    quadMatrixIndices: List<Int>,
+) {
+    if (matrices.isEmpty()) return
+    val pad = (FrameIr.MATRIX_BLOCK_ALIGN - out.size % FrameIr.MATRIX_BLOCK_ALIGN) % FrameIr.MATRIX_BLOCK_ALIGN
+    repeat(pad) { out.write(0) }
+    out.le32(matrices.size)
+    for (m in matrices) {
+        for (v in m) out.le32(v.toRawBits())
+    }
+    for (idx in quadMatrixIndices) out.le32(idx)
+}
+
+/** bit1 尾段字节数：块起点对齐 4 B（pad 取决于尾段前总长度 [base]）+ `u32 n` + 条目体。 */
+internal fun textAdvancesTailBytes(base: Int, entries: List<FrameIrTextAdvance>): Int {
+    if (entries.isEmpty()) return 0
+    val body = ADV_COUNT_FIELD_BYTES +
+        entries.sumOf { ADV_ENTRY_HEADER_BYTES + it.advances.size * ADV_F32_BYTES }
+    val pad = (SECTION_ALIGN - base % SECTION_ALIGN) % SECTION_ALIGN
+    return pad + body
+}
+
+/** bit1 尾段写出：与 [textAdvancesTailBytes] 同源，供 builder 与 `encodeDecoded` 共用。 */
+internal fun writeTextAdvancesTail(out: ByteBuf, entries: List<FrameIrTextAdvance>) {
+    if (entries.isEmpty()) return
+    val pad = (SECTION_ALIGN - out.size % SECTION_ALIGN) % SECTION_ALIGN
+    repeat(pad) { out.write(0) }
+    out.le32(entries.size)
+    for (entry in entries) {
+        out.le32(entry.runIndex)
+        out.le32(entry.advances.size)
+        for (v in entry.advances) out.le32(v.toRawBits())
+    }
+}
+
 object FrameIr {
     const val MAGIC: Int = 0x46524757
 
@@ -631,6 +769,37 @@ object FrameIr {
 
     /** v5 脏矩形条数上限（与 Rust `MAX_DIRTY_RECTS` 同值）。 */
     const val MAX_DIRTY_RECTS: Int = 4096
+
+    /** 帧头 `flags` bit0：quad 颜色矩阵扩展块存在位（与 Rust `MATRIX_FLAG_BIT` 同位）。 */
+    const val MATRIX_FLAG_BIT: Int = 1
+
+    /** 一条颜色矩阵的 f32 个数（4 行 × 5 列）。 */
+    const val COLOR_MATRIX_FLOATS: Int = 20
+
+    /** 4×5 颜色矩阵的行数与列数。 */
+    const val COLOR_MATRIX_ROWS: Int = 4
+    const val COLOR_MATRIX_COLS: Int = 5
+
+    /** 一条颜色矩阵在帧内的字节长度（20 × f32 LE）。 */
+    const val COLOR_MATRIX_SIZE: Int = COLOR_MATRIX_FLOATS * 4
+
+    /** 单帧颜色矩阵条数硬上限（与 Rust `MAX_COLOR_MATRICES` 同值）。 */
+    const val MAX_COLOR_MATRICES: Int = 4096
+
+    /** 颜色矩阵块的段间对齐字节数。 */
+    const val MATRIX_BLOCK_ALIGN: Int = 4
+
+    /** 一个 u32 计数 / 下标表项的字节宽度。 */
+    const val U32_BYTES: Int = 4
+
+    /** quad 矩阵下标侧表的「无矩阵」哨兵值（u32 全 1，与 Rust `MATRIX_INDEX_NONE` 同值）。 */
+    const val MATRIX_INDEX_NONE: Int = 0xFFFFFFFF.toInt()
+
+    /** 4×5 恒等矩阵对角元在 20 元扁平数组中的下标。 */
+    val IDENTITY_DIAGONAL = IntArray(COLOR_MATRIX_ROWS) { it * (COLOR_MATRIX_COLS + 1) }
+
+    /** 恒等矩阵对角元取值。 */
+    const val IDENTITY_SCALE: Float = 1f
     const val GLYPH_INST_SIZE_V1: Int = 32
     const val QUAD_INST_SIZE_V1: Int = 48
     const val RECT_INST_SIZE_V1: Int = 32
@@ -650,6 +819,15 @@ object FrameIr {
     /** §17.5 注音条目定长 24 B。 */
     const val RUBY_SIZE: Int = 24
 
+    /** 头部 `flags` bit1：文本逐格目标前进宽可选尾段存在（CAP-51/54）；bit0 归另一 lane。 */
+    const val HEADER_FLAG_TEXT_ADVANCES: Int = 1 shl 1
+
+    /** 单帧带 advances 的文本 run 条数上限（与 Rust `MAX_TEXT_ADV_RUNS` 同值）。 */
+    const val MAX_TEXT_ADV_RUNS: Int = 4096
+
+    /** 单条 run advances 个数上限（与 Rust `MAX_TEXT_ADV_PER_RUN` 同值）。 */
+    const val MAX_TEXT_ADV_PER_RUN: Int = 4096
+
     /** v3 文本样式 flags（§17.3，位次冻结）。 */
     const val TEXT_STYLE_FLAG_ITALIC: Int = 1 shl 0
     const val TEXT_STYLE_FLAG_UNDERLINE: Int = 1 shl 1
@@ -661,6 +839,20 @@ object FrameIr {
     const val TEXT_STYLE_FLAG_JUSTIFY: Int = 1 shl 7
     const val TEXT_STYLE_FLAG_BALANCE: Int = 1 shl 8
     const val TEXT_STYLE_FLAG_PRETTY: Int = 1 shl 9
+    /**
+     * `TextStyle.extra` 保留字段 bit0：把单字形 run 的覆盖图横向缩放到文本盒宽
+     * （等价旧 Canvas `textScaleX`；`box.w` 是目标前进像素宽）。
+     */
+    const val TEXT_STYLE_EXTRA_FIT_BOX: Int = 1 shl 0
+
+    /**
+     * `TextStyle.extra` bit1：请求 LCD RGB 亚像素字形。
+     *
+     * 打开后 Rust 文本引擎用 swash `Format::Subpixel` 生成三通道覆盖率，渲染端走独立
+     * LCD 混合管线（逐通道 `dst * (1 - cov) + color * cov`）。默认关闭，保持与旧 Canvas
+     * 灰度抗锯齿逐像素同口径；只在需要更高横向文字清晰度的界面显式开启。
+     */
+    const val TEXT_STYLE_EXTRA_LCD_SUBPIXEL: Int = 1 shl 1
 
     /** v3 文本 run flags（§17.4）：bit0 = 渲染侧负责断行；0 = 编码侧已断好。 */
     const val TEXT_RUN_FLAG_WRAP: Int = 1 shl 0
@@ -713,6 +905,18 @@ object FrameIr {
      * 圆角卡片 / 弹窗 / 按钮底都靠这一条（见 `crates/canvas/src/shader.wgsl` mode 6）。
      */
     const val QUAD_FLAG_ROUNDED: Int = 4
+
+    /**
+     * 绕矩形中心旋转：`blend` 字节编码 0..255 → 0..2π（0 = 不旋转）。
+     * 与 `GRADIENT` 互斥（后者占用 `blend` 存终点 alpha）；可用于纯色/圆角/纹理四边形。
+     */
+    const val QUAD_FLAG_ROTATE: Int = 8
+
+    /**
+     * CAP-42：独立纹理按最近邻采样（像素风 / 1:1 贴图档）；未置位仍走双线性 + 三线性 mip。
+     * 只对 [QUAD_FLAG_TEX_STANDALONE] 有意义。
+     */
+    const val QUAD_FLAG_NEAREST: Int = 16
 
     /** 上传格式。 */
     const val FORMAT_RGBA8: Int = 0

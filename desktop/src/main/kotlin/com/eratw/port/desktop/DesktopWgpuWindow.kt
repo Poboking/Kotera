@@ -434,13 +434,21 @@ internal fun triggerWindowClosingForTest(win: DesktopWgpuWindow): Pair<Boolean, 
     return win.backend.isClosed to win.frame.isDisplayable
 }
 
-/** 随包字体：族名是 `GlyphKey.fontName` 的原名，必须与绘制侧一致。 */
+/**
+ * 随包字体：与旧渲染层 `BundledFontFamilies` 九族同源（族名 = 归一后的登记族名）。
+ * 顺序：Sarasa 在首位当默认族，Unifont 紧随作全码位兜底，其余展示族在后。
+ */
 internal fun registerBundledFonts(host: DesktopWgpuHost) {
     val fonts = listOf(
-        "Saitamaar" to "/fonts/eratw-aa-subset.ttf",
-        "MS Gothic" to "/fonts/eratw-gothic-subset.ttf",
-        // 中文翻译用字不在两款日文字体里；OFL 简体中文回退只裁缺口码位。
-        "Noto Sans SC" to "/fonts/eratw-han-subset.otf",
+        "Sarasa Mono SC" to "/fonts/sarasa-mono-sc-subset.ttf",
+        "Unifont" to "/fonts/unifont-subset.ttf",
+        "Eratw WenKai Mono" to "/fonts/lxgw-wenkai-mono-subset.ttf",
+        "Maple Mono CN" to "/fonts/maple-mono-cn-subset.ttf",
+        "Eratw Xiaolai Mono" to "/fonts/xiaolai-mono-subset.ttf",
+        "Saitamaar" to "/fonts/saitamaar-subset.ttf",
+        "MisakiGothic" to "/fonts/misaki-gothic.ttf",
+        "Fusion Pixel 12px" to "/fonts/fusion-pixel-12px-subset.ttf",
+        "Ark Pixel 12px" to "/fonts/ark-pixel-12px-subset.ttf",
     )
     for ((family, path) in fonts) {
         val bytes = DesktopWgpuWindow::class.java.getResourceAsStream(path)?.use { it.readBytes() } ?: continue

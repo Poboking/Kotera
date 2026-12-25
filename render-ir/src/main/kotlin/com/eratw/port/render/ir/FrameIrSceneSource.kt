@@ -148,22 +148,39 @@ class FrameIrSceneSource(
             minArtRowHeightPx = RowLayout.MIN_ART_ROW_HEIGHT_PX,
         )
         lastRowPlanBacking = plan
+        val scene = providers.scene()
+        val background = providers.background()
+        val div = providers.div()
+        val imageLayers = providers.imageLayers()
         val frameImages = assembler.build(
             FrameSceneRequest(
-                scene = providers.scene(),
-                background = providers.background(),
-                div = providers.div(),
-                imageLayers = providers.imageLayers(),
+                scene = scene,
+                background = background,
+                div = div,
+                imageLayers = imageLayers,
                 commands = commands,
                 screen = screen,
             ),
             layout = plan,
         )
+        // CAP-53：仅当正文背后是「已知不透明纯底色」——
+        // 无背景图、无 CBG/立绘、无 div 覆盖块、无图片层（这些都可能覆盖/垫在文字下面，
+        // 半透明或非纯色底会破坏 LCD 三通道混合前提 ⇒ 强制灰度 AA）。
+        val plainBackground = background.isEmpty() &&
+            scene.cbgLayers.isEmpty() &&
+            scene.sprites.isEmpty() &&
+            div.behind.isEmpty() &&
+            div.front.isEmpty() &&
+            imageLayers.isEmpty()
         return encoder.encode(
             commands = commands,
             generation = generation,
             backgroundColor = screen.backgroundArgb or OPAQUE_ALPHA,
             images = frameImages,
+            shapeShiftPx = providers.style.shapeShiftPx,
+            // CAP-11：行顶走当帧行表快照（Float，不截断），编码器不再回查可变状态。
+            rowTops = plan.tops,
+            lcdPlainBackground = plainBackground,
         )
     }
 

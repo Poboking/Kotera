@@ -9,6 +9,14 @@ package com.eratw.port.render.ir
 data class FloatRect(val x: Float, val y: Float, val w: Float, val h: Float)
 
 /**
+ * bit1 尾段的一条文本 advances 记录（CAP-51/54）。
+ *
+ * 普通类而非 data class：避免 `FloatArray` 按引用比较误导相等语义。
+ * `runIndex` 指向 `text_runs[runIndex]`，`advances` 为码点序目标前进宽（物理 px）。
+ */
+class FrameIrTextAdvance(val runIndex: Int, val advances: FloatArray)
+
+/**
  * v5 脏矩形（16 B）：`upload_index` 指向一条 `PERSISTENT | DIRTY` 的 RGBA8 上传，
  * `(x, y, w, h)` 是补丁在目标纹理内（u16 像素）的落点。
  *
@@ -104,6 +112,8 @@ data class QuadInstSpec(
     val flags: Int = 0,
     val blend: Int = 0,
     val clip: Clip = Clip.NONE,
+    /** 4×5 颜色矩阵（20 f32）；null/非 20/恒等 → 不进矩阵表。口径见 [SceneQuad.colorMatrix]。 */
+    val colorMatrix: FloatArray? = null,
 )
 
 /**

@@ -1,12 +1,15 @@
 /** C 档：内联全限定名依赖 core.host 尚未上移 */
 package com.eratw.port.render.adapter
 
+import com.eratw.port.core.host.FontDisplayWidth
+import com.eratw.port.core.host.StaticFontDisplayWidth
 import com.eratw.port.render.GlyphKey
 import com.eratw.port.render.Grid
 import com.eratw.port.render.RenderLine
 import com.eratw.port.render.RunKind
 import com.eratw.port.render.TextRun
 import com.eratw.port.render.displaylist.DrawCmd
+import com.eratw.port.render.displaylist.InlineGraphic
 import com.eratw.port.render.glyph.CellMetrics
 
 /**
@@ -107,11 +110,12 @@ object DivChildDraw {
         html: String,
         subDivisionWidthPx: Int,
         metrics: CellMetrics,
+        fontWidth: FontDisplayWidth = StaticFontDisplayWidth,
     ): List<Row> {
         val line = flattenLineOf(flattener, html)
         val widthCells = if (subDivisionWidthPx <= 0) 0 else metrics.pixelsToCells(subDivisionWidthPx)
         if (line.noBreak || widthCells <= 0) {
-            return listOf(rowOf(line.runs, line.align, widthCells))
+            return listOf(rowOf(line.runs, line.align, widthCells, fontWidth))
         }
         val work = ArrayDeque(line.runs)
         val rows = ArrayList<Row>(2)
@@ -131,7 +135,7 @@ object DivChildDraw {
                 val fit = longestPrefixFit(expanded, widthCells - curCells)
                 if (fit > 0) {
                     cur.add(run.copy(text = expanded.substring(0, fit)))
-                    rows.add(rowOf(cur, line.align, widthCells))
+                    rows.add(rowOf(cur, line.align, widthCells, fontWidth))
                     cur = ArrayList()
                     curCells = 0
                     work[0] = run.copy(text = expanded.substring(fit))
@@ -139,14 +143,14 @@ object DivChildDraw {
                 }
                 if (cur.isNotEmpty()) {
                     // 一格都切不进且本行已有内容 → 整段挪到下一行（PSB :236-240 落行重排）。
-                    rows.add(rowOf(cur, line.align, widthCells))
+                    rows.add(rowOf(cur, line.align, widthCells, fontWidth))
                     cur = ArrayList()
                     curCells = 0
                     continue
                 }
             } else if (cur.isNotEmpty()) {
                 // 图形段不可切：行中 → 挪行（同上）；行首 → 走放行支。
-                rows.add(rowOf(cur, line.align, widthCells))
+                rows.add(rowOf(cur, line.align, widthCells, fontWidth))
                 cur = ArrayList()
                 curCells = 0
                 continue
@@ -155,7 +159,7 @@ object DivChildDraw {
             cur.add(work.removeFirst())
             curCells += w
         }
-        if (cur.isNotEmpty()) rows.add(rowOf(cur, line.align, widthCells))
+        if (cur.isNotEmpty()) rows.add(rowOf(cur, line.align, widthCells, fontWidth))
         return rows
     }
 
@@ -163,12 +167,17 @@ object DivChildDraw {
     private fun cellsOf(run: TextRun): Int = run.graphic?.widthCells ?: Grid.cells(run.text)
 
     /** 收束一条可视行：runs + 命令化 + 对齐偏移（alignmentShift 的 customWidth=块宽口径）。 */
-    private fun rowOf(runs: List<TextRun>, align: com.eratw.port.core.host.Alignment, widthCells: Int): Row {
+    private fun rowOf(
+        runs: List<TextRun>,
+        align: com.eratw.port.core.host.Alignment,
+        widthCells: Int,
+        fontWidth: FontDisplayWidth,
+    ): Row {
         var cells = 0
         for (run in runs) cells += cellsOf(run)
         return Row(
             runs = runs,
-            cmds = toCmds(runs),
+            cmds = toCmds(runs, fontWidth),
             alignOffsetCells = ConsoleAdapter.alignmentShift(align, cells, widthCells),
         )
     }
@@ -347,69 +356,117 @@ object DivChildDraw {
      * 右界**不裁**：内容盒右沿的裁剪是像素级 clip，不是列裁剪（超宽子行溢出可见，
      * 被内容盒 clip 截住，ConsoleDivPart.cs:195）。
      */
-    private fun toCmds(runs: List<TextRun>): List<DrawCmd> {
+    private fun toCmds(runs: List<TextRun>, fontWidth: FontDisplayWidth): List<DrawCmd> {
         if (runs.isEmpty()) return emptyList()
         val out = ArrayList<DrawCmd>(runs.size)
         var col = 0
-        for (run in runs) {
-            val graphic = run.graphic
-            if (graphic != null) {
-                val cells = graphic.widthCells
-                if (cells < 0 && graphic is com.eratw.port.render.displaylist.InlineGraphic.Space) {
-                    col += cells
-                    continue
-                }
-                if (cells <= 0) continue
-                val end = col + cells
-                if (end <= 0) {
-                    col = end
-                    continue
-                }
-                out.add(
-                    DrawCmd(
-                        row = 0,
-                        colStart = maxOf(col, 0),
-                        colEnd = end,
-                        fore = run.fore,
-                        back = run.back,
-                        styleMask = run.styleMask,
-                        kind = run.kind,
-                        glyphs = emptyList(),
-                        graphic = graphic,
-                        focusFore = run.focusFore,
-                    ),
-                )
-                col = end
-                continue
-            }
-            val text = Grid.expandTabs(run.text)
-            val cells = Grid.cellsExpanded(text)
-            if (cells <= 0) continue
-            val end = col + cells
-            if (end <= 0) {
-                col = end
-                continue
-            }
-            val visible = if (col < 0) visibleSuffix(text, col) else text
-            val glyphs = glyphKeys(run, visible)
-            if (glyphs.isEmpty()) {
-                col = end
-                continue
-            }
+        for (run in runs) col = appendRun(run, col, out, fontWidth)
+        return out
+    }
+
+    private fun appendRun(
+        run: TextRun,
+        col: Int,
+        out: MutableList<DrawCmd>,
+        fontWidth: FontDisplayWidth,
+    ): Int {
+        val graphic = run.graphic
+        return if (graphic != null) appendGraphic(run, graphic, col, out) else appendText(run, col, out, fontWidth)
+    }
+
+    private fun appendGraphic(
+        run: TextRun,
+        graphic: InlineGraphic,
+        col: Int,
+        out: MutableList<DrawCmd>,
+    ): Int {
+        val cells = graphic.widthCells
+        val delta = when {
+            cells < 0 && graphic is InlineGraphic.Space -> cells
+            cells <= 0 -> 0
+            else -> cells
+        }
+        if (delta == 0) return col
+        val end = col + delta
+        if (end > 0) {
             out.add(
                 DrawCmd(
                     row = 0,
                     colStart = maxOf(col, 0),
-                    colEnd = maxOf(col, 0) + Grid.cellsExpanded(visible),
+                    colEnd = end,
                     fore = run.fore,
                     back = run.back,
                     styleMask = run.styleMask,
                     kind = run.kind,
-                    glyphs = glyphs,
+                    glyphs = emptyList(),
+                    graphic = graphic,
                     focusFore = run.focusFore,
                 ),
             )
-            col = end
+        }
+        return end
+    }
+
+    private fun appendText(
+        run: TextRun,
+        col: Int,
+        out: MutableList<DrawCmd>,
+        fontWidth: FontDisplayWidth,
+    ): Int {
+        val text = Grid.expandTabs(run.text)
+        val cells = Grid.cellsExpanded(text)
+        if (cells <= 0) return col
+        val end = col + cells
+        if (end > 0) {
+            val visible = if (col < 0) visibleSuffix(text, col) else text
+            val glyphs = glyphKeys(run, visible)
+            if (glyphs.isNotEmpty()) {
+                out.add(
+                    DrawCmd(
+                        row = 0,
+                        colStart = maxOf(col, 0),
+                        colEnd = maxOf(col, 0) + Grid.cellsExpanded(visible),
+                        fore = run.fore,
+                        back = run.back,
+                        styleMask = run.styleMask,
+                        kind = run.kind,
+                        glyphs = glyphs,
+                        focusFore = run.focusFore,
+                        glyphAdvancesCells = glyphAdvances(visible, run.fontName, fontWidth),
+                    ),
+                )
+            }
+        }
+        return end
+    }
+
+    /** 逐字形前进格数（代理对合一个码位），与 [DisplayList.glyphAdvances] 同口径。 */
+    private fun glyphAdvances(text: String, fontName: String, fontWidth: FontDisplayWidth): FloatArray {
+        var count = 0
+        var n = 0
+        while (n < text.length) {
+            n += if (Character.isHighSurrogate(text[n]) && n + 1 < text.length &&
+                Character.isLowSurrogate(text[n + 1])
+            ) 2 else 1
+            count++
+        }
+        val out = FloatArray(count)
+        var i = 0
+        var k = 0
+        while (i < text.length) {
+            val ch = text[i]
+            val cp: Int
+            if (Character.isHighSurrogate(ch) && i + 1 < text.length &&
+                Character.isLowSurrogate(text[i + 1])
+            ) {
+                cp = Character.toCodePoint(ch, text[i + 1])
+                i += 2
+            } else {
+                cp = ch.code
+                i += 1
+            }
+            out[k] = fontWidth.advanceCells(cp, fontName)
+            k++
         }
         return out
     }

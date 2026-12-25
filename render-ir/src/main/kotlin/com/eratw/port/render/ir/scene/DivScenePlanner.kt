@@ -73,6 +73,8 @@ object DivScenePlanner {
         val colorArgb: Int,
         val clip: Clip,
         override val z: Short,
+        /** 逐字形前进格数（与旧 Canvas `metricOf().advanceCells` 同源；null = 整段整形）。 */
+        val advances: FloatArray? = null,
     ) : Item
 
     /**
@@ -331,7 +333,19 @@ object DivScenePlanner {
                 z++
             }
             val color = if (run.highlighted) cmd.focusFore else cmd.fore
-            items.add(Text(cmd.glyphs, run.originX, run.rowTop, color or OPAQUE, clip, z.toShort()))
+            // 旧 Canvas 的 drawCmdText 从 `originX + colStart*halfCell` 起逐字落笔。
+            val textOriginX = run.originX + cmd.colStart * g.halfCellPx
+            items.add(
+                Text(
+                    cmd.glyphs,
+                    textOriginX,
+                    run.rowTop,
+                    color or OPAQUE,
+                    clip,
+                    z.toShort(),
+                    cmd.glyphAdvancesCells,
+                ),
+            )
             return z + 1
         }
 
