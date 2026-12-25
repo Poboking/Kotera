@@ -5,7 +5,10 @@ import com.eratw.port.erbcc.compile.ErbcCompilerDigest
 import com.eratw.port.freshness.FreshExpectation
 import com.eratw.port.freshness.judge
 import com.eratw.port.freshness.patchAssetsDigest
+import java.nio.ByteBuffer
+import java.nio.file.Files
 import java.nio.file.Path
+import java.security.MessageDigest
 
 /**
  * 产物新鲜度闸（CONTRACT-DBG-TOOLING §4 / CONTRACT-ERBCGATE1 §3「改为调用同一判据」）。
@@ -14,7 +17,9 @@ import java.nio.file.Path
  * `ArtifactFreshness` 同一份五重验：清单格式、版本、build-mode、编译器指纹、补丁资产指纹、
  * 容器头、产物自证、语料文件集与逐文件摘要）。本闸只负责算「调用方侧指纹」并把结论翻译成
  * [CliError]：
- * - 编译器指纹 = [ErbcCompilerDigest.compute]（erbcc 侧同口径）；
+ * - 编译器指纹 = [productionCompilerDigest]（与 Rust `production_compiler_digest`、
+ *   `erbc_freshness_probe.py`、`buildSrc` 生产指纹同口径：Kotlin 三棵树 + Rust
+ *   `tools/erbcc-rs/src/**/*.rs` 与三件构建输入）；
  * - 补丁资产指纹 = freshness-parity `patchAssetsDigest`（buildSrc 的同名函数已委托它，
  *   两条消费面共用一份实现）；
  * - 期望版本 = 编译进本二进制的 [Version.VERSION]（vmdbg 每次由当前树构建；若二进制陈旧
@@ -48,11 +53,73 @@ internal object ArtifactFreshnessGate {
     /** WARN 前缀（stderr 通道；stdout 行协议不受影响）。 */
     private const val WARN_PREFIX = "WARN: 产物新鲜度闸"
 
+    data class CompilerDigest(val digest: String, val fileCount: Int)
+
+    /**
+     * 生产编译器指纹：与 Rust `production_compiler_digest` 和 `erbc_freshness_probe.py`
+     * 逐字节同口径。Kotlin 三棵树递归 `.kt`，Rust 前端 `tools/erbcc-rs/src` 递归 `.rs`，
+     * 再加 `Cargo.toml` / `Cargo.lock` / `rust-toolchain.toml` 三件构建输入；所有相对路径
+     * 统一 `/` 后全局字典序，逐文件喂 `u32be(路径长度) ‖ 路径 ‖ u32be(内容长度) ‖ 内容`。
+     */
+    fun productionCompilerDigest(repoRoot: Path): CompilerDigest {
+        val root = repoRoot.toAbsolutePath().normalize()
+        val pairs = ArrayList<Pair<String, Path>>()
+        for (relRoot in ErbcCompilerDigest.SOURCE_ROOTS_REL) {
+            val base = root.resolve(relRoot)
+            check(Files.isDirectory(base)) {
+                "编译器源码树不存在：$base（compiler-digest 没有判据；repoRoot=$root）"
+            }
+            Files.walk(base).use { stream ->
+                stream.iterator().asSequence()
+                    .filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".kt") }
+                    .forEach { p ->
+                        pairs.add(root.relativize(p).toString().replace('\\', '/') to p)
+                    }
+            }
+        }
+        val rustSrc = root.resolve("tools/erbcc-rs/src")
+        check(Files.isDirectory(rustSrc)) {
+            "Rust 编译器源码树不存在：$rustSrc（生产 compiler-digest 没有判据）"
+        }
+        var rustCount = 0
+        Files.walk(rustSrc).use { stream ->
+            stream.iterator().asSequence()
+                .filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".rs") }
+                .forEach { p ->
+                    pairs.add(root.relativize(p).toString().replace('\\', '/') to p)
+                    rustCount++
+                }
+        }
+        check(rustCount > 0) {
+            "Rust 编译器源码树里没有 .rs 文件：$rustSrc（生产 compiler-digest 没有判据）"
+        }
+        for (rel in RUST_BUILD_INPUTS) {
+            val p = root.resolve(rel)
+            check(Files.isRegularFile(p)) {
+                "Rust 编译器构建输入缺失：$p（生产 compiler-digest 没有判据）"
+            }
+            pairs.add(rel to p)
+        }
+        check(pairs.isNotEmpty()) { "编译器源码树里没有文件：$root（compiler-digest 没有判据）" }
+        pairs.sortBy { it.first }
+        val sha = MessageDigest.getInstance("SHA-256")
+        for ((rel, path) in pairs) {
+            val relBytes = rel.toByteArray(Charsets.UTF_8)
+            val bytes = Files.readAllBytes(path)
+            sha.update(ByteBuffer.allocate(4).putInt(relBytes.size).array())
+            sha.update(relBytes)
+            sha.update(ByteBuffer.allocate(4).putInt(bytes.size).array())
+            sha.update(bytes)
+        }
+        val hex = sha.digest().joinToString("") { "%02x".format(it) }
+        return CompilerDigest(hex, pairs.size)
+    }
+
     fun check(erbcDir: Path, a: Args) {
         val repoRoot = repoRootOrWarn(erbcDir, a) ?: return
         val current = try {
-            ErbcCompilerDigest.compute(repoRoot)
-        } catch (e: IllegalStateException) {
+            productionCompilerDigest(repoRoot)
+        } catch (e: Exception) {
             throw CliError("compiler-digest 无法重算（${e.message}）→ 不能证明产物出自当前编译器：$RECOMPILE_HINT", e)
         }
         val expectation = FreshExpectation(Version.VERSION, current.digest, current.fileCount)
@@ -85,4 +152,10 @@ internal object ArtifactFreshnessGate {
     private fun warn(message: String) {
         System.err.println("$WARN_PREFIX: $message")
     }
+
+    private val RUST_BUILD_INPUTS = listOf(
+        "tools/erbcc-rs/Cargo.toml",
+        "tools/erbcc-rs/Cargo.lock",
+        "tools/erbcc-rs/rust-toolchain.toml",
+    )
 }

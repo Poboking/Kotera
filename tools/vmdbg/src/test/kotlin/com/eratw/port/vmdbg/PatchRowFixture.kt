@@ -19,6 +19,7 @@ import java.nio.file.Path
  */
 internal fun appendPatchAssetsRow(outDir: Path) {
     val repo = ErbcCompilerDigest.locateRepoRoot(outDir) ?: return
+    stampProductionCompilerDigest(outDir, repo)
     val digest = patchAssetsDigest(repo.toFile()) ?: return
     val manifest = outDir.resolve("erbc.v1").resolve("manifest.txt")
     Files.writeString(
@@ -26,4 +27,22 @@ internal fun appendPatchAssetsRow(outDir: Path) {
         Files.readString(manifest, Charsets.UTF_8) + "corpus-patches-digest ${digest.first}\n",
         Charsets.UTF_8,
     )
+}
+
+/**
+ * 合成装置模拟生产产物：Kotlin `ErbcArtifacts.write` 写的是旧口径（仅 Kotlin 源树）
+ * 指纹，而生产新鲜度闸与 Rust `rustcompile` 按「Kotlin 源树 + Rust 前端 + 构建输入」
+ * 的生产口径判。测试产物改写成生产指纹，避免把旧 Kotlin 编译链产物当生产产物。
+ */
+private fun stampProductionCompilerDigest(outDir: Path, repo: Path) {
+    val production = ArtifactFreshnessGate.productionCompilerDigest(repo)
+    val manifest = outDir.resolve("erbc.v1").resolve("manifest.txt")
+    val stamped = Files.readAllLines(manifest, Charsets.UTF_8).map { line ->
+        when {
+            line.startsWith("compiler-digest ") -> "compiler-digest ${production.digest}"
+            line.startsWith("compiler-sources ") -> "compiler-sources ${production.fileCount}"
+            else -> line
+        }
+    }
+    Files.write(manifest, stamped, Charsets.UTF_8)
 }
