@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Android 安装包、界面或资源问题（EraTW Pocket）
+    url: https://github.com/Poboking/eratw-pocket/issues/new/choose
+    about: APK 安装、首次解包、存档导入导出、触摸 UI、Mod/口上包导入等宿主层问题请到这里反馈
+  - name: 第三方 ERA 游戏批量出包问题（EraPorter）
+    url: https://github.com/Poboking/EraPorter/issues/new/choose
+    about: 批量打包脚本、EraPorter Studio 或特定第三方游戏适配声明问题

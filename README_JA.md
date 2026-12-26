@@ -399,7 +399,7 @@ Emuera のブランチによっては、少数の式評価や変数検索ルー�
 
 ## 貢献について
 
-バグ修正、ツール改善、Mod のサンプル作りなど、Kotera に興味を持った開発者の参加を歓迎します。参加方法はいくつもあります。
+バグ修正、ツール改善、Mod のサンプル作りなど、Kotera に興味を持った開発者の参加を歓迎します。参加方法はいくつもあります。 開発上の詳しい約束事とローカルテストの実行方法は [CONTRIBUTING.md](CONTRIBUTING.md) をご覧ください。
 
 - [Issue](https://github.com/Poboking/Kotera/issues) で互換性の問題、実行時の不具合、機能の提案を報告する；
 - [Pull Request](https://github.com/Poboking/Kotera/pulls) でエンジン、ツールチェーン、テスト、ドキュメントの改善を送る；

@@ -399,7 +399,7 @@ Kotera 的 Kotlin Mod 接口位于 `himera-api` 模块（包名 `com.eratw.port.
 
 ## 参与贡献
 
-欢迎参与 Kotera 的开发和维护。你可以通过以下方式贡献代码、测试或文档：
+欢迎参与 Kotera 的开发和维护（详细开发约定与本地测试规则见 [CONTRIBUTING.md](CONTRIBUTING.md)）。你可以通过以下方式贡献代码、测试或文档：
 
 - 提交 [Issue](https://github.com/Poboking/Kotera/issues) 反馈兼容性问题、运行错误或功能建议；
 - 提交 [Pull Request](https://github.com/Poboking/Kotera/pulls) 改进引擎、工具链、测试或文档；

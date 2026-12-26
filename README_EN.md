@@ -399,7 +399,7 @@ Compatibility gaps and known limits are updated as differential work proceeds. C
 
 ## Contributing
 
-Contributions are welcome — whether fixing a bug, improving a tool, or writing a Mod example. You can help by:
+Contributions are welcome — whether fixing a bug, improving a tool, or writing a Mod example. You can help by: For detailed conventions and local test rules, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 - Opening an [Issue](https://github.com/Poboking/Kotera/issues) for compatibility gaps, bugs, or feature suggestions;
 - Submitting a [Pull Request](https://github.com/Poboking/Kotera/pulls) for the engine, toolchain, tests, or docs;

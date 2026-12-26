@@ -1,0 +1,61 @@
+name: 引擎 Bug 报告 / Engine Bug Report
+description: 报告 ERB 编译、字节码执行、内建函数、变量、存档或渲染模型与 Emuera 不一致的问题
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！本仓只处理 **Kotera 引擎层**问题。
+        - Android 安装包、资源解包、触摸界面、APK 闪退等平台问题请前往 [EraTW Pocket Issues](https://github.com/Poboking/eratw-pocket/issues)。
+        - 第三方 ERA 游戏批量出包问题请前往 [EraPorter Issues](https://github.com/Poboking/EraPorter/issues)。
+  - type: dropdown
+    id: profile
+    attributes:
+      label: 引擎档 / Engine profile
+      description: 对应运行时使用的引擎目标档（或下游 assets/engine-profile.json 中的 profile）
+      options:
+        - snake_4981（缺省，eraTW 4.981 / Skia 系）
+        - em_ee_1824_v22（EM + EE 系）
+        - v24_1824（Emuera 1.824 系）
+        - 无印章 / LEGACY_ERATW_4981
+        - 不确定
+      default: 0
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Kotera 版本或提交哈希
+      placeholder: 例如 main 分支 commit SHA，或下游应用内置版本
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 最小 ERB 复现脚本
+      description: 尽量压缩到能独立触发差异的最小片段（几行到几十行）
+      render: erb
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: PC 版 Emuera 的实际表现（兼容基准）
+      description: 请注明原版引擎名称与版本号（例如 Emuera 1.824、蛇版 4.981、1824+v22+EM/EE）；若能用 SAVETEXT 导出读数更好
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Kotera 的实际表现与差异
+      description: 包括编译报错原文、运行期 CodeEE 或状态/变量差异
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志或补充上下文
+      description: 相关错误堆栈、specs/ 条目或疑似对应的 Emuera C# 文件:行号（没有可不填）
+      render: shell
+    validations:
+      required: false
