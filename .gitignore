@@ -20,6 +20,10 @@ Thumbs.db
 *.erbc
 erbc-out/
 
+# cargo-ndk 交叉编译输出的 jniLibs（不入库，出包前本地构建）
+/crates/android-jni/jniLibs/
+/crates/vm-native/jniLibs/
+
 # golden 自跑快照（派生；PC 基准为准）
 fixtures/golden/baseline/self-*.txt
 
