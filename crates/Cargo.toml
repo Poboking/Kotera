@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["frame-ir", "canvas", "host-ffi", "android-jni", "vm-native", "eratw-vm-ir", "eratw-kernel-wire", "eratw-vm-store", "eratw-vm-tables", "eratw-vm-text", "eratw-vm-rng", "eratw-vm-types", "eratw-vm-ports", "eratw-vm-exec", "eratw-vm-builtins", "eratw-kernel-ffi", "eratw-vm-save", "eratw-vm-runtime", "eratw-tools"]
+members = ["frame-ir", "canvas", "host-ffi", "android-jni", "vm-native", "eratw-tools"]
 
 [workspace.package]
 version = "0.1.0"

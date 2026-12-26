@@ -386,22 +386,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
-name = "eratw-kernel-ffi"
-version = "0.1.0"
-dependencies = [
- "eratw-kernel-wire",
- "eratw-vm-exec",
- "eratw-vm-ir",
- "eratw-vm-ports",
- "eratw-vm-runtime",
- "eratw-vm-types",
-]
-
-[[package]]
-name = "eratw-kernel-wire"
-version = "0.1.0"
-
-[[package]]
 name = "eratw-tools"
 version = "0.1.0"
 dependencies = [
@@ -410,75 +394,6 @@ dependencies = [
  "imgio",
  "png",
 ]
-
-[[package]]
-name = "eratw-vm-builtins"
-version = "0.1.0"
-dependencies = [
- "eratw-vm-tables",
- "eratw-vm-text",
- "eratw-vm-types",
-]
-
-[[package]]
-name = "eratw-vm-exec"
-version = "0.1.0"
-dependencies = [
- "eratw-vm-builtins",
- "eratw-vm-ports",
- "eratw-vm-rng",
- "eratw-vm-tables",
- "eratw-vm-text",
- "eratw-vm-types",
-]
-
-[[package]]
-name = "eratw-vm-ir"
-version = "0.1.0"
-
-[[package]]
-name = "eratw-vm-ports"
-version = "0.1.0"
-dependencies = [
- "eratw-vm-types",
-]
-
-[[package]]
-name = "eratw-vm-rng"
-version = "0.1.0"
-
-[[package]]
-name = "eratw-vm-runtime"
-version = "0.1.0"
-dependencies = [
- "eratw-vm-exec",
- "eratw-vm-ir",
- "eratw-vm-types",
-]
-
-[[package]]
-name = "eratw-vm-save"
-version = "0.1.0"
-dependencies = [
- "eratw-vm-text",
- "flate2",
-]
-
-[[package]]
-name = "eratw-vm-store"
-version = "0.1.0"
-
-[[package]]
-name = "eratw-vm-tables"
-version = "0.1.0"
-
-[[package]]
-name = "eratw-vm-text"
-version = "0.1.0"
-
-[[package]]
-name = "eratw-vm-types"
-version = "0.1.0"
 
 [[package]]
 name = "fdeflate"

@@ -19,10 +19,9 @@ import kotlin.math.abs
  *   的 `fValue.ToString()`。
  *
  * ## 输出布局
- * 与 Rust 侧 `crates/eratw-vm-exec/src/real_format.rs` 及 .NET "G" 一致：最短可回环有效
- * 数字；十进制指数在 -4..16 用定点，否则科学计数 `d[.ddd]E±NN`（指数至少两位）；
- * `-0.0` → `-0`。oracle `crates/eratw-vm-exec/tests/oracle/double_fmt_vectors.tsv`
- * （2749 例 × 4 culture）逐字节对拍。
+ * 与 .NET "G" 一致：最短可回环有效数字；十进制指数在 -4..16 用定点，否则科学计数
+ * `d[.ddd]E±NN`（指数至少两位）；`-0.0` → `-0`。Rust 侧对拍口径保持同一组 2749 例
+ * × 4 culture 向量（见内核仓 oracle）。
  *
  * ## 算法
  * 1. 非有限值与 ±0 单独处理；NaN 与 ±Inf 的符号名跟随 [DotNetDoubleCulture]。
