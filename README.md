@@ -1,3 +1,5 @@
+> **架构边界更新（2026-12-28）**：持续开发的 Rust 引擎、编译器、原生绑定与 wgpu/canvas 呈现层已统一迁入 MIT 的 [Rusera](https://github.com/Poboking/Rusera)。本仓继续维护 Kotlin/JVM 兼容引擎、差分 Oracle 与过渡期门面；`crates/` 及 `render-wgpu` 的 Rust 桥为冻结的遗留副本，仅供现有宿主切换，不再承接新功能。Kotlin 包名已迁至 `com.kotera.port`，旧命名空间不再作为公共 API。
+
 <div align="center">
 
 # Kotera

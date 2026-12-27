@@ -1,3 +1,5 @@
+> **Boundary update (2026-12-28):** Active development of the Rust engine, compiler, native bindings, and wgpu/canvas presentation layer now lives in the MIT-licensed [Rusera](https://github.com/Poboking/Rusera) repository. Kotera continues as the Kotlin/JVM compatibility engine, differential oracle, and transitional facade. The Rust crates and native bridge under `render-wgpu` are frozen legacy copies for existing host migration only; new native features are developed in Rusera. Kotlin packages now use `com.kotera.port`; the former namespace is no longer a public API.
+
 <div align="center">
 
 # Kotera

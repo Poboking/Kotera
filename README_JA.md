@@ -1,3 +1,5 @@
+> **境界更新（2026-12-28）**：継続開発する Rust エンジン、コンパイラ、ネイティブバインディング、および wgpu/canvas 描画層は、MIT ライセンスの [Rusera](https://github.com/Poboking/Rusera) に統合しました。Kotera は Kotlin/JVM 互換エンジン、差分オラクル、移行用ファサードとして維持されます。`crates/` と `render-wgpu` の Rust ブリッジは既存ホスト移行のための凍結レガシーであり、新機能開発は Rusera で行います。Kotlin パッケージは `com.kotera.port` に移行しました。
+
 <div align="center">
 
 # Kotera
