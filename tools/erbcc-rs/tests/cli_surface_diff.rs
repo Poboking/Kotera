@@ -2,7 +2,7 @@
 // （退出码 / stdout / stderr / 落不落盘）逐格对比。
 //
 // 两腿都真跑（不手抄、不把 Rust 的输出当基准）：
-//   腿 A（Kotlin）：java -cp <installDist 的 lib> com.eratw.port.erbcc.MainKt <子命令与参数>
+//   腿 A（Kotlin）：java -cp <installDist 的 lib> com.kotera.port.erbcc.MainKt <子命令与参数>
 //     —— mainClass 与 `:tools:erbcc:compileCorpus` 同源，堆档 -Xmx6g 同尺。
 //   腿 B（Rust）：cargo 构建出来的 `erbcc` 可执行（env CARGO_BIN_EXE_erbcc）。
 // 期望值全部来自腿 A 的实跑读数，判定口径写死在每个用例里。
@@ -216,7 +216,7 @@ fn run_case(args: &[&str]) -> (Run, Run) {
         .args(["-Xmx6g", "-Dsun.stdout.encoding=UTF-8", "-Dsun.stderr.encoding=UTF-8"])
         .arg("-cp")
         .arg(kotlin_classpath())
-        .arg("com.eratw.port.erbcc.MainKt")
+        .arg("com.kotera.port.erbcc.MainKt")
         .args(args)
         .current_dir(&root)
         .output()

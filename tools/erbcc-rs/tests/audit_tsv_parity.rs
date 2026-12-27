@@ -4,7 +4,7 @@
 //!
 //! ## 两腿都是真跑（不手抄、不从文档抄期望值）
 //!
-//! - **腿 A（纯 Kotlin）**：直接起 `java -cp <installDist 的 lib> com.eratw.port.erbcc.MainKt
+//! - **腿 A（纯 Kotlin）**：直接起 `java -cp <installDist 的 lib> com.kotera.port.erbcc.MainKt
 //!   audit --corpus … --game-root … --out A.tsv`。本测试**不复用** `kernel.rs` 的 classpath
 //!   解析（口径同 `tests/compile_parity.rs`），免得两条腿共用一个 bug 而闸失明。
 //! - **腿 B（Rust 编排）**：`cmd_audit::execute(["audit" 之后的参数…, "--out", B.tsv])`
@@ -19,7 +19,7 @@
 //! `CorpusCompile.kt:327` 的 `root.relativize(...)` + `\`→`/`），其余六列都是符号名与
 //! 编译期读数 ⇒ 与产出机的绝对路径无关，逐字节可入库。
 //!
-//! ## 语料为什么自带一份，而不是 `$ERATW_CORPUS` / `fixtures/golden`
+//! ## 语料为什么自带一份，而不是 `$KOTERA_CORPUS` / `fixtures/golden`
 //!
 //! `CorpusCompile.kt:198` 的 `isCollectionCopy` 把 `GOLDEN_` 前缀排除在编译输入之外 ⇒
 //! 拿 `fixtures/golden` 直接当语料会得到空文件集（实测见 `tests/compile_parity.rs` 头注）；
@@ -118,7 +118,7 @@ fn run_kotlin_audit(out_tsv: &Path, extra: &[&str]) -> (i32, String, String) {
     ])
     .arg("-cp")
     .arg(kotlin_tool_classpath())
-    .arg("com.eratw.port.erbcc.MainKt")
+    .arg("com.kotera.port.erbcc.MainKt")
     .arg("audit")
     .arg("--corpus")
     .arg(absolutize(&corpus()))

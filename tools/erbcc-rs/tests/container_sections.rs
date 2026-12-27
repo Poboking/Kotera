@@ -646,7 +646,7 @@ fn full_product_passes_layout_layer_through_the_windowed_source() {
     if !path.is_file() {
         eprintln!(
             "SKIP(合法面最大档)：没有全量产物 {path:?}（先跑 ./gradlew --configure-on-demand \
-             :tools:erbcc:compileCorpus，或把 ERATW_GAMEDIR 的产物放到这个路径）"
+             :tools:erbcc:compileCorpus，或把 KOTERA_GAMEDIR 的产物放到这个路径）"
         );
         return;
     }

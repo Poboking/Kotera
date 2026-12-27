@@ -1,7 +1,7 @@
 //! `erbcc symbols` 子命令的 **Rust 编排层**：参数面 + 自足的 JVM 子进程启动器 +
 //! 读数落盘。序列化与报告文本的**口径**在 [crate::symbols]。
 //!
-//! 权威 = Kotlin `tools/erbcc/src/main/kotlin/com/eratw/port/erbcc/Main.kt:172-309`
+//! 权威 = Kotlin `tools/erbcc/src/main/kotlin/com/kotera/port/erbcc/Main.kt:172-309`
 //! （`cmdSymbols`）与 `Main.kt:61-66`（USAGE 的 symbols 段）。
 //!
 //! ## 启动器：与其余四条腿同一段（契约 §7 硬约束 0 的临时重复已合并）

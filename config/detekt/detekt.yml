@@ -1,4 +1,4 @@
-# eratw-android detekt 配置（A-6 质量闸）
+# kotera-android detekt 配置（A-6 质量闸）
 # buildUponDefaultConfig=true：本文件只写相对 detekt 官方默认配置的增量，未提及的规则走默认档。
 # 规则集从默认起（potential-bugs / complexity / style / empty-blocks 等照官方默认激活面）；
 # 存量违例不进任何静态抑制文件：2026-11-28 起闸门口径改为「只对本 lane 的 git diff 报红」，

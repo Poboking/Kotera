@@ -365,7 +365,7 @@ pub struct Unit {
     /// 函数私有 `#DIM REF` 形参名（大写、插入序）。只供 `patch_ref_arg_evals`
     /// （`ErbProgramCompiler.kt:665-690`）判定被调 REF 位；非 REF 变量不入此表。
     pub local_refs: Vec<String>,
-    /// 未覆盖语句按「语句类/语句码」计数（`ERATW_STMT_CLASSES=1` 时闸打印分布，供下一棒排期）。
+    /// 未覆盖语句按「语句类/语句码」计数（`KOTERA_STMT_CLASSES=1` 时闸打印分布，供下一棒排期）。
     pub classes: HashMap<String, usize>,
     /// `CASE` 参数解析失败的样本（行号 + 原文，每函数至多 32 条，供排期定位）。
     pub case_fails: Vec<(i32, String)>,
@@ -747,7 +747,7 @@ impl DeclTypes {
     ///
     /// 与 [`DeclTypes::konst`] 的差别只在**字符串档**：Kotlin 的 `literalBodyOf`
     /// （`CorpusCompile.kt:1897-1901`）还要求 `spec.dims.size == 1`，而
-    /// `Symbols.parseDimSpec`（`core-vm/src/jvmMain/kotlin/com/eratw/port/core/frontend/Symbols.kt:1604-1633`）
+    /// `Symbols.parseDimSpec`（`core-vm/src/jvmMain/kotlin/com/kotera/port/core/frontend/Symbols.kt:1604-1633`）
     /// 在尺寸段省略时给的是**空表**：`#DIMS CONST X = "..."` ⇒ `dims = []`，
     /// 只有显式写尺寸段（`#DIMS CONST X, 1 = "..."`）才 == 1。语料里 240 条
     /// `#DIMS CONST` 标量串全部是「省略尺寸」形态 ⇒ 一律折不进 `ParamConsts.strs`
@@ -806,7 +806,7 @@ fn parse_const_decl(line: &str) -> Option<(String, Expr, usize)> {
 /// 声明里**显式写出的尺寸段数**：名字之后、`=` 之前、括号外/引号外的逗号个数
 /// （`#DIMS CONST A = "x"` ⇒ 0、`#DIMS CONST A, 1 = "x"` ⇒ 1）。
 ///
-/// 口径 = `Symbols.parseDimSpec`（`core-vm/src/jvmMain/kotlin/com/eratw/port/core/frontend/Symbols.kt:1604-1633`）
+/// 口径 = `Symbols.parseDimSpec`（`core-vm/src/jvmMain/kotlin/com/kotera/port/core/frontend/Symbols.kt:1604-1633`）
 /// 的 `dims`：尺寸段省略 ⇒ 空表（0）；多段 ⇒ 段数 - 1。空段（`A,,3`）与段数 - 1
 /// 的差别本语料无命中，TODO(verify)。
 fn const_decl_dims(left: &str, name: &str) -> usize {
@@ -1109,8 +1109,8 @@ pub fn collect(
     // P2-4d-9：METHOD 族**默认进预测池**。原先默认关的原因是 D 路 `cmd/familycmp.rs` 的
     // `compare_built_stmt` 只有 `base.tag==37`（DATA 串）的 `StmtBody::One` 臂，tag9 METHOD
     // 落 `_` 臂硬红；本波已在该文件补 tag9 臂（方法名串，`ErbcWriter.kt:1202`），故默认开。
-    // 环境缝保留为**显式关闭**（`ERATW_METHOD_EMIT=0`），供核对「关掉 METHOD 预测」的对照读数。
-    let emit_methods = std::env::var("ERATW_METHOD_EMIT").map(|v| v != "0").unwrap_or(true);
+    // 环境缝保留为**显式关闭**（`KOTERA_METHOD_EMIT=0`），供核对「关掉 METHOD 预测」的对照读数。
+    let emit_methods = std::env::var("KOTERA_METHOD_EMIT").map(|v| v != "0").unwrap_or(true);
     collect_with_user_methods(root, funcs, ops, cfg, false, emit_methods)
 }
 
@@ -1138,7 +1138,7 @@ pub fn collect_jobs(
     cfg: &LexerConfig,
     jobs: usize,
 ) -> Result<Vec<Unit>, String> {
-    let emit_methods = std::env::var("ERATW_METHOD_EMIT").map(|v| v != "0").unwrap_or(true);
+    let emit_methods = std::env::var("KOTERA_METHOD_EMIT").map(|v| v != "0").unwrap_or(true);
     Ok(collect_impl(root, funcs, ops, cfg, false, emit_methods, jobs, &CollectOptions::default())?.units)
 }
 
@@ -1151,7 +1151,7 @@ pub fn collect_jobs_with_options(
     jobs: usize,
     opts: &CollectOptions,
 ) -> Result<CollectOutcome, String> {
-    let emit_methods = std::env::var("ERATW_METHOD_EMIT").map(|v| v != "0").unwrap_or(true);
+    let emit_methods = std::env::var("KOTERA_METHOD_EMIT").map(|v| v != "0").unwrap_or(true);
     collect_impl(root, funcs, ops, cfg, false, emit_methods, jobs, opts)
 }
 
@@ -2660,7 +2660,7 @@ fn stmt_lexer_error(rec: &StmtRecord, cfg: &LexerConfig, line_no: i32) -> Option
             _ => {}
         }
     }
-    if std::env::var_os("ERATW_LEXDBG").is_some() {
+    if std::env::var_os("KOTERA_LEXDBG").is_some() {
         static CNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = CNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if n < 8 {
@@ -2896,7 +2896,7 @@ fn push_stmt(
                 Ok(list) if !list.is_empty() => Some(SBody::Case { terms: list }),
                 Ok(_) => None,
                 Err(_) => {
-                    // 留样本给排期读数（`ERATW_STMT_CLASSES=1` 时打印），不静默吞掉。
+                    // 留样本给排期读数（`KOTERA_STMT_CLASSES=1` 时打印），不静默吞掉。
                     if u.case_fails.len() < 32 {
                         u.case_fails.push((line_no, rec.arg_text.clone()));
                     }
@@ -3258,7 +3258,7 @@ fn push_stmt(
     // `Calls` 三态走 stageArgs + `_CALL` + 合成 RESULT/RESULTS 赋值 marker（见 `emit_one`）。
     // `emit_methods=false`（默认 corpus 对拍闸，见 `collect`）时不消费 MethodStmt，
     // 条件不成立即落到函数尾默认 unsupported 分支（与 RUST4-B 改动前逐字一致）；
-    // 仅 opt-in 单测 / `ERATW_METHOD_EMIT=1` 环境缝才进入下方 METHOD 发射。
+    // 仅 opt-in 单测 / `KOTERA_METHOD_EMIT=1` 环境缝才进入下方 METHOD 发射。
     if rec.class == "MethodStmt" && emit_methods {
         // 方法名原文（stmt.rs 写在 `extra="label=<首标识符原文>"`；`rec.code` 恒为 "METHOD"）。
         let name = rec
@@ -3279,9 +3279,9 @@ fn push_stmt(
             match expr::parse_arg_text_with(&rec.arg_text, line_no, loose, cfg) {
                 Ok(v) => v,
                 Err(e) => {
-                    // 排期留痕（`ERATW_GAP_SAMPLES=<路径>`）：METHOD 实参解析失败的原文落盘，
+                    // 排期留痕（`KOTERA_GAP_SAMPLES=<路径>`）：METHOD 实参解析失败的原文落盘，
                     // 供下一棒按样本收口；不设即静默（缺省行为不变）。
-                    if let Ok(out) = std::env::var("ERATW_GAP_SAMPLES") {
+                    if let Ok(out) = std::env::var("KOTERA_GAP_SAMPLES") {
                         use std::io::Write as _;
                         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&out) {
                             let _ = writeln!(f, "{}\t{}\t{}\t{:?}\t{}", u.name, line_no, rec.class, e, raw);
@@ -5823,7 +5823,7 @@ pub fn default_entry_function(units: &[Unit]) -> Option<u32> {
 /// 标签名（`$标签` 定义行与 `GOTO` 目标共用）：只取**标识符**，`;` 起为行尾注释。
 ///
 /// Kotlin 侧两条路径都按标识符读：定义行取首个 `Token.Identifier`
-/// （`core-vm/src/jvmMain/kotlin/com/eratw/port/core/lexer/LexicalAnalyzer.kt:910-923`，
+/// （`core-vm/src/jvmMain/kotlin/com/kotera/port/core/lexer/LexicalAnalyzer.kt:910-923`，
 /// spec `LogicalLineParser.cs:314-343`，`;` 由词法当注释吞掉）；`GOTO` 目标走
 /// `SP_CALL` 的 `ReadString(StrEndWith.LeftParenthesis_Bracket_Comma_Semicolon)`
 /// （`reference/emuera-cs/MinorShift.Emuera.GameProc.Function/ArgumentParser.cs:730`）
@@ -9570,7 +9570,7 @@ mod tests {
     /// marker 走语句别名（`DATAFORM`→`DATA`=166、`ENDLIST`→`DATALIST`=167、`ENDDATA`→`DO_NOTHING`=168）。
     #[test]
     fn data_family_emits_alias_markers() {
-        let dir = std::env::temp_dir().join("eratw_rs_data_probe");
+        let dir = std::env::temp_dir().join("kotera_rs_data_probe");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
@@ -9620,7 +9620,7 @@ mod tests {
     /// （tag 37、类字段是**空串**的池下标）配 `ArgTag 12`，缺省目标 `RESULTS`，marker op 169。
     #[test]
     fn print_data_and_str_data_families() {
-        let dir = std::env::temp_dir().join("eratw_rs_printdata_probe");
+        let dir = std::env::temp_dir().join("kotera_rs_printdata_probe");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
@@ -9740,7 +9740,7 @@ mod tests {
     /// 判例 `ADD_BANQUET_VISIT11`：基线 raw 是 `%CALLNAME:88%`，自侧曾是 `%CALLNAME:[[響子]]%`。
     #[test]
     fn rename_dic_replaces_at_read_layer() {
-        let root = std::env::temp_dir().join("eratw_rs_rename_probe");
+        let root = std::env::temp_dir().join("kotera_rs_rename_probe");
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("ERB")).unwrap();
         std::fs::create_dir_all(root.join("CSV")).unwrap();
@@ -9766,7 +9766,7 @@ mod tests {
     /// `K17_ABL_RT_EX(ARG:0 = 0, ARG:1 = 0, ARG:2 = K17C_ID)` 基线 argc=3）。
     #[test]
     fn const_default_folds_from_erh() {
-        let root = std::env::temp_dir().join("eratw_rs_const_probe");
+        let root = std::env::temp_dir().join("kotera_rs_const_probe");
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(
@@ -9809,7 +9809,7 @@ mod tests {
     /// `_SET_INT a=5 b=9`（constants[9] = 0）而不是 `_SET_STR`（对照 pc 651205）。
     #[test]
     fn str_const_default_not_injected_without_explicit_dim() {
-        let root = std::env::temp_dir().join("eratw_rs_str_const_probe");
+        let root = std::env::temp_dir().join("kotera_rs_str_const_probe");
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(
@@ -9841,7 +9841,7 @@ mod tests {
     /// 等）直接喂给 `build_ast` 会全落 `SBuild::Fail` —— 全语料 128 万条 PRINT 曾被判未覆盖。
     #[test]
     fn print_form_statements_are_parsed_not_unsupported() {
-        let dir = std::env::temp_dir().join("eratw_rs_print_form_probe");
+        let dir = std::env::temp_dir().join("kotera_rs_print_form_probe");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
@@ -9880,7 +9880,7 @@ mod tests {
         static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "eratw_rs_d8a_{tag}_{}_{seq}",
+            "kotera_rs_d8a_{tag}_{}_{seq}",
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap();
@@ -9988,7 +9988,7 @@ mod tests {
         static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "eratw_rs_pcheck_{tag}_{}_{seq}",
+            "kotera_rs_pcheck_{tag}_{}_{seq}",
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap();
@@ -10120,7 +10120,7 @@ mod tests {
         static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "eratw_rs_method_{tag}_{}_{seq}",
+            "kotera_rs_method_{tag}_{}_{seq}",
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap();
@@ -10916,7 +10916,7 @@ $TOP
         static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "eratw_rs_w18_{tag}_{}_{seq}",
+            "kotera_rs_w18_{tag}_{}_{seq}",
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap();

@@ -1,9 +1,9 @@
 //! ERB 整体禁载策略 + 清单解析（Rust 侧镜像）。
 //!
 //! 语义唯一权威（Kotlin 腿）：
-//! - `core-vm/src/commonMain/kotlin/com/eratw/port/core/policy/ErbPatchPolicy.kt:32-67`
+//! - `core-vm/src/commonMain/kotlin/com/kotera/port/core/policy/ErbPatchPolicy.kt:32-67`
 //!   （`normalize` / `isErbScript` / `ownerOf` / `isExcluded`）；
-//! - `tools/erbcc/src/main/kotlin/com/eratw/port/erbcc/Main.kt:285-340`
+//! - `tools/erbcc/src/main/kotlin/com/kotera/port/erbcc/Main.kt:285-340`
 //!   （两档禁载清单的解析与「不得命中已启用插件路径」互斥闸）。
 //!
 //! 规则语法：每行一条相对 ERB 根的路径；`#` 与空行是注释；`/` 结尾 = 目录前缀

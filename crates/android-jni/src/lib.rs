@@ -1,9 +1,9 @@
-//! eratw wgpu 的 Android 出口（cdylib，产物 `liberatw_wgpu.so`）。
+//! kotera wgpu 的 Android 出口（cdylib，产物 `libkotera_wgpu.so`）。
 //!
 //! # 边界
 //!
 //! W2 降薄后本 crate **不再持有渲染语义**：`Canvas`、FrameIR 解码、资源带、统计、选档全在
-//! `host-ffi`（宿主 C ABI v2，见 `crates/host-ffi/include/eratw_host.h`）。这里只剩两件事：
+//! `host-ffi`（宿主 C ABI v2，见 `crates/host-ffi/include/kotera_host.h`）。这里只剩两件事：
 //!
 //! 1. **调用约定换算**：`android.view.Surface` → `ANativeWindow*`、JNI 字符串/字节数组/float
 //!    数组的解码与回传、host 返回码按 Kotlin 面旧码回投；
@@ -14,7 +14,7 @@
 //!
 //! # ABI
 //!
-//! 唯一真源是 Kotlin 侧 `com.eratw.port.render.wgpu.WgpuNative`（`render-wgpu` 模块）。
+//! 唯一真源是 Kotlin 侧 `com.kotera.port.render.wgpu.WgpuNative`（`render-wgpu` 模块）。
 //! 符号名按 JNI 约定逐字符对应，改一侧必须同时改另一侧：
 //!
 //! | Kotlin | 返回语义 |
@@ -34,7 +34,7 @@
 //! | `lastError(handle): String` | 句柄无效时回落到「最近一次 create 失败原因」 |
 //! | `adapterSummary(handle): String` | 后端 / 适配器 / 驱动 |
 //!
-//! 返回码是 Kotlin 面 ABI：host 的 `ERATW_E_*` 语义更细（`-3` 解码 / `-5` 不支持 / …），
+//! 返回码是 Kotlin 面 ABI：host 的 `KOTERA_E_*` 语义更细（`-3` 解码 / `-5` 不支持 / …），
 //! 进 `kotlin_code` 后压回旧的 `0 / -1 / -2` 三档，不许在 Kotlin 侧看到新码。
 //!
 //! # 线程
@@ -48,16 +48,16 @@ use std::ffi::{c_char, c_void, CStr};
 use std::mem::size_of;
 use std::sync::{Mutex, MutexGuard};
 
-// 依赖包名 `host-ffi`，但 crate 标识来自 `[lib] name = "eratw_host_ffi"`（与 C 库名同源）。
-use eratw_host_ffi::{
-    eratw_host_adapter_summary, eratw_host_create, eratw_host_destroy, eratw_host_last_error,
-    eratw_host_last_stats, eratw_host_presented_source_size, eratw_host_read_pixels,
-    eratw_host_read_presented_source_rgba, eratw_host_register_font,
-    eratw_host_resize_surface, eratw_host_set_post_fx, eratw_host_set_texture_policy,
-    eratw_host_submit_frame, eratw_host_text_geometry, eratw_host_upload_assets,
-    eratw_host_upload_ktx2, EratwFrameStats, EratwHost, EratwSurfaceDesc, ERATW_E_INVALID_HANDLE,
-    ERATW_E_LIMIT, ERATW_E_UNSUPPORTED, ERATW_HOST_ABI_VERSION, ERATW_MISSING_TEXTURE_IDS_CAP,
-    ERATW_OK, ERATW_SURFACE_ANDROID_NATIVE_WINDOW,
+// 依赖包名 `host-ffi`，但 crate 标识来自 `[lib] name = "kotera_host_ffi"`（与 C 库名同源）。
+use kotera_host_ffi::{
+    kotera_host_adapter_summary, kotera_host_create, kotera_host_destroy, kotera_host_last_error,
+    kotera_host_last_stats, kotera_host_presented_source_size, kotera_host_read_pixels,
+    kotera_host_read_presented_source_rgba, kotera_host_register_font,
+    kotera_host_resize_surface, kotera_host_set_post_fx, kotera_host_set_texture_policy,
+    kotera_host_submit_frame, kotera_host_text_geometry, kotera_host_upload_assets,
+    kotera_host_upload_ktx2, KoteraFrameStats, KoteraHost, KoteraSurfaceDesc, KOTERA_E_INVALID_HANDLE,
+    KOTERA_E_LIMIT, KOTERA_E_UNSUPPORTED, KOTERA_HOST_ABI_VERSION, KOTERA_MISSING_TEXTURE_IDS_CAP,
+    KOTERA_OK, KOTERA_SURFACE_ANDROID_NATIVE_WINDOW,
 };
 use jni::errors::{Result as JniResult, ThrowRuntimeExAndDefault};
 use jni::objects::{JByteArray, JClass, JFloatArray, JObject, JString};
@@ -68,7 +68,7 @@ use jni::{Env, EnvUnowned};
 /// gpu_frame_us, glyph_uploads, atlas_fill_bits, image_bytes, image_base_bytes,
 /// image_peak_bytes, image_fallbacks, fmt_rgba8, fmt_etc2, fmt_astc, fmt_bc7]`。
 ///
-/// 顺序必须与 `EratwFrameStats` 的 15 个 u64 字段逐位对应（ABI 合同 §1.2）：前七项与旧版
+/// 顺序必须与 `KoteraFrameStats` 的 15 个 u64 字段逐位对应（ABI 合同 §1.2）：前七项与旧版
 /// 逐位相同（老调用方按前缀读仍然正确），新增项只追加。
 const STATS_LEN: usize = 15;
 
@@ -81,7 +81,7 @@ const STATS_EFFECT_TAIL_COUNT: usize = 2;
 /// `lastStats` 的完整线长：旧 15 项 + 回执头 2 项 + 32 项 id + 文字效果尾 2 项（总 51）。
 /// 前缀 15 项与旧版逐位相同，只追加；老 Kotlin 读前缀、新 Kotlin 读全量都兼容。
 const STATS_WIRE_LEN: usize =
-    STATS_LEN + STATS_TAIL_COUNT + ERATW_MISSING_TEXTURE_IDS_CAP + STATS_EFFECT_TAIL_COUNT;
+    STATS_LEN + STATS_TAIL_COUNT + KOTERA_MISSING_TEXTURE_IDS_CAP + STATS_EFFECT_TAIL_COUNT;
 
 /// `uploadAssets` 的返回三元组：`[uploaded, skipped, rejected]`；失败时三项全 `-1`。
 const ASSET_UPLOAD_LEN: usize = 3;
@@ -146,12 +146,12 @@ unsafe fn ANativeWindow_release(_window: *mut c_void) {}
 /// host 的实例错误会被下一次成功调用清空，而 `lastError` 在 Kotlin 侧是**错误通道**
 /// （不是日志），读别的读数不该把它擦掉，所以进 Session 一份。
 struct Session {
-    host: *mut EratwHost,
+    host: *mut KoteraHost,
     last_error: Mutex<String>,
 }
 
 impl Session {
-    fn new(host: *mut EratwHost) -> Self {
+    fn new(host: *mut KoteraHost) -> Self {
         Self {
             host,
             last_error: Mutex::new(String::new()),
@@ -183,7 +183,7 @@ impl Drop for Session {
     fn drop(&mut self) {
         // 窗口引用已随 create 成功移交 host：host 在 Canvas drop 之后才 release ANativeWindow
         // （顺序由 host 保证）。本层**不许**再 release 一次，否则是重复减引用。
-        unsafe { eratw_host_destroy(self.host) };
+        unsafe { kotera_host_destroy(self.host) };
     }
 }
 
@@ -284,19 +284,19 @@ fn texture_policy(format: jint) -> Option<u32> {
 /// host 返回码 → Kotlin 面旧码：成功 `0`，句柄无效 `-2`，其余（解码 `-3` / panic `-4` /
 /// 不支持 `-5` / 表面 `-6` / 参数 `-1` / 上限 `-8`）统一压回 `-1`。
 fn kotlin_code(code: i32) -> jint {
-    if code == ERATW_OK {
+    if code == KOTERA_OK {
         0
-    } else if code == ERATW_E_INVALID_HANDLE {
+    } else if code == KOTERA_E_INVALID_HANDLE {
         -2
     } else {
         -1
     }
 }
 
-/// `EratwFrameStats` 按旧 `lastStats` 的顺序铺成 `long[51]`：前 15 项是旧前缀（饱和点与旧实现
+/// `KoteraFrameStats` 按旧 `lastStats` 的顺序铺成 `long[51]`：前 15 项是旧前缀（饱和点与旧实现
 /// 一致：直接 `as i64`，不做 clamp —— 旧实现也是 `st.instance_bytes as i64`），后接回执头、
 /// id 表与文字效果尾（`effect_runs`, `effect_fallbacks`）。
-fn stats_longs(st: &EratwFrameStats) -> [i64; STATS_WIRE_LEN] {
+fn stats_longs(st: &KoteraFrameStats) -> [i64; STATS_WIRE_LEN] {
     let mut out = [0i64; STATS_WIRE_LEN];
     out[..STATS_LEN].copy_from_slice(&[
         st.instances as i64,
@@ -315,13 +315,13 @@ fn stats_longs(st: &EratwFrameStats) -> [i64; STATS_WIRE_LEN] {
         st.fmt_astc as i64,
         st.fmt_bc7 as i64,
     ]);
-    let n = (st.missing_texture_count as usize).min(ERATW_MISSING_TEXTURE_IDS_CAP);
+    let n = (st.missing_texture_count as usize).min(KOTERA_MISSING_TEXTURE_IDS_CAP);
     out[STATS_LEN] = st.missing_texture_count as i64;
     out[STATS_LEN + 1] = st.missing_texture_ids_truncated as i64;
     for (i, id) in st.missing_texture_ids[..n].iter().enumerate() {
         out[STATS_LEN + STATS_TAIL_COUNT + i] = *id as i64;
     }
-    let effect_tail = STATS_LEN + STATS_TAIL_COUNT + ERATW_MISSING_TEXTURE_IDS_CAP;
+    let effect_tail = STATS_LEN + STATS_TAIL_COUNT + KOTERA_MISSING_TEXTURE_IDS_CAP;
     out[effect_tail] = st.effect_runs as i64;
     out[effect_tail + 1] = st.effect_fallbacks as i64;
     out
@@ -330,12 +330,12 @@ fn stats_longs(st: &EratwFrameStats) -> [i64; STATS_WIRE_LEN] {
 /// `create` 往 host 递的表面描述符：`ANDROID_NATIVE_WINDOW` + 窗口指针，`display` 恒空。
 ///
 /// 宽高在 JNI 侧 `max(1)`（保持 S3 现行为，ABI 合同 §1）：Kotlin 侧可能在 surface 还没量出
-/// 尺寸时传 0，而 host 对 0 是 `ERATW_E_INVALID_ARG`。
-fn surface_desc(width_px: jint, height_px: jint, window: *mut c_void) -> EratwSurfaceDesc {
-    EratwSurfaceDesc {
-        struct_size: size_of::<EratwSurfaceDesc>() as u32,
-        abi_version: ERATW_HOST_ABI_VERSION,
-        kind: ERATW_SURFACE_ANDROID_NATIVE_WINDOW,
+/// 尺寸时传 0，而 host 对 0 是 `KOTERA_E_INVALID_ARG`。
+fn surface_desc(width_px: jint, height_px: jint, window: *mut c_void) -> KoteraSurfaceDesc {
+    KoteraSurfaceDesc {
+        struct_size: size_of::<KoteraSurfaceDesc>() as u32,
+        abi_version: KOTERA_HOST_ABI_VERSION,
+        kind: KOTERA_SURFACE_ANDROID_NATIVE_WINDOW,
         reserved: 0,
         width_px: width_px.max(1) as u32,
         height_px: height_px.max(1) as u32,
@@ -345,13 +345,13 @@ fn surface_desc(width_px: jint, height_px: jint, window: *mut c_void) -> EratwSu
     }
 }
 
-/// host 实例错误的即时拷贝：`eratw_host_last_error` 的指针只到下一次同 host 调用有效，
+/// host 实例错误的即时拷贝：`kotera_host_last_error` 的指针只到下一次同 host 调用有效，
 /// 所以每次失败后立刻搬进 [`Session`]。
 ///
 /// # Safety
 /// `host` 必须是活的 host 或 NULL（NULL 读线程局部创建错误）。
-unsafe fn host_error_text(host: *const EratwHost) -> String {
-    unsafe { cstr(eratw_host_last_error(host)) }
+unsafe fn host_error_text(host: *const KoteraHost) -> String {
+    unsafe { cstr(kotera_host_last_error(host)) }
 }
 
 /// # Safety
@@ -366,7 +366,7 @@ unsafe fn cstr(p: *const c_char) -> String {
 
 /// 把一次 host 调用的结果落到错误通道：成功清空，失败抄回 host 文案（空则给码本身）。
 fn record(s: &Session, code: i32) {
-    if code == ERATW_OK {
+    if code == KOTERA_OK {
         s.clear_error();
         return;
     }
@@ -401,14 +401,14 @@ fn do_create(env: &mut Env<'_>, surface: JObject<'_>, w: jint, h: jint) -> jlong
         return 0;
     }
     let desc = surface_desc(w, h, anw);
-    let host = unsafe { eratw_host_create(&desc) };
+    let host = unsafe { kotera_host_create(&desc) };
     if host.is_null() {
         // host 在 create 失败路径**绝不** release 窗口（ABI 合同 §0 第 23 行 / §7 裁决 1）：
         // fromSurface 那一份引用仍归本 adapter，这里自己还掉，否则每次 attach 失败都漏一个。
         unsafe { ANativeWindow_release(anw) };
         let host_error = unsafe { host_error_text(std::ptr::null()) };
         set_create_error(if host_error.is_empty() {
-            "host 创建失败：eratw_host_last_error(NULL) 为空".to_owned()
+            "host 创建失败：kotera_host_last_error(NULL) 为空".to_owned()
         } else {
             host_error
         });
@@ -453,7 +453,7 @@ fn do_register_font(
         return -1;
     }
     let id = unsafe {
-        eratw_host_register_font(
+        kotera_host_register_font(
             s.host,
             family.as_ptr(),
             family.len(),
@@ -482,7 +482,7 @@ fn do_submit(env: &mut Env<'_>, handle: jlong, frame: JByteArray<'_>) -> jint {
             return -1;
         }
     };
-    let rc = unsafe { eratw_host_submit_frame(s.host, bytes.as_ptr(), bytes.len()) };
+    let rc = unsafe { kotera_host_submit_frame(s.host, bytes.as_ptr(), bytes.len()) };
     settle(s, rc)
 }
 
@@ -491,9 +491,9 @@ fn do_read_pixels(handle: jlong) -> jbyteArray {
         return std::ptr::null_mut();
     };
     // Android surface 档没有 CPU 可读目标：host 在「缓冲长度校验」**之前**按 kind 返回
-    // ERATW_E_UNSUPPORTED，因此本层不必知道表面尺寸就能问出结论（传 NULL/0 安全）。
-    let rc = unsafe { eratw_host_read_pixels(s.host, std::ptr::null_mut(), 0) };
-    if rc == ERATW_E_UNSUPPORTED {
+    // KOTERA_E_UNSUPPORTED，因此本层不必知道表面尺寸就能问出结论（传 NULL/0 安全）。
+    let rc = unsafe { kotera_host_read_pixels(s.host, std::ptr::null_mut(), 0) };
+    if rc == KOTERA_E_UNSUPPORTED {
         // 文案沿用旧 JNI 面：Kotlin 侧与诊断报告按这句原文取证。
         s.set_error(READ_PIXELS_SURFACE_ERROR);
     } else {
@@ -507,12 +507,12 @@ fn do_last_stats(env: &mut Env<'_>, handle: jlong) -> jlongArray {
     let Some(s) = (unsafe { session(handle) }) else {
         return std::ptr::null_mut();
     };
-    let mut st = EratwFrameStats {
-        struct_size: size_of::<EratwFrameStats>() as u32,
-        ..EratwFrameStats::default()
+    let mut st = KoteraFrameStats {
+        struct_size: size_of::<KoteraFrameStats>() as u32,
+        ..KoteraFrameStats::default()
     };
-    let rc = unsafe { eratw_host_last_stats(s.host, &mut st) };
-    if rc != ERATW_OK {
+    let rc = unsafe { kotera_host_last_stats(s.host, &mut st) };
+    if rc != KOTERA_OK {
         record(s, rc);
         return std::ptr::null_mut();
     }
@@ -546,20 +546,20 @@ fn do_last_text_geometry(env: &mut Env<'_>, handle: jlong) -> jfloatArray {
 }
 
 /// 两级取几何：先用 1 个 float 的探针问「需要多少 float」（host 容量不足时把所需数写进
-/// `out_floats_written` 并返回 `ERATW_E_LIMIT`；恰好 1 个 float 的帧这一步就直接成功），
+/// `out_floats_written` 并返回 `KOTERA_E_LIMIT`；恰好 1 个 float 的帧这一步就直接成功），
 /// 再按该容量取内容。帧在两次调用之间变了（run 变多）就按新长度重来，最多
 /// [`GEOMETRY_ATTEMPTS`] 轮；仍不足则按 host 的最后一次错误走失败路径。
 fn fetch_geometry(s: &Session) -> Option<Vec<f32>> {
     let mut probe = [0f32; 1];
     let mut written: u32 = 0;
-    let rc = unsafe { eratw_host_text_geometry(s.host, probe.as_mut_ptr(), 1, &mut written) };
-    if rc == ERATW_OK {
+    let rc = unsafe { kotera_host_text_geometry(s.host, probe.as_mut_ptr(), 1, &mut written) };
+    if rc == KOTERA_OK {
         // 无文本 run 时 written = 0（旧语义是空数组，不是 null）。
         s.clear_error();
         let n = (written as usize).min(probe.len());
         return Some(probe[..n].to_vec());
     }
-    if rc != ERATW_E_LIMIT {
+    if rc != KOTERA_E_LIMIT {
         record(s, rc);
         return None;
     }
@@ -571,19 +571,19 @@ fn fetch_geometry(s: &Session) -> Option<Vec<f32>> {
         let mut buf = vec![0f32; need];
         let mut got: u32 = 0;
         let rc =
-            unsafe { eratw_host_text_geometry(s.host, buf.as_mut_ptr(), need as u32, &mut got) };
-        if rc == ERATW_OK {
+            unsafe { kotera_host_text_geometry(s.host, buf.as_mut_ptr(), need as u32, &mut got) };
+        if rc == KOTERA_OK {
             s.clear_error();
             buf.truncate(got as usize);
             return Some(buf);
         }
-        if rc != ERATW_E_LIMIT || (got as usize) <= need {
+        if rc != KOTERA_E_LIMIT || (got as usize) <= need {
             record(s, rc);
             return None;
         }
         need = got as usize;
     }
-    record(s, ERATW_E_LIMIT);
+    record(s, KOTERA_E_LIMIT);
     None
 }
 
@@ -618,7 +618,7 @@ fn do_adapter_summary(env: &mut Env<'_>, handle: jlong) -> jstring {
     let msg = match unsafe { session(handle) } {
         Some(s) => {
             // host 的指针在下次同 host 调用前有效，所以立刻拷成 String。
-            let p = unsafe { eratw_host_adapter_summary(s.host) };
+            let p = unsafe { kotera_host_adapter_summary(s.host) };
             if p.is_null() {
                 "（无画布）".to_owned()
             } else {
@@ -651,7 +651,7 @@ fn do_set_post(env: &mut Env<'_>, handle: jlong, fx: &JFloatArray<'_>) -> jint {
     if !read_post_fx(env, fx, &mut buf) {
         return -1;
     }
-    let rc = unsafe { eratw_host_set_post_fx(s.host, buf.as_ptr(), buf.len()) };
+    let rc = unsafe { kotera_host_set_post_fx(s.host, buf.as_ptr(), buf.len()) };
     settle(s, rc)
 }
 
@@ -661,9 +661,9 @@ fn do_resize(handle: jlong, w: jint, h: jint) {
     };
     // 只改表面尺寸：画布逻辑尺寸的唯一来源是帧头（host 内部按 kind 分流），
     // 两者不等时渲染核心自己做等比映射（R7），这里不许把画布尺寸也一起改掉。
-    let rc = unsafe { eratw_host_resize_surface(s.host, w.max(1) as u32, h.max(1) as u32) };
+    let rc = unsafe { kotera_host_resize_surface(s.host, w.max(1) as u32, h.max(1) as u32) };
     // 旧面 resize 是永不报错的 void：成功**不**清错误串（不占错误通道），失败才留痕。
-    if rc != ERATW_OK {
+    if rc != KOTERA_OK {
         record(s, rc);
     }
 }
@@ -695,8 +695,8 @@ fn do_upload_assets(env: &mut Env<'_>, handle: jlong, bytes: JByteArray<'_>) -> 
     }
     let mut counts = [0u32; ASSET_UPLOAD_LEN];
     let rc =
-        unsafe { eratw_host_upload_assets(s.host, raw.as_ptr(), raw.len(), counts.as_mut_ptr()) };
-    if rc != ERATW_OK {
+        unsafe { kotera_host_upload_assets(s.host, raw.as_ptr(), raw.len(), counts.as_mut_ptr()) };
+    if rc != KOTERA_OK {
         record(s, rc);
         return write_failed_assets(env);
     }
@@ -735,7 +735,7 @@ fn do_upload_ktx2(
         return -1;
     }
     let rc = unsafe {
-        eratw_host_upload_ktx2(
+        kotera_host_upload_ktx2(
             s.host,
             texture_id as u64,
             generation as u32,
@@ -773,7 +773,7 @@ fn do_set_texture_policy(handle: jlong, format: jint) -> jint {
     let Some(policy) = texture_policy(format) else {
         return -1;
     };
-    let rc = unsafe { eratw_host_set_texture_policy(s.host, policy) };
+    let rc = unsafe { kotera_host_set_texture_policy(s.host, policy) };
     settle(s, rc)
 }
 
@@ -784,31 +784,31 @@ fn do_set_texture_policy(handle: jlong, format: jint) -> jint {
 
 /// 本 crate 导出的 14 个 JNI 符号（`WgpuNative` 逐帧 11 个 + `WgpuNativeAssets` 资产 3 个）。
 ///
-/// 符号名按 JNI 约定逐字符对应 Kotlin `com.eratw.port.render.wgpu.WgpuNative` /
+/// 符号名按 JNI 约定逐字符对应 Kotlin `com.kotera.port.render.wgpu.WgpuNative` /
 /// `WgpuNativeAssets`（render-wgpu KMP 模块 jvmMain 源集，Android/JVM 共用）。
 pub const JNI_EXPORTS: &[&str] = &[
-    "Java_com_eratw_port_render_wgpu_WgpuNative_create",
-    "Java_com_eratw_port_render_wgpu_WgpuNative_destroy",
-    "Java_com_eratw_port_render_wgpu_WgpuNative_registerFont",
-    "Java_com_eratw_port_render_wgpu_WgpuNative_submitFrame",
-    "Java_com_eratw_port_render_wgpu_WgpuNative_readPixels",
-    "Java_com_eratw_port_render_wgpu_WgpuNative_readPresentedSourceRgba",
-    "Java_com_eratw_port_render_wgpu_WgpuNative_resize",
-    "Java_com_eratw_port_render_wgpu_WgpuNative_setPost",
-    "Java_com_eratw_port_render_wgpu_WgpuNative_lastStats",
-    "Java_com_eratw_port_render_wgpu_WgpuNative_lastTextGeometry",
-    "Java_com_eratw_port_render_wgpu_WgpuNative_lastError",
-    "Java_com_eratw_port_render_wgpu_WgpuNative_adapterSummary",
-    "Java_com_eratw_port_render_wgpu_WgpuNativeAssets_uploadAssets",
-    "Java_com_eratw_port_render_wgpu_WgpuNativeAssets_setTexturePolicy",
-    "Java_com_eratw_port_render_wgpu_WgpuNativeAssets_uploadKtx2",
+    "Java_com_kotera_port_render_wgpu_WgpuNative_create",
+    "Java_com_kotera_port_render_wgpu_WgpuNative_destroy",
+    "Java_com_kotera_port_render_wgpu_WgpuNative_registerFont",
+    "Java_com_kotera_port_render_wgpu_WgpuNative_submitFrame",
+    "Java_com_kotera_port_render_wgpu_WgpuNative_readPixels",
+    "Java_com_kotera_port_render_wgpu_WgpuNative_readPresentedSourceRgba",
+    "Java_com_kotera_port_render_wgpu_WgpuNative_resize",
+    "Java_com_kotera_port_render_wgpu_WgpuNative_setPost",
+    "Java_com_kotera_port_render_wgpu_WgpuNative_lastStats",
+    "Java_com_kotera_port_render_wgpu_WgpuNative_lastTextGeometry",
+    "Java_com_kotera_port_render_wgpu_WgpuNative_lastError",
+    "Java_com_kotera_port_render_wgpu_WgpuNative_adapterSummary",
+    "Java_com_kotera_port_render_wgpu_WgpuNativeAssets_uploadAssets",
+    "Java_com_kotera_port_render_wgpu_WgpuNativeAssets_setTexturePolicy",
+    "Java_com_kotera_port_render_wgpu_WgpuNativeAssets_uploadKtx2",
 ];
 
 // ---------------------------------------------------------------------------
 // 导出的 JNI 符号
 // ---------------------------------------------------------------------------
 #[no_mangle]
-pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_create<'local>(
+pub extern "system" fn Java_com_kotera_port_render_wgpu_WgpuNative_create<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     surface: JObject<'local>,
@@ -830,7 +830,7 @@ pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_create<'local>
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_destroy<'local>(
+pub extern "system" fn Java_com_kotera_port_render_wgpu_WgpuNative_destroy<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -849,7 +849,7 @@ pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_destroy<'local
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_registerFont<'local>(
+pub extern "system" fn Java_com_kotera_port_render_wgpu_WgpuNative_registerFont<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -871,7 +871,7 @@ pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_registerFont<'
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_submitFrame<'local>(
+pub extern "system" fn Java_com_kotera_port_render_wgpu_WgpuNative_submitFrame<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -890,7 +890,7 @@ pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_submitFrame<'l
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_readPixels<'local>(
+pub extern "system" fn Java_com_kotera_port_render_wgpu_WgpuNative_readPixels<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -914,16 +914,16 @@ fn do_read_presented_source_rgba(env: &mut Env<'_>, handle: jlong) -> jbyteArray
     };
     let mut w: u32 = 0;
     let mut h: u32 = 0;
-    let rc = unsafe { eratw_host_presented_source_size(s.host, &mut w, &mut h) };
-    if rc != ERATW_OK {
+    let rc = unsafe { kotera_host_presented_source_size(s.host, &mut w, &mut h) };
+    if rc != KOTERA_OK {
         record(s, rc);
         return std::ptr::null_mut();
     }
     let need = (w as usize).saturating_mul(h as usize).saturating_mul(4);
     let mut buf = vec![0u8; need];
     let rc =
-        unsafe { eratw_host_read_presented_source_rgba(s.host, buf.as_mut_ptr(), buf.len()) };
-    if rc != ERATW_OK {
+        unsafe { kotera_host_read_presented_source_rgba(s.host, buf.as_mut_ptr(), buf.len()) };
+    if rc != KOTERA_OK {
         record(s, rc);
         return std::ptr::null_mut();
     }
@@ -945,7 +945,7 @@ fn do_read_presented_source_rgba(env: &mut Env<'_>, handle: jlong) -> jbyteArray
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_readPresentedSourceRgba<'local>(
+pub extern "system" fn Java_com_kotera_port_render_wgpu_WgpuNative_readPresentedSourceRgba<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -968,7 +968,7 @@ pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_readPresentedS
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_resize<'local>(
+pub extern "system" fn Java_com_kotera_port_render_wgpu_WgpuNative_resize<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -991,7 +991,7 @@ pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_resize<'local>
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_setPost<'local>(
+pub extern "system" fn Java_com_kotera_port_render_wgpu_WgpuNative_setPost<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -1010,7 +1010,7 @@ pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_setPost<'local
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNativeAssets_uploadAssets<'local>(
+pub extern "system" fn Java_com_kotera_port_render_wgpu_WgpuNativeAssets_uploadAssets<'local>(
     env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -1027,7 +1027,7 @@ pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNativeAssets_uploadAs
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNativeAssets_setTexturePolicy<'local>(
+pub extern "system" fn Java_com_kotera_port_render_wgpu_WgpuNativeAssets_setTexturePolicy<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -1046,7 +1046,7 @@ pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNativeAssets_setTextu
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNativeAssets_uploadKtx2<'local>(
+pub extern "system" fn Java_com_kotera_port_render_wgpu_WgpuNativeAssets_uploadKtx2<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -1069,7 +1069,7 @@ pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNativeAssets_uploadKt
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_lastStats<'local>(
+pub extern "system" fn Java_com_kotera_port_render_wgpu_WgpuNative_lastStats<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -1087,7 +1087,7 @@ pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_lastStats<'loc
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_lastTextGeometry<'local>(
+pub extern "system" fn Java_com_kotera_port_render_wgpu_WgpuNative_lastTextGeometry<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -1105,7 +1105,7 @@ pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_lastTextGeomet
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_lastError<'local>(
+pub extern "system" fn Java_com_kotera_port_render_wgpu_WgpuNative_lastError<'local>(
     env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -1125,7 +1125,7 @@ pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_lastError<'loc
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_eratw_port_render_wgpu_WgpuNative_adapterSummary<'local>(
+pub extern "system" fn Java_com_kotera_port_render_wgpu_WgpuNative_adapterSummary<'local>(
     env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -1168,8 +1168,8 @@ mod tests {
 
     #[test]
     fn host_codes_collapse_to_legacy_kotlin_codes() {
-        assert_eq!(kotlin_code(ERATW_OK), 0);
-        assert_eq!(kotlin_code(ERATW_E_INVALID_HANDLE), -2);
+        assert_eq!(kotlin_code(KOTERA_OK), 0);
+        assert_eq!(kotlin_code(KOTERA_E_INVALID_HANDLE), -2);
         for code in [-1, -3, -4, -5, -6, -7, -8] {
             assert_eq!(kotlin_code(code), -1, "host 码 {code} 必须压回旧面 -1");
         }
@@ -1177,9 +1177,9 @@ mod tests {
 
     #[test]
     fn stats_longs_follow_legacy_long15_order() {
-        let st = EratwFrameStats {
-            struct_size: size_of::<EratwFrameStats>() as u32,
-            abi_version: ERATW_HOST_ABI_VERSION,
+        let st = KoteraFrameStats {
+            struct_size: size_of::<KoteraFrameStats>() as u32,
+            abi_version: KOTERA_HOST_ABI_VERSION,
             instances: 1,
             draw_calls: 2,
             instance_bytes: 3,
@@ -1195,7 +1195,7 @@ mod tests {
             fmt_etc2: 13,
             fmt_astc: 14,
             fmt_bc7: 15,
-            ..EratwFrameStats::default()
+            ..KoteraFrameStats::default()
         };
         let vals = stats_longs(&st);
         assert_eq!(STATS_LEN, 15);
@@ -1208,25 +1208,25 @@ mod tests {
         assert_eq!(vals[STATS_LEN], 0, "无缺纹理时 count=0");
         assert_eq!(vals[STATS_LEN + 1], 0);
         assert_eq!(
-            vals[STATS_LEN + STATS_TAIL_COUNT + ERATW_MISSING_TEXTURE_IDS_CAP],
+            vals[STATS_LEN + STATS_TAIL_COUNT + KOTERA_MISSING_TEXTURE_IDS_CAP],
             0
         );
         assert_eq!(
-            vals[STATS_LEN + STATS_TAIL_COUNT + ERATW_MISSING_TEXTURE_IDS_CAP + 1],
+            vals[STATS_LEN + STATS_TAIL_COUNT + KOTERA_MISSING_TEXTURE_IDS_CAP + 1],
             0
         );
     }
 
     #[test]
     fn stats_longs_appends_eviction_receipt_after_legacy_prefix() {
-        let mut st = EratwFrameStats {
-            struct_size: size_of::<EratwFrameStats>() as u32,
-            abi_version: ERATW_HOST_ABI_VERSION,
+        let mut st = KoteraFrameStats {
+            struct_size: size_of::<KoteraFrameStats>() as u32,
+            abi_version: KOTERA_HOST_ABI_VERSION,
             missing_texture_count: 2,
             missing_texture_ids_truncated: 1,
             effect_runs: 31,
             effect_fallbacks: 32,
-            ..EratwFrameStats::default()
+            ..KoteraFrameStats::default()
         };
         st.missing_texture_ids[0] = 0xDEAD_BEEF;
         st.missing_texture_ids[1] = 7;
@@ -1237,7 +1237,7 @@ mod tests {
         assert_eq!(vals[STATS_LEN + 2], 0xDEAD_BEEF_i64);
         assert_eq!(vals[STATS_LEN + 3], 7);
         assert_eq!(vals[STATS_LEN + 4], 0, "count 之后的位置必须保持 0");
-        let effect_tail = STATS_LEN + STATS_TAIL_COUNT + ERATW_MISSING_TEXTURE_IDS_CAP;
+        let effect_tail = STATS_LEN + STATS_TAIL_COUNT + KOTERA_MISSING_TEXTURE_IDS_CAP;
         assert_eq!(vals[effect_tail], 31, "effect_runs 追加在 wire 尾部");
         assert_eq!(
             vals[effect_tail + 1],
@@ -1249,12 +1249,12 @@ mod tests {
     #[test]
     fn surface_desc_is_android_native_window_with_clamped_size() {
         let d = surface_desc(0, -3, 0x1234 as *mut c_void);
-        assert_eq!(d.struct_size as usize, size_of::<EratwSurfaceDesc>());
+        assert_eq!(d.struct_size as usize, size_of::<KoteraSurfaceDesc>());
         assert_eq!(d.window as usize, 0x1234);
         assert!(d.display.is_null(), "ANDROID 档 display 必须为 NULL");
         let d = surface_desc(1080, 2400, std::ptr::null_mut());
-        assert_eq!(d.abi_version, ERATW_HOST_ABI_VERSION);
-        assert_eq!(d.kind, ERATW_SURFACE_ANDROID_NATIVE_WINDOW);
+        assert_eq!(d.abi_version, KOTERA_HOST_ABI_VERSION);
+        assert_eq!(d.kind, KOTERA_SURFACE_ANDROID_NATIVE_WINDOW);
         assert_eq!(d.reserved, 0);
         assert_eq!((d.width_px, d.height_px), (1080, 2400));
         assert_eq!(d.scale, 1.0);
@@ -1263,9 +1263,9 @@ mod tests {
     #[test]
     fn struct_sizes_match_host_abi_layout() {
         // 描述符/统计结构大小与 host-ffi 的 C 布局断言同值：glue 若抄错尺寸会在这里先红。
-        assert_eq!(size_of::<EratwSurfaceDesc>(), 48);
-        assert_eq!(size_of::<EratwFrameStats>(), 416);
-        assert_eq!(eratw_host_ffi::eratw_host_abi_version(), 0x0002_0000);
+        assert_eq!(size_of::<KoteraSurfaceDesc>(), 48);
+        assert_eq!(size_of::<KoteraFrameStats>(), 416);
+        assert_eq!(kotera_host_ffi::kotera_host_abi_version(), 0x0002_0000);
     }
 
     #[test]
@@ -1274,7 +1274,7 @@ mod tests {
         // 一个文件含 WgpuNative（逐帧）与 WgpuNativeAssets（资产）两个 object。
         const KOTLIN_SRC: &str = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../render-wgpu/src/main/kotlin/com/eratw/port/render/wgpu/JniWgpuNative.kt"
+            "/../../render-wgpu/src/main/kotlin/com/kotera/port/render/wgpu/JniWgpuNative.kt"
         ));
         let mut kotlin: Vec<String> = KOTLIN_SRC
             .lines()
@@ -1295,8 +1295,8 @@ mod tests {
             .map(|sym| {
                 // 先剥长前缀 WgpuNativeAssets_，再剥 WgpuNative_；方法名在两 object 间全局唯一。
                 for prefix in [
-                    "Java_com_eratw_port_render_wgpu_WgpuNativeAssets_",
-                    "Java_com_eratw_port_render_wgpu_WgpuNative_",
+                    "Java_com_kotera_port_render_wgpu_WgpuNativeAssets_",
+                    "Java_com_kotera_port_render_wgpu_WgpuNative_",
                 ] {
                     if let Some(rest) = sym.strip_prefix(prefix) {
                         return rest.to_string();
@@ -1321,14 +1321,14 @@ mod tests {
             "Kotlin 必须经 LIBRARY_NAME 装载 JNI 产物"
         );
         assert!(
-            KOTLIN_SRC.contains("LIBRARY_NAME = \"eratw_wgpu\""),
-            "Kotlin LIBRARY_NAME 必须等于 android-jni cdylib 产物名 eratw_wgpu"
+            KOTLIN_SRC.contains("LIBRARY_NAME = \"kotera_wgpu\""),
+            "Kotlin LIBRARY_NAME 必须等于 android-jni cdylib 产物名 kotera_wgpu"
         );
         const CRATE_MANIFEST: &str =
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
         assert!(
-            CRATE_MANIFEST.contains("name = \"eratw_wgpu\""),
-            "android-jni [lib] name 必须为 eratw_wgpu（liberatw_wgpu.so）"
+            CRATE_MANIFEST.contains("name = \"kotera_wgpu\""),
+            "android-jni [lib] name 必须为 kotera_wgpu（libkotera_wgpu.so）"
         );
     }
 
@@ -1391,15 +1391,15 @@ mod tests {
         let src = include_str!("lib.rs");
         for (name, marker) in [
             (
-                "Java_com_eratw_port_render_wgpu_WgpuNative_lastError",
+                "Java_com_kotera_port_render_wgpu_WgpuNative_lastError",
                 "env.new_string(text)",
             ),
             (
-                "Java_com_eratw_port_render_wgpu_WgpuNative_adapterSummary",
+                "Java_com_kotera_port_render_wgpu_WgpuNative_adapterSummary",
                 "env.new_string(text)",
             ),
             (
-                "Java_com_eratw_port_render_wgpu_WgpuNativeAssets_uploadAssets",
+                "Java_com_kotera_port_render_wgpu_WgpuNativeAssets_uploadAssets",
                 "write_failed_assets(env)",
             ),
         ] {

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["frame-ir", "canvas", "host-ffi", "android-jni", "vm-native", "eratw-tools"]
+members = ["frame-ir", "canvas", "host-ffi", "android-jni", "vm-native", "kotera-tools"]
 
 [workspace.package]
 version = "0.1.0"

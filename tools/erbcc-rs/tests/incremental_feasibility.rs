@@ -671,17 +671,17 @@ fn 台账与新鲜度对同一改动同结论() {
 /// 跑法：
 /// ```text
 /// export JAVA_HOME='<工具链 JDK>'; export PATH="$JAVA_HOME/bin:$PATH"
-/// export ERATW_CORPUS='<游戏根>/ERB'
-/// # 台账默认取 tools/erbcc/build/erbc-out/erbc.v1/manifest.txt，可用 ERATW_INCREMENTAL_LEDGER 指别处
+/// export KOTERA_CORPUS='<游戏根>/ERB'
+/// # 台账默认取 tools/erbcc/build/erbc-out/erbc.v1/manifest.txt，可用 KOTERA_INCREMENTAL_LEDGER 指别处
 /// cargo test --release --test incremental_feasibility -- --ignored --nocapture
 /// ```
 #[test]
 #[ignore = "全量语料：≈29 s/趟、峰值堆 ≈3.4 GiB、产物 ≈313 MiB；只看真实变更集与账面读数"]
 fn 全量语料_真实变更集与解析层账面() {
-    let corpus = std::env::var("ERATW_CORPUS")
-        .expect("缺 ERATW_CORPUS（必须指到 …/ERB 子树，AGENTS.md §5）");
-    assert!(Path::new(&corpus).is_dir(), "ERATW_CORPUS 不是目录：{corpus}");
-    let ledger = std::env::var("ERATW_INCREMENTAL_LEDGER").unwrap_or_else(|_| {
+    let corpus = std::env::var("KOTERA_CORPUS")
+        .expect("缺 KOTERA_CORPUS（必须指到 …/ERB 子树，AGENTS.md §5）");
+    assert!(Path::new(&corpus).is_dir(), "KOTERA_CORPUS 不是目录：{corpus}");
+    let ledger = std::env::var("KOTERA_INCREMENTAL_LEDGER").unwrap_or_else(|_| {
         repo_root()
             .join("tools/erbcc/build/erbc-out/erbc.v1/manifest.txt")
             .to_string_lossy()

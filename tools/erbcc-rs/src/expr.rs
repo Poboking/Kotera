@@ -914,21 +914,21 @@ impl LooseTables {
 
 /// 诊断开关：「裸零参用户函数引用」优先序（关掉 = 接入前行为）。
 ///
-/// 默认开。A/B 对拍用：`ERATW_NO_DECL_FUNC_BARE=1` 时退回「未知名一律按 1 维 INT 变量」
+/// 默认开。A/B 对拍用：`KOTERA_NO_DECL_FUNC_BARE=1` 时退回「未知名一律按 1 维 INT 变量」
 /// 的老口径，用来隔离本跳对族级读数的贡献（软差异/缺口各自掉多少）。
 fn decl_func_bare_enabled() -> bool {
     static FLAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *FLAG.get_or_init(|| std::env::var_os("ERATW_NO_DECL_FUNC_BARE").is_none())
+    *FLAG.get_or_init(|| std::env::var_os("KOTERA_NO_DECL_FUNC_BARE").is_none())
 }
 
 /// 诊断开关：**严格符号口径**（默认关）——未知名不再兜底，按 Kotlin `Parser.kt:484-544`
 /// 的顺序（变量未知返 null → 零参函数未知返 null → 报错）。
 ///
 /// 只用于量「宽松兜底是承重墙还是真兜底」：打开后 `resolve_variable` / `resolve_function`
-/// 对未登记名字返 None，凡是靠兜底才建得起来的语句都会掉进缺口。`ERATW_STRICT_UNKNOWN_SYMBOLS=1`。
+/// 对未登记名字返 None，凡是靠兜底才建得起来的语句都会掉进缺口。`KOTERA_STRICT_UNKNOWN_SYMBOLS=1`。
 fn strict_unknown_symbols() -> bool {
     static FLAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *FLAG.get_or_init(|| std::env::var_os("ERATW_STRICT_UNKNOWN_SYMBOLS").is_some())
+    *FLAG.get_or_init(|| std::env::var_os("KOTERA_STRICT_UNKNOWN_SYMBOLS").is_some())
 }
 /// `padOmittedArgs`（`ErbProgramCompiler.kt:2123-2140`）的实参表版：把实参补到**最后一个可注入
 /// 默认值形参位**，省略位填默认值、超出部分留 `None`（运行期 `present=false` 语义）。

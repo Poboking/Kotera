@@ -10,7 +10,7 @@
 
 ## 前置：一份 erbcc 产物
 
-脚本直接 `java -cp <dist>/lib/* com.eratw.port.erbcc.MainKt` 启动，**不调 gradle**。
+脚本直接 `java -cp <dist>/lib/* com.kotera.port.erbcc.MainKt` 启动，**不调 gradle**。
 产物来自：
 
     python /nonexistent/work-root/compat-series/tools/build_slot.py acquire <lane>   # 本仓多 lane 并发纪律

@@ -34,8 +34,8 @@ import hashlib
 import sys
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent          # eratw-android/devtools
-ANDROID_ROOT = HERE.parent                       # eratw-android
+HERE = Path(__file__).resolve().parent          # kotera-android/devtools
+ANDROID_ROOT = HERE.parent                       # kotera-android
 sys.path.insert(0, str(HERE))
 
 import rustcc_entry as entry  # noqa: E402  复用入口的补丁帧摘要与窄 schema 解析，不复制
@@ -346,7 +346,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--patches-dir", default=str(ANDROID_ROOT / "devtools" / "corpus-patches"),
                     help="补丁资产目录（缺省 devtools/corpus-patches）")
     ap.add_argument("--repo-root", default=str(ANDROID_ROOT),
-                    help="帧摘要的 base root（缺省 eratw-android，与 rustcc_entry 追记口径一致）")
+                    help="帧摘要的 base root（缺省 kotera-android，与 rustcc_entry 追记口径一致）")
     ap.add_argument("--foreign-corpus", action="store_true",
                     help="第三方 era 语料：跳过补丁 digest/留痕对账")
     ap.add_argument("--short", action="store_true", help="成功时只打一行 verified-rust-manifest(...)")

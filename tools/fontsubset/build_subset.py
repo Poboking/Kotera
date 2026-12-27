@@ -11,7 +11,7 @@ Sarasa Mono SC 假设写，从未真实执行过，若干 fontTools API 用法�
 
 ## 输入与授权（判据①，逐条证据见 render/src/main/resources/fonts/LICENSE-Saitamaar.txt）
 
-- 源字体：语料 `eratw-画蛇添足版eratw4.980/font/Saitamaar.ttf`（只读，一字节不改）。
+- 源字体：语料 `kotera-画蛇添足版kotera4.980/font/Saitamaar.ttf`（只读，一字节不改）。
   语料内唯一可再分发的原件（授权定案：**公有领域**，作者本人仓 keage/Saitamaar 的 Licence 节
   原文 "Saitamaar is in the public domain."；前一波按契约错标成 OFL，f-license 路已纠正。
   TTF name 表本来就没有 13/14 许可证记录，与 PD 声明无冲突，且无 Reserved Font Name ⇒ 子集不必改名）。
@@ -65,7 +65,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ANDROID_ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 REPO_FONTS_DIR = os.path.join(ANDROID_ROOT, "render", "src", "main", "resources", "fonts")
-CORPUS_SOURCE = r"/nonexistent/work-root/eratw-画蛇添足版eratw4.980/font/Saitamaar.ttf"
+CORPUS_SOURCE = r"/nonexistent/work-root/kotera-画蛇添足版kotera4.980/font/Saitamaar.ttf"
 
 # 允许入库再分发的源字体文件名关键字（判据①）
 ALLOWED_SOURCE_HINTS = ("saitamaar",)

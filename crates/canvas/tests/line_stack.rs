@@ -94,7 +94,7 @@ fn stack_rows(c: &mut Canvas, w: u32, h: u32, size: f32, pitch: f32, debug: bool
 
 #[test]
 fn stacked_rows_do_not_overlap() {
-    let debug = std::env::var("ERATW_LINE_DEBUG").is_ok();
+    let debug = std::env::var("KOTERA_LINE_DEBUG").is_ok();
     for (w, h, label) in [(960u32, 540u32, "960x540"), (1280, 720, "1280x720")] {
         let Some(mut c) = headless(w, h) else { return };
         c.register_font("Sarasa Mono SC", font_bytes());

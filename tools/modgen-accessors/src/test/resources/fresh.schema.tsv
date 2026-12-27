@@ -1,4 +1,4 @@
-schema	com.eratw.port.modgen.accessors.generated	Fresh	family
+schema	com.kotera.port.modgen.accessors.generated	Fresh	family
 archetype	person
 field	AGE	INT	false
 field	display_name	STR	false

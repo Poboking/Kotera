@@ -23,7 +23,7 @@ pub struct KernelOutput {
 
 /// Kotlin 侧 CLI 入口（`tools/erbcc/build.gradle.kts:7` 的 `mainClass`，
 /// 也是 `compileCorpus` 任务 `doFirst` 里 `setArgs` 的同一个 main，见 `:84`）。
-pub const MAIN_CLASS: &str = "com.eratw.port.erbcc.MainKt";
+pub const MAIN_CLASS: &str = "com.kotera.port.erbcc.MainKt";
 
 /// classpath 档 1 的环境变量名（rust-gradle 路的产出方按这个名字写）。
 pub const CLASSPATH_ENV: &str = "ERBCC_CLASSPATH";
@@ -412,7 +412,7 @@ fn first_line(text: &str) -> &str {
     text.lines().find(|l| !l.trim().is_empty()).unwrap_or("(stderr 为空)")
 }
 
-/// 起 JVM 子进程跑 `com.eratw.port.erbcc.MainKt compile --corpus … --out … [--limit N]`，
+/// 起 JVM 子进程跑 `com.kotera.port.erbcc.MainKt compile --corpus … --out … [--limit N]`，
 /// 捕获 stdout/stderr 与退出码、计时。
 ///
 /// 口径要点：
@@ -485,7 +485,7 @@ fn decode_utf8(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// 「起一个 JVM 跑 `com.eratw.port.erbcc.MainKt <tail>`」的**单一入口**（RUST1 收口）。
+/// 「起一个 JVM 跑 `com.kotera.port.erbcc.MainKt <tail>`」的**单一入口**（RUST1 收口）。
 ///
 /// 存在理由：`cmd_symbols` 第一波为了不与 rust-audit 路抢 `kernel.rs`
 /// （契约 §7 硬约束 0）自带了一套同构启动器；本节收口后那条腿只交出 **自己的尾部**，
@@ -596,7 +596,7 @@ pub fn plan_audit(
     )
 }
 
-/// 起 JVM 子进程跑 `com.eratw.port.erbcc.MainKt audit --corpus … --game-root … --out … [选项]`，
+/// 起 JVM 子进程跑 `com.kotera.port.erbcc.MainKt audit --corpus … --game-root … --out … [选项]`，
 /// 捕获 stdout/stderr 与退出码、计时。
 ///
 /// 「什么算未绑定符号」的判定权**全在 kernel**（core-vm 运行期命名空间 × `SymbolUses` 使用点，
@@ -718,7 +718,7 @@ pub fn plan_roundtrip(
     )
 }
 
-/// 起 JVM 子进程跑 `com.eratw.port.erbcc.MainKt audit --corpus … --game-root … --out …
+/// 起 JVM 子进程跑 `com.kotera.port.erbcc.MainKt audit --corpus … --game-root … --out …
 /// --roundtrip [--artifact-dir D] [--limit N]`，捕获 stdout/stderr 与退出码、计时。
 ///
 /// **对账判据全在 kernel**：`SymbolLinkAudit.roundTrip`（`SymbolLinkAudit.kt:467-510`）做
@@ -753,9 +753,9 @@ pub fn roundtrip_via_jvm(
 // 上面收口的 compile / audit / roundtrip 三腿与 run_plan 一个字节没动。
 //
 // 为什么要有这条腿：`program.meta` 的判据只有一处权威 —— core-vm 的
-// `BootMetadata.read`（`core-vm/src/jvmMain/kotlin/com/eratw/port/core/loader/BootMetadata.kt:414-426`，
+// `BootMetadata.read`（`core-vm/src/jvmMain/kotlin/com/kotera/port/core/loader/BootMetadata.kt:414-426`，
 // 全文两趟状态机 `:1382-1818`）。Kotlin 的 `erbcc check` 在
-// `tools/erbcc/src/main/kotlin/com/eratw/port/erbcc/compile/ArtifactFreshness.kt:337`
+// `tools/erbcc/src/main/kotlin/com/kotera/port/erbcc/compile/ArtifactFreshness.kt:337`
 // 调它，读不过就折成 `META_UNREADABLE`（`:344-349`）、读过了才比 `program-sha256`
 // 折成 `META_STALE`（`:338-343`）。Rust 的 `freshness::read_meta_head` 只解头部三行
 // （它自己的 KDoc 就写了这条诚实声明），于是「头部三行之后坏掉」的侧车 Rust 放行、
@@ -806,7 +806,7 @@ pub fn plan_check(
     )
 }
 
-/// 起 JVM 子进程跑 `com.eratw.port.erbcc.MainKt check --corpus … --out …`，
+/// 起 JVM 子进程跑 `com.kotera.port.erbcc.MainKt check --corpus … --out …`，
 /// 把 stdout/stderr 与退出码、计时捞回来（本 crate 唯一的进程落点仍是 [run_plan]）。
 pub fn check_via_jvm(
     repo_root: &Path,

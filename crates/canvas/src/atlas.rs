@@ -211,7 +211,7 @@ impl Atlas {
         }
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("eratw-atlas-upload"),
+            label: Some("kotera-atlas-upload"),
         });
         for (page_idx, items) in buckets.into_iter().enumerate() {
             if items.is_empty() {
@@ -228,7 +228,7 @@ impl Atlas {
             }
             let size = total.max(4);
             let staging = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("eratw-atlas-staging"),
+                label: Some("kotera-atlas-staging"),
                 size,
                 usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
@@ -355,7 +355,7 @@ fn fits(page: &Page, size: u32, w: u32, h: u32) -> bool {
 
 fn new_page(device: &wgpu::Device, size: u32) -> Page {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("eratw-atlas-page"),
+        label: Some("kotera-atlas-page"),
         size: wgpu::Extent3d {
             width: size,
             height: size,

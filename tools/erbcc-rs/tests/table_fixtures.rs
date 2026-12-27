@@ -7,7 +7,7 @@
 //!
 //! 重新导出（在仓库根，一次一条）：
 //! `java -cp <erbcc classes>:<core-vm classes>:<kotlin-stdlib>:<coroutines> \
-//!   com.eratw.port.erbcc.MainKt dump-builtins --out tools/erbcc-rs/tests/data/builtins.tsv`
+//!   com.kotera.port.erbcc.MainKt dump-builtins --out tools/erbcc-rs/tests/data/builtins.tsv`
 
 use std::path::PathBuf;
 

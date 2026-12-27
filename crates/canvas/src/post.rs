@@ -158,7 +158,7 @@ impl PostChain {
     ///
     pub fn new(device: &wgpu::Device) -> Self {
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("eratw-post-sampler"),
+            label: Some("kotera-post-sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             address_mode_w: wgpu::AddressMode::ClampToEdge,
@@ -169,14 +169,14 @@ impl PostChain {
         });
         let (lut_tex, lut_view) = identity_lut(device);
         let params = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("eratw-post-params"),
+            label: Some("kotera-post-params"),
             size: std::mem::size_of::<PostParams>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
 
         let sample_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("eratw-post-sample-layout"),
+            label: Some("kotera-post-sample-layout"),
             entries: &[
                 uniform_entry(0),
                 texture_entry(1),
@@ -184,7 +184,7 @@ impl PostChain {
             ],
         });
         let composite_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("eratw-post-composite-layout"),
+            label: Some("kotera-post-composite-layout"),
             entries: &[
                 uniform_entry(0),
                 texture_entry(1),
@@ -204,12 +204,12 @@ impl PostChain {
         });
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("eratw-post-shader"),
+            label: Some("kotera-post-shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("post.wgsl").into()),
         });
         let sample_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("eratw-post-sample-pl"),
+                label: Some("kotera-post-sample-pl"),
                 bind_group_layouts: &[Some(&sample_layout)],
                 immediate_size: 0,
             });
@@ -223,7 +223,7 @@ impl PostChain {
             "fs_down_threshold",
             mip_format,
             None,
-            "eratw-post-down-threshold",
+            "kotera-post-down-threshold",
         );
         let pipe_down = fullscreen_pipeline(
             device,
@@ -232,7 +232,7 @@ impl PostChain {
             "fs_down",
             mip_format,
             None,
-            "eratw-post-down",
+            "kotera-post-down",
         );
         // 上采样是**加法**：目标里已有本级降采样结果，叠加后成为「本级 + 上一级」。
         let pipe_up = fullscreen_pipeline(
@@ -253,7 +253,7 @@ impl PostChain {
                     operation: wgpu::BlendOperation::Add,
                 },
             }),
-            "eratw-post-up",
+            "kotera-post-up",
         );
         Self {
             fx: PostFx::default(),
@@ -279,7 +279,7 @@ impl PostChain {
             return Err(format!("LUT 字节数 {} != {n}³×4 = {need}", rgba.len()));
         }
         let tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("eratw-post-lut"),
+            label: Some("kotera-post-lut"),
             size: wgpu::Extent3d {
                 width: n,
                 height: n,
@@ -329,7 +329,7 @@ impl PostChain {
             return;
         }
         let scene_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("eratw-post-scene"),
+            label: Some("kotera-post-scene"),
             size: wgpu::Extent3d {
                 width: w,
                 height: h,
@@ -354,7 +354,7 @@ impl PostChain {
             mw = (mw / 2).max(1);
             mh = (mh / 2).max(1);
             let tex = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("eratw-post-mip"),
+                label: Some("kotera-post-mip"),
                 size: wgpu::Extent3d {
                     width: mw,
                     height: mh,
@@ -380,7 +380,7 @@ impl PostChain {
             up_groups.push(self.sample_group(device, &mips[i + 1]));
         }
         let composite_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("eratw-post-composite"),
+            label: Some("kotera-post-composite"),
             layout: &self.composite_layout,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -417,7 +417,7 @@ impl PostChain {
 
     fn sample_group(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("eratw-post-sample"),
+            label: Some("kotera-post-sample"),
             layout: &self.sample_layout,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -442,11 +442,11 @@ impl PostChain {
             return;
         }
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("eratw-post-composite-shader"),
+            label: Some("kotera-post-composite-shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("post.wgsl").into()),
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("eratw-post-composite-pl"),
+            label: Some("kotera-post-composite-pl"),
             bind_group_layouts: &[Some(&self.composite_layout)],
             immediate_size: 0,
         });
@@ -457,7 +457,7 @@ impl PostChain {
             "fs_composite",
             format,
             None,
-            "eratw-post-composite",
+            "kotera-post-composite",
         );
         self.composites.insert(format, pipe);
     }
@@ -489,7 +489,7 @@ impl PostChain {
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("eratw-post-encoder"),
+            label: Some("kotera-post-encoder"),
         });
         let targets = self.targets.as_ref().expect("ensured");
         // 1) 场景 → scene_view
@@ -526,7 +526,7 @@ impl PostChain {
             .expect("composite pipeline ensured");
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("eratw-post-composite"),
+                label: Some("kotera-post-composite"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: target,
                     resolve_target: None,
@@ -644,7 +644,7 @@ fn fullscreen_pass(
     load: wgpu::LoadOp<wgpu::Color>,
 ) {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("eratw-post-pass"),
+        label: Some("kotera-post-pass"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: target,
             resolve_target: None,
@@ -680,7 +680,7 @@ fn identity_lut(device: &wgpu::Device) -> (wgpu::Texture, wgpu::TextureView) {
         }
     }
     let tex = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("eratw-post-lut"),
+        label: Some("kotera-post-lut"),
         size: wgpu::Extent3d {
             width: n,
             height: n,

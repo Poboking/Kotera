@@ -1,4 +1,4 @@
-//! eratw wgpu 画布核心（S0）。
+//! kotera wgpu 画布核心（S0）。
 //!
 //! 职责边界（CONTRACT-WGPU-RENDER §0）：
 //! - **只消费** FrameIR，不反向读 Kotlin 对象；
@@ -233,7 +233,7 @@ pub struct Canvas {
     /// surface 能力位（决定能否从后缓冲直接 `copy_texture_to_buffer` 截图）。
     surface_usages: wgpu::TextureUsages,
     present_mode: wgpu::PresentMode,
-    /// 期望最大在途帧数（`ERATW_WGPU_MAX_LATENCY`，默认 2 = 原值）。
+    /// 期望最大在途帧数（`KOTERA_WGPU_MAX_LATENCY`，默认 2 = 原值）。
     max_latency: u32,
     offscreen: Option<wgpu::Texture>,
     offscreen_view: Option<wgpu::TextureView>,
@@ -287,7 +287,7 @@ pub struct Canvas {
     /// 下次提交时抓一帧（`request_capture` 置位，`submit_inner` 消费）。
     capture_pending: bool,
     capture: Option<Capture>,
-    /// 最近一次 submit 的分段探针（仅 `ERATW_WGPU_PROBE` 开启时填充；默认全 0）。
+    /// 最近一次 submit 的分段探针（仅 `KOTERA_WGPU_PROBE` 开启时填充；默认全 0）。
     pub last_probe: probe::FrameProbe,
     pub last_stats: FrameStats,
 }
@@ -353,7 +353,7 @@ impl Canvas {
         .map_err(|e| format!("request_adapter: {e}"))?;
         let info = adapter.get_info();
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("eratw-canvas"),
+            label: Some("kotera-canvas"),
             required_features: compression_features(&adapter),
             required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
             ..Default::default()
@@ -386,7 +386,7 @@ impl Canvas {
         let policy = present_policy_from_env();
         let present_mode = pick_present_mode(policy.requested, &caps);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("eratw-canvas"),
+            label: Some("kotera-canvas"),
             required_features: compression_features(&adapter),
             required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
             ..Default::default()
@@ -436,7 +436,7 @@ impl Canvas {
         let policy = present_policy_from_env();
         let present_mode = pick_present_mode(policy.requested, &caps);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("eratw-canvas"),
+            label: Some("kotera-canvas"),
             required_features: compression_features(&adapter),
             required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
             ..Default::default()
@@ -465,7 +465,7 @@ impl Canvas {
     ) -> Result<Self, String> {
         let atlas = atlas::Atlas::new(&device, cfg.atlas_size, cfg.atlas_pages);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("eratw-atlas-sampler"),
+            label: Some("kotera-atlas-sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             address_mode_w: wgpu::AddressMode::ClampToEdge,
@@ -515,16 +515,16 @@ impl Canvas {
         ] {
             let (lin, pt): (&'static str, &'static str) = match suffix {
                 "clamp" => (
-                    "eratw-image-sampler-clamp",
-                    "eratw-image-sampler-clamp-point",
+                    "kotera-image-sampler-clamp",
+                    "kotera-image-sampler-clamp-point",
                 ),
                 "repeat" => (
-                    "eratw-image-sampler-repeat",
-                    "eratw-image-sampler-repeat-point",
+                    "kotera-image-sampler-repeat",
+                    "kotera-image-sampler-repeat-point",
                 ),
                 _ => (
-                    "eratw-image-sampler-mirror",
-                    "eratw-image-sampler-mirror-point",
+                    "kotera-image-sampler-mirror",
+                    "kotera-image-sampler-mirror-point",
                 ),
             };
             image_samplers_vec.push(make_image_sampler(lin, mode, false));
@@ -534,7 +534,7 @@ impl Canvas {
             unreachable!("image_samplers 恰好 6 档");
         };
         let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("eratw-bind-layout"),
+            label: Some("kotera-bind-layout"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
@@ -565,14 +565,14 @@ impl Canvas {
             ],
         });
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("eratw-globals"),
+            label: Some("kotera-globals"),
             size: 16,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         // group 1：帧内颜色矩阵表（只读 storage）。空表绑定 1-f32 dummy，避免 0 尺寸 buffer 校验。
         let matrix_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("eratw-matrix-layout"),
+            label: Some("kotera-matrix-layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
                 visibility: wgpu::ShaderStages::FRAGMENT,
@@ -585,13 +585,13 @@ impl Canvas {
             }],
         });
         let matrix_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("eratw-color-matrices"),
+            label: Some("kotera-color-matrices"),
             size: 4,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let matrix_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("eratw-matrix-group"),
+            label: Some("kotera-matrix-group"),
             layout: &matrix_layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
@@ -602,7 +602,7 @@ impl Canvas {
         // 位图字形走 Nearest（1:1 命中 texel），MSDF 走 Linear（距离场滤波才是连续函数）。
         let make_group = |view: &wgpu::TextureView, samp: &wgpu::Sampler| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("eratw-atlas-group"),
+                label: Some("kotera-atlas-group"),
                 layout: &bind_layout,
                 entries: &[
                     wgpu::BindGroupEntry {
@@ -632,11 +632,11 @@ impl Canvas {
             .collect();
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("eratw-shader"),
+            label: Some("kotera-shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("eratw-pipeline-layout"),
+            label: Some("kotera-pipeline-layout"),
             bind_group_layouts: &[Some(&bind_layout), Some(&matrix_layout)],
             immediate_size: 0,
         });
@@ -719,7 +719,7 @@ impl Canvas {
 
         let inst_cap = 4096u64;
         let inst_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("eratw-instances"),
+            label: Some("kotera-instances"),
             size: inst_cap * INST_STRIDE,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
@@ -788,7 +788,7 @@ impl Canvas {
 
     fn create_offscreen(&mut self) {
         let tex = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("eratw-offscreen"),
+            label: Some("kotera-offscreen"),
             size: wgpu::Extent3d {
                 width: self.width.max(1),
                 height: self.height.max(1),
@@ -1014,13 +1014,13 @@ impl Canvas {
         let bytes = bytemuck::cast_slice::<f32, u8>(&data);
         if total_f32 > self.matrix_len {
             self.matrix_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("eratw-color-matrices"),
+                label: Some("kotera-color-matrices"),
                 size: bytes.len() as u64,
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
             self.matrix_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("eratw-matrix-group"),
+                label: Some("kotera-matrix-group"),
                 layout: &self.matrix_layout,
                 entries: &[wgpu::BindGroupEntry {
                     binding: 0,
@@ -1521,7 +1521,7 @@ impl Canvas {
         if inst_bytes > self.inst_cap * INST_STRIDE {
             let need = (inst_bytes * 3 / 2).max(4096 * INST_STRIDE);
             self.inst_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("eratw-instances"),
+                label: Some("kotera-instances"),
                 size: need,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
@@ -1590,7 +1590,7 @@ impl Canvas {
                         let mut encoder =
                             self.device
                                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                                    label: Some("eratw-present-encoder"),
+                                    label: Some("kotera-present-encoder"),
                                 });
                         self.presenter.draw(
                             &self.queue,
@@ -1738,7 +1738,7 @@ impl Canvas {
             let mut encoder = self
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("eratw-encoder"),
+                    label: Some("kotera-encoder"),
                 });
             draw_instances(
                 &self.pipeline,
@@ -1872,7 +1872,7 @@ impl Canvas {
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let padded = unpadded.div_ceil(align) * align;
         let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("eratw-readback"),
+            label: Some("kotera-readback"),
             size: u64::from(padded) * u64::from(h),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
@@ -1880,7 +1880,7 @@ impl Canvas {
         let mut enc = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("eratw-readback-enc"),
+                label: Some("kotera-readback-enc"),
             });
         enc.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
@@ -1999,7 +1999,7 @@ fn instance_pipeline(
     format: wgpu::TextureFormat,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("eratw-pipeline"),
+        label: Some("kotera-pipeline"),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
@@ -2048,7 +2048,7 @@ fn instance_lcd_pipeline(
     format: wgpu::TextureFormat,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("eratw-pipeline-lcd"),
+        label: Some("kotera-pipeline-lcd"),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
@@ -2137,7 +2137,7 @@ fn draw_instances(
     stats: &mut FrameStats,
 ) {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("eratw-pass"),
+        label: Some("kotera-pass"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view,
             resolve_target: None,
@@ -2217,7 +2217,7 @@ fn compression_features(adapter: &wgpu::Adapter) -> wgpu::Features {
 /// 期望最大在途帧数缺省值（与 canvas 原值 `desired_maximum_frame_latency: 2` 一致）。
 const DEFAULT_MAX_LATENCY: u32 = 2;
 
-/// `ERATW_WGPU_PRESENT_MODE` / `ERATW_WGPU_MAX_LATENCY` 解析结果。
+/// `KOTERA_WGPU_PRESENT_MODE` / `KOTERA_WGPU_MAX_LATENCY` 解析结果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PresentPolicy {
     /// `None` = 未设置 / 空 / `auto` / `autovsync`：走原默认选择（零变化）；
@@ -2253,7 +2253,7 @@ fn parse_present_policy(
         "mailbox" => Some(wgpu::PresentMode::Mailbox),
         _ => {
             warnings.push(format!(
-                "ERATW_WGPU_PRESENT_MODE='{mode_text}' 非法（允许 auto|autovsync|autonovsync|\
+                "KOTERA_WGPU_PRESENT_MODE='{mode_text}' 非法（允许 auto|autovsync|autonovsync|\
                  fifo|fiforelaxed|immediate|mailbox），回退默认 AutoVsync 选择"
             ));
             None
@@ -2267,7 +2267,7 @@ fn parse_present_policy(
             Ok(n) if (1..=3).contains(&n) => n,
             _ => {
                 warnings.push(format!(
-                    "ERATW_WGPU_MAX_LATENCY='{latency_text}' 非法（允许 1..3），回退 {DEFAULT_MAX_LATENCY}"
+                    "KOTERA_WGPU_MAX_LATENCY='{latency_text}' 非法（允许 1..3），回退 {DEFAULT_MAX_LATENCY}"
                 ));
                 DEFAULT_MAX_LATENCY
             }
@@ -2283,8 +2283,8 @@ fn parse_present_policy(
 }
 
 fn present_policy_from_env() -> PresentPolicy {
-    let mode = std::env::var("ERATW_WGPU_PRESENT_MODE").ok();
-    let latency = std::env::var("ERATW_WGPU_MAX_LATENCY").ok();
+    let mode = std::env::var("KOTERA_WGPU_PRESENT_MODE").ok();
+    let latency = std::env::var("KOTERA_WGPU_MAX_LATENCY").ok();
     let (policy, warnings) = parse_present_policy(mode.as_deref(), latency.as_deref());
     for warning in &warnings {
         eprintln!("[canvas] warning: {warning}");
@@ -2395,7 +2395,7 @@ mod present_policy_tests {
         assert_eq!(policy.requested, None);
         assert_eq!(policy.max_latency, 2);
         assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("ERATW_WGPU_PRESENT_MODE='triple'"));
+        assert!(warnings[0].contains("KOTERA_WGPU_PRESENT_MODE='triple'"));
         assert!(warnings[0].contains("回退"));
     }
 
@@ -2415,7 +2415,7 @@ mod present_policy_tests {
             let (policy, warnings) = parse_present_policy(None, Some(raw));
             assert_eq!(policy.max_latency, 2, "raw={raw:?}");
             assert_eq!(warnings.len(), 1, "raw={raw:?}");
-            assert!(warnings[0].contains("ERATW_WGPU_MAX_LATENCY"));
+            assert!(warnings[0].contains("KOTERA_WGPU_MAX_LATENCY"));
         }
     }
 

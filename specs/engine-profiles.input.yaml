@@ -1,7 +1,7 @@
 # 引擎/语料身份的唯一手写权威（契约 CONTRACT-ENGCPL §4）。
 #
 # 本文件是 input；specs/engine-profiles.yaml 与
-# core-vm/src/main/kotlin/com/eratw/port/core/compat/EngineProfileData.kt 都是**生成物**，
+# core-vm/src/main/kotlin/com/kotera/port/core/compat/EngineProfileData.kt 都是**生成物**，
 # 由 `python devtools/gen_engine_profiles.py --emit-kotlin <kt>` 投影，禁止手改。
 #
 # schema v2（2026-12-01）在每个 engines.<id> 下加**可选** capabilities 段（命令 / 语法扩展 /
@@ -13,16 +13,16 @@
 # 但 Eremuera 是 unknown-fork(0.22, 无公开源码) —— 「IM 是某引擎扩展」属未证实叙事，
 # 因此 IM 不进任何引擎的 capabilities 轴（只进对账报告的非事实区）。
 #
-# 加一家 era 引擎 = 这里加一段 engines + 把参考树放到 <ERATW_ROOT>/reference/ 下；
+# 加一家 era 引擎 = 这里加一段 engines + 把参考树放到 <KOTERA_ROOT>/reference/ 下；
 # 换一份语料 = 改 corpora 段。两者都不需要改 python/Kotlin 源码。
 # 例外只有「产物里的段序」：engines 段的文件内顺序决定 references/registration 段的行序，
 # 不属于引擎身份事实；新增引擎若要落在非末尾位置，须同时登记
 # devtools/gen_engine_profiles.py 里的 _SOURCES_ORDER / _KOTLIN_ORDER 元组
 # （这两个元组只排段序，不含任何语义，事实一律在本文件）。
-schema: eratw.engine-profiles-input/v2
+schema: kotera.engine-profiles-input/v2
 
 # 引擎身份：一家引擎一段。字段：
-#   reference_dir  相对 <ERATW_ROOT>/reference/ 的 C# 树根
+#   reference_dir  相对 <KOTERA_ROOT>/reference/ 的 C# 树根
 #   registry       三份注册表（相对 reference_dir）
 #   kotlin         投影到 EngineProfileData 的常量前缀与 EngineFamily 名；无此键 = 不投影
 #   meta           版本/出处串，逐字进生成物的 sources 段
@@ -174,7 +174,7 @@ engines:
       path: 'reference/emuera-skia-4.981'
       version: '1824+v24+EMv18+EEv56+Skiav16'
       runtime: net8.0-windows
-      branch: 'eratw 4.981 snake (SkiaSharp)'
+      branch: 'kotera 4.981 snake (SkiaSharp)'
       version_anchor: 'reference/emuera-skia-4.981/CHANGELOG.md:11'
 
     # 能力面（v2）：见 SCHEMA-CONTRACT.md；未列名的名字 = 未宣称（不门控）。
@@ -237,14 +237,14 @@ targets:
 
 # 语料身份：语料版本一段。marker_file 是「认根」标记（相对语料根），null = 无标记只认目录名；
 # retired = 已退役（出包/装载不得默认选中）。
-# 2026-11-14 语料换代 261017→261111（蛇版官方仓 gitgud eratw-sub-modding 提交 278662ced，
+# 2026-11-14 语料换代 261017→261111（蛇版官方仓 gitgud kotera-sub-modding 提交 278662ced，
 # 2026-11-11 发行；磁盘 ERB/CSV 与仓树逐字节对账一致）：现行根换 261111，261017 转退役留档
 # （golden 基准采集根、回归对拍根仍指 261017，见 docs/golden-runbook.md）。两根同属
 # 引擎语义版 4.981（CorpusVersion.V4_981 不变、蛇版宿主同为 Skiav16 代），id 只区分内容日期。
 #
 # 2026-12-01 语料换代 261111→261116（上游 main 提交 5ff5a7758，2026-11-17 发行，
 # NOW_VERSION=20261116）：现行根换 261116，261111 转退役留档。**素材自 261116 起分仓**：
-# 上游把图片/音频/立绘映射拆到 `gitgud.io/dominare/eratw-resources`（分支 resources-clean，
+# 上游把图片/音频/立绘映射拆到 `gitgud.io/dominare/kotera-resources`（分支 resources-clean，
 # 锁文件 resources.lock 固定 commit 8e76751f / 4,482 文件 / 782.1 MiB），本仓语料根的
 # `resources/` 是该资源仓的整目录镜像（tools/sync_resources.py 口径，root 层骨架文件不入镜像）；
 # 发行包里的 `resources.pak` 单文件包本移植侧不读（引擎只认磁盘树）。
@@ -262,7 +262,7 @@ corpora:
     marker_file: 'ERB/DLC/AI对话补丁/对话调用.erb'
     retired: true
   V4_980:
-    root_dir: eratw-画蛇添足版eratw4.980
+    root_dir: kotera-画蛇添足版kotera4.980
     marker_file: null
     retired: true
 

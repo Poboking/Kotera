@@ -3,7 +3,7 @@
 
 一条命令跑完全部场景，产出 `parity-report.md` / `parity-report.json` / 每场景差异图。
 
-用法（在 eratw-android/ 下）：
+用法（在 kotera-android/ 下）：
 ```
 python tools/wgpu-parity/parity.py                     # 全部场景，两种字形来源
 python tools/wgpu-parity/parity.py --only s1,btn       # 只跑部分场景（s1/s2/s3/btn/btn-focus/btn-press）
@@ -34,10 +34,10 @@ from pathlib import Path
 
 from PIL import Image
 
-ROOT = Path(__file__).resolve().parents[2]  # eratw-android/
+ROOT = Path(__file__).resolve().parents[2]  # kotera-android/
 LAUNCHER = ROOT / "tools" / "wgpu-parity" / "build" / "install" / "wgpu-parity" / "bin"
 OUT_ROOT = ROOT.parent / ".tmp" / "parity"
-DESKTOP_ENV = "ERATW_DESKTOP_EXE"
+DESKTOP_ENV = "KOTERA_DESKTOP_EXE"
 TOLERANCE = 1
 RGBA_BPP = 4
 
@@ -85,9 +85,9 @@ def desktop_exe() -> Path:
         if p.is_file():
             return p
         sys.exit(f"{DESKTOP_ENV}={env} 不是文件")
-    # K11：旧 Rust crate `desktop`（bin `eratw-desktop`）已退役，FIR 离屏渲染迁到
-    # `eratw-tools` 的 `fir-render` bin（旗标兼容 --fir/--offscreen/--shot/--assets/--geom-out）。
-    # 环境变量名 ERATW_DESKTOP_EXE 保留（外部 CI/本机覆盖仍有效），值指向 fir-render 可执行文件。
+    # K11：旧 Rust crate `desktop`（bin `kotera-desktop`）已退役，FIR 离屏渲染迁到
+    # `kotera-tools` 的 `fir-render` bin（旗标兼容 --fir/--offscreen/--shot/--assets/--geom-out）。
+    # 环境变量名 KOTERA_DESKTOP_EXE 保留（外部 CI/本机覆盖仍有效），值指向 fir-render 可执行文件。
     for cand in [
 for cand in [
         ROOT / "crates" / "target" / "release" / "fir-render.exe",
@@ -97,7 +97,7 @@ for cand in [
     ]:
         if cand.is_file():
             return cand
-    sys.exit("找不到 fir-render（先 cargo build -p eratw-tools --bin fir-render --release，或用 ERATW_DESKTOP_EXE 指定）")
+    sys.exit("找不到 fir-render（先 cargo build -p kotera-tools --bin fir-render --release，或用 KOTERA_DESKTOP_EXE 指定）")
 
 
 def build_tool() -> None:

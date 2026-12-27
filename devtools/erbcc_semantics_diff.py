@@ -8,12 +8,12 @@
 
 用法（在仓根或任意目录，脚本自己找路径）：
 
-    python eratw-android/devtools/erbcc_semantics_diff.py all
-    python eratw-android/devtools/erbcc_semantics_diff.py upper sjis cmp float
-    python eratw-android/devtools/erbcc_semantics_diff.py upper --regen-patch
+    python kotera-android/devtools/erbcc_semantics_diff.py all
+    python kotera-android/devtools/erbcc_semantics_diff.py upper sjis cmp float
+    python kotera-android/devtools/erbcc_semantics_diff.py upper --regen-patch
 
 环境：
-- JDK：优先 `JAVA_HOME`，否则 `<ERATW_ROOT>/.tooling/jdk-17.0.20.1+1`；机器上若已建 ASCII
+- JDK：优先 `JAVA_HOME`，否则 `<KOTERA_ROOT>/.tooling/jdk-17.0.20.1+1`；机器上若已建 ASCII
   junction（`/nonexistent/work-root/jdk17`）也认。
 - Rust：`cargo` 在 PATH（rustup shim）；首次拉依赖需要走 Clash（见 AGENTS §1.1）。
 - javac 必须显式 `-encoding UTF-8`：Windows 默认 platform encoding 是 GBK，源码里的中文

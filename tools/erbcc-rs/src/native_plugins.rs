@@ -26,11 +26,11 @@ use std::path::Path;
 
 use crate::types::{ErbccError, Outcome};
 
-/// 账本相对仓库根的路径（`find_repo_root` 的根 = 含 `core-vm/` 的 `eratw-android`）。
+/// 账本相对仓库根的路径（`find_repo_root` 的根 = 含 `core-vm/` 的 `kotera-android`）。
 pub const LEDGER_REL: &str = "specs/native-plugins.input.yaml";
 
 /// 认可的 schema 版本（`specs/native-plugins.input.yaml:31`）。
-pub const SCHEMA: &str = "eratw.native-plugins-input/v2";
+pub const SCHEMA: &str = "kotera.native-plugins-input/v2";
 
 /// 账本投影：启用顺序 = YAML 记录序；覆盖表 = 启用插件按记录序拼接。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -354,7 +354,7 @@ mod tests {
     use super::*;
 
     const SAMPLE: &str = r#"# 注释
-schema: eratw.native-plugins-input/v2
+schema: kotera.native-plugins-input/v2
 
 plugins:
   - id: ai-chat
@@ -391,17 +391,17 @@ plugins:
 
     #[test]
     fn rejects_unknown_top_level() {
-        assert!(parse("schema: eratw.native-plugins-input/v2\nplugins:\n  - id: a\n    enabled: true\nextra: 1\n").is_err());
+        assert!(parse("schema: kotera.native-plugins-input/v2\nplugins:\n  - id: a\n    enabled: true\nextra: 1\n").is_err());
     }
 
     #[test]
     fn rejects_missing_enabled() {
-        assert!(parse("schema: eratw.native-plugins-input/v2\nplugins:\n  - id: a\n").is_err());
+        assert!(parse("schema: kotera.native-plugins-input/v2\nplugins:\n  - id: a\n").is_err());
     }
 
     #[test]
     fn rejects_duplicate_override_across_enabled() {
-        let t = "schema: eratw.native-plugins-input/v2\nplugins:\n  - id: a\n    enabled: true\n    constOverrides:\n      K: 'v'\n  - id: b\n    enabled: true\n    constOverrides:\n      K: 'w'\n";
+        let t = "schema: kotera.native-plugins-input/v2\nplugins:\n  - id: a\n    enabled: true\n    constOverrides:\n      K: 'v'\n  - id: b\n    enabled: true\n    constOverrides:\n      K: 'w'\n";
         assert!(parse(t).is_err());
     }
 

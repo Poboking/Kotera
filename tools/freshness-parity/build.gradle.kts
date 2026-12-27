@@ -20,7 +20,7 @@ dependencies {
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)
     // P1-1（TASKBOOK-ERBCGATE3 §1）：FreshnessParityTest / FreshnessKernelNailTest 的
-    // `import com.eratw.port.core.Version` 落在 :core-vm —— 测试面显式挂，主源集保持零依赖。
+    // `import com.kotera.port.core.Version` 落在 :core-vm —— 测试面显式挂，主源集保持零依赖。
     testImplementation(project(":core-vm"))
     // FreshnessParityTest 的 erbcc 侧读数：ArtifactFreshness.check + KIND_MAP。
     testImplementation(project(":tools:erbcc"))
@@ -29,7 +29,7 @@ dependencies {
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
     // parity 套要跑 erbcc 的合成语料编译（ArtifactFreshnessTest 同款装置），默认 512m 会 OOM：
-    // 与 :tools:erbcc 同口径给 3g；ERATW_* 语料 env 由发起方显式 export（AGENTS §5）。
+    // 与 :tools:erbcc 同口径给 3g；KOTERA_* 语料 env 由发起方显式 export（AGENTS §5）。
     maxHeapSize = "3g"
-    System.getenv().filterKeys { it.startsWith("ERATW_") }.forEach { (k, v) -> environment(k, v) }
+    System.getenv().filterKeys { it.startsWith("KOTERA_") }.forEach { (k, v) -> environment(k, v) }
 }

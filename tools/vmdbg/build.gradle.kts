@@ -7,7 +7,7 @@ plugins {
 }
 
 application {
-    mainClass.set("com.eratw.port.vmdbg.MainKt")
+    mainClass.set("com.kotera.port.vmdbg.MainKt")
 }
 
 kotlin {
@@ -47,22 +47,22 @@ dependencies {
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
-    // 单测全部用合成 mini 语料（临时目录），不依赖 ERATW_* 环境变量、不依赖真语料；
+    // 单测全部用合成 mini 语料（临时目录），不依赖 KOTERA_* 环境变量、不依赖真语料；
     // 环境透传只为了与本仓其他工具模块同款（变量缺失时用例照常全跑，不做 Assumptions 跳过）。
     maxHeapSize = "1g"
-    System.getenv().filterKeys { it.startsWith("ERATW_") }.forEach { (k, v) -> environment(k, v) }
+    System.getenv().filterKeys { it.startsWith("KOTERA_") }.forEach { (k, v) -> environment(k, v) }
 }
 
 // 桌面冷启链路分段量测（task-1 读源）。口径照 :core-vm:erbcBootProfile（core-vm/build.gradle.kts）：
 // 走 test runtimeClasspath（BootChainProfile 在 src/test 下，与 :core-vm 的探针同规格），
-// 6g 堆（361 MiB erbc + 58 MiB 侧车 + SQL 图距离），ERATW_* 环境变量显式透传（缺了探针自己报错，不静默）。
+// 6g 堆（361 MiB erbc + 58 MiB 侧车 + SQL 图距离），KOTERA_* 环境变量显式透传（缺了探针自己报错，不静默）。
 tasks.register<JavaExec>("bootChainProfile") {
     group = "verification"
     description = "桌面冷启链路分段量测（真 SQLite + TITLE→QOL_DB_INIT→建图链；非 ART 绝对值，段间比例判据）"
-    mainClass.set("com.eratw.port.vmdbg.BootChainProfileKt")
+    mainClass.set("com.kotera.port.vmdbg.BootChainProfileKt")
     classpath(sourceSets["test"].runtimeClasspath)
     maxHeapSize = "6g"
-    System.getenv().filterKeys { it.startsWith("ERATW_") }.forEach { (k, v) -> environment(k, v) }
+    System.getenv().filterKeys { it.startsWith("KOTERA_") }.forEach { (k, v) -> environment(k, v) }
 }
 
 distributions {
@@ -76,11 +76,11 @@ distributions {
 tasks.register<JavaExec>("qolSeedDb") {
     group = "verification"
     description = "生成预置 qol_data.db 种子库"
-    mainClass.set("com.eratw.port.vmdbg.QolSeedDbBuilderKt")
+    mainClass.set("com.kotera.port.vmdbg.QolSeedDbBuilderKt")
     classpath(sourceSets["main"].runtimeClasspath)
     maxHeapSize = "6g"
-    System.getenv().filterKeys { it.startsWith("ERATW_") }.forEach { (k, v) -> environment(k, v) }
-    val seedDbOut = providers.gradleProperty("eratwSeedDbOut").orNull
+    System.getenv().filterKeys { it.startsWith("KOTERA_") }.forEach { (k, v) -> environment(k, v) }
+    val seedDbOut = providers.gradleProperty("koteraSeedDbOut").orNull
         ?: rootProject.layout.buildDirectory.file("qol-seed/qol_data.db").get().asFile.absolutePath
-    environment("ERATW_SEED_DB_OUT", seedDbOut)
+    environment("KOTERA_SEED_DB_OUT", seedDbOut)
 }

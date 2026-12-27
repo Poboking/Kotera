@@ -1,21 +1,21 @@
-//! 跨平台宿主 C ABI v2（`eratw_host.h`）的 Rust 实现。
+//! 跨平台宿主 C ABI v2（`kotera_host.h`）的 Rust 实现。
 //!
 //! # 边界
 //!
-//! 桌面、Android、iOS、鸿蒙及后续平台**只**通过这一组 `eratw_host_*` 符号调渲染宿主；
+//! 桌面、Android、iOS、鸿蒙及后续平台**只**通过这一组 `kotera_host_*` 符号调渲染宿主；
 //! C ABI 不含帧内容语义 —— 帧内容仍是 FrameIR v4 字节，逐帧只解码不解释。
 //!
-//! - 句柄 `EratwHost` 不透明；句柄内互斥，所以全部入口可从任意线程调用。
+//! - 句柄 `KoteraHost` 不透明；句柄内互斥，所以全部入口可从任意线程调用。
 //! - 除 `last_error` 外的成功调用清空实例错误；失败把原因写进实例错误（线程局部兜底给
 //!   `last_error(NULL)`，用于 `create` 失败这种还没有句柄的路径）。
-//! - 每个入口 `catch_unwind`：panic 不跨 FFI，统一映射成 `ERATW_E_PANIC`。
+//! - 每个入口 `catch_unwind`：panic 不跨 FFI，统一映射成 `KOTERA_E_PANIC`。
 //! - 输入只做透传：命中/按钮写回/焦点全在平台壳层与 VM，本层不复制任何语义。
 //!
 //! # 与旧 `desktop-ffi` 的关系
 //!
 //! 旧 crate 已删除（不留双轨）。v2 把「离屏 / 窗口」从两个构造函数收敛成一份
-//! [`EratwSurfaceDesc`]，并补齐 Android 侧所需的统计、文本几何、资源带与后处理入口，
-//! 语义蓝本是旧 `desktop-ffi` 与 `android-jni` 两处的合集（两处不一致处以 `eratw_host.h` 为准）。
+//! [`KoteraSurfaceDesc`]，并补齐 Android 侧所需的统计、文本几何、资源带与后处理入口，
+//! 语义蓝本是旧 `desktop-ffi` 与 `android-jni` 两处的合集（两处不一致处以 `kotera_host.h` 为准）。
 
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void, CString};
@@ -46,16 +46,16 @@ fn set_static_error(msg: &str) {
 /// 返回码的符号名，只用于错误文案（调用方拿到的仍是码本身）。
 pub fn code_name(code: i32) -> &'static str {
     match code {
-        ERATW_OK => "ERATW_OK",
-        ERATW_E_INVALID_ARG => "ERATW_E_INVALID_ARG",
-        ERATW_E_INVALID_HANDLE => "ERATW_E_INVALID_HANDLE",
-        ERATW_E_DECODE => "ERATW_E_DECODE",
-        ERATW_E_PANIC => "ERATW_E_PANIC",
-        ERATW_E_UNSUPPORTED => "ERATW_E_UNSUPPORTED",
-        ERATW_E_SURFACE => "ERATW_E_SURFACE",
-        ERATW_E_BUSY => "ERATW_E_BUSY",
-        ERATW_E_LIMIT => "ERATW_E_LIMIT",
-        _ => "ERATW_E_UNKNOWN",
+        KOTERA_OK => "KOTERA_OK",
+        KOTERA_E_INVALID_ARG => "KOTERA_E_INVALID_ARG",
+        KOTERA_E_INVALID_HANDLE => "KOTERA_E_INVALID_HANDLE",
+        KOTERA_E_DECODE => "KOTERA_E_DECODE",
+        KOTERA_E_PANIC => "KOTERA_E_PANIC",
+        KOTERA_E_UNSUPPORTED => "KOTERA_E_UNSUPPORTED",
+        KOTERA_E_SURFACE => "KOTERA_E_SURFACE",
+        KOTERA_E_BUSY => "KOTERA_E_BUSY",
+        KOTERA_E_LIMIT => "KOTERA_E_LIMIT",
+        _ => "KOTERA_E_UNKNOWN",
     }
 }
 
@@ -80,7 +80,7 @@ impl Fail {
 ///
 /// `body` 里**不许**在持锁期间调用外部回调（`dispatch_input` 因此先取回调再放锁）。
 fn accomplish<T>(
-    host: Option<&EratwHost>,
+    host: Option<&KoteraHost>,
     name: &str,
     body: impl FnOnce() -> Result<T, Fail>,
 ) -> Result<T, Fail> {
@@ -98,7 +98,7 @@ fn accomplish<T>(
             Err(f)
         }
         Err(_) => {
-            let f = Fail::new(ERATW_E_PANIC, format!("panic in {name}"));
+            let f = Fail::new(KOTERA_E_PANIC, format!("panic in {name}"));
             if let Some(h) = host {
                 h.set_error(&f.msg);
             }
@@ -111,10 +111,10 @@ fn accomplish<T>(
 // 句柄
 // ---------------------------------------------------------------------------
 
-/// 已注册的输入回调；`user` 存成整数以免裸指针把 `EratwHost` 拖成非 `Send`。
+/// 已注册的输入回调；`user` 存成整数以免裸指针把 `KoteraHost` 拖成非 `Send`。
 #[derive(Clone, Copy)]
 struct InputSlot {
-    cb: EratwInputCallback,
+    cb: KoteraInputCallback,
     user: usize,
 }
 
@@ -142,14 +142,14 @@ struct HostProbe {
 }
 
 /// 宿主句柄。除 `destroy` 外全部入口只借用它。
-pub struct EratwHost {
+pub struct KoteraHost {
     kind: u32,
     inner: Mutex<Inner>,
     /// 只对 `ANDROID_NATIVE_WINDOW` 非零：`ANativeWindow*`，destroy 时 release。
     owned_window: usize,
 }
 
-impl EratwHost {
+impl KoteraHost {
     fn lock(&self) -> MutexGuard<'_, Inner> {
         // 中毒继续用：持锁期间的 panic 已被 accomplish 捕获，数据仍然自洽。
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
@@ -167,7 +167,7 @@ impl EratwHost {
     }
 }
 
-impl Drop for EratwHost {
+impl Drop for KoteraHost {
     fn drop(&mut self) {
         // 画布必须先于 ANativeWindow 消失：wgpu 只存句柄值、不接管引用计数。
         if let Ok(inner) = self.inner.get_mut() {
@@ -202,12 +202,12 @@ unsafe fn android_window_release(_window: *mut c_void) {}
 // 创建 / 销毁
 // ---------------------------------------------------------------------------
 
-/// 建宿主。失败返回 NULL，原因取 `eratw_host_last_error(NULL)`（线程局部）。
+/// 建宿主。失败返回 NULL，原因取 `kotera_host_last_error(NULL)`（线程局部）。
 ///
 /// # Safety
-/// `desc` 必须是调用方填好的 [`EratwSurfaceDesc`]，且 `struct_size` 声明的字节数可读。
+/// `desc` 必须是调用方填好的 [`KoteraSurfaceDesc`]，且 `struct_size` 声明的字节数可读。
 #[no_mangle]
-pub unsafe extern "C" fn eratw_host_create(desc: *const EratwSurfaceDesc) -> *mut EratwHost {
+pub unsafe extern "C" fn kotera_host_create(desc: *const KoteraSurfaceDesc) -> *mut KoteraHost {
     match catch_unwind(AssertUnwindSafe(|| create_inner(desc))) {
         Ok(Ok(p)) => p,
         Ok(Err(f)) => {
@@ -215,37 +215,37 @@ pub unsafe extern "C" fn eratw_host_create(desc: *const EratwSurfaceDesc) -> *mu
             std::ptr::null_mut()
         }
         Err(_) => {
-            set_static_error(&format!("{}: panic in eratw_host_create", code_name(ERATW_E_PANIC)));
+            set_static_error(&format!("{}: panic in kotera_host_create", code_name(KOTERA_E_PANIC)));
             std::ptr::null_mut()
         }
     }
 }
 
-unsafe fn create_inner(desc: *const EratwSurfaceDesc) -> Result<*mut EratwHost, Fail> {
+unsafe fn create_inner(desc: *const KoteraSurfaceDesc) -> Result<*mut KoteraHost, Fail> {
     let Some(d) = desc.as_ref() else {
-        return Err(Fail::new(ERATW_E_INVALID_ARG, "surface desc 为空"));
+        return Err(Fail::new(KOTERA_E_INVALID_ARG, "surface desc 为空"));
     };
     let struct_size = d.struct_size as usize;
-    if struct_size < ERATW_SURFACE_DESC_PREFIX {
+    if struct_size < KOTERA_SURFACE_DESC_PREFIX {
         return Err(Fail::new(
-            ERATW_E_INVALID_ARG,
-            format!("struct_size {struct_size} 小于已知前缀 {ERATW_SURFACE_DESC_PREFIX}"),
+            KOTERA_E_INVALID_ARG,
+            format!("struct_size {struct_size} 小于已知前缀 {KOTERA_SURFACE_DESC_PREFIX}"),
         ));
     }
-    if d.abi_version >> 16 != ERATW_HOST_ABI_MAJOR {
+    if d.abi_version >> 16 != KOTERA_HOST_ABI_MAJOR {
         return Err(Fail::new(
-            ERATW_E_INVALID_ARG,
-            format!("abi_version 0x{:08X} 的 major 不是 {ERATW_HOST_ABI_MAJOR}", d.abi_version),
+            KOTERA_E_INVALID_ARG,
+            format!("abi_version 0x{:08X} 的 major 不是 {KOTERA_HOST_ABI_MAJOR}", d.abi_version),
         ));
     }
     if d.width_px == 0 || d.height_px == 0 {
         return Err(Fail::new(
-            ERATW_E_INVALID_ARG,
+            KOTERA_E_INVALID_ARG,
             format!("surface 尺寸非法：{}x{}", d.width_px, d.height_px),
         ));
     }
     // 尾部字段只在调用方声明覆盖它们时才读（更小的 struct_size 视为 NULL）。
-    let has_tail = struct_size >= size_of::<EratwSurfaceDesc>();
+    let has_tail = struct_size >= size_of::<KoteraSurfaceDesc>();
     let (window, display) = if has_tail {
         (d.window, d.display)
     } else {
@@ -253,18 +253,18 @@ unsafe fn create_inner(desc: *const EratwSurfaceDesc) -> Result<*mut EratwHost, 
     };
     let (w, h) = (d.width_px, d.height_px);
     let (canvas, owned_window) = match d.kind {
-        ERATW_SURFACE_OFFSCREEN => (Canvas::headless(CanvasConfig::new(w, h)), 0usize),
-        ERATW_SURFACE_WIN32 => build_win32(window, display, w, h)?,
-        ERATW_SURFACE_ANDROID_NATIVE_WINDOW => build_android(window, w, h)?,
+        KOTERA_SURFACE_OFFSCREEN => (Canvas::headless(CanvasConfig::new(w, h)), 0usize),
+        KOTERA_SURFACE_WIN32 => build_win32(window, display, w, h)?,
+        KOTERA_SURFACE_ANDROID_NATIVE_WINDOW => build_android(window, w, h)?,
         other => {
             return Err(Fail::new(
-                ERATW_E_UNSUPPORTED,
+                KOTERA_E_UNSUPPORTED,
                 format!("不支持的 surface kind {other}（本轮只有 OFFSCREEN / WIN32 / ANDROID）"),
             ))
         }
     };
-    let canvas = canvas.map_err(|e| Fail::new(ERATW_E_SURFACE, format!("建 surface 画布失败: {e}")))?;
-    let host = Box::new(EratwHost {
+    let canvas = canvas.map_err(|e| Fail::new(KOTERA_E_SURFACE, format!("建 surface 画布失败: {e}")))?;
+    let host = Box::new(KoteraHost {
         kind: d.kind,
         inner: Mutex::new(Inner {
             canvas: Some(canvas),
@@ -291,7 +291,7 @@ fn build_win32(
     use wgpu::rwh::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
 
     let hwnd = NonZeroIsize::new(window as isize)
-        .ok_or_else(|| Fail::new(ERATW_E_INVALID_ARG, "WIN32 surface 的 window 句柄为空"))?;
+        .ok_or_else(|| Fail::new(KOTERA_E_INVALID_ARG, "WIN32 surface 的 window 句柄为空"))?;
     let mut wh = Win32WindowHandle::new(hwnd);
     if !display.is_null() {
         // HWND / HINSTANCE 不转移所有权，宿主只借用。
@@ -312,7 +312,7 @@ fn build_win32(
     _w: u32,
     _h: u32,
 ) -> Result<(Result<Canvas, String>, usize), Fail> {
-    Err(Fail::new(ERATW_E_UNSUPPORTED, "WIN32 surface 仅 Windows 可用"))
+    Err(Fail::new(KOTERA_E_UNSUPPORTED, "WIN32 surface 仅 Windows 可用"))
 }
 
 #[cfg(target_os = "android")]
@@ -326,7 +326,7 @@ fn build_android(
     };
 
     let non_null = std::ptr::NonNull::new(window)
-        .ok_or_else(|| Fail::new(ERATW_E_INVALID_ARG, "ANDROID_NATIVE_WINDOW 的 window 为空"))?;
+        .ok_or_else(|| Fail::new(KOTERA_E_INVALID_ARG, "ANDROID_NATIVE_WINDOW 的 window 为空"))?;
     let canvas = Canvas::from_raw_handle(
         CanvasConfig::new(w, h),
         RawWindowHandle::AndroidNdk(AndroidNdkWindowHandle::new(non_null.cast())),
@@ -343,14 +343,14 @@ fn build_android(
     _h: u32,
 ) -> Result<(Result<Canvas, String>, usize), Fail> {
     Err(Fail::new(
-        ERATW_E_UNSUPPORTED,
+        KOTERA_E_UNSUPPORTED,
         "ANDROID_NATIVE_WINDOW surface 仅 android target 可用",
     ))
 }
 
 /// 释放宿主。NULL 空操作；同句柄二次 destroy 是 UB（调用方只释放一次）。
 #[no_mangle]
-pub unsafe extern "C" fn eratw_host_destroy(host: *mut EratwHost) {
+pub unsafe extern "C" fn kotera_host_destroy(host: *mut KoteraHost) {
     if host.is_null() {
         return;
     }
@@ -363,21 +363,21 @@ pub unsafe extern "C" fn eratw_host_destroy(host: *mut EratwHost) {
 
 /// `(major << 16) | minor` — 当前 `0x00020000`。
 #[no_mangle]
-pub extern "C" fn eratw_host_abi_version() -> u32 {
-    ERATW_HOST_ABI_VERSION
+pub extern "C" fn kotera_host_abi_version() -> u32 {
+    KOTERA_HOST_ABI_VERSION
 }
 
 static VERSION_STRING: &[u8] = b"2.0\0";
 
 /// `"2.0"`（NUL 结尾的静态字节，不需释放）。
 #[no_mangle]
-pub extern "C" fn eratw_host_abi_version_string() -> *const c_char {
+pub extern "C" fn kotera_host_abi_version_string() -> *const c_char {
     VERSION_STRING.as_ptr().cast()
 }
 
 /// 最近一次错误（UTF-8、NUL 结尾）。`host == NULL` 读线程局部的创建/静态错误。
 #[no_mangle]
-pub unsafe extern "C" fn eratw_host_last_error(host: *const EratwHost) -> *const c_char {
+pub unsafe extern "C" fn kotera_host_last_error(host: *const KoteraHost) -> *const c_char {
     match host.as_ref() {
         Some(h) => h.lock().last_error.as_ptr(),
         None => STATIC_ERROR.with(|slot| slot.borrow().as_ptr()),
@@ -386,7 +386,7 @@ pub unsafe extern "C" fn eratw_host_last_error(host: *const EratwHost) -> *const
 
 /// 最近一次错误的字节长度（不含 NUL）。0 = 无错误。
 #[no_mangle]
-pub unsafe extern "C" fn eratw_host_last_error_len(host: *const EratwHost) -> u32 {
+pub unsafe extern "C" fn kotera_host_last_error_len(host: *const KoteraHost) -> u32 {
     match host.as_ref() {
         Some(h) => h.lock().last_error.as_bytes().len() as u32,
         None => STATIC_ERROR.with(|slot| slot.borrow().as_bytes().len() as u32),
@@ -409,33 +409,33 @@ pub unsafe extern "C" fn eratw_host_last_error_len(host: *const EratwHost) -> u3
 /// # Safety
 /// `family` / `ttf` 必须各自指向声明长度的可读内存。
 #[no_mangle]
-pub unsafe extern "C" fn eratw_host_register_font(
-    host: *mut EratwHost,
+pub unsafe extern "C" fn kotera_host_register_font(
+    host: *mut KoteraHost,
     family: *const u8,
     family_len: usize,
     ttf: *const u8,
     ttf_len: usize,
 ) -> i32 {
     let Some(h) = host.as_ref() else {
-        return ERATW_E_INVALID_HANDLE;
+        return KOTERA_E_INVALID_HANDLE;
     };
-    let r = accomplish(Some(h), "eratw_host_register_font", || {
+    let r = accomplish(Some(h), "kotera_host_register_font", || {
         if family.is_null() || (ttf.is_null() && ttf_len != 0) {
-            return Err(Fail::new(ERATW_E_INVALID_ARG, "family/ttf 入参为空"));
+            return Err(Fail::new(KOTERA_E_INVALID_ARG, "family/ttf 入参为空"));
         }
         if ttf_len == 0 {
-            return Err(Fail::new(ERATW_E_INVALID_ARG, "字体字节为空"));
+            return Err(Fail::new(KOTERA_E_INVALID_ARG, "字体字节为空"));
         }
         // 解码在锁外：family 是 UTF-8 文本，ttf 是大块载荷，都不该压着渲染线程。
         let family = std::str::from_utf8(unsafe { std::slice::from_raw_parts(family, family_len) })
-            .map_err(|e| Fail::new(ERATW_E_INVALID_ARG, format!("字体 family 不是 UTF-8: {e}")))?
+            .map_err(|e| Fail::new(KOTERA_E_INVALID_ARG, format!("字体 family 不是 UTF-8: {e}")))?
             .to_owned();
         let bytes = unsafe { std::slice::from_raw_parts(ttf, ttf_len) }.to_vec();
         let mut inner = h.lock();
         let canvas = inner
             .canvas
             .as_mut()
-            .ok_or_else(|| Fail::new(ERATW_E_INVALID_HANDLE, "画布已销毁"))?;
+            .ok_or_else(|| Fail::new(KOTERA_E_INVALID_HANDLE, "画布已销毁"))?;
         Ok((canvas.register_font(&family, bytes) & 0x7fff_ffff) as i32)
     });
     match r {
@@ -450,28 +450,28 @@ pub unsafe extern "C" fn eratw_host_register_font(
 /// # Safety
 /// `bundle` 必须指向 `len` 字节可读内存；`out_counts` 非空时必须可写 3 个 `u32`。
 #[no_mangle]
-pub unsafe extern "C" fn eratw_host_upload_assets(
-    host: *mut EratwHost,
+pub unsafe extern "C" fn kotera_host_upload_assets(
+    host: *mut KoteraHost,
     bundle: *const u8,
     len: usize,
     out_counts: *mut u32,
 ) -> i32 {
     let Some(h) = host.as_ref() else {
-        return ERATW_E_INVALID_HANDLE;
+        return KOTERA_E_INVALID_HANDLE;
     };
-    let r = accomplish(Some(h), "eratw_host_upload_assets", || {
+    let r = accomplish(Some(h), "kotera_host_upload_assets", || {
         if bundle.is_null() {
-            return Err(Fail::new(ERATW_E_INVALID_ARG, "资源带指针为空"));
+            return Err(Fail::new(KOTERA_E_INVALID_ARG, "资源带指针为空"));
         }
         let raw = unsafe { std::slice::from_raw_parts(bundle, len) };
         let decoded = frame_ir::AssetBundle::decode(raw)
-            .map_err(|e| Fail::new(ERATW_E_DECODE, format!("AssetBundle 解码失败: {e}")))?;
+            .map_err(|e| Fail::new(KOTERA_E_DECODE, format!("AssetBundle 解码失败: {e}")))?;
         let (uploaded, skipped, rejected) = {
             let mut inner = h.lock();
             let canvas = inner
                 .canvas
                 .as_mut()
-                .ok_or_else(|| Fail::new(ERATW_E_INVALID_HANDLE, "画布已销毁"))?;
+                .ok_or_else(|| Fail::new(KOTERA_E_INVALID_HANDLE, "画布已销毁"))?;
             canvas.upload_assets(&decoded)
         };
         if !out_counts.is_null() {
@@ -484,7 +484,7 @@ pub unsafe extern "C" fn eratw_host_upload_assets(
         Ok(())
     });
     match r {
-        Ok(()) => ERATW_OK,
+        Ok(()) => KOTERA_OK,
         Err(f) => f.code,
     }
 }
@@ -495,19 +495,19 @@ pub unsafe extern "C" fn eratw_host_upload_assets(
 /// # Safety
 /// `ktx2` 必须指向 `len` 字节可读内存。
 #[no_mangle]
-pub unsafe extern "C" fn eratw_host_upload_ktx2(
-    host: *mut EratwHost,
+pub unsafe extern "C" fn kotera_host_upload_ktx2(
+    host: *mut KoteraHost,
     handle: u64,
     generation: u32,
     ktx2: *const u8,
     len: usize,
 ) -> i32 {
     let Some(h) = host.as_ref() else {
-        return ERATW_E_INVALID_HANDLE;
+        return KOTERA_E_INVALID_HANDLE;
     };
-    let r = accomplish(Some(h), "eratw_host_upload_ktx2", || {
+    let r = accomplish(Some(h), "kotera_host_upload_ktx2", || {
         if ktx2.is_null() {
-            return Err(Fail::new(ERATW_E_INVALID_ARG, "ktx2 指针为空"));
+            return Err(Fail::new(KOTERA_E_INVALID_ARG, "ktx2 指针为空"));
         }
         let bytes = unsafe { std::slice::from_raw_parts(ktx2, len) };
         // 带外纹理只有句柄跨 ABI；名字用于 Canvas 内部日志，不参与寻址。
@@ -516,7 +516,7 @@ pub unsafe extern "C" fn eratw_host_upload_ktx2(
         let canvas = inner
             .canvas
             .as_mut()
-            .ok_or_else(|| Fail::new(ERATW_E_INVALID_HANDLE, "画布已销毁"))?;
+            .ok_or_else(|| Fail::new(KOTERA_E_INVALID_HANDLE, "画布已销毁"))?;
         canvas
             .upload_ktx2(
                 &name,
@@ -527,10 +527,10 @@ pub unsafe extern "C" fn eratw_host_upload_ktx2(
                 frame_ir::WrapMode::Clamp,
             )
             .map(|_| ())
-            .map_err(|e| Fail::new(ERATW_E_DECODE, format!("KTX2 解码/转码失败: {e}")))
+            .map_err(|e| Fail::new(KOTERA_E_DECODE, format!("KTX2 解码/转码失败: {e}")))
     });
     match r {
-        Ok(()) => ERATW_OK,
+        Ok(()) => KOTERA_OK,
         Err(f) => f.code,
     }
 }
@@ -539,13 +539,13 @@ pub unsafe extern "C" fn eratw_host_upload_ktx2(
 // 会话级参数
 // ---------------------------------------------------------------------------
 
-/// 选档策略：`0=AUTO, 1=RGBA8, 2=BC7, 3=ETC2_RGBA8, 4=ASTC_4X4`；越界返回 `ERATW_E_INVALID_ARG`。
+/// 选档策略：`0=AUTO, 1=RGBA8, 2=BC7, 3=ETC2_RGBA8, 4=ASTC_4X4`；越界返回 `KOTERA_E_INVALID_ARG`。
 #[no_mangle]
-pub unsafe extern "C" fn eratw_host_set_texture_policy(host: *mut EratwHost, policy: u32) -> i32 {
+pub unsafe extern "C" fn kotera_host_set_texture_policy(host: *mut KoteraHost, policy: u32) -> i32 {
     let Some(h) = host.as_ref() else {
-        return ERATW_E_INVALID_HANDLE;
+        return KOTERA_E_INVALID_HANDLE;
     };
-    let r = accomplish(Some(h), "eratw_host_set_texture_policy", || {
+    let r = accomplish(Some(h), "kotera_host_set_texture_policy", || {
         let resolved = match policy {
             0 => canvas::images::FormatPolicy::Auto,
             1 => canvas::images::FormatPolicy::Force(frame_ir::TexFormat::Rgba8),
@@ -554,7 +554,7 @@ pub unsafe extern "C" fn eratw_host_set_texture_policy(host: *mut EratwHost, pol
             4 => canvas::images::FormatPolicy::Force(frame_ir::TexFormat::Astc4x4),
             other => {
                 return Err(Fail::new(
-                    ERATW_E_INVALID_ARG,
+                    KOTERA_E_INVALID_ARG,
                     format!("texture policy {other} 越界（0..=4）"),
                 ))
             }
@@ -563,12 +563,12 @@ pub unsafe extern "C" fn eratw_host_set_texture_policy(host: *mut EratwHost, pol
         let canvas = inner
             .canvas
             .as_mut()
-            .ok_or_else(|| Fail::new(ERATW_E_INVALID_HANDLE, "画布已销毁"))?;
+            .ok_or_else(|| Fail::new(KOTERA_E_INVALID_HANDLE, "画布已销毁"))?;
         canvas.set_texture_policy(resolved);
         Ok(())
     });
     match r {
-        Ok(()) => ERATW_OK,
+        Ok(()) => KOTERA_OK,
         Err(f) => f.code,
     }
 }
@@ -578,37 +578,37 @@ pub unsafe extern "C" fn eratw_host_set_texture_policy(host: *mut EratwHost, pol
 /// # Safety
 /// `values` 必须指向 `count` 个 `f32`。
 #[no_mangle]
-pub unsafe extern "C" fn eratw_host_set_post_fx(
-    host: *mut EratwHost,
+pub unsafe extern "C" fn kotera_host_set_post_fx(
+    host: *mut KoteraHost,
     values: *const f32,
     count: usize,
 ) -> i32 {
     let Some(h) = host.as_ref() else {
-        return ERATW_E_INVALID_HANDLE;
+        return KOTERA_E_INVALID_HANDLE;
     };
-    let r = accomplish(Some(h), "eratw_host_set_post_fx", || {
+    let r = accomplish(Some(h), "kotera_host_set_post_fx", || {
         if values.is_null() {
-            return Err(Fail::new(ERATW_E_INVALID_ARG, "post_fx 参数为空"));
+            return Err(Fail::new(KOTERA_E_INVALID_ARG, "post_fx 参数为空"));
         }
         if count != canvas::post::PostFx::SLICE_LEN {
             return Err(Fail::new(
-                ERATW_E_INVALID_ARG,
+                KOTERA_E_INVALID_ARG,
                 format!("post_fx 长度 {count} != {}", canvas::post::PostFx::SLICE_LEN),
             ));
         }
         let slice = unsafe { std::slice::from_raw_parts(values, count) };
         let post = canvas::post::PostFx::from_slice(slice)
-            .map_err(|e| Fail::new(ERATW_E_INVALID_ARG, format!("后处理参数被拒: {e}")))?;
+            .map_err(|e| Fail::new(KOTERA_E_INVALID_ARG, format!("后处理参数被拒: {e}")))?;
         let mut inner = h.lock();
         let canvas = inner
             .canvas
             .as_mut()
-            .ok_or_else(|| Fail::new(ERATW_E_INVALID_HANDLE, "画布已销毁"))?;
+            .ok_or_else(|| Fail::new(KOTERA_E_INVALID_HANDLE, "画布已销毁"))?;
         canvas.set_post(post);
         Ok(())
     });
     match r {
-        Ok(()) => ERATW_OK,
+        Ok(()) => KOTERA_OK,
         Err(f) => f.code,
     }
 }
@@ -620,16 +620,16 @@ pub unsafe extern "C" fn eratw_host_set_post_fx(
 /// 请求在下次 `submit` 时抓取一帧 Win32 surface 上屏帧供 `read_pixels` 读取（一次有效）。
 ///
 /// 默认提交不做 GPU 回读；只有显式截图路径需要调用本入口。离屏宿主为兼容的无操作
-/// （`read_pixels` 直接读离屏目标）；Android surface 返回 [`ERATW_E_UNSUPPORTED`]。
+/// （`read_pixels` 直接读离屏目标）；Android surface 返回 [`KOTERA_E_UNSUPPORTED`]。
 #[no_mangle]
-pub unsafe extern "C" fn eratw_host_request_capture(host: *mut EratwHost) -> i32 {
+pub unsafe extern "C" fn kotera_host_request_capture(host: *mut KoteraHost) -> i32 {
     let Some(h) = host.as_ref() else {
-        return ERATW_E_INVALID_HANDLE;
+        return KOTERA_E_INVALID_HANDLE;
     };
-    let r = accomplish(Some(h), "eratw_host_request_capture", || {
-        if h.kind == ERATW_SURFACE_ANDROID_NATIVE_WINDOW {
+    let r = accomplish(Some(h), "kotera_host_request_capture", || {
+        if h.kind == KOTERA_SURFACE_ANDROID_NATIVE_WINDOW {
             return Err(Fail::new(
-                ERATW_E_UNSUPPORTED,
+                KOTERA_E_UNSUPPORTED,
                 "ANDROID surface 没有 CPU 可读目标，不支持抓帧",
             ));
         }
@@ -637,37 +637,37 @@ pub unsafe extern "C" fn eratw_host_request_capture(host: *mut EratwHost) -> i32
         let canvas = inner
             .canvas
             .as_mut()
-            .ok_or_else(|| Fail::new(ERATW_E_INVALID_HANDLE, "画布已销毁"))?;
-        if h.kind == ERATW_SURFACE_WIN32 {
+            .ok_or_else(|| Fail::new(KOTERA_E_INVALID_HANDLE, "画布已销毁"))?;
+        if h.kind == KOTERA_SURFACE_WIN32 {
             canvas.request_capture();
         }
         Ok(())
     });
     match r {
-        Ok(()) => ERATW_OK,
+        Ok(()) => KOTERA_OK,
         Err(f) => f.code,
     }
 }
 
 /// 提交一帧 FrameIR v4 字节；解码后可提交即返回 0，不等 GPU 完成。
 ///
-/// 默认不抓帧；Win32 窗口档仅有先前显式 `eratw_host_request_capture` 请求时才会在
+/// 默认不抓帧；Win32 窗口档仅有先前显式 `kotera_host_request_capture` 请求时才会在
 /// 本次提交中抓取一帧（供随后的 `read_pixels` 读取）。
 ///
 /// # Safety
 /// `frame_ir` 必须指向 `len` 字节可读内存。
 #[no_mangle]
-pub unsafe extern "C" fn eratw_host_submit_frame(
-    host: *mut EratwHost,
+pub unsafe extern "C" fn kotera_host_submit_frame(
+    host: *mut KoteraHost,
     frame_ir: *const u8,
     len: usize,
 ) -> i32 {
     let Some(h) = host.as_ref() else {
-        return ERATW_E_INVALID_HANDLE;
+        return KOTERA_E_INVALID_HANDLE;
     };
-    let r = accomplish(Some(h), "eratw_host_submit_frame", || {
+    let r = accomplish(Some(h), "kotera_host_submit_frame", || {
         if frame_ir.is_null() {
-            return Err(Fail::new(ERATW_E_INVALID_ARG, "frame_ir 指针为空"));
+            return Err(Fail::new(KOTERA_E_INVALID_ARG, "frame_ir 指针为空"));
         }
         let bytes = unsafe { std::slice::from_raw_parts(frame_ir, len) };
         let probe_on = canvas::probe::enabled();
@@ -675,7 +675,7 @@ pub unsafe extern "C" fn eratw_host_submit_frame(
         let t_decode = if probe_on { Some(Instant::now()) } else { None };
         // 解码在锁外：帧是几十 KB 级载荷，解码失败不许影响已有状态。
         let frame = frame_ir::Frame::decode(bytes)
-            .map_err(|e| Fail::new(ERATW_E_DECODE, format!("FrameIR 解码失败: {e}")))?;
+            .map_err(|e| Fail::new(KOTERA_E_DECODE, format!("FrameIR 解码失败: {e}")))?;
         let decode_ns = t_decode.map(|t| t.elapsed().as_nanos() as u64).unwrap_or(0);
         let t_lock = if probe_on { Some(Instant::now()) } else { None };
         let mut inner = h.lock();
@@ -683,7 +683,7 @@ pub unsafe extern "C" fn eratw_host_submit_frame(
         let canvas = inner
             .canvas
             .as_mut()
-            .ok_or_else(|| Fail::new(ERATW_E_INVALID_HANDLE, "画布已销毁"))?;
+            .ok_or_else(|| Fail::new(KOTERA_E_INVALID_HANDLE, "画布已销毁"))?;
         let t_submit = if probe_on { Some(Instant::now()) } else { None };
         canvas.submit(&frame);
         if probe_on {
@@ -699,7 +699,7 @@ pub unsafe extern "C" fn eratw_host_submit_frame(
         Ok(())
     });
     match r {
-        Ok(()) => ERATW_OK,
+        Ok(()) => KOTERA_OK,
         Err(f) => f.code,
     }
 }
@@ -707,28 +707,28 @@ pub unsafe extern "C" fn eratw_host_submit_frame(
 /// 读回当前帧 RGBA8 行主序。`out_len` 必须等于当前表面 `width*height*4`。
 ///
 /// 离屏档读离屏目标；Win32 档读最近一次显式请求所抓的上屏帧（未请求或已取走返回
-/// [`ERATW_E_SURFACE`]）；Android surface 无 CPU 可读目标。
+/// [`KOTERA_E_SURFACE`]）；Android surface 无 CPU 可读目标。
 ///
 /// # Safety
 /// `out` 必须指向 `out_len` 字节可写内存。
 #[no_mangle]
-pub unsafe extern "C" fn eratw_host_read_pixels(
-    host: *mut EratwHost,
+pub unsafe extern "C" fn kotera_host_read_pixels(
+    host: *mut KoteraHost,
     out: *mut u8,
     out_len: usize,
 ) -> i32 {
     let Some(h) = host.as_ref() else {
-        return ERATW_E_INVALID_HANDLE;
+        return KOTERA_E_INVALID_HANDLE;
     };
-    let r = accomplish(Some(h), "eratw_host_read_pixels", || {
-        if h.kind == ERATW_SURFACE_ANDROID_NATIVE_WINDOW {
+    let r = accomplish(Some(h), "kotera_host_read_pixels", || {
+        if h.kind == KOTERA_SURFACE_ANDROID_NATIVE_WINDOW {
             return Err(Fail::new(
-                ERATW_E_UNSUPPORTED,
+                KOTERA_E_UNSUPPORTED,
                 "ANDROID surface 没有 CPU 可读目标（read_pixels 仅离屏与 Win32 窗口可用）",
             ));
         }
         if out.is_null() {
-            return Err(Fail::new(ERATW_E_INVALID_ARG, "读回缓冲为空"));
+            return Err(Fail::new(KOTERA_E_INVALID_ARG, "读回缓冲为空"));
         }
         let (width, height, pixels) = {
             let mut inner = h.lock();
@@ -736,8 +736,8 @@ pub unsafe extern "C" fn eratw_host_read_pixels(
             let canvas = inner
                 .canvas
                 .as_mut()
-                .ok_or_else(|| Fail::new(ERATW_E_INVALID_HANDLE, "画布已销毁"))?;
-            let pixels = if h.kind == ERATW_SURFACE_WIN32 {
+                .ok_or_else(|| Fail::new(KOTERA_E_INVALID_HANDLE, "画布已销毁"))?;
+            let pixels = if h.kind == KOTERA_SURFACE_WIN32 {
                 canvas.take_capture().map(|c| c.rgba).unwrap_or_default()
             } else {
                 canvas.read_pixels()
@@ -747,13 +747,13 @@ pub unsafe extern "C" fn eratw_host_read_pixels(
         let want = width as usize * height as usize * 4;
         if out_len != want {
             return Err(Fail::new(
-                ERATW_E_INVALID_ARG,
+                KOTERA_E_INVALID_ARG,
                 format!("out_len {out_len} != 表面 {width}x{height} 的 {want}"),
             ));
         }
         if pixels.len() != want {
             return Err(Fail::new(
-                ERATW_E_SURFACE,
+                KOTERA_E_SURFACE,
                 format!("读回字节 {} != {want}（帧头画布尺寸与表面尺寸不一致？）", pixels.len()),
             ));
         }
@@ -761,7 +761,7 @@ pub unsafe extern "C" fn eratw_host_read_pixels(
         Ok(())
     });
     match r {
-        Ok(()) => ERATW_OK,
+        Ok(()) => KOTERA_OK,
         Err(f) => f.code,
     }
 }
@@ -771,25 +771,25 @@ pub unsafe extern "C" fn eratw_host_read_pixels(
 /// # Safety
 /// `out_w` / `out_h` 必须指向可写 `u32`。
 #[no_mangle]
-pub unsafe extern "C" fn eratw_host_presented_source_size(
-    host: *mut EratwHost,
+pub unsafe extern "C" fn kotera_host_presented_source_size(
+    host: *mut KoteraHost,
     out_w: *mut u32,
     out_h: *mut u32,
 ) -> i32 {
     let Some(h) = host.as_ref() else {
-        return ERATW_E_INVALID_HANDLE;
+        return KOTERA_E_INVALID_HANDLE;
     };
-    let r = accomplish(Some(h), "eratw_host_presented_source_size", || {
+    let r = accomplish(Some(h), "kotera_host_presented_source_size", || {
         if out_w.is_null() || out_h.is_null() {
-            return Err(Fail::new(ERATW_E_INVALID_ARG, "尺寸输出指针为空"));
+            return Err(Fail::new(KOTERA_E_INVALID_ARG, "尺寸输出指针为空"));
         }
         let inner = h.lock();
         let canvas = inner
             .canvas
             .as_ref()
-            .ok_or_else(|| Fail::new(ERATW_E_INVALID_HANDLE, "画布已销毁"))?;
+            .ok_or_else(|| Fail::new(KOTERA_E_INVALID_HANDLE, "画布已销毁"))?;
         let (w, hgt) = canvas.presented_source_size().ok_or_else(|| {
-            Fail::new(ERATW_E_SURFACE, "presenter 源纹理尚未建立（先提交一帧）")
+            Fail::new(KOTERA_E_SURFACE, "presenter 源纹理尚未建立（先提交一帧）")
         })?;
         unsafe {
             *out_w = w;
@@ -798,7 +798,7 @@ pub unsafe extern "C" fn eratw_host_presented_source_size(
         Ok(())
     });
     match r {
-        Ok(()) => ERATW_OK,
+        Ok(()) => KOTERA_OK,
         Err(f) => f.code,
     }
 }
@@ -811,27 +811,27 @@ pub unsafe extern "C" fn eratw_host_presented_source_size(
 /// # Safety
 /// `out` 必须指向 `out_len` 字节可写内存。
 #[no_mangle]
-pub unsafe extern "C" fn eratw_host_read_presented_source_rgba(
-    host: *mut EratwHost,
+pub unsafe extern "C" fn kotera_host_read_presented_source_rgba(
+    host: *mut KoteraHost,
     out: *mut u8,
     out_len: usize,
 ) -> i32 {
     let Some(h) = host.as_ref() else {
-        return ERATW_E_INVALID_HANDLE;
+        return KOTERA_E_INVALID_HANDLE;
     };
-    let r = accomplish(Some(h), "eratw_host_read_presented_source_rgba", || {
+    let r = accomplish(Some(h), "kotera_host_read_presented_source_rgba", || {
         if out.is_null() {
-            return Err(Fail::new(ERATW_E_INVALID_ARG, "读回缓冲为空"));
+            return Err(Fail::new(KOTERA_E_INVALID_ARG, "读回缓冲为空"));
         }
         let (size, pixels) = {
             let mut inner = h.lock();
             let canvas = inner
                 .canvas
                 .as_mut()
-                .ok_or_else(|| Fail::new(ERATW_E_INVALID_HANDLE, "画布已销毁"))?;
+                .ok_or_else(|| Fail::new(KOTERA_E_INVALID_HANDLE, "画布已销毁"))?;
             let Some(size) = canvas.presented_source_size() else {
                 return Err(Fail::new(
-                    ERATW_E_SURFACE,
+                    KOTERA_E_SURFACE,
                     "presenter 源纹理尚未建立（先提交一帧）",
                 ));
             };
@@ -842,13 +842,13 @@ pub unsafe extern "C" fn eratw_host_read_presented_source_rgba(
         let want = width as usize * height as usize * 4;
         if out_len != want {
             return Err(Fail::new(
-                ERATW_E_INVALID_ARG,
+                KOTERA_E_INVALID_ARG,
                 format!("out_len {out_len} != presenter 源 {width}x{height} 的 {want}"),
             ));
         }
         if pixels.len() != want {
             return Err(Fail::new(
-                ERATW_E_SURFACE,
+                KOTERA_E_SURFACE,
                 format!("回读字节 {} != {want}", pixels.len()),
             ));
         }
@@ -856,25 +856,25 @@ pub unsafe extern "C" fn eratw_host_read_presented_source_rgba(
         Ok(())
     });
     match r {
-        Ok(()) => ERATW_OK,
+        Ok(()) => KOTERA_OK,
         Err(f) => f.code,
     }
 }
 
 /// 只改表面像素尺寸（画布逻辑尺寸的唯一来源是 FrameIR 帧头）。
 #[no_mangle]
-pub unsafe extern "C" fn eratw_host_resize_surface(
-    host: *mut EratwHost,
+pub unsafe extern "C" fn kotera_host_resize_surface(
+    host: *mut KoteraHost,
     width: u32,
     height: u32,
 ) -> i32 {
     let Some(h) = host.as_ref() else {
-        return ERATW_E_INVALID_HANDLE;
+        return KOTERA_E_INVALID_HANDLE;
     };
-    let r = accomplish(Some(h), "eratw_host_resize_surface", || {
+    let r = accomplish(Some(h), "kotera_host_resize_surface", || {
         if width == 0 || height == 0 {
             return Err(Fail::new(
-                ERATW_E_INVALID_ARG,
+                KOTERA_E_INVALID_ARG,
                 format!("resize 尺寸非法：{width}x{height}"),
             ));
         }
@@ -882,8 +882,8 @@ pub unsafe extern "C" fn eratw_host_resize_surface(
         let canvas = inner
             .canvas
             .as_mut()
-            .ok_or_else(|| Fail::new(ERATW_E_INVALID_HANDLE, "画布已销毁"))?;
-        if h.kind == ERATW_SURFACE_OFFSCREEN {
+            .ok_or_else(|| Fail::new(KOTERA_E_INVALID_HANDLE, "画布已销毁"))?;
+        if h.kind == KOTERA_SURFACE_OFFSCREEN {
             // 离屏档的渲染目标就是画布本身，改尺寸即重建目标。
             canvas.resize(width, height);
         } else {
@@ -894,7 +894,7 @@ pub unsafe extern "C" fn eratw_host_resize_surface(
         Ok(())
     });
     match r {
-        Ok(()) => ERATW_OK,
+        Ok(()) => KOTERA_OK,
         Err(f) => f.code,
     }
 }
@@ -908,15 +908,15 @@ pub unsafe extern "C" fn eratw_host_resize_surface(
 /// # Safety
 /// `user` 原样透传，生命周期由调用方保证。
 #[no_mangle]
-pub unsafe extern "C" fn eratw_host_set_input_callback(
-    host: *mut EratwHost,
-    cb: Option<EratwInputCallback>,
+pub unsafe extern "C" fn kotera_host_set_input_callback(
+    host: *mut KoteraHost,
+    cb: Option<KoteraInputCallback>,
     user: *mut c_void,
 ) -> i32 {
     let Some(h) = host.as_ref() else {
-        return ERATW_E_INVALID_HANDLE;
+        return KOTERA_E_INVALID_HANDLE;
     };
-    let r = accomplish(Some(h), "eratw_host_set_input_callback", || {
+    let r = accomplish(Some(h), "kotera_host_set_input_callback", || {
         h.lock().input = cb.map(|cb| InputSlot {
             cb,
             user: user as usize,
@@ -924,7 +924,7 @@ pub unsafe extern "C" fn eratw_host_set_input_callback(
         Ok(())
     });
     match r {
-        Ok(()) => ERATW_OK,
+        Ok(()) => KOTERA_OK,
         Err(f) => f.code,
     }
 }
@@ -936,14 +936,14 @@ pub unsafe extern "C" fn eratw_host_set_input_callback(
 /// # Safety
 /// `ev` 必须指向至少 `struct_size` 字节可读内存。
 #[no_mangle]
-pub unsafe extern "C" fn eratw_host_dispatch_input(
-    host: *mut EratwHost,
-    ev: *const EratwInputEvent,
+pub unsafe extern "C" fn kotera_host_dispatch_input(
+    host: *mut KoteraHost,
+    ev: *const KoteraInputEvent,
 ) -> i32 {
     let Some(h) = host.as_ref() else {
-        return ERATW_E_INVALID_HANDLE;
+        return KOTERA_E_INVALID_HANDLE;
     };
-    let r = accomplish(Some(h), "eratw_host_dispatch_input", || {
+    let r = accomplish(Some(h), "kotera_host_dispatch_input", || {
         let normalized = unsafe { read_input_event(ev)? };
         // 先取回调再放锁：回调内允许再调 host API（新的调用点自己抢锁）。
         let slot = h.lock().input;
@@ -953,73 +953,73 @@ pub unsafe extern "C" fn eratw_host_dispatch_input(
         Ok(())
     });
     match r {
-        Ok(()) => ERATW_OK,
+        Ok(()) => KOTERA_OK,
         Err(f) => f.code,
     }
 }
 
-unsafe fn field_u32(ev: *const EratwInputEvent, off: usize) -> u32 {
+unsafe fn field_u32(ev: *const KoteraInputEvent, off: usize) -> u32 {
     unsafe { std::ptr::read_unaligned((ev as *const u8).add(off).cast::<u32>()) }
 }
 
-unsafe fn field_f32(ev: *const EratwInputEvent, off: usize) -> f32 {
+unsafe fn field_f32(ev: *const KoteraInputEvent, off: usize) -> f32 {
     unsafe { std::ptr::read_unaligned((ev as *const u8).add(off).cast::<f32>()) }
 }
 
 /// 按调用方声明的 `struct_size` 逐字段取值；短前缀只读它覆盖到的部分。
-unsafe fn read_input_event(ev: *const EratwInputEvent) -> Result<EratwInputEvent, Fail> {
+unsafe fn read_input_event(ev: *const KoteraInputEvent) -> Result<KoteraInputEvent, Fail> {
     if ev.is_null() {
-        return Err(Fail::new(ERATW_E_INVALID_ARG, "输入事件为空"));
+        return Err(Fail::new(KOTERA_E_INVALID_ARG, "输入事件为空"));
     }
-    let struct_size = unsafe { field_u32(ev, offset_of!(EratwInputEvent, struct_size)) } as usize;
-    if struct_size < ERATW_INPUT_PREFIX {
+    let struct_size = unsafe { field_u32(ev, offset_of!(KoteraInputEvent, struct_size)) } as usize;
+    if struct_size < KOTERA_INPUT_PREFIX {
         return Err(Fail::new(
-            ERATW_E_INVALID_ARG,
-            format!("输入事件 struct_size {struct_size} 小于已知前缀 {ERATW_INPUT_PREFIX}"),
+            KOTERA_E_INVALID_ARG,
+            format!("输入事件 struct_size {struct_size} 小于已知前缀 {KOTERA_INPUT_PREFIX}"),
         ));
     }
-    let mut out = EratwInputEvent::default();
-    out.kind = unsafe { field_u32(ev, offset_of!(EratwInputEvent, kind)) };
-    out.x = unsafe { field_f32(ev, offset_of!(EratwInputEvent, x)) };
-    out.y = unsafe { field_f32(ev, offset_of!(EratwInputEvent, y)) };
-    if out.kind > ERATW_INPUT_KIND_MAX {
+    let mut out = KoteraInputEvent::default();
+    out.kind = unsafe { field_u32(ev, offset_of!(KoteraInputEvent, kind)) };
+    out.x = unsafe { field_f32(ev, offset_of!(KoteraInputEvent, x)) };
+    out.y = unsafe { field_f32(ev, offset_of!(KoteraInputEvent, y)) };
+    if out.kind > KOTERA_INPUT_KIND_MAX {
         return Err(Fail::new(
-            ERATW_E_INVALID_ARG,
-            format!("输入事件 kind {} 越界（0..={ERATW_INPUT_KIND_MAX}）", out.kind),
+            KOTERA_E_INVALID_ARG,
+            format!("输入事件 kind {} 越界（0..={KOTERA_INPUT_KIND_MAX}）", out.kind),
         ));
     }
     let covers = |off: usize, size: usize| struct_size >= off + size;
-    if covers(offset_of!(EratwInputEvent, delta_x), 4) {
-        out.delta_x = unsafe { field_f32(ev, offset_of!(EratwInputEvent, delta_x)) };
+    if covers(offset_of!(KoteraInputEvent, delta_x), 4) {
+        out.delta_x = unsafe { field_f32(ev, offset_of!(KoteraInputEvent, delta_x)) };
     }
-    if covers(offset_of!(EratwInputEvent, delta_y), 4) {
-        out.delta_y = unsafe { field_f32(ev, offset_of!(EratwInputEvent, delta_y)) };
+    if covers(offset_of!(KoteraInputEvent, delta_y), 4) {
+        out.delta_y = unsafe { field_f32(ev, offset_of!(KoteraInputEvent, delta_y)) };
     }
-    if covers(offset_of!(EratwInputEvent, buttons), 4) {
-        out.buttons = unsafe { field_u32(ev, offset_of!(EratwInputEvent, buttons)) };
+    if covers(offset_of!(KoteraInputEvent, buttons), 4) {
+        out.buttons = unsafe { field_u32(ev, offset_of!(KoteraInputEvent, buttons)) };
     }
-    if covers(offset_of!(EratwInputEvent, modifiers), 4) {
-        out.modifiers = unsafe { field_u32(ev, offset_of!(EratwInputEvent, modifiers)) };
+    if covers(offset_of!(KoteraInputEvent, modifiers), 4) {
+        out.modifiers = unsafe { field_u32(ev, offset_of!(KoteraInputEvent, modifiers)) };
     }
-    if covers(offset_of!(EratwInputEvent, keycode), 4) {
-        out.keycode = unsafe { field_u32(ev, offset_of!(EratwInputEvent, keycode)) };
+    if covers(offset_of!(KoteraInputEvent, keycode), 4) {
+        out.keycode = unsafe { field_u32(ev, offset_of!(KoteraInputEvent, keycode)) };
     }
-    if covers(offset_of!(EratwInputEvent, focused), 4) {
-        out.focused = unsafe { field_u32(ev, offset_of!(EratwInputEvent, focused)) };
+    if covers(offset_of!(KoteraInputEvent, focused), 4) {
+        out.focused = unsafe { field_u32(ev, offset_of!(KoteraInputEvent, focused)) };
     }
-    if covers(offset_of!(EratwInputEvent, text_len), 4) {
-        out.text_len = unsafe { field_u32(ev, offset_of!(EratwInputEvent, text_len)) };
-        if out.text_len as usize > ERATW_INPUT_TEXT_CAP {
+    if covers(offset_of!(KoteraInputEvent, text_len), 4) {
+        out.text_len = unsafe { field_u32(ev, offset_of!(KoteraInputEvent, text_len)) };
+        if out.text_len as usize > KOTERA_INPUT_TEXT_CAP {
             return Err(Fail::new(
-                ERATW_E_LIMIT,
-                format!("TEXT 文本 {} 字节超过上限 {ERATW_INPUT_TEXT_CAP}（适配层须分片）", out.text_len),
+                KOTERA_E_LIMIT,
+                format!("TEXT 文本 {} 字节超过上限 {KOTERA_INPUT_TEXT_CAP}（适配层须分片）", out.text_len),
             ));
         }
         if out.text_len > 0 {
-            let off = offset_of!(EratwInputEvent, text);
+            let off = offset_of!(KoteraInputEvent, text);
             if !covers(off, out.text_len as usize) {
                 return Err(Fail::new(
-                    ERATW_E_INVALID_ARG,
+                    KOTERA_E_INVALID_ARG,
                     "struct_size 未覆盖声明的 text_len",
                 ));
             }
@@ -1034,25 +1034,25 @@ unsafe fn read_input_event(ev: *const EratwInputEvent) -> Result<EratwInputEvent
 // 读数
 // ---------------------------------------------------------------------------
 
-/// 最近一帧读数。`out.struct_size` 小于 16 返回 `ERATW_E_INVALID_ARG`；
+/// 最近一帧读数。`out.struct_size` 小于 16 返回 `KOTERA_E_INVALID_ARG`；
 /// 调用方声明多少字节就只写多少（更小的前缀只收到前缀）。
 ///
 /// # Safety
 /// `out` 必须指向至少 `out.struct_size` 字节可写内存。
 #[no_mangle]
-pub unsafe extern "C" fn eratw_host_last_stats(host: *mut EratwHost, out: *mut EratwFrameStats) -> i32 {
+pub unsafe extern "C" fn kotera_host_last_stats(host: *mut KoteraHost, out: *mut KoteraFrameStats) -> i32 {
     let Some(h) = host.as_ref() else {
-        return ERATW_E_INVALID_HANDLE;
+        return KOTERA_E_INVALID_HANDLE;
     };
-    let r = accomplish(Some(h), "eratw_host_last_stats", || {
+    let r = accomplish(Some(h), "kotera_host_last_stats", || {
         if out.is_null() {
-            return Err(Fail::new(ERATW_E_INVALID_ARG, "stats 输出为空"));
+            return Err(Fail::new(KOTERA_E_INVALID_ARG, "stats 输出为空"));
         }
         let wanted = unsafe { (*out).struct_size } as usize;
-        if wanted < ERATW_FRAME_STATS_PREFIX {
+        if wanted < KOTERA_FRAME_STATS_PREFIX {
             return Err(Fail::new(
-                ERATW_E_INVALID_ARG,
-                format!("stats struct_size {wanted} 小于已知前缀 {ERATW_FRAME_STATS_PREFIX}"),
+                KOTERA_E_INVALID_ARG,
+                format!("stats struct_size {wanted} 小于已知前缀 {KOTERA_FRAME_STATS_PREFIX}"),
             ));
         }
         let stats = {
@@ -1060,16 +1060,16 @@ pub unsafe extern "C" fn eratw_host_last_stats(host: *mut EratwHost, out: *mut E
             let canvas = inner
                 .canvas
                 .as_ref()
-                .ok_or_else(|| Fail::new(ERATW_E_INVALID_HANDLE, "画布已销毁"))?;
+                .ok_or_else(|| Fail::new(KOTERA_E_INVALID_HANDLE, "画布已销毁"))?;
             canvas.last_stats.clone()
         };
-        let mut missing_texture_ids = [0u64; ERATW_MISSING_TEXTURE_IDS_CAP];
-        let missing_n = stats.missing_texture_ids.len().min(ERATW_MISSING_TEXTURE_IDS_CAP);
+        let mut missing_texture_ids = [0u64; KOTERA_MISSING_TEXTURE_IDS_CAP];
+        let missing_n = stats.missing_texture_ids.len().min(KOTERA_MISSING_TEXTURE_IDS_CAP);
         missing_texture_ids[..missing_n]
             .copy_from_slice(&stats.missing_texture_ids[..missing_n]);
-        let full = EratwFrameStats {
-            struct_size: size_of::<EratwFrameStats>() as u32,
-            abi_version: ERATW_HOST_ABI_VERSION,
+        let full = KoteraFrameStats {
+            struct_size: size_of::<KoteraFrameStats>() as u32,
+            abi_version: KOTERA_HOST_ABI_VERSION,
             instances: u64::from(stats.instances),
             draw_calls: u64::from(stats.draw_calls),
             instance_bytes: stats.instance_bytes,
@@ -1092,10 +1092,10 @@ pub unsafe extern "C" fn eratw_host_last_stats(host: *mut EratwHost, out: *mut E
             effect_runs: u64::from(stats.effect_runs),
             effect_fallbacks: u64::from(stats.effect_fallbacks),
         };
-        let n = wanted.min(size_of::<EratwFrameStats>());
+        let n = wanted.min(size_of::<KoteraFrameStats>());
         unsafe {
             std::ptr::copy_nonoverlapping(
-                (&full as *const EratwFrameStats).cast::<u8>(),
+                (&full as *const KoteraFrameStats).cast::<u8>(),
                 out.cast::<u8>(),
                 n,
             )
@@ -1103,31 +1103,31 @@ pub unsafe extern "C" fn eratw_host_last_stats(host: *mut EratwHost, out: *mut E
         Ok(())
     });
     match r {
-        Ok(()) => ERATW_OK,
+        Ok(()) => KOTERA_OK,
         Err(f) => f.code,
     }
 }
 
-/// 最近一次 `submit_frame` 的分段探针（纳秒）。默认关闭（`ERATW_WGPU_PROBE`）时全 0。
+/// 最近一次 `submit_frame` 的分段探针（纳秒）。默认关闭（`KOTERA_WGPU_PROBE`）时全 0。
 ///
-/// `out.struct_size` 小于 16 返回 `ERATW_E_INVALID_ARG`；只写 min(struct_size, sizeof)。
+/// `out.struct_size` 小于 16 返回 `KOTERA_E_INVALID_ARG`；只写 min(struct_size, sizeof)。
 ///
 /// # Safety
 /// `out` 必须指向至少 `out.struct_size` 字节可写内存。
 #[no_mangle]
-pub unsafe extern "C" fn eratw_host_last_probe(host: *mut EratwHost, out: *mut EratwHostProbe) -> i32 {
+pub unsafe extern "C" fn kotera_host_last_probe(host: *mut KoteraHost, out: *mut KoteraHostProbe) -> i32 {
     let Some(h) = host.as_ref() else {
-        return ERATW_E_INVALID_HANDLE;
+        return KOTERA_E_INVALID_HANDLE;
     };
-    let r = accomplish(Some(h), "eratw_host_last_probe", || {
+    let r = accomplish(Some(h), "kotera_host_last_probe", || {
         if out.is_null() {
-            return Err(Fail::new(ERATW_E_INVALID_ARG, "probe 输出为空"));
+            return Err(Fail::new(KOTERA_E_INVALID_ARG, "probe 输出为空"));
         }
         let wanted = unsafe { (*out).struct_size } as usize;
-        if wanted < ERATW_HOST_PROBE_PREFIX {
+        if wanted < KOTERA_HOST_PROBE_PREFIX {
             return Err(Fail::new(
-                ERATW_E_INVALID_ARG,
-                format!("probe struct_size {wanted} 小于已知前缀 {ERATW_HOST_PROBE_PREFIX}"),
+                KOTERA_E_INVALID_ARG,
+                format!("probe struct_size {wanted} 小于已知前缀 {KOTERA_HOST_PROBE_PREFIX}"),
             ));
         }
         let (host_probe, canvas_probe) = {
@@ -1135,12 +1135,12 @@ pub unsafe extern "C" fn eratw_host_last_probe(host: *mut EratwHost, out: *mut E
             let canvas = inner
                 .canvas
                 .as_ref()
-                .ok_or_else(|| Fail::new(ERATW_E_INVALID_HANDLE, "画布已销毁"))?;
+                .ok_or_else(|| Fail::new(KOTERA_E_INVALID_HANDLE, "画布已销毁"))?;
             (inner.probe, canvas.last_probe)
         };
-        let full = EratwHostProbe {
-            struct_size: size_of::<EratwHostProbe>() as u32,
-            abi_version: ERATW_HOST_ABI_VERSION,
+        let full = KoteraHostProbe {
+            struct_size: size_of::<KoteraHostProbe>() as u32,
+            abi_version: KOTERA_HOST_ABI_VERSION,
             decode_ns: host_probe.decode_ns,
             lock_ns: host_probe.lock_ns,
             submit_ns: host_probe.submit_ns,
@@ -1156,10 +1156,10 @@ pub unsafe extern "C" fn eratw_host_last_probe(host: *mut EratwHost, out: *mut E
             capture_swizzle_ns: canvas_probe.capture_swizzle_ns,
             gpu_wait_ns: canvas_probe.gpu_wait_ns,
         };
-        let n = wanted.min(size_of::<EratwHostProbe>());
+        let n = wanted.min(size_of::<KoteraHostProbe>());
         unsafe {
             std::ptr::copy_nonoverlapping(
-                (&full as *const EratwHostProbe).cast::<u8>(),
+                (&full as *const KoteraHostProbe).cast::<u8>(),
                 out.cast::<u8>(),
                 n,
             );
@@ -1167,37 +1167,37 @@ pub unsafe extern "C" fn eratw_host_last_probe(host: *mut EratwHost, out: *mut E
         Ok(())
     });
     match r {
-        Ok(()) => ERATW_OK,
+        Ok(()) => KOTERA_OK,
         Err(f) => f.code,
     }
 }
 
 /// 最近一帧每条文本 run 的几何：每个 run 5 个 float（`runIndex, x0, y0, x1, y1`）。
 ///
-/// 容量不足写所需 float 数并返回 `ERATW_E_LIMIT`；无帧时写 0 并返回 0。
+/// 容量不足写所需 float 数并返回 `KOTERA_E_LIMIT`；无帧时写 0 并返回 0。
 ///
 /// # Safety
 /// `out` 必须可写 `out_capacity` 个 `f32`；`out_floats_written` 必须可写。
 #[no_mangle]
-pub unsafe extern "C" fn eratw_host_text_geometry(
-    host: *mut EratwHost,
+pub unsafe extern "C" fn kotera_host_text_geometry(
+    host: *mut KoteraHost,
     out: *mut f32,
     out_capacity: u32,
     out_floats_written: *mut u32,
 ) -> i32 {
     let Some(h) = host.as_ref() else {
-        return ERATW_E_INVALID_HANDLE;
+        return KOTERA_E_INVALID_HANDLE;
     };
-    let r = accomplish(Some(h), "eratw_host_text_geometry", || {
+    let r = accomplish(Some(h), "kotera_host_text_geometry", || {
         if out_floats_written.is_null() {
-            return Err(Fail::new(ERATW_E_INVALID_ARG, "out_floats_written 为空"));
+            return Err(Fail::new(KOTERA_E_INVALID_ARG, "out_floats_written 为空"));
         }
         let vals: Vec<f32> = {
             let inner = h.lock();
             let canvas = inner
                 .canvas
                 .as_ref()
-                .ok_or_else(|| Fail::new(ERATW_E_INVALID_HANDLE, "画布已销毁"))?;
+                .ok_or_else(|| Fail::new(KOTERA_E_INVALID_HANDLE, "画布已销毁"))?;
             canvas
                 .last_text_geometry
                 .iter()
@@ -1217,11 +1217,11 @@ pub unsafe extern "C" fn eratw_host_text_geometry(
             return Ok(());
         }
         if out.is_null() {
-            return Err(Fail::new(ERATW_E_INVALID_ARG, "几何输出为空但本帧有文本 run"));
+            return Err(Fail::new(KOTERA_E_INVALID_ARG, "几何输出为空但本帧有文本 run"));
         }
         if (out_capacity as usize) < vals.len() {
             return Err(Fail::new(
-                ERATW_E_LIMIT,
+                KOTERA_E_LIMIT,
                 format!("几何缓冲 {out_capacity} 个 float 不足（需 {} 个）", vals.len()),
             ));
         }
@@ -1229,23 +1229,23 @@ pub unsafe extern "C" fn eratw_host_text_geometry(
         Ok(())
     });
     match r {
-        Ok(()) => ERATW_OK,
+        Ok(()) => KOTERA_OK,
         Err(f) => f.code,
     }
 }
 
 /// 后端 / 适配器 / 驱动名（与旧 JNI `adapterSummary` 同义）。无效 host 返回 NULL。
 #[no_mangle]
-pub unsafe extern "C" fn eratw_host_adapter_summary(host: *const EratwHost) -> *const c_char {
+pub unsafe extern "C" fn kotera_host_adapter_summary(host: *const KoteraHost) -> *const c_char {
     let Some(h) = host.as_ref() else {
         return std::ptr::null();
     };
-    let r = accomplish(Some(h), "eratw_host_adapter_summary", || {
+    let r = accomplish(Some(h), "kotera_host_adapter_summary", || {
         let mut inner = h.lock();
         let canvas = inner
             .canvas
             .as_ref()
-            .ok_or_else(|| Fail::new(ERATW_E_INVALID_HANDLE, "画布已销毁"))?;
+            .ok_or_else(|| Fail::new(KOTERA_E_INVALID_HANDLE, "画布已销毁"))?;
         let text = canvas.adapter_summary();
         inner.summary = CString::new(text).unwrap_or_default();
         Ok(inner.summary.as_ptr())
@@ -1266,19 +1266,19 @@ mod guard_tests {
             panic!("注入 panic 验证 catch_unwind 闸");
         });
         let f = r.err().expect("panic 必须被捕获成 Err");
-        assert_eq!(f.code, ERATW_E_PANIC);
-        assert!(f.msg.starts_with("ERATW_E_PANIC: panic in probe"), "{}", f.msg);
+        assert_eq!(f.code, KOTERA_E_PANIC);
+        assert!(f.msg.starts_with("KOTERA_E_PANIC: panic in probe"), "{}", f.msg);
     }
 
     #[test]
     fn failure_keeps_code_and_prefixed_message() {
         let f = accomplish(None, "probe", || -> Result<(), Fail> {
-            Err(Fail::new(ERATW_E_DECODE, "坏帧"))
+            Err(Fail::new(KOTERA_E_DECODE, "坏帧"))
         })
         .err()
         .expect("失败必须是 Err");
-        assert_eq!(f.code, ERATW_E_DECODE);
-        assert_eq!(f.msg, "ERATW_E_DECODE: 坏帧");
+        assert_eq!(f.code, KOTERA_E_DECODE);
+        assert_eq!(f.msg, "KOTERA_E_DECODE: 坏帧");
     }
 
     #[test]
@@ -1289,9 +1289,9 @@ mod guard_tests {
 
     #[test]
     fn abi_version_string_is_2_0() {
-        let p = eratw_host_abi_version_string();
+        let p = kotera_host_abi_version_string();
         let s = unsafe { std::ffi::CStr::from_ptr(p) };
         assert_eq!(s.to_str().unwrap(), "2.0");
-        assert_eq!(eratw_host_abi_version(), 0x0002_0000);
+        assert_eq!(kotera_host_abi_version(), 0x0002_0000);
     }
 }

@@ -6,7 +6,7 @@
 //! 2. 聚合计数 `summary.txt` —— 对 Kotlin 策略表/stderr/files.tsv 归一出的 `*.meta`。
 //!
 //! 期望值全部来自 `tools/erbcc-rs/tests/data/rust-scan/` 下的**真 Kotlin 产物**（不手抄）。
-//! 全量语料档（`$ERATW_CORPUS`）是**第二档**：仅当环境变量与预生成的 Kotlin 基线都在时才实跑，
+//! 全量语料档（`$KOTERA_CORPUS`）是**第二档**：仅当环境变量与预生成的 Kotlin 基线都在时才实跑，
 //! 缺任一即**大声打印跳过并直接返回**（不当作绿）；若环境变量已设但基线缺失则**判红**，
 //! 避免「静默假绿」（AGENTS §5 口径）。
 //!
@@ -292,15 +292,15 @@ fn read_index_mirrors_kotlin() {
 
 #[test]
 fn full_corpus_parity_env_gated() {
-    let corpus = match std::env::var("ERATW_CORPUS") {
+    let corpus = match std::env::var("KOTERA_CORPUS") {
         Ok(v) => PathBuf::from(v),
         Err(_) => {
-            eprintln!("SKIP full_corpus_parity: 未设 ERATW_CORPUS（第二档需真机全量语料）");
+            eprintln!("SKIP full_corpus_parity: 未设 KOTERA_CORPUS（第二档需真机全量语料）");
             return;
         }
     };
     if !corpus.is_dir() {
-        eprintln!("SKIP full_corpus_parity: ERATW_CORPUS 不是目录: {corpus:?}");
+        eprintln!("SKIP full_corpus_parity: KOTERA_CORPUS 不是目录: {corpus:?}");
         return;
     }
     // Kotlin 基线（真工具链产出，gitignore 覆盖 build/，不入库）。缺失且 env 已设 => 判红。
@@ -309,7 +309,7 @@ fn full_corpus_parity_env_gated() {
     let base_meta = manifest_dir().join("build/baseline/scan-corpus.meta");
     assert!(
         base_report.is_file() && base_meta.is_file(),
-        "ERATW_CORPUS 已设但缺 Kotlin 基线（先跑 :tools:erbcc:run scan --use-index …）：{:?}/{:?}",
+        "KOTERA_CORPUS 已设但缺 Kotlin 基线（先跑 :tools:erbcc:run scan --use-index …）：{:?}/{:?}",
         base_report,
         base_meta
     );

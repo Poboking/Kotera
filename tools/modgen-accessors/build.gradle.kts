@@ -15,12 +15,12 @@ dependencies {
 }
 
 application {
-    mainClass.set("com.eratw.port.modgen.accessors.MainKt")
+    mainClass.set("com.kotera.port.modgen.accessors.MainKt")
 }
 
 val familySchema = layout.projectDirectory.file("src/test/resources/family.schema.tsv")
 val familyOutput = rootProject.layout.projectDirectory.file(
-    "samples/family/src/generated/kotlin/com/eratw/port/modfamily/generated/Family.kt",
+    "samples/family/src/generated/kotlin/com/kotera/port/modfamily/generated/Family.kt",
 )
 
 val generateFamilyAccessors by tasks.registering(JavaExec::class) {
@@ -47,7 +47,7 @@ tasks.register<JavaExec>("checkFamilyAccessors") {
 // `src/test/resources/` 是历史包袱，两者位置不同不影响生成口径。
 val memorySchema = layout.projectDirectory.file("schemas/memory.schema.tsv")
 val memoryOutput = rootProject.layout.projectDirectory.file(
-    "samples/memory/src/generated/kotlin/com/eratw/port/modmemory/generated/Memory.kt",
+    "samples/memory/src/generated/kotlin/com/kotera/port/modmemory/generated/Memory.kt",
 )
 
 tasks.register<JavaExec>("generateMemoryAccessors") {
@@ -111,22 +111,22 @@ private val livingWorldAccessors = listOf(
     CheckedAccessor(
         "LwCharacter",
         "schemas/character.schema.tsv",
-        "samples/livingworld/src/generated/kotlin/com/eratw/port/modlivingworld/generated/Npc.kt",
+        "samples/livingworld/src/generated/kotlin/com/kotera/port/modlivingworld/generated/Npc.kt",
     ),
     CheckedAccessor(
         "LwRelationship",
         "schemas/relationship.schema.tsv",
-        "samples/livingworld/src/generated/kotlin/com/eratw/port/modlivingworld/generated/Bond.kt",
+        "samples/livingworld/src/generated/kotlin/com/kotera/port/modlivingworld/generated/Bond.kt",
     ),
     CheckedAccessor(
         "LwMemory",
         "schemas/lwmemory.schema.tsv",
-        "samples/livingworld/src/generated/kotlin/com/eratw/port/modlivingworld/generated/LwFact.kt",
+        "samples/livingworld/src/generated/kotlin/com/kotera/port/modlivingworld/generated/LwFact.kt",
     ),
     CheckedAccessor(
         "LwEvent",
         "schemas/event.schema.tsv",
-        "samples/livingworld/src/generated/kotlin/com/eratw/port/modlivingworld/generated/LwEvent.kt",
+        "samples/livingworld/src/generated/kotlin/com/kotera/port/modlivingworld/generated/LwEvent.kt",
     ),
 )
 

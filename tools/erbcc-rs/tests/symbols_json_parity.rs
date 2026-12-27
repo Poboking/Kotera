@@ -7,18 +7,18 @@
 //!
 //! ```text
 //! export JAVA_HOME='$JAVA_HOME'; export PATH="$JAVA_HOME/bin:$PATH"
-//! cd eratw-android && ./gradlew --configure-on-demand :tools:erbcc:installDist
+//! cd kotera-android && ./gradlew --configure-on-demand :tools:erbcc:installDist
 //! P="tools/erbcc/build/install/erbcc/lib/*"; B=tools/erbcc-rs/build/sym-probe/base; mkdir -p $B
 //! # FIXTURE=tools/erbcc-rs/tests/data/rust-symbols/corpus  GOLDEN=fixtures/golden
 //! # TINY=tools/erbcc-rs/tests/data/rust-manifest/corpus
 //! # 每档三条：<tier> = fixture-{ja|fixture-ja-nocheck|fixture-ordinal|golden-ja|golden-ordinal|tiny-ja|tiny-ordinal}
 //! java -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 -cp "$P" \
-//!   com.eratw.port.erbcc.MainKt symbols --corpus <语料> [--ordinal] [--collator-check] \
+//!   com.kotera.port.erbcc.MainKt symbols --corpus <语料> [--ordinal] [--collator-check] \
 //!   [--json $B/<tier>.json] > $B/<tier>.stdout.bin 2> $B/<tier>.stderr.bin
 //! # 末行 `符号表摘要: <绝对路径>` 是产出机路径：跨机重生成后仍要入库比较，
 //! # 比较两侧都剔除末两行（空行 + 摘要行），摘要行单独核对（见 read_baseline）。
 //! # 全量档（不入库，放 build/baseline/symbols/，env-gated 用例硬 assert 其在场）：
-//! #   --corpus "$ERATW_CORPUS" --collator-check --json build/baseline/symbols/corpus-{ja|ordinal}.json
+//! #   --corpus "$KOTERA_CORPUS" --collator-check --json build/baseline/symbols/corpus-{ja|ordinal}.json
 //! ```
 //!
 //! 跑法：`cargo test --test symbols_json_parity`（吃 `ERBCC_CLASSPATH` 或
@@ -46,7 +46,7 @@ fn data(rel: &str) -> PathBuf {
     manifest_dir().join("tests/data/rust-symbols").join(rel)
 }
 
-/// 各档语料（小档全部自足、不吃 `ERATW_CORPUS`）。
+/// 各档语料（小档全部自足、不吃 `KOTERA_CORPUS`）。
 fn corpus_dir(tier: &str) -> PathBuf {
     match tier {
         // 本路合成语料：重名/事件桶/五面 flag/arg 计数/#LOCALSIZE/dimSpecs
@@ -527,7 +527,7 @@ fn kernel_argv_carries_every_flag() {
     let argv = cmd_symbols::symbols_argv("cp1;cp2", &req);
     let text: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     assert!(text.contains(&"-cp".to_string()) && text.contains(&"cp1;cp2".to_string()));
-    assert!(text.contains(&"com.eratw.port.erbcc.MainKt".to_string()));
+    assert!(text.contains(&"com.kotera.port.erbcc.MainKt".to_string()));
     assert!(text.contains(&"symbols".to_string()));
     assert!(text.contains(&"--corpus".to_string()) && text.contains(&"C:/corpus".to_string()));
     assert!(
@@ -593,20 +593,20 @@ fn execute_reports_usage_not_success() {
 }
 
 // ---------------------------------------------------------------------------
-// 第二档：全量语料（`$ERATW_CORPUS`，基准在 build/baseline/，不入库）
+// 第二档：全量语料（`$KOTERA_CORPUS`，基准在 build/baseline/，不入库）
 // ---------------------------------------------------------------------------
 
 #[test]
 fn full_corpus_json_parity_env_gated() {
-    let corpus = match std::env::var("ERATW_CORPUS") {
+    let corpus = match std::env::var("KOTERA_CORPUS") {
         Ok(v) => PathBuf::from(v),
         Err(_) => {
-            eprintln!("SKIP full_corpus_json_parity: 未设 ERATW_CORPUS（第二档需真机全量语料）");
+            eprintln!("SKIP full_corpus_json_parity: 未设 KOTERA_CORPUS（第二档需真机全量语料）");
             return;
         }
     };
     if !corpus.is_dir() {
-        eprintln!("SKIP full_corpus_json_parity: ERATW_CORPUS 不是目录: {corpus:?}");
+        eprintln!("SKIP full_corpus_json_parity: KOTERA_CORPUS 不是目录: {corpus:?}");
         return;
     }
     for ordinal in [false, true] {
@@ -614,9 +614,9 @@ fn full_corpus_json_parity_env_gated() {
         let baseline = manifest_dir().join(format!("build/baseline/symbols/corpus-{tag}.json"));
         assert!(
             baseline.is_file(),
-            "ERATW_CORPUS 已设但缺 Kotlin 基准 {baseline:?}\
-             （先跑 `java -cp tools/erbcc/build/install/erbcc/lib/* com.eratw.port.erbcc.MainKt \
-             symbols --corpus $ERATW_CORPUS --json …`）",
+            "KOTERA_CORPUS 已设但缺 Kotlin 基准 {baseline:?}\
+             （先跑 `java -cp tools/erbcc/build/install/erbcc/lib/* com.kotera.port.erbcc.MainKt \
+             symbols --corpus $KOTERA_CORPUS --json …`）",
         );
         let out = manifest_dir().join(format!("target/symbols-out-corpus-{tag}.json"));
         let _ = std::fs::remove_file(&out);

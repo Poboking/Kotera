@@ -1,7 +1,7 @@
 plugins {
     alias(libs.plugins.kotlin.jvm)
     // Wave 3 HYBRID-OPEN-W4A：渲染开放面的本地发布面。作者不把本仓当源码依赖，
-    // 而是 implementation("com.eratw.port:render-api:1.0.0-api25")；只进 ~/.m2，
+    // 而是 implementation("com.kotera.port:render-api:1.0.0-api25")；只进 ~/.m2，
     // 不推任何远端仓（口径同 :himera-api）。
     id("maven-publish")
 }
@@ -27,9 +27,9 @@ java {
 }
 
 /**
- * 本地发布坐标：`com.eratw.port:render-api:<version>`。
+ * 本地发布坐标：`com.kotera.port:render-api:<version>`。
  *
- * 版本号 = `1.0.0-api<N>`，其中 `N` 与 :himera-api 的作者面版本 [com.eratw.port.modapi.ModApi.VERSION]
+ * 版本号 = `1.0.0-api<N>`，其中 `N` 与 :himera-api 的作者面版本 [com.kotera.port.modapi.ModApi.VERSION]
  * 同步（当前 25）。渲染面首次随 v25 开放，故本模块首发即 api25；后续只随作者面大版本一起动。
  *
  * 只发布到本地 Maven 仓（`./gradlew :render-api:publishToMavenLocal`），不接远端仓库。
@@ -38,7 +38,7 @@ publishing {
     publications {
         create<MavenPublication>("renderApi") {
             from(components["java"])
-            groupId = "com.eratw.port"
+            groupId = "com.kotera.port"
             artifactId = "render-api"
             version = "1.0.0-api25"
         }

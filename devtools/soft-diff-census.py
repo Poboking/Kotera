@@ -37,13 +37,13 @@ RUST7 那一轮把 22 条软差异拆成四簇（A 宏 / B GET_MAPID / C FORM �
 ## 用法
 
 ```bash
-python eratw-android/devtools/soft-diff-census.py                 # 跑全量 → 打印表
-python eratw-android/devtools/soft-diff-census.py --out docs/SOFT-DIFF-CENSUS.md
-python eratw-android/devtools/soft-diff-census.py --log /tmp/famcmp.log   # 复用已有输出（不重跑）
+python kotera-android/devtools/soft-diff-census.py                 # 跑全量 → 打印表
+python kotera-android/devtools/soft-diff-census.py --out docs/SOFT-DIFF-CENSUS.md
+python kotera-android/devtools/soft-diff-census.py --log /tmp/famcmp.log   # 复用已有输出（不重跑）
 ```
 
-缺省路径：语料 `$ERATW_CORPUS`、基线 `/nonexistent/work-root/rust8-baseline/full/erbc.v1/program.erbc`、
-二进制 `<repo>/eratw-android/tools/erbcc-rs/target/release/family-cmp.exe`。
+缺省路径：语料 `$KOTERA_CORPUS`、基线 `/nonexistent/work-root/rust8-baseline/full/erbc.v1/program.erbc`、
+二进制 `<repo>/kotera-android/tools/erbcc-rs/target/release/family-cmp.exe`。
 `--max-diffs` 缺省 400（软差异动辄上千条时的打印限流，22 条档 8 就够，这里留余量）。
 """
 
@@ -57,9 +57,9 @@ import sys
 from typing import Dict, List, Optional, Tuple
 
 DEFAULT_BASELINE = "/nonexistent/work-root/rust8-baseline/full/erbc.v1/program.erbc"
-DEFAULT_CORPUS = "/nonexistent/work-root/eratw-android/eraTW4.981-261116-EAGLOV3/ERB"
-DEFAULT_BIN = "eratw-android/tools/erbcc-rs/target/release/family-cmp.exe"
-DEFAULT_FUNCODES = "eratw-android/tools/erbcc-rs/tests/data/funcodes.tsv"
+DEFAULT_CORPUS = "/nonexistent/work-root/kotera-android/eraTW4.981-261116-EAGLOV3/ERB"
+DEFAULT_BIN = "kotera-android/tools/erbcc-rs/target/release/family-cmp.exe"
+DEFAULT_FUNCODES = "kotera-android/tools/erbcc-rs/tests/data/funcodes.tsv"
 
 # `  · [软] NAME：what`（全角冒号；`what` 自身还可能带全角冒号，故只切第一次）
 SOFT_RE = re.compile(r"^\s*·\s*\[软\]\s*([^：]+)：(.*)$")
@@ -74,8 +74,8 @@ CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uff01-\uff60]{2,}")
 
 
 def repo_root() -> str:
-    """仓库根（`<根>/eratw-android/devtools/soft-diff-census.py` 往上三级）。"""
-    here = os.path.dirname(os.path.abspath(__file__))          # <根>/eratw-android/devtools
+    """仓库根（`<根>/kotera-android/devtools/soft-diff-census.py` 往上三级）。"""
+    here = os.path.dirname(os.path.abspath(__file__))          # <根>/kotera-android/devtools
     return os.path.dirname(os.path.dirname(here))               # <根>
 
 
@@ -331,7 +331,7 @@ def parse_log(log: str) -> Tuple[List[Tuple[str, str]], Optional[Tuple[int, int]
 def main() -> int:
     root = repo_root()
     ap = argparse.ArgumentParser(description="family-cmp 软差异逐条清单（只读、可重跑）")
-    ap.add_argument("--corpus", default=os.environ.get("ERATW_CORPUS", DEFAULT_CORPUS))
+    ap.add_argument("--corpus", default=os.environ.get("KOTERA_CORPUS", DEFAULT_CORPUS))
     ap.add_argument("--baseline", default=DEFAULT_BASELINE)
     ap.add_argument("--family-cmp", dest="family_cmp", default=os.path.join(root, DEFAULT_BIN))
     ap.add_argument("--funcodes", default=os.path.join(root, DEFAULT_FUNCODES))

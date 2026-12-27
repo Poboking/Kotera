@@ -32,12 +32,12 @@ pub const ERBC_DIR_NAME: &str = "erbc.v1";
 /// 仓库根定位标记候选链（与 `ErbcCompilerDigest.MARKER_RELS` 同源）。
 ///
 /// 公开仓采用扁平纯 JVM 源集布局：`main` 首选；KMP `jvmMain` 布局保留回落。
-pub const MARKER_REL: &str = "core-vm/src/main/kotlin/com/eratw/port/core/compile/ErbProgramCompiler.kt";
+pub const MARKER_REL: &str = "core-vm/src/main/kotlin/com/kotera/port/core/compile/ErbProgramCompiler.kt";
 
 /// 仓库根定位标记候选（顺序即优先级）：扁平 `main` 首选，KMP `jvmMain` 回落。
 pub const MARKER_RELS: &[&str] = &[
-    "core-vm/src/main/kotlin/com/eratw/port/core/compile/ErbProgramCompiler.kt",
-    "core-vm/src/jvmMain/kotlin/com/eratw/port/core/compile/ErbProgramCompiler.kt",
+    "core-vm/src/main/kotlin/com/kotera/port/core/compile/ErbProgramCompiler.kt",
+    "core-vm/src/jvmMain/kotlin/com/kotera/port/core/compile/ErbProgramCompiler.kt",
 ];
 
 /// 编译器指纹的源码根集合（与 `ErbcCompilerDigest.SOURCE_ROOTS_REL`、buildSrc
@@ -51,9 +51,9 @@ pub const COMPILER_SOURCE_ROOTS: &[&str] = &[
 
 /// 引擎版本文件候选（顺序即优先级）：扁平 `main` 首选、KMP `jvmMain`/`commonMain` 回落。
 const VERSION_CANDIDATES: &[&str] = &[
-    "core-vm/src/main/kotlin/com/eratw/port/core/Version.kt",
-    "core-vm/src/jvmMain/kotlin/com/eratw/port/core/Version.kt",
-    "core-vm/src/commonMain/kotlin/com/eratw/port/core/Version.kt",
+    "core-vm/src/main/kotlin/com/kotera/port/core/Version.kt",
+    "core-vm/src/jvmMain/kotlin/com/kotera/port/core/Version.kt",
+    "core-vm/src/commonMain/kotlin/com/kotera/port/core/Version.kt",
 ];
 
 /// 引擎版本的唯一来源：`Version.kt` 里的 `const val VERSION`。

@@ -12,7 +12,7 @@ plugins {
 }
 
 application {
-    mainClass.set("com.eratw.port.uipreview.MainKt")
+    mainClass.set("com.kotera.port.uipreview.MainKt")
 }
 
 kotlin {
@@ -45,7 +45,7 @@ dependencies {
     testImplementation(project(":tools:erbcc"))
 }
 
-// 0436e2f70 / a7e9ef27e 引入的两个 PNG 视觉回归测试 import 了 app 模块（com.eratw.port.android.*）
+// 0436e2f70 / a7e9ef27e 引入的两个 PNG 视觉回归测试 import 了 app 模块（com.kotera.port.android.*）
 // 的 Compose 件，而 uipreview 是纯 JVM 模块、方向闸不允许依赖 application 模块（Gradle 也不许）——
 // 当前编译不过，排除出 test 编译面（文件保留在树，意图不丢）。
 // 2026-11-17 更正：早先登记为「单体时代即编译不过、从未生效」是误判 —— 两测试 2026-11-11 引入当天
@@ -53,19 +53,19 @@ dependencies {
 // 而失效，属回归而非死测试。归属 = app 侧设置卡/壳层视觉回归，待 pocket 侧建 Compose Desktop
 // 渲染测试面后迁家（迁家时应按当前 app 件的 import 修一遍，不是简单搬文件）。
 sourceSets.test {
-    kotlin.exclude("com/eratw/port/uipreview/SettingsCardsPreviewPngTest.kt")
-    kotlin.exclude("com/eratw/port/uipreview/ShellPreviewPngTest.kt")
+    kotlin.exclude("com/kotera/port/uipreview/SettingsCardsPreviewPngTest.kt")
+    kotlin.exclude("com/kotera/port/uipreview/ShellPreviewPngTest.kt")
 }
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
-    // 单测全部用合成 mini 语料（临时目录），不依赖 ERATW_* 环境变量、不依赖真语料；
+    // 单测全部用合成 mini 语料（临时目录），不依赖 KOTERA_* 环境变量、不依赖真语料；
     // 环境透传只为了与本仓其他工具模块同款（变量缺失时用例照常全跑，不做 Assumptions 跳过）。
     maxHeapSize = "1g"
-    System.getenv().filterKeys { it.startsWith("ERATW_") }.forEach { (k, v) -> environment(k, v) }
-    // 手动旋钮透传（GalleryPngTest 的属性门控）：`-Deratw.up2.gallery=1` 要进测试 JVM
+    System.getenv().filterKeys { it.startsWith("KOTERA_") }.forEach { (k, v) -> environment(k, v) }
+    // 手动旋钮透传（GalleryPngTest 的属性门控）：`-Dkotera.up2.gallery=1` 要进测试 JVM
     // 才生效 —— Gradle 命令行 -D 只落在 daemon，必须在这里转交给 worker。
-    System.getProperties().filterKeys { it is String && it.startsWith("eratw.") }
+    System.getProperties().filterKeys { it is String && it.startsWith("kotera.") }
         .forEach { (k, v) -> systemProperty(k as String, v as String) }
 }
 
@@ -78,17 +78,17 @@ tasks.withType<Test>().configureEach {
 // ---------------------------------------------------------------------------
 val shellPreviewSrc = layout.buildDirectory.dir("generated/shell-preview/kotlin")
 val copyShellPreviewSources by tasks.registering(Sync::class) {
-    from("../../app/src/main/kotlin/com/eratw/port/android/RailOptionRules.kt")
-    from("../../app/src/main/kotlin/com/eratw/port/android/QuickMacroUi.kt")    // 设置页三张长名单卡（2026-11-12 紧凑化预览）：卡片源码逐件拷入，不维护副本。
+    from("../../app/src/main/kotlin/com/kotera/port/android/RailOptionRules.kt")
+    from("../../app/src/main/kotlin/com/kotera/port/android/QuickMacroUi.kt")    // 设置页三张长名单卡（2026-11-12 紧凑化预览）：卡片源码逐件拷入，不维护副本。
     // 这些件都只用 Compose 公共 API + core-vm 的配置表，Android 侧没有依赖。
-    from("../../app/src/main/kotlin/com/eratw/port/android/SettingsStrings.kt")
-    from("../../app/src/main/kotlin/com/eratw/port/android/SettingsCardKit.kt")
-    from("../../app/src/main/kotlin/com/eratw/port/android/SettingsListPolicy.kt")
-    from("../../app/src/main/kotlin/com/eratw/port/android/RailFilterCard.kt")
-    from("../../app/src/main/kotlin/com/eratw/port/android/RailPinnedCard.kt")
-    from("../../app/src/main/kotlin/com/eratw/port/android/RailQuickMacroCard.kt")
-    from("../../app/src/main/kotlin/com/eratw/port/android/MacroDraft.kt")
-    from("../../app/src/main/kotlin/com/eratw/port/android/ui/EratwInk.kt")
+    from("../../app/src/main/kotlin/com/kotera/port/android/SettingsStrings.kt")
+    from("../../app/src/main/kotlin/com/kotera/port/android/SettingsCardKit.kt")
+    from("../../app/src/main/kotlin/com/kotera/port/android/SettingsListPolicy.kt")
+    from("../../app/src/main/kotlin/com/kotera/port/android/RailFilterCard.kt")
+    from("../../app/src/main/kotlin/com/kotera/port/android/RailPinnedCard.kt")
+    from("../../app/src/main/kotlin/com/kotera/port/android/RailQuickMacroCard.kt")
+    from("../../app/src/main/kotlin/com/kotera/port/android/MacroDraft.kt")
+    from("../../app/src/main/kotlin/com/kotera/port/android/ui/KoteraInk.kt")
     into(shellPreviewSrc)
 }
 kotlin {

@@ -4,7 +4,7 @@
 用途：把「随包子集缺了哪些码点」和「每个缺字按什么宽度档给确定性 advance」做成**可复跑**的读数。
 真机问题：`saitamaar-subset.ttf` 只覆盖 5,268/8,076 个 required 码点（缺 2,808，34.77%），
 缺的字回落到系统字体 ⇒ 宽度随设备变。度量层的对策见
-`render/src/main/kotlin/com/eratw/port/render/glyph/CellMetrics.kt` 的 `fallbackClassOf`：
+`render/src/main/kotlin/com/kotera/port/render/glyph/CellMetrics.kt` 的 `fallbackClassOf`：
 **只看码位**给档位，不看字体、不看设备装了什么系统字体。
 
 分档表（与 `CellMetrics.fallbackClassOf` 逐值同表，改一处必须同批改另一处）：

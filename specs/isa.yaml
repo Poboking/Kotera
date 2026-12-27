@@ -1587,7 +1587,7 @@ instructions:
 #      + CallSharpLoadPrefillTest（预填/不物化/幂等，erbc 惰性池通道）。
 # 2) 语料可达面 + 原生名来源：
 #    · 4.980：游戏 ERB 子树 `CALLSHARP` **0 命中**；全树只有 readme 散文提过两处
-#      （`eratw-画蛇添足版eratw4.980/原版+前人整合等各种readme（口上模板及口上教程在内）/更新内容 4.956~汉化.erb:556/:558`，
+#      （`kotera-画蛇添足版kotera4.980/原版+前人整合等各种readme（口上模板及口上教程在内）/更新内容 4.956~汉化.erb:556/:558`，
 #      是「修复了@CALLSHARP()的BUG」「提交了一个@CALLSHARP()的示例DLL」两行说明，不是代码）。
 #    · 4.981：3 处，全在 `ERB/DLC/AI对话补丁/对话调用.erb` —— :35 `CALLSHARP ModelSet(模型API, 模型Key, 模型名称)`、
 #      :36 `CALLSHARP Chat(AI对话返回信息,返回对话)`、:54 的 9 参 `Chat(...)`。

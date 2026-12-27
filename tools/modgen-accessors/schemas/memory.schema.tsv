@@ -1,4 +1,4 @@
-schema	com.eratw.port.modmemory.generated	Memory	memory.factData
+schema	com.kotera.port.modmemory.generated	Memory	memory.factData
 archetype	memory.fact
 field	subject	INT	true
 field	object	INT	true	obj

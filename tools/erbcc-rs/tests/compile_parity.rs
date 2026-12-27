@@ -2,7 +2,7 @@
 //! **逐字节相同**（CONTRACT-RUST1 §4-C 闸 1）。
 //!
 //! 两腿都是**真跑**（不手抄、不从文档抄期望值）：
-//! - **腿 A（纯 Kotlin）**：直接起 `java -cp <installDist 的 lib> com.eratw.port.erbcc.MainKt
+//! - **腿 A（纯 Kotlin）**：直接起 `java -cp <installDist 的 lib> com.kotera.port.erbcc.MainKt
 //!   compile --corpus <语料> --out <A>` —— 与 Gradle 任务 `:tools:erbcc:compileCorpus` 同一个
 //!   mainClass（`tools/erbcc/build.gradle.kts:38`）、同一组 args（`:84`）、同一堆档（`:40` 的 6g）。
 //!   本测试**不复用** `kernel.rs` 的解析代码，免得两条腿共用一个 bug 而闸失明。
@@ -27,7 +27,7 @@
 //! ## 运行前提
 //!
 //! `JAVA_HOME`（或 PATH 上的 `java`）+ `:tools:erbcc:installDist` 的产物，或
-//! `ERBCC_CLASSPATH`。全量语料档（`$ERATW_CORPUS`）**不在本闸**：一趟几分钟、峰值堆 ≈3.4 GiB，
+//! `ERBCC_CLASSPATH`。全量语料档（`$KOTERA_CORPUS`）**不在本闸**：一趟几分钟、峰值堆 ≈3.4 GiB，
 //! 读数写在交付报告里（AGENTS.md §5「定向单测优先」）。
 
 use erbcc_rs::cmd_compile;
@@ -145,7 +145,7 @@ fn run_kotlin_leg(corpus: &Path, out: &Path, tag: &str) -> (i32, String, String)
     cmd.args(["-Xmx6g", "-Dsun.stdout.encoding=UTF-8", "-Dsun.stderr.encoding=UTF-8"])
         .arg("-cp")
         .arg(kotlin_tool_classpath())
-        .arg("com.eratw.port.erbcc.MainKt")
+        .arg("com.kotera.port.erbcc.MainKt")
         .arg("compile")
         .arg("--corpus")
         .arg(&corpus_abs)
@@ -302,15 +302,15 @@ fn 纯kotlin腿的三件套等于_gradle_compilecorpus_登记的基准() {
     }
 }
 
-/// 全量语料档（`$ERATW_CORPUS`）的性能读数 —— CONTRACT-RUST1 §4-C「附带读数」的 Rust 腿。
+/// 全量语料档（`$KOTERA_CORPUS`）的性能读数 —— CONTRACT-RUST1 §4-C「附带读数」的 Rust 腿。
 ///
 /// `#[ignore]` 的理由：一趟几十秒到几分钟、峰值堆 ≈3.4 GiB、产物 ≈380 MiB（AGENTS.md §5
 /// 「定向单测优先」），不该进每次 `cargo test` 的默认面。跑法（与 Kotlin 腿同一台机、同一份语料）：
 ///
 /// ```text
 /// export JAVA_HOME='<工具链 JDK>'; export PATH="$JAVA_HOME/bin:$PATH"
-/// export ERATW_CORPUS='<游戏根>/ERB'
-/// export ERATW_GAMEDIR='<游戏根>'
+/// export KOTERA_CORPUS='<游戏根>/ERB'
+/// export KOTERA_GAMEDIR='<游戏根>'
 /// cargo test --release --test compile_parity -- --ignored --nocapture
 /// ```
 ///
@@ -319,11 +319,11 @@ fn 纯kotlin腿的三件套等于_gradle_compilecorpus_登记的基准() {
 /// 编译器指纹 + 清单文本）的耗时 —— 两数之差就是「纯 Kotlin 路径没有的那一段开销」。
 /// 峰值 RSS 由外部采样器读（Rust 标准库拿不到子进程的 peak working set），见交付报告。
 #[test]
-#[ignore = "全量语料性能读数：需要 ERATW_CORPUS + JAVA_HOME + installDist 产物；几十秒~几分钟一趟"]
+#[ignore = "全量语料性能读数：需要 KOTERA_CORPUS + JAVA_HOME + installDist 产物；几十秒~几分钟一趟"]
 fn 全量语料_rust编排_墙钟与内容寻址开销() {
-    let corpus = std::env::var("ERATW_CORPUS").expect("缺 ERATW_CORPUS：全量档读数不吃环境变量就没法跑");
+    let corpus = std::env::var("KOTERA_CORPUS").expect("缺 KOTERA_CORPUS：全量档读数不吃环境变量就没法跑");
     if !Path::new(&corpus).is_dir() {
-        panic!("ERATW_CORPUS 指向的目录不存在：{corpus}");
+        panic!("KOTERA_CORPUS 指向的目录不存在：{corpus}");
     }
     let out = repo_root().join("tools/erbcc-rs/build/perf/rust-full");
     let _ = std::fs::remove_dir_all(&out);

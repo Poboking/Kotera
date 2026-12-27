@@ -14,7 +14,7 @@
 //!
 //! ## 两腿都真跑（不手抄基准）
 //!
-//! - **腿 A**：`java -cp <installDist 的 lib> com.eratw.port.erbcc.MainKt audit … --roundtrip …`
+//! - **腿 A**：`java -cp <installDist 的 lib> com.kotera.port.erbcc.MainKt audit … --roundtrip …`
 //!   —— classpath 由本测试自己解析，与 `kernel.rs` 的腿不共用一个 bug（口径同
 //!   `tests/audit_tsv_parity.rs`）。
 //! - **腿 B**：`CARGO_BIN_EXE_erbcc audit … --roundtrip …`（真二进制，走
@@ -53,7 +53,7 @@
 //! 小语料 `tests/data/rust-audit/game/ERB`（8 文件，rust-audit 车道的闸语料，只读复用）：
 //! 有全局 `#DIM CONST`、私有 `#DIM`、`$` 标签与解析失败告警 ⇒ 侧车四类信息齐全，
 //! 16 项读数不是「两边都是 0」的空绿。坏档用 `tests/data/rust-audit/bad-game`。
-//! 全量语料（`$ERATW_CORPUS`）不进本闸（一趟 ≈30 s + 峰值堆 3.4 GiB + ~370 MiB 产物），
+//! 全量语料（`$KOTERA_CORPUS`）不进本闸（一趟 ≈30 s + 峰值堆 3.4 GiB + ~370 MiB 产物），
 //! 只做一次性人工读数，见交付报告。
 
 use erbcc_rs::audit;
@@ -191,7 +191,7 @@ fn leg_kotlin(corpus: &Path, game: &Path, out_tsv: &Path, artifact_dir: Option<&
     cmd.args(["-Xmx6g", "-Dsun.stdout.encoding=UTF-8", "-Dsun.stderr.encoding=UTF-8"])
         .arg("-cp")
         .arg(kotlin_tool_classpath())
-        .arg("com.eratw.port.erbcc.MainKt")
+        .arg("com.kotera.port.erbcc.MainKt")
         .args(&args)
         .current_dir(repo_root());
     let started = cmd.output().expect("起纯 Kotlin 工具链失败（腿 A）：需要 JAVA_HOME + installDist 产物");
@@ -459,9 +459,9 @@ fn 缺省artifact_dir走临时目录_绿了自删_两侧一致() {
 
 /// `RtVerify`：几十行、纯 ASCII、**只调用**不改 Kotlin 源码的 harness，跑真读侧入口
 /// `SymbolLinkAudit.verifyArtifacts` + 真明细写出层 `RoundTripReport.writeTsv`。
-const RT_VERIFY_SRC: &str = r#"import com.eratw.port.erbcc.audit.RoundTripCheck;
-import com.eratw.port.erbcc.audit.RoundTripReport;
-import com.eratw.port.erbcc.audit.SymbolLinkAudit;
+const RT_VERIFY_SRC: &str = r#"import com.kotera.port.erbcc.audit.RoundTripCheck;
+import com.kotera.port.erbcc.audit.RoundTripReport;
+import com.kotera.port.erbcc.audit.SymbolLinkAudit;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;

@@ -39,7 +39,7 @@
 [CmdletBinding()]
 param(
     # 含语料补丁的 staging 副本（family-cmp 的 --game-root 也指它；ERB 子目录是语料根）
-    [string]$Corpus = '/nonexistent/work-root/eratw-android/tools/erbcc/build/corpus-staging/42ae9e79a9b1340e',
+    [string]$Corpus = '/nonexistent/work-root/kotera-android/tools/erbcc/build/corpus-staging/42ae9e79a9b1340e',
     # 基线产物：目录（含 program.erbc + 侧车）或直接 program.erbc
     [string]$Baseline = '/nonexistent/work-root/erbc-baseline/erbc.v1',
     [string]$ReportDir = '/nonexistent/work-root/_reports',
@@ -66,7 +66,7 @@ $OutputEncoding = [System.Text.Encoding]::UTF8
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 [Console]::InputEncoding = [System.Text.Encoding]::UTF8
 
-$RepoRoot = Split-Path -Parent $PSScriptRoot          # <repo>/eratw-android
+$RepoRoot = Split-Path -Parent $PSScriptRoot          # <repo>/kotera-android
 $Crate    = Join-Path $RepoRoot 'tools/erbcc-rs'
 $Fixtures = Join-Path $Crate 'tests/data'
 $Stamp    = Get-Date -Format 'yyyyMMdd_HHmmss'
@@ -97,13 +97,13 @@ function Get-EnvOr([string]$name, [string]$fallback) {
 }
 
 # GRADLE_USER_HOME 候选序：先共享根 `.tooling` 的 mine 档（依赖齐全、可离线），
-# 再退 `$ERATW_GRADLE_USER_HOME`。后者在并行 lane 争用时 `caches/journal-1/journal-1.lock`
+# 再退 `$KOTERA_GRADLE_USER_HOME`。后者在并行 lane 争用时 `caches/journal-1/journal-1.lock`
 # 会「拒绝访问」直接把整个 build 打死（2026-12-04 实踩：闸 1/2 连坐假红）。
 function Resolve-GradleUserHome {
-    $root = Get-EnvOr 'ERATW_ROOT' '/nonexistent/work-root/eratw-android'
+    $root = Get-EnvOr 'KOTERA_ROOT' '/nonexistent/work-root/kotera-android'
     $cands = @(
         (Join-Path $root '.tooling/gradle-home-mine'),
-        $env:ERATW_GRADLE_USER_HOME,
+        $env:KOTERA_GRADLE_USER_HOME,
         (Join-Path $root '.tooling/gradle-home')
     )
     foreach ($g in $cands) {
@@ -114,7 +114,7 @@ function Resolve-GradleUserHome {
 
 function Resolve-JavaHome {
     if ($env:JAVA_HOME -and (Test-Path (Join-Path $env:JAVA_HOME 'bin/java.exe'))) { return $env:JAVA_HOME }
-    $root = Get-EnvOr 'ERATW_ROOT' '/nonexistent/work-root/eratw-android'
+    $root = Get-EnvOr 'KOTERA_ROOT' '/nonexistent/work-root/kotera-android'
     $cands = @(
         (Join-Path $root '.tooling/jdk-17.0.20.1+1'),
         (Join-Path $root '.tooling/jdk-17')
@@ -122,7 +122,7 @@ function Resolve-JavaHome {
     foreach ($c in $cands) {
         if ($c -and (Test-Path (Join-Path $c 'bin/java.exe'))) { return $c }
     }
-    throw "找不到 JDK：设 JAVA_HOME，或在 <ERATW_ROOT>/.tooling 下放 JDK"
+    throw "找不到 JDK：设 JAVA_HOME，或在 <KOTERA_ROOT>/.tooling 下放 JDK"
 }
 
 function Invoke-Gradle([string[]]$gradleArgs, [string]$log) {

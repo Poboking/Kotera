@@ -84,7 +84,7 @@ fn macro_survives_second_stage_arg_relex() {
 /// 用合成小语料（不依赖全量语料，秒级）：METHOD 族走的正是改前丢宏表的那条腿。
 #[test]
 fn method_statement_args_expand_macros_end_to_end() {
-    let dir = std::env::temp_dir().join("eratw_rs_macro_method_probe");
+    let dir = std::env::temp_dir().join("kotera_rs_macro_method_probe");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("ANON.ERH"), "#DEFINE DEF_COL \"COLUMN_X\"\n").unwrap();

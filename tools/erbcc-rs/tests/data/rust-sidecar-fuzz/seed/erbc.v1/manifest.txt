@@ -7,7 +7,7 @@ erbcc 0.1.0-SNAPSHOT
 compiler-digest 31ad9ecf1f9ca84967c8de77c159a316f7fc14e1ab78224d84cfc9351235292f
 compiler-sources 486
 build-mode full
-corpus-root C:\eras\eratw-wt-rv1\eratw-android\tools\erbcc-rs\tests\data\rust-sidecar-fuzz\corpus\ERB
+corpus-root C:\eras\kotera-wt-rv1\kotera-android\tools\erbcc-rs\tests\data\rust-sidecar-fuzz\corpus\ERB
 source-files 4
 binary-skipped 0
 source SC_A.ERB 131 b45bcd3f528fa11c79862f614a44b397ef69e2776e3f34660dfb030bda96e41a

@@ -1,4 +1,4 @@
-//! eratw Kotlin VM 的原生装载/扁平语句编码内核。
+//! kotera Kotlin VM 的原生装载/扁平语句编码内核。
 //!
 //! 边界：只读 `.erbc`（一次性 mmap）+ `program.stmt.idx` 侧车，按块把语句记录直接
 //! 编码成与 Kotlin `FlatStatements` 逐槽同形的扁平流，经 [`jni`] 以每块一次 JNI

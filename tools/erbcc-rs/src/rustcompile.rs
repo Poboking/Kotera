@@ -503,7 +503,7 @@ pub fn run_rust_only_with_options(
         outcome.stub_units.iter().cloned().collect();
     let parse_failures_count = failures.len();
     eprintln!("source-units: {}", units.len());
-    if let Ok(path) = std::env::var("ERATW_PARSE_FAILURE_DUMP") {
+    if let Ok(path) = std::env::var("KOTERA_PARSE_FAILURE_DUMP") {
         use std::io::Write as _;
         let mut f = std::fs::File::create(&path)
             .map_err(|e| ErbccError::Io(format!("建解析失败转储 {path} 失败: {e}")))?;
@@ -1477,9 +1477,9 @@ fn fail_closed_on_uncovered(units: &[family::Unit]) -> Result<(), ErbccError> {
     }
     let unsupported: usize = uncovered.iter().map(|u| u.unsupported).sum();
     let skipped: usize = uncovered.iter().map(|u| u.form_skips).sum();
-    // 排期诊断：`ERATW_UNSUPPORTED_DUMP=<路径>` 把将被拦截的语句逐条落 TSV
+    // 排期诊断：`KOTERA_UNSUPPORTED_DUMP=<路径>` 把将被拦截的语句逐条落 TSV
     // （文件 / 行 / 函数 / 未知类真实原文），供按族归因；缺省不写盘、行为不变。
-    if let Ok(path) = std::env::var("ERATW_UNSUPPORTED_DUMP") {
+    if let Ok(path) = std::env::var("KOTERA_UNSUPPORTED_DUMP") {
         use std::io::Write as _;
         let mut f = std::fs::File::create(&path)
             .map_err(|e| ErbccError::Io(format!("建未支持语句转储 {path} 失败: {e}")))?;
@@ -1875,7 +1875,7 @@ mod tests {
         static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "eratw_rs_w18_gate_{tag}_{}_{seq}",
+            "kotera_rs_w18_gate_{tag}_{}_{seq}",
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap();

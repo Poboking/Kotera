@@ -1,16 +1,16 @@
 package com.erbcc.bridge
 
-import com.eratw.port.core.proc.SystemVariableBootstrap
-import com.eratw.port.core.vars.DimFunctionFolders
-import com.eratw.port.core.vars.DimParseConfig
-import com.eratw.port.core.vars.DimParser
-import com.eratw.port.core.vars.DimVarSizes
-import com.eratw.port.core.vars.VarConfig
-import com.eratw.port.core.vars.VariableRegistry
-import com.eratw.port.core.vars.VariableStore
-import com.eratw.port.core.vars.withPureStaticDimFolders
-import com.eratw.port.erbcc.DimKeyword
-import com.eratw.port.erbcc.DimSpec
+import com.kotera.port.core.proc.SystemVariableBootstrap
+import com.kotera.port.core.vars.DimFunctionFolders
+import com.kotera.port.core.vars.DimParseConfig
+import com.kotera.port.core.vars.DimParser
+import com.kotera.port.core.vars.DimVarSizes
+import com.kotera.port.core.vars.VarConfig
+import com.kotera.port.core.vars.VariableRegistry
+import com.kotera.port.core.vars.VariableStore
+import com.kotera.port.core.vars.withPureStaticDimFolders
+import com.kotera.port.erbcc.DimKeyword
+import com.kotera.port.erbcc.DimSpec
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path

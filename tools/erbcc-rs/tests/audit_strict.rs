@@ -111,7 +111,7 @@ fn run_kotlin(corpus: &Path, game: &Path, out_tsv: &Path, extra: &[&str]) -> (i3
     cmd.args(["-Xmx6g", "-Dsun.stdout.encoding=UTF-8", "-Dsun.stderr.encoding=UTF-8"])
         .arg("-cp")
         .arg(kotlin_tool_classpath())
-        .arg("com.eratw.port.erbcc.MainKt")
+        .arg("com.kotera.port.erbcc.MainKt")
         .arg("audit")
         .arg("--corpus")
         .arg(absolutize(corpus))

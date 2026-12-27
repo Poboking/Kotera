@@ -32,7 +32,7 @@
 - 纯 JVM 模块若因本机无 Android SDK 在配置阶段报错，可加 `--configure-on-demand`。
 - `--tests` 通配尽量精确到类名，跑完同时核对结果 XML 的 `tests` / `failures` / `skipped` 与时间戳，确认用例确实执行而非 UP-TO-DATE 或漏匹配。
 - 提交前运行 `./gradlew detekt`：增量检查只针对本次改动行报错，请直接修好代码，不要往抑制文件里加豁免。
-- 部分测试依赖真实游戏语料（`ERATW_GAMEDIR`、`ERATW_CORPUS`、`ERATW_ERBC_DIR` 等），未配置时会被根目录构建脚本自动过滤；公开 CI 跑的正是自足的测试集。如果你改了被外部语料覆盖的逻辑，建议在 PR 里说明是否带真实语料验证过。
+- 部分测试依赖真实游戏语料（`KOTERA_GAMEDIR`、`KOTERA_CORPUS`、`KOTERA_ERBC_DIR` 等），未配置时会被根目录构建脚本自动过滤；公开 CI 跑的正是自足的测试集。如果你改了被外部语料覆盖的逻辑，建议在 PR 里说明是否带真实语料验证过。
 - 若修改了 `Builtins` 注册面、指令别名或常量折叠器，请同步重导 `tools/erbcc-rs` 使用的 TSV 表，并运行 `:core-vm:test --tests "*EngineProfileDataTest*"` 和 `rsParity` 对拍。
 
 ## Mod API 版本纪律

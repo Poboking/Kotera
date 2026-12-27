@@ -2124,7 +2124,7 @@ fn sp_inputs(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> A
 
 /// `SP_INPUT` / `SP_INPUTS` 的**结构化**构建：与串化路径 `input_slot3` / `inputs_slot3` 同判据，
 /// 产出 `SpInputsArgument(def, mouse, canSkip)`
-/// （`core-vm/src/jvmMain/kotlin/com/eratw/port/core/stmt/Argument.kt:303`；写侧
+/// （`core-vm/src/jvmMain/kotlin/com/kotera/port/core/stmt/Argument.kt:303`；写侧
 /// `ErbcWriter.kt:1034-1038` 三个 `internOpt` ⇒ `ArgTag.SP_INPUTS`=29）。
 fn inputs_ast(
     arg_type: &str,
@@ -3949,7 +3949,7 @@ pub enum SArg {
     /// `SpVarsizeArgument`（`ArgTag.SP_VARSIZE`=45）：单变量名串（`ErbcWriter.kt:1140`）。
     Varsize(String),
     /// `SpInputsArgument`（`ArgTag.SP_INPUTS`=29）：`INPUT` / `INPUTS` / `BINPUT` 的三槽位
-    /// `def` / `mouse` / `canSkip`（`core-vm/src/jvmMain/kotlin/com/eratw/port/core/stmt/Argument.kt:303`；
+    /// `def` / `mouse` / `canSkip`（`core-vm/src/jvmMain/kotlin/com/kotera/port/core/stmt/Argument.kt:303`；
     /// 写侧 `ErbcWriter.kt:1034-1038` 三个 `internOpt`）。
     SpInputs(Box<SpInputsArg>),
     /// `SpTInputsArgument`（`ArgTag.SP_TINPUTS`=42）：`TINPUT` 族六槽位
@@ -3958,7 +3958,7 @@ pub enum SArg {
     SpTInputs(Box<SpTInputsArg>),
     /// `SpSwapCharaArgument`（`ArgTag.SP_SWAP_CHARA`=40）：`TWAIT` / `SWAPCHARA` /
     /// `COPYCHARA` / `TOOLTIP_SETCOLOR` / `TEXT_BGC_ON` 的两个可空项
-    /// （`core-vm/src/jvmMain/kotlin/com/eratw/port/core/stmt/Argument.kt:383-386`；
+    /// （`core-vm/src/jvmMain/kotlin/com/kotera/port/core/stmt/Argument.kt:383-386`；
     /// 写侧 `ErbcWriter.kt:1100-1103` 两个 `internOpt`）。
     SpSwap { x: Option<Expr>, y: Option<Expr> },
     /// `ExpressionsArgument`（`ArgTag.EXPRESSIONS`=4）：每项「`u8` 静态声明类型 +

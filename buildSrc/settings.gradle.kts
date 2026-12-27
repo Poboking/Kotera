@@ -18,4 +18,4 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "eratw-buildsrc"
+rootProject.name = "kotera-buildsrc"

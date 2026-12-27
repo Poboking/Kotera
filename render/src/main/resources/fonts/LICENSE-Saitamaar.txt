@@ -6,13 +6,13 @@
 - `saitamaar-advance.txt`（契约 §3 sidecar，由 `tools/fontsubset/build_subset.py` 生成，禁手改）
 - `subset-build-manifest.txt`（复现凭据）
 
-原始文件与工具证据：`eratw-android/tools/fontsubset/name-table-audit.txt`（各字体 name 表 dump）。
+原始文件与工具证据：`kotera-android/tools/fontsubset/name-table-audit.txt`（各字体 name 表 dump）。
 
 ## 1 逐条核授权
 
 ### 1.1 Saitamaar.ttf（唯一入库来源）—— **2026-10-20 定案：public domain，可随包再分发，族名不必改**
 
-- 源文件：`eratw-画蛇添足版eratw4.980/font/Saitamaar.ttf`（2015340 字节，
+- 源文件：`kotera-画蛇添足版kotera4.980/font/Saitamaar.ttf`（2015340 字节，
   sha256=19570b8605954669772f533e1a5f04b0f560c371114e33be179ea91ea9085cc9；语料一字节未改，只读）。
 - name 表实测（p3/p1 两份，内容相同）：
   name0 "Created by keage with FontForge 2.0 (http://fontforge.sf.net)"、

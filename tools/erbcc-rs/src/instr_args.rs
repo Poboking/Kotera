@@ -11,8 +11,8 @@
 //! DT_COLUMN_OPTIONS）已按 `ArgBuilders.kt` 与 `ErbcWriter.kt` 的 `ArgTag` 表逐字段接入本表。
 //!
 //! 语义权威：
-//! - Kotlin core-vm/src/jvmMain/kotlin/com/eratw/port/core/stmt/ArgBuilders.kt（构造判据）与
-//!   core-vm/src/jvmMain/kotlin/com/eratw/port/core/code/ErbcWriter.kt:889-1142（参数记录字段序）；
+//! - Kotlin core-vm/src/jvmMain/kotlin/com/kotera/port/core/stmt/ArgBuilders.kt（构造判据）与
+//!   core-vm/src/jvmMain/kotlin/com/kotera/port/core/code/ErbcWriter.kt:889-1142（参数记录字段序）；
 //! - C# reference/emuera-cs/MinorShift.Emuera.GameProc.Function/ArgumentParser.cs 的
 //!   *_ArgumentBuilder（逐族锚见 args.rs 各 *_ast 的 KDoc）。
 

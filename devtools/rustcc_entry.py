@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""rustcc_entry.py —— eratw-android 编译入口（PK-1 唯一编译入口）。
+"""rustcc_entry.py —— kotera-android 编译入口（PK-1 唯一编译入口）。
 
 职责（只收敛「编译入口」，不负责摘 JVM 模型）
 ---------------------------------------------------------------------------
@@ -32,10 +32,10 @@
 ---------------------------------------------------------------------------
 走现 pack 链（pack_one ``step_erbc``）原来的 Gradle 驱动：
     ``gradlew.bat --configure-on-demand :tools:erbcc:compileCorpus
-       -PeratwNativePlugins=<ids>
+       -PkoteraNativePlugins=<ids>
        [-PcompileMode=compat -PallowParseFailures=devtools/erbc-degraded-allowlist.tsv]``
-环境变量（JAVA_HOME / GRADLE_USER_HOME / ANDROID_HOME / ERATW_GAMEDIR /
-ERATW_CORPUS / ERATW_ERBC_DIR / PATH / JAVA_TOOL_OPTIONS）按 pack_one ``Wf.env()``
+环境变量（JAVA_HOME / GRADLE_USER_HOME / ANDROID_HOME / KOTERA_GAMEDIR /
+KOTERA_CORPUS / KOTERA_ERBC_DIR / PATH / JAVA_TOOL_OPTIONS）按 pack_one ``Wf.env()``
 同口径注入。该开关是双跑对拍的「旧链」参照与应急回退，**不是**新默认。
 
 参数口径（不许自己发明开关）
@@ -86,8 +86,8 @@ from pathlib import Path
 
 # ---------------------------------------------------------------- 路径常量
 
-HERE = Path(__file__).resolve().parent          # eratw-android/devtools
-ANDROID_ROOT = HERE.parent                       # eratw-android（Android 工具链根：specs/ core-vm/ tools/ 都在其下）
+HERE = Path(__file__).resolve().parent          # kotera-android/devtools
+ANDROID_ROOT = HERE.parent                       # kotera-android（Android 工具链根：specs/ core-vm/ tools/ 都在其下）
 REPO_ROOT = ANDROID_ROOT.parent                  # git 仓库根（<本机 worktree>；仅作参考）
 ERBCC_RS_DIR = ANDROID_ROOT / "tools" / "erbcc-rs"
 ERBCC_EXE = ERBCC_RS_DIR / "target" / "release" / "erbcc.exe"
@@ -107,7 +107,7 @@ _JAVA_TOOL_OPTIONS_DEFAULT = (
 )
 
 # ---------------------------------------------------------------- 语料补丁 staging（PK-2）
-# 语义真源（只读）：buildSrc/src/main/kotlin/com/eratw/port/buildlogic/CorpusPatches.kt
+# 语义真源（只读）：buildSrc/src/main/kotlin/com/kotera/port/buildlogic/CorpusPatches.kt
 # 与 tools/erbcc/build.gradle.kts 的 compileCorpus doFirst/doLast。这里只做 Python 侧复刻，
 # 不移植任何 Kotlin 编译器逻辑（compile/PatchCompiler.kt 是设备端玩家导入补丁编译器，无关）。
 CORPUS_PATCHES_DIR_REL = Path("devtools") / "corpus-patches"
@@ -165,15 +165,15 @@ def read_ledger_native_plugins() -> str:
 
 
 def resolve_corpus(explicit: str) -> Path:
-    """--corpus > ERATW_CORPUS > <ERATW_GAMEDIR>/ERB；都没有则报错。"""
-    raw = (explicit or os.environ.get("ERATW_CORPUS", "")).strip()
+    """--corpus > KOTERA_CORPUS > <KOTERA_GAMEDIR>/ERB；都没有则报错。"""
+    raw = (explicit or os.environ.get("KOTERA_CORPUS", "")).strip()
     if not raw:
-        game = os.environ.get("ERATW_GAMEDIR", "").strip()
+        game = os.environ.get("KOTERA_GAMEDIR", "").strip()
         if game:
             raw = str(Path(game) / "ERB")
     if not raw:
         raise SystemExit(
-            "未指定语料：用 --corpus <ERB目录>，或设置 ERATW_CORPUS / ERATW_GAMEDIR。"
+            "未指定语料：用 --corpus <ERB目录>，或设置 KOTERA_CORPUS / KOTERA_GAMEDIR。"
         )
     corpus = Path(raw).expanduser().resolve()
     if not corpus.is_dir():
@@ -190,7 +190,7 @@ def _child_env(corpus: Path, out: Path, native_plugins: str, *, legacy: bool) ->
     """构造子进程环境：继承当前环境，按 pack_one Wf.env() 同口径补关键变量。
 
     只在变量缺失时补默认（JAVA_TOOL_OPTIONS），不覆盖用户显式设置；
-    不硬编码任何本机盘符路径（由调用方 shell / ERATW_GAMEDIR 提供）。
+    不硬编码任何本机盘符路径（由调用方 shell / KOTERA_GAMEDIR 提供）。
     """
     env = dict(os.environ)
     # cargo 通常在 ~/.cargo/bin；PATH 里没有时补一个（跨机器通用，不写死用户名）。
@@ -203,12 +203,12 @@ def _child_env(corpus: Path, out: Path, native_plugins: str, *, legacy: bool) ->
         jbin = Path(java_home) / "bin"
         if jbin.is_dir():
             env["PATH"] = f"{jbin}{os.pathsep}{env.get('PATH', '')}"
-    env.setdefault("ERATW_CORPUS", str(corpus))
+    env.setdefault("KOTERA_CORPUS", str(corpus))
     game_root = corpus.parent
-    env.setdefault("ERATW_GAMEDIR", str(game_root))
-    # pack_one 编译期 ERATW_ERBC_DIR 可能为空（compileCorpus 不读它）；这里给有效产物目录，
+    env.setdefault("KOTERA_GAMEDIR", str(game_root))
+    # pack_one 编译期 KOTERA_ERBC_DIR 可能为空（compileCorpus 不读它）；这里给有效产物目录，
     # 对 Gradle compileCorpus 无副作用，只便于子进程/审计定位。
-    env.setdefault("ERATW_ERBC_DIR", str(out / ERBC_V1_DIRNAME))
+    env.setdefault("KOTERA_ERBC_DIR", str(out / ERBC_V1_DIRNAME))
     env.setdefault("PYTHONUTF8", "1")
     env.setdefault("PYTHONIOENCODING", "utf-8")
     env.setdefault("PYTHONUNBUFFERED", "1")
@@ -216,8 +216,8 @@ def _child_env(corpus: Path, out: Path, native_plugins: str, *, legacy: bool) ->
     if "file.encoding" not in jto:
         env["JAVA_TOOL_OPTIONS"] = (jto + " " + _JAVA_TOOL_OPTIONS_DEFAULT).strip()
     if legacy and native_plugins:
-        # 旧 Gradle 链的 -PeratwNativePlugins 走命令行；环境变量仅作兜底。
-        env.setdefault("ERATW_NATIVE_PLUGINS", native_plugins)
+        # 旧 Gradle 链的 -PkoteraNativePlugins 走命令行；环境变量仅作兜底。
+        env.setdefault("KOTERA_NATIVE_PLUGINS", native_plugins)
     return env
 
 
@@ -268,7 +268,7 @@ def legacy_gradle_argv(
     """旧 Kotlin/Gradle 链 argv（逐字对齐 pack_one step_erbc 原构造）。
 
     ``cmd /c gradlew.bat --configure-on-demand :tools:erbcc:compileCorpus
-    -PeratwNativePlugins=<ids> [-PcompileMode=compat -PallowParseFailures=...]``。
+    -PkoteraNativePlugins=<ids> [-PcompileMode=compat -PallowParseFailures=...]``。
     ``--out`` 仅在显式指定时透传 ``-Pout``（旧 pack_one 默认不传，走 Gradle 缺省目录）。
     """
     # Windows 下 .bat 必须经 cmd.exe /c 拉起（与 pack_one Command::new("cmd") 一致）；
@@ -278,7 +278,7 @@ def legacy_gradle_argv(
         ":tools:erbcc:compileCorpus",
     ]
     if native_plugins:
-        argv.append(f"-PeratwNativePlugins={native_plugins}")
+        argv.append(f"-PkoteraNativePlugins={native_plugins}")
     if degraded_count > 0:
         argv.append("-PcompileMode=compat")
         argv.append(f"-PallowParseFailures={ALLOWLIST_REL.as_posix()}")
@@ -1109,11 +1109,11 @@ def cmd_legacy_compile(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="eratw-android 唯一 erbc 编译入口（默认 cargo build + erbcc.exe compile；"
+        description="kotera-android 唯一 erbc 编译入口（默认 cargo build + erbcc.exe compile；"
                     "--legacy-kotlin 走旧 Gradle 链）",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--corpus", default="", help="ERB 语料目录（缺省 ERATW_CORPUS / ERATW_GAMEDIR/ERB）")
+    parser.add_argument("--corpus", default="", help="ERB 语料目录（缺省 KOTERA_CORPUS / KOTERA_GAMEDIR/ERB）")
     parser.add_argument("--out", default="", help="产物父目录（缺省 tools/erbcc/build/erbc-out；其下写 erbc.v1/）")
     parser.add_argument("--native-plugins", default="", help="NativePlugin 集合（缺省读 specs/native-plugins.enabled.txt；主要供 --legacy-kotlin）")
     parser.add_argument("--legacy-kotlin", action="store_true", help="走旧 Kotlin/Gradle compileCorpus 链（行为逐字保留）")

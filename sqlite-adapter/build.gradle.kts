@@ -24,5 +24,5 @@ dependencies {
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
-    System.getenv().filterKeys { it.startsWith("ERATW_") }.forEach { (k, v) -> environment(k, v) }
+    System.getenv().filterKeys { it.startsWith("KOTERA_") }.forEach { (k, v) -> environment(k, v) }
 }

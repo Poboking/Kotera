@@ -4,10 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "eratw VM 原生装载/扁平语句编码出口：直读 .erbc 记录并产出与 Kotlin 逐槽同形的扁平语句块"
+description = "kotera VM 原生装载/扁平语句编码出口：直读 .erbc 记录并产出与 Kotlin 逐槽同形的扁平语句块"
 
 [lib]
-name = "eratw_vm_native"
+name = "kotera_vm_native"
 crate-type = ["cdylib", "rlib"]
 
 [[bin]]

@@ -29,5 +29,5 @@ tasks.withType<Test>().configureEach {
     // 再跑两路真语料驱动、各留一份逐字段快照。实测 1g 直接 OOM 降级成 400 文件切片、3g/4g
     // 仍在路 B 爆堆，6g 才稳（本机 64 GB）；需要更紧的口径用 `-PtestXmx=…` 覆盖。
     maxHeapSize = providers.gradleProperty("testXmx").orNull ?: "6g"
-    System.getenv().filterKeys { it.startsWith("ERATW_") }.forEach { (k, v) -> environment(k, v) }
+    System.getenv().filterKeys { it.startsWith("KOTERA_") }.forEach { (k, v) -> environment(k, v) }
 }

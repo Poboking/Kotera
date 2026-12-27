@@ -1,8 +1,8 @@
 package com.erbcc.bridge
 
-import com.eratw.port.core.compile.ExprCallKind
-import com.eratw.port.core.expr.OperandType
-import com.eratw.port.erbcc.LabelDef
+import com.kotera.port.core.compile.ExprCallKind
+import com.kotera.port.core.expr.OperandType
+import com.kotera.port.erbcc.LabelDef
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue

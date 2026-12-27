@@ -184,7 +184,7 @@ fn vertical_wrapped_columns_emit_per_column_decorations() {
 #[test]
 fn overline_renders_pixels_above_glyph() {
     let Some(mut c) = headless(128, 64) else { return };
-    c.register_font("eratw-gothic", font_bytes());
+    c.register_font("kotera-gothic", font_bytes());
     let render = |c: &mut Canvas, flags: u32| {
         let mut b = FrameBuilder::new(128, 64);
         b.background(0xFF00_0000);
@@ -229,7 +229,7 @@ fn overline_renders_pixels_above_glyph() {
 #[test]
 fn ruby_draws_annotation_above_base_glyphs() {
     let Some(mut c) = headless(160, 88) else { return };
-    c.register_font("eratw-gothic", font_bytes());
+    c.register_font("kotera-gothic", font_bytes());
     let render = |c: &mut Canvas, with_ruby: bool| {
         let mut b = FrameBuilder::new(160, 88);
         b.background(0xFF00_0000);

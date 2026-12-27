@@ -1,12 +1,12 @@
 package com.erbcc.bridge
 
-import com.eratw.port.core.compile.DimSizeEvaluator
-import com.eratw.port.core.compile.LocalDim
-import com.eratw.port.core.vars.DimFunctionFolder
-import com.eratw.port.erbcc.DimKeyword
-import com.eratw.port.erbcc.DimSpec
-import com.eratw.port.erbcc.LabelDef
-import com.eratw.port.erbcc.LabelTable
+import com.kotera.port.core.compile.DimSizeEvaluator
+import com.kotera.port.core.compile.LocalDim
+import com.kotera.port.core.vars.DimFunctionFolder
+import com.kotera.port.erbcc.DimKeyword
+import com.kotera.port.erbcc.DimSpec
+import com.kotera.port.erbcc.LabelDef
+import com.kotera.port.erbcc.LabelTable
 import java.util.Locale
 
 /**
@@ -62,7 +62,7 @@ data class DimDrop(val spec: DimSpec, val reason: String)
  *
  * 尺寸校验口径 = `UserDefinedVariableData.cs:325-341`（每段 ReduceIntegerTerm →
  * SingleLongTerm，REF 段必须 0，非 REF 段 1..1000000），与运行期
- * [com.eratw.port.core.vars.DimParser.parse] 同一组行号（CMP-45 单源，不许一边放宽）。
+ * [com.kotera.port.core.vars.DimParser.parse] 同一组行号（CMP-45 单源，不许一边放宽）。
  */
 fun DimSpec.dimDropReason(
     consts: Map<String, Long> = emptyMap(),
@@ -131,7 +131,7 @@ private fun checkDims(
 /**
  * 组装 core-vm `DimSpecLayout` 需要的 funcDims 表。
  *
- * 重名口径（D.8.2）：非事件重名取 resolve() 胜者（[com.eratw.port.erbcc.DuplicateGroup.winner]
+ * 重名口径（D.8.2）：非事件重名取 resolve() 胜者（[com.kotera.port.erbcc.DuplicateGroup.winner]
  * = 最后装载者）；事件组每条 `LabelDef` 各自携带 dimSpecs 且互不覆盖——事件成员以
  * `<KEY>#<defIndex>` 为键进入局部表（与 core-vm 编译器的事件成员命名约定一致）。
  *
@@ -228,7 +228,7 @@ fun resolveSizeConsts(table: LabelTable, folder: DimFunctionFolder?): Map<String
  *   `meta_build.rs::size_consts` 逐字节同解，见 `SizeConstEvaluator.kt` 的同名说明）；
  *   非 null = **解析面口径**（私有 `#DIM` 尺寸/初值、生产布局），必须接上才能折
  *   `#DIM CONST SKILL_GENRE_NUM = VARSIZE("SKILL_GENRE_ENG")` 一类声明。
- *   设备端孪生实现 = [com.eratw.port.core.frontend.labelTableSizeConsts]，两处改动必须同步。
+ *   设备端孪生实现 = [com.kotera.port.core.frontend.labelTableSizeConsts]，两处改动必须同步。
  */
 fun sizeConsts(
     macros: Map<String, String>,

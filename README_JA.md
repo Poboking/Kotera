@@ -123,14 +123,14 @@ CI と同等のテストコマンド（`.github/workflows/ci.yml` と一致）�
 
 | 環境変数 / プロパティ | 用途 |
 |---|---|
-| `ERATW_CORPUS` | ゲームの `ERB/` ディレクトリ。実語料コンパイルと語料監査用例 |
-| `ERATW_GAMEDIR` | ゲームルート（`CSV/`・`resources/`・`emuera.config` を含む）。XML / 設定 / 画像の実測用例 |
-| `ERATW_ERBC_DIR` | コンパイル済み `erbc.v1` 成果物ディレクトリ。ロード / サイドカー / mmap 用例 |
-| `ERATW_SAVE_SAMPLES` / `-PsaveSamples` | 実 `.sav` サンプルディレクトリ。セーブ往復・変異書き込み用例 |
-| `ERATW_ANDROID_JAR` | Android `android.jar`。未設定時は `ANDROID_HOME` / `ANDROID_SDK_ROOT` を探索し、いずれも無い場合のみ `AndroidApiCompatTest` を除外 |
-| `ERATW_ROOT` | 任意の共有チェックアウトルート。少数の内部リプレイ用例のみで使い、公開リポジトリに既定値はありません |
+| `KOTERA_CORPUS` | ゲームの `ERB/` ディレクトリ。実語料コンパイルと語料監査用例 |
+| `KOTERA_GAMEDIR` | ゲームルート（`CSV/`・`resources/`・`emuera.config` を含む）。XML / 設定 / 画像の実測用例 |
+| `KOTERA_ERBC_DIR` | コンパイル済み `erbc.v1` 成果物ディレクトリ。ロード / サイドカー / mmap 用例 |
+| `KOTERA_SAVE_SAMPLES` / `-PsaveSamples` | 実 `.sav` サンプルディレクトリ。セーブ往復・変異書き込み用例 |
+| `KOTERA_ANDROID_JAR` | Android `android.jar`。未設定時は `ANDROID_HOME` / `ANDROID_SDK_ROOT` を探索し、いずれも無い場合のみ `AndroidApiCompatTest` を除外 |
+| `KOTERA_ROOT` | 任意の共有チェックアウトルート。少数の内部リプレイ用例のみで使い、公開リポジトリに既定値はありません |
 
-`ERATW_GAMEDIR` / `ERATW_CORPUS` / `ERATW_ERBC_DIR` / `ERATW_SAVE_SAMPLES` のいずれかをエクスポートする、リポジトリの隣の `../reference/` に `reference/emuera-cs` を配置する、または明示的に `-PeratwFullTests` を渡すことで、外部入力テストの構成を有効にできます。
+`KOTERA_GAMEDIR` / `KOTERA_CORPUS` / `KOTERA_ERBC_DIR` / `KOTERA_SAVE_SAMPLES` のいずれかをエクスポートする、リポジトリの隣の `../reference/` に `reference/emuera-cs` を配置する、または明示的に `-PkoteraFullTests` を渡すことで、外部入力テストの構成を有効にできます。
 
 </details>
 
@@ -157,13 +157,13 @@ Kotera は現在、Maven Central などの公共リポジトリへ安定版の�
 ```kotlin
 includeBuild("Kotera") {
     dependencySubstitution {
-        substitute(module("com.eratw.port:core-vm")).using(project(":core-vm"))
-        substitute(module("com.eratw.port:core-async")).using(project(":core-async"))
-        substitute(module("com.eratw.port:render")).using(project(":render"))
-        substitute(module("com.eratw.port:render-api")).using(project(":render-api"))
-        substitute(module("com.eratw.port:erbcc")).using(project(":tools:erbcc"))
-        substitute(module("com.eratw.port:sqlite-adapter")).using(project(":sqlite-adapter"))
-        substitute(module("com.eratw.port:mod-api")).using(project(":himera-api"))
+        substitute(module("com.kotera.port:core-vm")).using(project(":core-vm"))
+        substitute(module("com.kotera.port:core-async")).using(project(":core-async"))
+        substitute(module("com.kotera.port:render")).using(project(":render"))
+        substitute(module("com.kotera.port:render-api")).using(project(":render-api"))
+        substitute(module("com.kotera.port:erbcc")).using(project(":tools:erbcc"))
+        substitute(module("com.kotera.port:sqlite-adapter")).using(project(":sqlite-adapter"))
+        substitute(module("com.kotera.port:mod-api")).using(project(":himera-api"))
     }
 }
 ```
@@ -172,9 +172,9 @@ includeBuild("Kotera") {
 
 ```kotlin
 dependencies {
-    implementation("com.eratw.port:core-vm")
-    implementation("com.eratw.port:render")
-    implementation("com.eratw.port:sqlite-adapter")
+    implementation("com.kotera.port:core-vm")
+    implementation("com.kotera.port:render")
+    implementation("com.kotera.port:sqlite-adapter")
 }
 ```
 
@@ -199,12 +199,12 @@ dependencies {
 
 ### 2. Himera Mod の開発
 
-Kotera の Kotlin Mod 用インターフェースは `himera-api` モジュール（パッケージ名 `com.eratw.port.modapi`）にまとめられています。このモジュールは **`:core-vm` に依存しない**ため、Mod 制作者はエンジン内部クラスではなく、公開されたインターフェースと値型だけを相手にコードを書けます。
+Kotera の Kotlin Mod 用インターフェースは `himera-api` モジュール（パッケージ名 `com.kotera.port.modapi`）にまとめられています。このモジュールは **`:core-vm` に依存しない**ため、Mod 制作者はエンジン内部クラスではなく、公開されたインターフェースと値型だけを相手にコードを書けます。
 
 - **始め方**：[`samples/template`](samples/template) をコピーして書き換えるのが最も簡単です。[`samples/family`](samples/family)、[`samples/memory`](samples/memory)、[`samples/livingworld`](samples/livingworld) は 3 つの完全な内蔵リファレンス Mod です。
 - **実装の入口**：`EraMod` インターフェース（`onLoad` / `onEnable` / `onDisable` / `onUnload` のライフサイクルと、`onNewGame` / `onSaveLoaded` / `onTurnBoundary` などの任意コールバック）を実装し、コールバック内では `ModContext` 経由でエンティティ、イベント、Hook、ジョブ、ストレージ、乱数、三言語文言、設定、UI 拡張などの API にアクセスします。資産の宣言には `modDeclarations` などの DSL を使います。
 - **エンジンを起動しない単体テスト**：`himera-testing` モジュールのインメモリ台（`runMod` による組み立て）を使えば、VM 全体を起動せずに Mod の業務ロジックを検証できます。
-- **ローカル SDK 座標**：`himera-api` は `maven-publish` を設定しています。`./gradlew :himera-api:publishToMavenLocal` を実行すると、ローカルの `~/.m2` に `com.eratw.port:mod-api:1.0.0-api35` として公開されます（artifactId の `mod-api` は意図的に維持。正確なバージョン文字列は `himera-api/build.gradle.kts` の `publishing` 設定をご確認ください）。複合ビルドで組み込む場合、この座標は自動的にソースの `:himera-api` プロジェクトへ置き換えられます。
+- **ローカル SDK 座標**：`himera-api` は `maven-publish` を設定しています。`./gradlew :himera-api:publishToMavenLocal` を実行すると、ローカルの `~/.m2` に `com.kotera.port:mod-api:1.0.0-api35` として公開されます（artifactId の `mod-api` は意図的に維持。正確なバージョン文字列は `himera-api/build.gradle.kts` の `publishing` 設定をご確認ください）。複合ビルドで組み込む場合、この座標は自動的にソースの `:himera-api` プロジェクトへ置き換えられます。
 - **骨組み生成と検査ツール**：`tools/modgen` には `new-mod` 骨組みジェネレータ（`NewModScaffold.kt`）と `check-mod` 整合性チェッカー（`ModCheck.kt`）が含まれます。CLI のエントリーポイントは `tools/modgen/src/main/kotlin/com/eratw/port/modgen/ManifestBuild.kt` です。
 
 **現在の制限**：現在の Kotlin Mod はホストと一緒にコンパイルされて JVM クラスとしてパッケージされ、デバイス上で外部 dex を動的ロードする方式には対応していません。ロード時には `apiVersion` をチェックし、Mod が要求するバージョンがエンジンの `ModApi.VERSION` より高い場合はその Mod だけを拒否し、ゲーム本体には影響しません。現在のバージョンは 37 です（[`ModApi.kt`](himera-api/src/main/kotlin/com/eratw/port/modapi/ModApi.kt) 参照）。ホストの再コンパイルなしにゲームスクリプトを拡張したい場合は、リンク可能な ERB パッチを使います。形式と規則は `specs/patch-format.yaml` を参照してください。
@@ -240,8 +240,8 @@ Kotera の Kotlin Mod 用インターフェースは `himera-api` モジュー�
 | `render-ir` | フレームグラフ IR（FrameIR）：シーンの組み立てとバイトエンコード |
 | `render-jvm` | デスクトップとツールで共有する純 JVM 描画部品：AWT 字形ラスタライズ、画像読み込み、GraphicsSink、文字ポスト処理 |
 | `render-wgpu` | wgpu レンダリングの JVM ファサード（JNI エクスポートとファサードの意味論。Android の SurfaceView バインドは下流のシェルリポジトリに配置） |
-| `crates/` | Rust ワークスペース：`frame-ir`（フレームエンコード）、`canvas`（wgpu キャンバスと文字描画）、`host-ffi`、`android-jni`、`vm-native`（平坦化命令のネイティブデコード）、`eratw-tools` |
-| `himera-api` | Himera Mod SDK の契約層：エンティティ / イベント / 関数 / Hook の宣言とホストコンテキスト（ディレクトリは `mod-api` から改名、パッケージ `com.eratw.port.modapi` と座標 `mod-api` は維持） |
+| `crates/` | Rust ワークスペース：`frame-ir`（フレームエンコード）、`canvas`（wgpu キャンバスと文字描画）、`host-ffi`、`android-jni`、`vm-native`（平坦化命令のネイティブデコード）、`kotera-tools` |
+| `himera-api` | Himera Mod SDK の契約層：エンティティ / イベント / 関数 / Hook の宣言とホストコンテキスト（ディレクトリは `mod-api` から改名、パッケージ `com.kotera.port.modapi` と座標 `mod-api` は維持） |
 | `himera-testing` | Mod 単体テスト台：インメモリの機能面と `runMod` の組み立て。エンジンを起動せずに業務ロジックを検証 |
 | `samples/family` / `samples/memory` / `samples/livingworld` | 公式内蔵 Mod のリファレンス実装：家族系譜・記憶・生界 |
 | `samples/template` | コピーして書き換えられる最小 Mod 骨組み（製品の登録表には入らない） |
@@ -255,7 +255,7 @@ Kotera の Kotlin Mod 用インターフェースは `himera-api` モジュー�
 | `tools/uipreview` | デスクトップ描画プレビュー：本物の `core-vm` + `render` をブラウザで表示 |
 | `tools/wgpu-parity` | wgpu レンダリング対拍ツール（Java2D の参照画像と FrameIR のジオメトリ／描画を比較） |
 | `tools/fontsubset` | フォントサブセット再生成スクリプト（Python、Gradle モジュールではない）。内蔵フォントを維持 |
-| `tools/eratw-render` | 初期の wgpu ウィンドウ初期化デモ crate（最小限の画面クリア確認用プローブで、主な描画入口ではない） |
+| `tools/kotera-render` | 初期の wgpu ウィンドウ初期化デモ crate（最小限の画面クリア確認用プローブで、主な描画入口ではない） |
 | `tools/apkpack` | 同梱リソースと APK 構成の検査スクリプト（下流の Android パッケージング工程で使用） |
 | `specs/` | 意味論仕様と差分検証の根拠（ISA、組み込み関数、変数、ロード、セーブ、RNG、パッチコンテナ、エンジン設定プロファイル、エラーメッセージ） |
 | `fixtures/` | 自己完結のテストフィクスチャ：golden ERB、リプレイ軌跡、Rust 対拍データなど |
@@ -329,7 +329,7 @@ Kotera の Kotlin Mod 用インターフェースは `himera-api` モジュー�
 
 ゲーティングが実行時とコンパイル時にどう組み込まれるか：
 
-- **実行時の組み立て**：ホストが `SessionIdentity` の `compatProfile` と `engineSurface` を介して `GameSession` に渡します（純 JVM で、`core-vm` 自身が Android リソースを読むことはありません）。下流の Android ホストでは、APK の `assets/engine-profile.json` に 4 フィールドのスタンプを書き込むのが一般的です。例：`{"schema":1,"profile":"snake_4981","engine":"snake","version":"4.981"}`。これを [`EngineStamp`](core-vm/src/main/kotlin/com/eratw/port/core/proc/EngineStamp.kt) が厳密に解析します。**スタンプ無し**（`Missing`）＝`LEGACY_ERATW_4981` で**関数フィルター面を作らない**（eraTW への干渉ゼロ）。**形式不正や値の不整合**（`Malformed`）＝既定値へ黙って戻さず、不正なスタンプとして明示的に拒否します（「間違ったパッケージが別のエンジンの規則で動く」事故を防ぐため）。
+- **実行時の組み立て**：ホストが `SessionIdentity` の `compatProfile` と `engineSurface` を介して `GameSession` に渡します（純 JVM で、`core-vm` 自身が Android リソースを読むことはありません）。下流の Android ホストでは、APK の `assets/engine-profile.json` に 4 フィールドのスタンプを書き込むのが一般的です。例：`{"schema":1,"profile":"snake_4981","engine":"snake","version":"4.981"}`。これを [`EngineStamp`](core-vm/src/main/kotlin/com/eratw/port/core/proc/EngineStamp.kt) が厳密に解析します。**スタンプ無し**（`Missing`）＝`LEGACY_KOTERA_4981` で**関数フィルター面を作らない**（eraTW への干渉ゼロ）。**形式不正や値の不整合**（`Malformed`）＝既定値へ黙って戻さず、不正なスタンプとして明示的に拒否します（「間違ったパッケージが別のエンジンの規則で動く」事故を防ぐため）。
 - **関数の可視性**：[`EngineSurface`](core-vm/src/main/kotlin/com/eratw/port/core/fn/EngineSurface.kt) は可視な組み込み関数を「そのプロファイルの宣言関数集合 ∪ `PORT_EXTENSIONS` ∩ 実際の登録表」に限定します。カットされた名前はオリジナルと同じ「未定義の関数」の経路をたどります（コンパイル時の未定義エラー、実行時の `CodeEE`）。専用の別エラーメッセージは作りません。
 - **行頭命令の監査とコンパイル時フィルタ**：行頭の合法集合 = 命令集合 ∪ 関数集合 ∪ `PORT_EXTENSIONS` ∪ 構造コード（`__NULL__` / `SET` / `METHOD`）。明示的な `engineSurface` がある場合、`GameSession` はロード時に `CompatCommandAudit` で走査し、プロファイル外の命令には `CompatProfileMismatchException` を投げます（`snake_4981` は全覆盖を宣言しているため走査を短絡します）。コンパイル時には `erbcc --engine-profile <profile_id>`（`scan` / `compile` / `audit` で共通）が同じ正本テーブルで行頭を絞り込みます。このフラグを付けなければ無絞り込みで、生成物はバイト単位で変わりません。
 
@@ -358,7 +358,7 @@ Emuera のブランチによっては、少数の式評価や変数検索ルー�
 | 関数名の解決（`functionResolution`） | エンジンプロファイルは `LEGACY_LAST_WINS`、別途 `MODERN` あり | 3 つのエンジンターゲットはすべて「後に登録された方が勝つ」方式。`MODERN`（同名は明示的なオーバーライド宣言が必要）は、呼び出し側が `RuntimeCompatibilityProfile.modern(...)` または `ModuleLinker.link` への `ResolverPolicy` 引数で明示的に選ぶ |
 | イベント実行順（`eventRegistration`） | `FOUR_BUCKET` | 固定 4 バケツ順 `ONLY → PRI → NORMAL → LATER`、同バケツ内はリンク順（`LabelDictionary.cs:90-105`）。プレイヤーが変更できる `CompatiCallEvent` は Config キーであり、プロファイルには属さない |
 | セーブ読込 / スクリプトリロード（`saveLoad` / `reload`） | `RESET_THEN_PARSE` / `RE_REGISTER` | セーブ読込は初期値へリセットしてからキャラクターブロックを解析（`VariableEvaluator.cs:2626-2627`）。`ReloadErb` は既存のラベル辞書へ再登録し、勝者が変わりうる（`Process.cs:350-358`） |
-| 語料バージョンの宣言（`corpusVersion`） | `V4_981` / `V4_980` | `LEGACY_ERATW_4981` と `LEGACY_ERATW_4980` は現在**`corpusVersion` フィールド以外の全フィールドが同一**。隠れたバージョン分岐コードパスは存在しない |
+| 語料バージョンの宣言（`corpusVersion`） | `V4_981` / `V4_980` | `LEGACY_KOTERA_4981` と `LEGACY_KOTERA_4980` は現在**`corpusVersion` フィールド以外の全フィールドが同一**。隠れたバージョン分岐コードパスは存在しない |
 | 遅延ロード（`lazyLoading`） | `EAGER_ONLY`（`UseLazyLoading` 未実装） | **オリジナルの遅延ロードは未実装**で、現在はスクリプトを即時ロードとして処理する（リポジトリ内には config キーのみで消費コードが存在しない。`RuntimeCompatibilityProfile.kt:60-67` 参照） |
 | 能力クエリ面 `capabilities`（schema v2） | 読み取りクエリは利用可、消費側のゲーティングは未配線 | `LOCALF`/`ARGF`/`RESULTF` の予約名や `LOCALFSIZE` 構文拡張を `EngineProfiles.capabilitiesOf` 等で照会できるが、**コンパイラ・実行時はまだこれに基づいて受理・拒否を切り替えない**（`EngineProfiles.kt:120-124`、`EngineProfileCapabilityTest.kt:27-31`） |
 

@@ -1,4 +1,4 @@
-schema	com.eratw.port.modfamily.generated	Family	family
+schema	com.kotera.port.modfamily.generated	Family	family
 archetype	family.child
 field	age	INT	false
 field	title	STR	false

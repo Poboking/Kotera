@@ -1,4 +1,4 @@
-erbcc - EraBasic 编译器 (eratw-android)
+erbcc - EraBasic 编译器 (kotera-android)
 
 用法:
   erbcc scan --corpus <ERB目录> [--use-index <lazyloadingfiles.dat>] [--rename <_Rename.csv>] [--out <报告目录>]
@@ -45,7 +45,7 @@ compile 选项（全量语料 → .erbc 产物 + 确定性 manifest，规约见 
                 数据面缺失时折叠会静默归零、产物退回运行期按名查表，故这里直接退出码 1。
                 gradle :tools:erbcc:compileCorpus 恒带此开关，手工调试可不带。
   --foreign-corpus
-                声明本语料根是第三方游戏（= gradle `-PeratwForeignCorpus=1` 同一身份）。
+                声明本语料根是第三方游戏（= gradle `-PkoteraForeignCorpus=1` 同一身份）。
                 ERD 一项随之按官方口径放宽：没有用户 ERD 表不是错误（ErhLoader.cs:274-283），
                 只对 eraTW 语料保留「ERD 表必须非空」的打包判据。
   --native-plugins <id[,id...]>

@@ -17,7 +17,7 @@ occurrence-coverage = 99.999% (108463733/108464789 次), miss 1056
 advance-top = [(1000, 7163), (500, 631), (0, 91)]
 
 [lxgw]
-family = Eratw WenKai Mono
+family = Kotera WenKai Mono
 source = github lxgw/LxgwWenKai v1.530 LXGWWenKaiMono-Regular.ttf（OFL-1.1，有 RFN ⇒ 子集改名）
 source-sha256 = 895ce1d2fa00d5ca3bec0329d38e3190454f4b5fa7b4733f491c419faf9753a1
 unitsPerEm = 1000
@@ -45,7 +45,7 @@ occurrence-coverage = 99.182% (107577261/108464789 次), miss 887528
 advance-top = [(1200, 6856), (600, 357)]
 
 [xiaolai]
-family = Eratw Xiaolai Mono
+family = Kotera Xiaolai Mono
 source = github lxgw/kose-font v3.126 XiaolaiMono-Regular.ttf（OFL-1.1，有 RFN ⇒ 子集改名）
 source-sha256 = 802b658db492e02ae5b659f5b56d7d4ef8f77609515bdcc82f462ae912888c33
 unitsPerEm = 1000

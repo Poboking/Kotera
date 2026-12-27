@@ -585,12 +585,12 @@ v1 两个池都覆盖，因此 `HAS_EXPRESSIONS` / `HAS_STATEMENTS` 在真实产
   （`app/build.gradle.kts` 头部的 STORED 读数），必然要切片。
   `ErbcFormat` 里原有一个 `MAX_SHARD_BYTES = 32MiB` 常量，**零读者**（只剩一句 KDoc
   引用），已删（CMP-74）—— 切片阈值以本节的 32MiB 协议值与 app 打包参数
-  `-PeratwErbcChunkMb` 为准，别再放一个没人读的常量冒充实现。
+  `-PkoteraErbcChunkMb` 为准，别再放一个没人读的常量冒充实现。
 
 ### 7.1 实产分片协议（权威；与 `app/build.gradle.kts` / `GameAssetInstaller` 同源）
 
 1. **切片只在打包期发生**：erbcc 永远只产**单文件** `program.erbc`；APK 的切片由
-   `app/build.gradle.kts` 的 `stageGameAssets` 按 `-PeratwErbcChunkMb`（MiB，0 = 不切）执行。
+   `app/build.gradle.kts` 的 `stageGameAssets` 按 `-PkoteraErbcChunkMb`（MiB，0 = 不切）执行。
 2. **分片是整容器字节流的裸切片**：从 `program.erbc` 的偏移 0 起按固定字节数顺序切，
    文件名为 `program.partNNN.erbc`（三位零填充，从 `000` 起）。
    切片点**不要求**在段边界或指令边界；每片**不是**合法容器（没有 header / 段表），

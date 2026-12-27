@@ -1,14 +1,14 @@
 //! `@标签` 符号表摘要的 **确定性序列化层** + `--collator-check` **报告文本层**。
 //!
 //! 规约 = `specs/loader.md` 附录 D；文案与字段序的权威 = Kotlin
-//! `tools/erbcc/src/main/kotlin/com/eratw/port/erbcc/Main.kt:261-309`（`--json` 的
+//! `tools/erbcc/src/main/kotlin/com/kotera/port/erbcc/Main.kt:261-309`（`--json` 的
 //! `StringBuilder` 逐段）与 `Main.kt:247-259`（比较器自检报告），转义口径 =
 //! `Main.kt:1098-1112` 的 `jstr`。
 //!
 //! ## 语义分工（为什么这里只有序列化）
 //!
 //! 装载序与比较结果的**判定权留在 JVM**：ja-JP Collator 是 ADR-006 的冻结口径
-//! （`core-vm/src/jvmMain/kotlin/com/eratw/port/core/frontend/Symbols.kt:444-451` 的
+//! （`core-vm/src/jvmMain/kotlin/com/kotera/port/core/frontend/Symbols.kt:444-451` 的
 //! `nameComparator`，strength=TERTIARY），Rust 侧**不复刻比较器、不引入 ICU**
 //! （契约 §2：`icu_collator` 本机拉不到，方向也不对）。本模块只吃 kernel 给的**读数**
 //! （`symbols --json` 写出的机器可读摘要 + `--collator-check` 的报告行），

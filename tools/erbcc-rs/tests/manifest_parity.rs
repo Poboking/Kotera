@@ -296,7 +296,7 @@ fn rust_manifest_text_is_byte_identical_to_kotlin_full_corpus() {
     if !dir.join(ERBC_DIR_NAME).join("manifest.txt").is_file() {
         eprintln!(
             "SKIP(第二读数)：没有全量基准 {:?}\n生成：./gradlew --configure-on-demand \
-             :tools:erbcc:compileCorpus -Pcorpus=\"$ERATW_CORPUS\" -Pout=tools/erbcc-rs/build/baseline/full",
+             :tools:erbcc:compileCorpus -Pcorpus=\"$KOTERA_CORPUS\" -Pout=tools/erbcc-rs/build/baseline/full",
             dir.join(ERBC_DIR_NAME).join("manifest.txt")
         );
         return;

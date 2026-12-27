@@ -25,7 +25,7 @@ fn renders_text_run_from_string_only() {
         "/../../render/src/main/resources/fonts/sarasa-mono-sc-subset.ttf"
     ))
     .expect("字体子集必须随仓库");
-    c.register_font("eratw-gothic", font);
+    c.register_font("kotera-gothic", font);
 
     let mut b = FrameBuilder::new(128, 48);
     b.background(0xFF00_0000);
@@ -72,8 +72,8 @@ fn fit_box_scales_single_glyph_to_target_advance() {
         "/../../render/src/main/resources/fonts/sarasa-mono-sc-subset.ttf"
     ))
     .expect("字体子集必须随仓库");
-    plain.register_font("eratw-gothic", font.clone());
-    fit.register_font("eratw-gothic", font);
+    plain.register_font("kotera-gothic", font.clone());
+    fit.register_font("kotera-gothic", font);
     let render = |c: &mut Canvas, extra: u32| {
         let mut b = FrameBuilder::new(128, 48);
         b.background(0xFF00_0000);
@@ -139,8 +139,8 @@ fn missing_glyph_falls_back_to_third_of_three_fonts() {
         "/../../render/src/main/resources/fonts/sarasa-mono-sc-subset.ttf"
     ))
     .expect("中文回退子集必须随仓库");
-    only.register_font("eratw-gothic", base.clone());
-    c.register_font("eratw-gothic", base);
+    only.register_font("kotera-gothic", base.clone());
+    c.register_font("kotera-gothic", base);
     c.register_font("Noto Sans SC", han);
 
     let mut b = FrameBuilder::new(128, 48);
@@ -189,7 +189,7 @@ fn effect_fields_render_real_effects() {
         "/../../render/src/main/resources/fonts/sarasa-mono-sc-subset.ttf"
     ))
     .expect("字体子集必须随仓库");
-    c.register_font("eratw-gothic", font);
+    c.register_font("kotera-gothic", font);
 
     let mut b = FrameBuilder::new(64, 32);
     b.background(0xFF00_0000);
@@ -239,8 +239,8 @@ fn same_text_frame_on_two_fresh_canvases_is_byte_identical() {
         "/../../render/src/main/resources/fonts/sarasa-mono-sc-subset.ttf"
     ))
     .expect("字体子集必须随仓库");
-    a.register_font("eratw-gothic", font.clone());
-    b.register_font("eratw-gothic", font);
+    a.register_font("kotera-gothic", font.clone());
+    b.register_font("kotera-gothic", font);
 
     let mut fb = FrameBuilder::new(128, 48);
     fb.background(0xFF00_0000);
@@ -285,7 +285,7 @@ fn text_run_clip_cuts_glyph_pixels_outside_the_box() {
         "/../../render/src/main/resources/fonts/sarasa-mono-sc-subset.ttf"
     ))
     .expect("字体子集必须随仓库");
-    c.register_font("eratw-gothic", font);
+    c.register_font("kotera-gothic", font);
 
     let mut b = FrameBuilder::new(128, 48);
     b.background(0xFF00_0000);
@@ -381,7 +381,7 @@ fn legacy_frame_without_text_commands_still_runs_text() {
         "/../../render/src/main/resources/fonts/sarasa-mono-sc-subset.ttf"
     ))
     .expect("字体子集必须随仓库");
-    c.register_font("eratw-gothic", font);
+    c.register_font("kotera-gothic", font);
 
     let mut b = FrameBuilder::new(128, 48);
     b.background(0xFF00_0000);
@@ -442,7 +442,7 @@ fn repeated_text_frame_uploads_no_new_glyphs() {
         "/../../render/src/main/resources/fonts/sarasa-mono-sc-subset.ttf"
     ))
     .expect("字体子集必须随仓库");
-    c.register_font("eratw-gothic", font);
+    c.register_font("kotera-gothic", font);
 
     let mut b = FrameBuilder::new(128, 48);
     b.background(0xFF00_0000);
@@ -503,7 +503,7 @@ fn load_gothic(c: &mut Canvas) {
         "/../../render/src/main/resources/fonts/sarasa-mono-sc-subset.ttf"
     ))
     .expect("字体子集必须随仓库");
-    c.register_font("eratw-gothic", font);
+    c.register_font("kotera-gothic", font);
 }
 
 fn render_text(
@@ -688,7 +688,7 @@ fn color_glyph_renders_rgba_layers_from_colr_font() {
         "/tests/assets/color_test.ttf"
     ))
     .expect("彩色测试字体必须存在");
-    c.register_font("EratwColorTest", font);
+    c.register_font("KoteraColorTest", font);
     let px = render_text_colored(&mut c, 64, 48, "A", 0xFFFF_FFFF, 0xFF00_0000, 0);
     let red = px
         .chunks_exact(4)
@@ -870,9 +870,9 @@ fn bundled_bytes(name: &str) -> Vec<u8> {
 const NINE_FAMILIES: &[(&str, &str)] = &[
     ("Sarasa Mono SC", "sarasa-mono-sc-subset.ttf"),
     ("Unifont", "unifont-subset.ttf"),
-    ("Eratw WenKai Mono", "lxgw-wenkai-mono-subset.ttf"),
+    ("Kotera WenKai Mono", "lxgw-wenkai-mono-subset.ttf"),
     ("Maple Mono CN", "maple-mono-cn-subset.ttf"),
-    ("Eratw Xiaolai Mono", "xiaolai-mono-subset.ttf"),
+    ("Kotera Xiaolai Mono", "xiaolai-mono-subset.ttf"),
     ("Saitamaar", "saitamaar-subset.ttf"),
     ("MisakiGothic", "misaki-gothic.ttf"),
     ("Fusion Pixel 12px", "fusion-pixel-12px-subset.ttf"),
@@ -925,7 +925,7 @@ fn bold_dilates_symmetrically_without_double_draw() {
     .expect("字体子集必须随仓库");
     let render = |weight: u16| -> (Vec<u8>, u32) {
         let Some(mut c) = headless() else { return (Vec::new(), 0) };
-        c.register_font("eratw-gothic", font.clone());
+        c.register_font("kotera-gothic", font.clone());
         let mut b = FrameBuilder::new(128, 48);
         b.background(0xFF00_0000);
         b.text_style(TextStyle {

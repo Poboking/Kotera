@@ -423,10 +423,10 @@ fn report(
     for (pos, &i) in order.iter().enumerate() {
         index.entry(prog.functions[i].name.as_ref()).or_default().push(pos);
     }
-    // 排障缝（只读）：`ERATW_DUMP_FUNCS=<子串>` 打印基线函数表里名字含该子串的条目。
+    // 排障缝（只读）：`KOTERA_DUMP_FUNCS=<子串>` 打印基线函数表里名字含该子串的条目。
     // 用途：事件成员体在 Program 里的命名（`<事件名>#<defIndex>`，`CorpusCompile.kt:474`）
     // 只有容器里才看得准，`program.meta` 的 `function` 行存的是另一套字段名。
-    if let Ok(sub) = std::env::var("ERATW_DUMP_FUNCS") {
+    if let Ok(sub) = std::env::var("KOTERA_DUMP_FUNCS") {
         let sub = sub.to_uppercase();
         for (i, f) in prog.functions.iter().enumerate() {
             if f.name.to_uppercase().contains(&sub) {
@@ -468,7 +468,7 @@ fn report(
                 let line: Vec<String> = cs.iter().map(|(k, v)| format!("{k}×{v}")).collect();
                 println!("   原因码：{}", line.join("，"));
             }
-            if std::env::var("ERATW_DEBUG_PRED").is_ok() {
+            if std::env::var("KOTERA_DEBUG_PRED").is_ok() {
                 match family::predict_with(u, ops, calls, decls) {
                     Ok(ps) => {
                         for (k, p) in ps.iter().enumerate() {
@@ -651,7 +651,7 @@ fn report(
                 member_by_file(prog, &index, &order, &meta_files, u, ord, group_len, call_op, ret_op)
             })
             .or_else(|| member_by_shape(prog, &index, &order, u, call_op, ret_op));
-        if std::env::var("ERATW_DEBUG_ALIGN").is_ok() {
+        if std::env::var("KOTERA_DEBUG_ALIGN").is_ok() {
             println!(
                 "align {} file {:?} defs {} occ {} -> {:?}",
                 u.name, u.file, defs.len(), occ, pos
@@ -970,7 +970,7 @@ fn report(
         );
     }
     // 一次性排期探查：把每条空体语句的「函数 / 行号 / 原文」落盘（只读诊断，异步入）。
-    if let Ok(p) = std::env::var("ERATW_GAP_SAMPLES") {
+    if let Ok(p) = std::env::var("KOTERA_GAP_SAMPLES") {
         let mut out = String::new();
         for u in units {
             for s in &u.stmts {
@@ -1010,7 +1010,7 @@ fn report(
     for (k, (fn_cnt, stmt_cnt)) in rows.iter().take(15) {
         println!("  · {k}：{stmt_cnt} 条 / {fn_cnt} 个函数");
     }
-    if std::env::var("ERATW_STMT_CLASSES").ok().as_deref() == Some("1") {
+    if std::env::var("KOTERA_STMT_CLASSES").ok().as_deref() == Some("1") {
         let mut agg: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
         for u in units {
             for (k, v) in &u.classes {
@@ -1220,7 +1220,7 @@ fn file_ordinals(units: &[Unit]) -> Vec<(usize, usize)> {
 }
 
 /// 编译期「整文件禁载」面：**路径前缀**表，等价于
-/// `core-vm/src/jvmMain/kotlin/com/eratw/port/core/policy/ErbPatchPolicy.kt:139-143` 的
+/// `core-vm/src/jvmMain/kotlin/com/kotera/port/core/policy/ErbPatchPolicy.kt:139-143` 的
 /// `DisabledErbPatchCatalog.AI_CHAT`（`erbPathPrefixes = listOf("DLC/AI对话补丁/")`）。
 ///
 /// 语义（`ErbPatchPolicy.kt:27-33` 的 KDoc）：禁载发生在**切片阶段**、组件独立于标签表 ——

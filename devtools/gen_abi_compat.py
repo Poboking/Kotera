@@ -7,7 +7,7 @@
 从活版本常量派生，人只维护 ModApi.kt 的 KDoc。
 
 单一真源（本脚本不抄任何版本号）：
-  himera-api/src/main/kotlin/com/eratw/port/modapi/ModApi.kt
+  himera-api/src/main/kotlin/com/kotera/port/modapi/ModApi.kt
     * object ModApi 的 const val VERSION: Int = N        => 表行上限（rows = 1..N）
     * 该对象 KDoc 里「（反引号）N（反引号）= ...」的版本表条目  => 每行的注释说明 + 行号区间锚
 
@@ -22,7 +22,7 @@
 用法：
   python devtools/gen_abi_compat.py                 # 覆写资产（默认落到 app/src/main/assets/）
   python devtools/gen_abi_compat.py --check         # 只校验：与仓库内资产不一致 => exit 1 + 差异行
-  python devtools/gen_abi_compat.py --root <repo>   # 显式给 eratw-android 仓库根（默认 = 本脚本上级）
+  python devtools/gen_abi_compat.py --root <repo>   # 显式给 kotera-android 仓库根（默认 = 本脚本上级）
   python devtools/gen_abi_compat.py --out <path>    # 写到别处（调试用）
 
 出口码：0 = 一致/已写入；1 = 漂移或源不合法；2 = 用法/文件缺失。
@@ -36,7 +36,7 @@ import sys
 from pathlib import Path
 from typing import Dict, List, NoReturn, Tuple
 
-MOD_API_REL = Path("himera-api/src/main/kotlin/com/eratw/port/modapi/ModApi.kt")
+MOD_API_REL = Path("himera-api/src/main/kotlin/com/kotera/port/modapi/ModApi.kt")
 ASSET_REL = Path("app/src/main/assets/mod-api-abi-compat.tsv")
 
 TICK = chr(96)
@@ -53,12 +53,12 @@ HEADER = """\
 # mod-api ABI 兼容表（ADR-013 D2 闸 2 的信息面）
 #
 # 本文件是**生成产物**，禁止手改 —— 生成器：devtools/gen_abi_compat.py
-#   唯一真源 = himera-api/src/main/kotlin/com/eratw/port/modapi/ModApi.kt
+#   唯一真源 = himera-api/src/main/kotlin/com/kotera/port/modapi/ModApi.kt
 #     · 行集合 = object ModApi 的 const val VERSION（1..VERSION，逐行恒等 surface<TAB>minEngineApi）
 #     · 每行说明 = 该对象 KDoc 里「`N` = …」条目的首段（逐字截取）+ 条目行号区间
 #   重新生成：./gradlew --configure-on-demand :app:genAbiCompatTsv
 #   漂移闸：./gradlew --configure-on-demand :app:checkAbiCompatTsv（挂在 :app:check 上），
-#           app/src/test/kotlin/com/eratw/port/android/ModCompatTableGeneratedTest.kt 逐字节复核
+#           app/src/test/kotlin/com/kotera/port/android/ModCompatTableGeneratedTest.kt 逐字节复核
 #           => 只 bump VERSION 不重新生成 = 必红。
 #
 # 用途：dex 装载判定面「闸 2」的输入 —— 主判据（compiledSurface <= engineApiVersion）放行之后，
@@ -78,10 +78,10 @@ HEADER = """\
 # 不引「surface N 在更早引擎可用」这类无证据的更小值。递增纪律见 ModApi.kt:27-33（只增不减；
 # 只有作者可见面新增/变更才 +1，纯内部修复不 +1）。surface 0 不登记：ModApi.kt 没有 v0 的 KDoc
 # 条目（无证据），且 compiled=0 永不满足 compiled > engine，该行永远查不到；pack-mod 允许
-# --surface 0 见 tools/modgen/src/main/kotlin/com/eratw/port/modgen/PackModMeta.kt:105，那是
+# --surface 0 见 tools/modgen/src/main/kotlin/com/kotera/port/modgen/PackModMeta.kt:105，那是
 # 「取值从 0 起」的取值域定义，不是兼容信息。
 #
-# 读侧：app/src/main/kotlin/com/eratw/port/android/ModCompatTable.kt（缺资产 / 读失败 => 空表不抛），
+# 读侧：app/src/main/kotlin/com/kotera/port/android/ModCompatTable.kt（缺资产 / 读失败 => 空表不抛），
 # 注入点：ModCodeCarrierProvider 构造参数 abi（ModAbiReadout.compat，main thread 取一次）
 #   -> ModDexLoader.load(compat = ...)。逐包不再读资产（ModCodeCarrierProvider.kt:149-155）。
 #   查表分支见 ModCompatTable.lookup / SurfaceCompatLookup（信息面，读不到不炸、不改判定）。
@@ -229,7 +229,7 @@ def main(argv: List[str]) -> int:
         if reconfigure is not None:
             reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="生成/校验 mod-api ABI 兼容表")
-    parser.add_argument("--root", default=None, help="eratw-android 仓库根（默认 = 本脚本上级目录）")
+    parser.add_argument("--root", default=None, help="kotera-android 仓库根（默认 = 本脚本上级目录）")
     parser.add_argument("--out", default=None, help="输出路径（默认 = <root>/app/src/main/assets/<资产名>）")
     parser.add_argument("--check", action="store_true", help="只校验，不写盘；漂移 => exit 1")
     args = parser.parse_args(argv)

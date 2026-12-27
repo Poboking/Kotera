@@ -1,4 +1,4 @@
-schema: 'eratw.native-plugins/v2'
+schema: 'kotera.native-plugins/v2'
 meta:
   generated_by: 'devtools/gen_native_plugins.py'
   plugins: 1

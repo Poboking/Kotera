@@ -4,7 +4,7 @@
 不读 reference、不读网络、不依赖具体机器路径：只验证手写 input → YAML 产物 →
 Kotlin 产物三处逐条同值，以及生成器对坏清单的拒绝面。
 
-用法（在 eratw-android 下）：python devtools/test_native_plugins.py
+用法（在 kotera-android 下）：python devtools/test_native_plugins.py
 退出码：0 = 全绿；1 = 有断言失败。
 """
 from __future__ import annotations
@@ -218,7 +218,7 @@ def main() -> int:
         inp = root / g.INPUT_REL
         inp.parent.mkdir(parents=True, exist_ok=True)
         inp.write_text(
-            "schema: 'eratw.native-plugins-input/v2'\n"
+            "schema: 'kotera.native-plugins-input/v2'\n"
             "plugins:\n"
             "  - id: test-plugin\n"
             "    enabled: true\n"

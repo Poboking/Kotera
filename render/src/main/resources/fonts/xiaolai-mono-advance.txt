@@ -1,5 +1,5 @@
 #generator build_font_pack.py
-#family Eratw Xiaolai Mono
+#family Kotera Xiaolai Mono
 #unitsPerEm 1000
 #size 18
 20 500 0

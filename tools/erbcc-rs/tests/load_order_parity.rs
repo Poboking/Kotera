@@ -6,7 +6,7 @@
 //! 输入哈希见 `data/load-order-manifest.json`。本测试运行期不依赖 JVM（只读冻结数据）。
 //!
 //! 语料根解析：
-//!   - `ERATW_R9_CORPUS` 显式指定（设置但目录不存在 → 判红，避免静默假绿）；
+//!   - `KOTERA_R9_CORPUS` 显式指定（设置但目录不存在 → 判红，避免静默假绿）；
 //!   - 否则用闸脚本 `devtools/rust6_gates.ps1` 实际吃的 staging 副本默认根；
 //!   - 默认根也不存在（如无语料的 CI）→ 大声打印 skip 并返回（不当作绿）。
 //!
@@ -25,14 +25,14 @@ const ERH_REF: &str = include_str!("../data/load-order-erh.txt");
 
 /// 闸脚本（rust6_gates.ps1:42/237）实际使用的 staging 语料根（ERB 子目录）。
 const DEFAULT_CORPUS: &str =
-    r"eratw-android\tools\erbcc\build\corpus-staging\42ae9e79a9b1340e\ERB";
+    r"kotera-android\tools\erbcc\build\corpus-staging\42ae9e79a9b1340e\ERB";
 
 fn corpus_root() -> Option<PathBuf> {
-    if let Ok(v) = std::env::var("ERATW_R9_CORPUS") {
+    if let Ok(v) = std::env::var("KOTERA_R9_CORPUS") {
         if !v.is_empty() {
             let p = PathBuf::from(&v);
             if !p.is_dir() {
-                panic!("ERATW_R9_CORPUS 已设置但不是目录：{}", p.display());
+                panic!("KOTERA_R9_CORPUS 已设置但不是目录：{}", p.display());
             }
             return Some(p);
         }
@@ -108,7 +108,7 @@ fn assert_order_parity(label: &str, rust_paths: &[PathBuf], root: &Path, referen
 fn load_order_matches_real_kotlin_reference_4517() {
     let Some(root) = corpus_root() else {
         eprintln!(
-            "SKIP: 未找到语料根（默认 {DEFAULT_CORPUS} 不存在，且未设 ERATW_R9_CORPUS）；\
+            "SKIP: 未找到语料根（默认 {DEFAULT_CORPUS} 不存在，且未设 KOTERA_R9_CORPUS）；\
              本闸在有全量语料的机器上实跑，缺语料时大声跳过而非假绿。"
         );
         return;

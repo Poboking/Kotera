@@ -8,7 +8,7 @@ plugins {
 // 本模块的每个文件都是可抄的，KDoc 里逐段写「抄写模板时改哪里」。
 //
 // **main 只依赖 :himera-api** —— 与真实 mod 同一条依赖方向铁律（§23.0 追加裁定 1）：
-// 模板如果偷看 `com.eratw.port.core.*`，抄它的人就会把引擎内部依赖带进业务 mod。
+// 模板如果偷看 `com.kotera.port.core.*`，抄它的人就会把引擎内部依赖带进业务 mod。
 //
 // 刻意**不接** `src/generated/kotlin`：本模块要保证干净 clone 上直接
 // `:samples:template:compileKotlin` 通过，不要求先跑生成任务。代价是手写的 Keys/View/Facade

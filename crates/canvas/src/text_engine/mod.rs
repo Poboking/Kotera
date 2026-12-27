@@ -305,9 +305,9 @@ impl<K: Eq + std::hash::Hash + Clone, V> BoundedMap<K, V> {
 /// 的固定链只有两跳，多出来的族会在 Unifont 也缺的 47 个码点上画出旧路径不会画的字形。
 pub(crate) const FALLBACK_FAMILIES: &[&str] = &["Sarasa Mono SC", "Unifont"];
 const FALLBACK_FORBIDDEN: &[&str] = &[
-    "Eratw WenKai Mono",
+    "Kotera WenKai Mono",
     "Maple Mono CN",
-    "Eratw Xiaolai Mono",
+    "Kotera Xiaolai Mono",
     "Saitamaar",
     "MisakiGothic",
     "美咲ゴシック",

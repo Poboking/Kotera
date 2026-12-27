@@ -8,7 +8,7 @@ use std::path::PathBuf;
 fn tmp(tag: &str) -> PathBuf {
     static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("eratw_rs_w18_cli_{tag}_{}_{seq}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("kotera_rs_w18_cli_{tag}_{}_{seq}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     dir
 }

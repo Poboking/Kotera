@@ -21,7 +21,7 @@
 
 ## 重生成命令（走既有生成器，禁止手改钉表数字）
 
-在 `eratw-android/` 下，环境变量 `JAVA_HOME` / `ERATW_CORPUS` / `ERATW_GAMEDIR` 就位后：
+在 `eratw-android/` 下，环境变量 `JAVA_HOME` / `KOTERA_CORPUS` / `KOTERA_GAMEDIR` 就位后：
 
 ```bash
 # 1) 先把 install/erbcc/lib 的 jar 刷到当前源码（离线）

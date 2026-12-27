@@ -16,7 +16,7 @@
 #
 # 前置：
 #   - JDK17（默认读环境变量 JAVA_HOME）；
-#   - 已由 Kotlin 侧构建的 installDist（默认复用相邻 eratw-android 工作树的只读产物，不跑 gradle）：
+#   - 已由 Kotlin 侧构建的 installDist（默认复用相邻 kotera-android 工作树的只读产物，不跑 gradle）：
 #       <ErbccInstallDist>\lib\core-vm-0.1.0-SNAPSHOT.jar + kotlin-stdlib-*.jar
 #   - 语料根（默认闸脚本 rust6_gates.ps1 用的 staging 副本，ERB 子目录）。
 #
@@ -25,8 +25,8 @@
 
 [CmdletBinding()]
 param(
-    [string]$CorpusRoot = (Join-Path $PSScriptRoot '..\..\..\eratw-android\tools\erbcc\build\corpus-staging\42ae9e79a9b1340e\ERB'),
-    [string]$ErbccInstallDist = (Join-Path $PSScriptRoot '..\..\..\eratw-android\tools\erbcc\build\install\erbcc'),
+    [string]$CorpusRoot = (Join-Path $PSScriptRoot '..\..\..\kotera-android\tools\erbcc\build\corpus-staging\42ae9e79a9b1340e\ERB'),
+    [string]$ErbccInstallDist = (Join-Path $PSScriptRoot '..\..\..\kotera-android\tools\erbcc\build\install\erbcc'),
     [string]$JdkHome = $env:JAVA_HOME,
     [string]$OutDir = (Join-Path $PSScriptRoot '..\data')
 )

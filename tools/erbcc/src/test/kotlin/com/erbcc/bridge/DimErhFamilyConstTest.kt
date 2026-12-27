@@ -1,7 +1,7 @@
 package com.erbcc.bridge
 
-import com.eratw.port.erbcc.DimKeyword
-import com.eratw.port.erbcc.LabelTable
+import com.kotera.port.erbcc.DimKeyword
+import com.kotera.port.erbcc.LabelTable
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.Test
@@ -21,7 +21,7 @@ import org.junit.jupiter.api.Assumptions.assumeTrue
  *   CONST 恒 1 维，UserDefinedVariableData.cs:438-441），字符串 CONST 不进整型表；
  * - 多轮定点迭代 = ERH 装载尾部 analyzeSharpDimLines 的重试队列（spec: ErhLoader.cs:249-340）。
  *
- * 语料侧（`ERATW_CORPUS` 缺失则跳过）：DIM.ERH / DIM_als.ERH 家族的实际折叠读数。
+ * 语料侧（`KOTERA_CORPUS` 缺失则跳过）：DIM.ERH / DIM_als.ERH 家族的实际折叠读数。
  */
 class DimErhFamilyConstTest {
 
@@ -77,13 +77,13 @@ class DimErhFamilyConstTest {
     }
 
     // ------------------------------------------------------------------
-    // 真语料：DIM.ERH 家族的实际读数（ERATW_CORPUS 缺失则 skip）
+    // 真语料：DIM.ERH 家族的实际读数（KOTERA_CORPUS 缺失则 skip）
     // ------------------------------------------------------------------
 
     @Test
     fun `DIM ERH 家族的常量折叠读数`() {
-        val raw = System.getenv("ERATW_CORPUS")?.trim()?.takeIf { it.isNotEmpty() }
-        assumeTrue(raw != null, "未设置 ERATW_CORPUS，跳过真语料 #DIM 折叠用例")
+        val raw = System.getenv("KOTERA_CORPUS")?.trim()?.takeIf { it.isNotEmpty() }
+        assumeTrue(raw != null, "未设置 KOTERA_CORPUS，跳过真语料 #DIM 折叠用例")
         val corpus = Path.of(raw!!)
         assumeTrue(Files.isDirectory(corpus), "语料目录不存在: $corpus")
 
@@ -92,7 +92,7 @@ class DimErhFamilyConstTest {
         fun c(name: String): Long? = consts[name.uppercase()]
         // 根档案（corpusroot 波，2026-11-05）：NOW_VERSION 本身就是版本锚，按根取列
         //（4.980 DIM.ERH:2=20260326 / 4.981=20261017）；其余 ERH 常量两根同值，维持单一定值。
-        val profile = com.eratw.port.erbcc.ErbccCorpusProfile.detect(corpus)
+        val profile = com.kotera.port.erbcc.ErbccCorpusProfile.detect(corpus)
 
         // DIM.ERH:2 / :7 / :10（`#DIM CONST 名 = 纯整数`）
         assertEquals(profile.nowVersion, c("NOW_VERSION"), "DIM.ERH:2 NOW_VERSION（${profile.name} 列）")
@@ -103,7 +103,7 @@ class DimErhFamilyConstTest {
         // DIM.ERH:618（`0x` 色值，DIM-HEX-FOLD 的真语料锚点）
         assertEquals(0xC070C0L, c("C_P_PURPLE"), "DIM.ERH:618 C_P_PURPLE")
         // DIM.ERH:3 是 `#DIMS CONST eraTW_Version = "4.980"` → 字符串，不进整型表
-        assertFalse(consts.containsKey("ERATW_VERSION"), "字符串 CONST 不得进整型表")
+        assertFalse(consts.containsKey("KOTERA_VERSION"), "字符串 CONST 不得进整型表")
 
         // 读数：ERH 侧 CONST 声明总数 / 折叠成功数（不可折叠者按「该行无效、变量不注册」降级，
         // spec: UserDefinedVariableData.cs:325-341 + ErhLoader.cs:249-340）

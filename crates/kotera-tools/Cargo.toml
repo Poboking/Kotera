@@ -1,0 +1,25 @@
+[package]
+name = "kotera-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "kotera 离线工具集：KTX2 侧车批量打包（ktx2_pack）、文本基准/样本生成（bench_text）与 FIR 离屏渲染/截图/几何导出（fir-render）"
+
+[[bin]]
+name = "ktx2_pack"
+path = "src/ktx2_pack.rs"
+
+[[bin]]
+name = "bench_text"
+path = "src/bench_text.rs"
+
+[[bin]]
+name = "fir-render"
+path = "src/fir_render.rs"
+
+[dependencies]
+frame-ir = { path = "../frame-ir" }
+canvas = { path = "../canvas" }
+png.workspace = true
+imgio = { workspace = true, features = ["webp", "gif"] }

@@ -4,13 +4,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "eratw 跨平台宿主 C ABI v2（eratw_host.h）：桌面 / Android / iOS / 鸿蒙共用的唯一跨语言边界"
+description = "kotera 跨平台宿主 C ABI v2（kotera_host.h）：桌面 / Android / iOS / 鸿蒙共用的唯一跨语言边界"
 
-# 产物名 = `include/eratw_host.h` 的 C 库名；桌面 JNA 按 `eratw_host_ffi` 查找
-# （`-Deratw.desktop.ffi` / `ERATW_DESKTOP_FFI` 可覆盖为绝对路径）。
+# 产物名 = `include/kotera_host.h` 的 C 库名；桌面 JNA 按 `kotera_host_ffi` 查找
+# （`-Dkotera.desktop.ffi` / `KOTERA_DESKTOP_FFI` 可覆盖为绝对路径）。
 # staticlib 给 iOS cinterop 与鸿蒙 N-API 直接静态链接。
 [lib]
-name = "eratw_host_ffi"
+name = "kotera_host_ffi"
 crate-type = ["cdylib", "rlib", "staticlib"]
 path = "src/lib.rs"
 

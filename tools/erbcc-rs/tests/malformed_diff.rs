@@ -774,11 +774,11 @@ fn kotlin腿真跑_抽验一档拒一档放行() {
 }
 
 /// 可选：纯 Kotlin 装载链腿（jshell 直调 `MappedErbc.checkSectionLayout` / `ProgramLoader.loadFile`）
-/// 的真跑复验，默认关（一趟 30+ 秒 × 33 档）。开 `ERATW_FUZZDIFF_JVM=1` 逐档现跑并与对照表比。
+/// 的真跑复验，默认关（一趟 30+ 秒 × 33 档）。开 `KOTERA_FUZZDIFF_JVM=1` 逐档现跑并与对照表比。
 #[test]
 fn kotlin装载链腿真跑_可选复验() {
-    if std::env::var("ERATW_FUZZDIFF_JVM").map(|v| v != "1").unwrap_or(true) {
-        eprintln!("跳过：设 ERATW_FUZZDIFF_JVM=1 才逐档现跑 Kotlin 装载链腿（jshell，慢）");
+    if std::env::var("KOTERA_FUZZDIFF_JVM").map(|v| v != "1").unwrap_or(true) {
+        eprintln!("跳过：设 KOTERA_FUZZDIFF_JVM=1 才逐档现跑 Kotlin 装载链腿（jshell，慢）");
         return;
     }
     let Some(cp) = kotlin_classpath() else {
@@ -844,7 +844,7 @@ fn run_kotlin_check(cp: &str, corpus: &Path, out: &Path) -> (i32, String) {
         .args(["-Xmx2g", "-Dsun.stdout.encoding=UTF-8", "-Dsun.stderr.encoding=UTF-8"])
         .arg("-cp")
         .arg(cp)
-        .arg("com.eratw.port.erbcc.MainKt")
+        .arg("com.kotera.port.erbcc.MainKt")
         .args(["check", "--corpus"])
         .arg(corpus)
         .arg("--out")
@@ -868,7 +868,7 @@ fn run_kotlin_load_leg(cp: &str, erbc: &Path) -> (String, String) {
     let res = dir.join("probe.out");
     let _ = std::fs::remove_file(&res);
     let script = format!(
-        "import com.eratw.port.core.loader.*;\n\
+        "import com.kotera.port.core.loader.*;\n\
          import java.nio.file.*;\n\
          import java.nio.charset.StandardCharsets;\n\
          import java.util.List;\n\

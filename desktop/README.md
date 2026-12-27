@@ -12,7 +12,7 @@
 
 ## 边界（重要）
 
-- **本模块不建窗口**：AWT 壳层已删除（2026-12-08）。窗口与呈现归 `eratw-render` crate
+- **本模块不建窗口**：AWT 壳层已删除（2026-12-08）。窗口与呈现归 `kotera-render` crate
   （`docs/CONTRACT-RENDER-WGPU-1.md` §6，R5a 落地）。本模块保留 `--pump` 帧泵
   （`ScreenAssembly.pump` → PNG / 压测读数）供无人值守核对；DS-3 的 headless 渲染事件捕获仍在。
 - **不改 core-vm / app / platform**：desktop 只 `implementation(project(":core-vm"))`，
@@ -33,7 +33,7 @@
 $env:JAVA_HOME='<你的 JDK 17 目录>'
 $env:Path="$env:JAVA_HOME\bin;$env:Path"
 
-.\gradlew.bat :desktop:run -PeratwArtProfile=dummy.prof `
+.\gradlew.bat :desktop:run -PkoteraArtProfile=dummy.prof `
   -Pdesktop.erbcDir=<erbc.v1 目录> `
   -Pdesktop.gameDir=<游戏根目录>
 ```
@@ -44,11 +44,11 @@ $env:Path="$env:JAVA_HOME\bin;$env:Path"
 - main 参数：`--erbc-dir=<dir>`、`--game-dir=<dir>`、`--work=<dir>`（SQLite 等写盘沙箱根，
   默认 `%TEMP%/eratw-desktop`）、`--turns=N`（默认 1，上限 5）、
   `--input=<text>`（强制每回合输入；缺省按等待点类型取默认值，INT→`0`，STR→默认串）。
-- 环境变量：`ERATW_ERBC_DIR` / `ERATW_GAMEDIR`；缺省候选路径相对 `eratw.projectRoot`
+- 环境变量：`KOTERA_ERBC_DIR` / `KOTERA_GAMEDIR`；缺省候选路径相对 `eratw.projectRoot`
   （由 Gradle 经 `-Deratw.projectRoot` 传入）解析。
 
-> 已知配置期坑：缺 `-PeratwArtProfile` 时既有 `convertArtProfile` 会在配置期抛错
-> （与本模块无关），故命令带 `-PeratwArtProfile=dummy.prof` 绕开。
+> 已知配置期坑：缺 `-PkoteraArtProfile` 时既有 `convertArtProfile` 会在配置期抛错
+> （与本模块无关），故命令带 `-PkoteraArtProfile=dummy.prof` 绕开。
 
 ## stdout 读数（`[desktop]` 前缀，便于 grep）
 
@@ -95,7 +95,7 @@ $env:Path="$env:JAVA_HOME\bin;$env:Path"
 ## DS-3 headless 渲染事件捕获（无像素、无窗口）
 
 `RenderEventRecorder` + `RecordingGraphicsSink` 实现 core-vm 纯 JVM 接口
-`com.eratw.port.core.host.GraphicsSink`（GRAPH_* 语句的宿主缝），在 `GameSession` 装配后经
+`com.kotera.port.core.host.GraphicsSink`（GRAPH_* 语句的宿主缝），在 `GameSession` 装配后经
 **与 Android 完全相同的注入点** `session.runtime.execContext.graphics = ...` 安装
 （Android 侧 `app/.../GameHost.kt:2383` 即同一赋值；`ExecContext.graphics` 的 setter 同步
 aux 的 `GRAPHICS_SINK_SLOT`）。每次调用写一条 JSONL，含方法名、参数摘要、**调用方
@@ -112,10 +112,10 @@ core-vm 类/方法/行号与调用链**、线程、相对/墙钟时间、phase�
   = 1 meta + **8 data**，`ConvertFrom-Json` 逐行解析 0 失败；分布
   `console-frame=6`、`setTextBgColor=1`、`setCbgLayers=1`。
 - 调用来源实证（`callerChain` 原文）：
-  - `setCbgLayers` ← `com.eratw.port.core.fn.GraphicsMethodsKt#pushCbgLayers:1968`
+  - `setCbgLayers` ← `com.kotera.port.core.fn.GraphicsMethodsKt#pushCbgLayers:1968`
     ← `registerGraphicsMethods$lambda$58:1181` ← `BuiltinEvalContext#callFunctionRef:1318`
     ← `ProcessRuntime$evalContext$1#callFunctionRef:1365`（VM 线程 `desktop-eratw-vm`）。
-  - `setTextBgColor` ← `com.eratw.port.core.sem.StatementExecutor#execInstructionFlat:620`
+  - `setTextBgColor` ← `com.kotera.port.core.sem.StatementExecutor#execInstructionFlat:620`
     ← `StatementExecutor#execute:338` ← `ProcessRuntime#executeStatementFlatRaw:1967`
     ← `VirtualMachine#execute:2621`。
 - 控制台快照来自 core-vm `LineBufferConsoleSink`（如 boot 中 `字典加载完毕 用时6932毫秒`、

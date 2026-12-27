@@ -1,4 +1,4 @@
-//! JNI 出口（Kotlin 侧 `com.eratw.port.core.nativevm.NativeFlatApi` 逐字符对应）。
+//! JNI 出口（Kotlin 侧 `com.kotera.port.core.nativevm.NativeFlatApi` 逐字符对应）。
 //!
 //! 冷边界：每个语句块一次 `buildBlock` 调用，回传 `ByteArray`；热执行路径内零 JNI。
 //! 句柄由内部表管理，Kotlin 永远拿不到裸指针。
@@ -34,7 +34,7 @@ fn set_error(msg: impl Into<String>) {
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_eratw_port_core_nativevm_NativeFlatApi_openImage<'local>(
+pub extern "system" fn Java_com_kotera_port_core_nativevm_NativeFlatApi_openImage<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     path: JString<'local>,
@@ -72,7 +72,7 @@ pub extern "system" fn Java_com_eratw_port_core_nativevm_NativeFlatApi_openImage
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_eratw_port_core_nativevm_NativeFlatApi_closeImage<'local>(
+pub extern "system" fn Java_com_kotera_port_core_nativevm_NativeFlatApi_closeImage<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -144,7 +144,7 @@ fn to_string_array<'local>(
 /// String[] strings }`：每块一次 JNI 调用即可让 Kotlin 侧直接持有最终数组，
 /// 不再经 `byte[]` 中转与 Kotlin 侧逐字节解析/严格 UTF-8 再解码（零二次拷贝）。
 #[no_mangle]
-pub extern "system" fn Java_com_eratw_port_core_nativevm_NativeFlatApi_buildBlock<'local>(
+pub extern "system" fn Java_com_kotera_port_core_nativevm_NativeFlatApi_buildBlock<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -188,7 +188,7 @@ pub extern "system" fn Java_com_eratw_port_core_nativevm_NativeFlatApi_buildBloc
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_eratw_port_core_nativevm_NativeFlatApi_lastError<'local>(
+pub extern "system" fn Java_com_kotera_port_core_nativevm_NativeFlatApi_lastError<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
 ) -> jstring {
@@ -256,7 +256,7 @@ fn to_string_pool_obj<'local>(env: &mut Env<'local>, strings: &[Box<str>]) -> Jn
 
 /// 解析 `program.meta` 为固定 43 槽的数组束（槽位与 Kotlin `NativeBootMetaBridge` 常量一一对应）。
 #[no_mangle]
-pub extern "system" fn Java_com_eratw_port_core_nativevm_NativeBootMetaApi_parseMeta<'local>(
+pub extern "system" fn Java_com_kotera_port_core_nativevm_NativeBootMetaApi_parseMeta<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     path: JString<'local>,
@@ -356,7 +356,7 @@ pub extern "system" fn Java_com_eratw_port_core_nativevm_NativeBootMetaApi_parse
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_eratw_port_core_nativevm_NativeBootMetaApi_lastError<'local>(
+pub extern "system" fn Java_com_kotera_port_core_nativevm_NativeBootMetaApi_lastError<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
 ) -> jstring {

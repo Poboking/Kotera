@@ -10,7 +10,7 @@
 用法：
     python scan_codepoints.py [游戏目录] [--out 输出目录]
 
-游戏目录解析顺序：位置参数 > 环境变量 ERATW_GAMEDIR > 内置绝对路径默认值。
+游戏目录解析顺序：位置参数 > 环境变量 KOTERA_GAMEDIR > 内置绝对路径默认值。
 本脚本**不向游戏目录写任何东西**（只以 rb 模式打开文件；见 assert_outside_game_dir）。
 
 ## 解码口径（先验证后写码，证据如下）
@@ -63,7 +63,7 @@ import os
 import sys
 from collections import Counter
 
-DEFAULT_GAMEDIR = r"/nonexistent/work-root/eratw-画蛇添足版eratw4.980"
+DEFAULT_GAMEDIR = r"/nonexistent/work-root/kotera-画蛇添足版kotera4.980"
 
 # 原版预加载认可的扩展名集合（Preload.cs:59 逐字节对照：csv/erb/erh/erd/als，忽略大小写）
 IN_SCOPE_EXTS = {".csv", ".erb", ".erh", ".erd", ".als"}
@@ -205,9 +205,9 @@ def write_lines(path: str, lines: list[str]) -> None:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="扫描 era 语料得出字体子集所需码点闭包")
-    ap.add_argument("gamedir", nargs="?", default=os.environ.get("ERATW_GAMEDIR", DEFAULT_GAMEDIR))
+    ap.add_argument("gamedir", nargs="?", default=os.environ.get("KOTERA_GAMEDIR", DEFAULT_GAMEDIR))
     ap.add_argument("--out", default=os.path.dirname(os.path.abspath(__file__)))
-    ap.add_argument("--golden", default=None, help="黄金基准文本，用于交叉验证（默认读 ERATW_ROOT 下路径）")
+    ap.add_argument("--golden", default=None, help="黄金基准文本，用于交叉验证（默认读 KOTERA_ROOT 下路径）")
     ap.add_argument("--selfcheck", action="store_true", help="再扫一遍，校验两次结果逐字节相同")
     args = ap.parse_args(argv)
 
@@ -307,10 +307,10 @@ def main(argv=None) -> int:
     report.append("## 交叉验证：黄金基准所需码点是否被闭包覆盖")
     golden = args.golden
     if golden is None:
-        root = os.environ.get("ERATW_ROOT")
+        root = os.environ.get("KOTERA_ROOT")
         if root:
             golden = os.path.join(
-                root, "eratw-android", "fixtures", "golden", "baseline", "pc-golden-root.txt")
+                root, "kotera-android", "fixtures", "golden", "baseline", "pc-golden-root.txt")
     if golden and os.path.isfile(golden):
         gtext = strip_line_terminators(decode_file(golden)[0])
         gset = {ord(c) for c in gtext if not is_non_renderable(ord(c))}

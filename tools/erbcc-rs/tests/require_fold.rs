@@ -33,7 +33,7 @@ fn manifest_dir() -> &'static Path {
 fn tmp(tag: &str) -> PathBuf {
     static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("eratw_w4_rf_{tag}_{}_{seq}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("kotera_w4_rf_{tag}_{}_{seq}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir

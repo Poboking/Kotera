@@ -28,7 +28,7 @@
 //   :tools:erbcc-rs         erbcc 的 Rust 侧（Cargo 工程，由 Gradle 对拍脚本接线）
 //
 // 内置载体注册表（HIMERA-W1，2026-12-07）：原 :mod-registry 与壳层宿主机层合流为姊妹仓
-// eratw-pocket 的 :himera-runtime，本仓不再有独立注册表模块；samples 下样例仍在此实现
+// kotera-pocket 的 :himera-runtime，本仓不再有独立注册表模块；samples 下样例仍在此实现
 // `@ModCarrier`，由壳层构建期扫描生成 ModRegistry。
 
 pluginManagement {
@@ -55,7 +55,7 @@ rootProject.name = "Kotera"
 
 include(":core-vm")
 // 平台端口契约：零消费者（KMP-IOS-2 W1 骨架），原子仓库的同名模块整体迁入，包名
-// com.eratw.port.platform 与其 jvm 子包原样保留 —— 端口契约是跨端共享面，归引擎仓。
+// com.kotera.port.platform 与其 jvm 子包原样保留 —— 端口契约是跨端共享面，归引擎仓。
 include(":core-platform")
 // 引擎异步底座：帧泵 / JobSystem / VmMailbox / TimerQueue（纯 JVM，协程版本锁 1.7.3）。
 include(":core-async")

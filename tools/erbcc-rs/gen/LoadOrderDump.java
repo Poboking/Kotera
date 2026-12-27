@@ -1,7 +1,7 @@
 // R9-A 装载序数据资产生成器（一次性起 JVM；Rust 构建期/运行期不依赖 JVM）。
 //
 // 职责：
-//   1. 调【真实 Kotlin 实现】com.eratw.port.core.frontend.LabelTable.Companion
+//   1. 调【真实 Kotlin 实现】com.kotera.port.core.frontend.LabelTable.Companion
 //      的 loadOrder(Path, SymbolConfig) / erhOrder(Path, SymbolConfig)
 //      （Symbols.kt:725 / :742；默认 SymbolConfig = sortFilenames=true, collator=JA_JP），
 //      把相对路径序原样冻结到 data/load-order-erb.txt / load-order-erh.txt。
@@ -17,8 +17,8 @@
 //
 // 本程序只读语料与 installDist jar，不写语料、不跑 gradle、不修改 core-vm。
 
-import com.eratw.port.core.frontend.LabelTable;
-import com.eratw.port.core.frontend.SymbolConfig;
+import com.kotera.port.core.frontend.LabelTable;
+import com.kotera.port.core.frontend.SymbolConfig;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -182,7 +182,7 @@ public final class LoadOrderDump {
         json.append("  \"generatedAt\": \"").append(java.time.Instant.now()).append("\",\n");
         json.append("  \"corpusRoot\": ").append(j(root.toString())).append(",\n");
         json.append("  \"kotlinReference\": {\n");
-        json.append("    \"class\": \"com.eratw.port.core.frontend.LabelTable$Companion\",\n");
+        json.append("    \"class\": \"com.kotera.port.core.frontend.LabelTable$Companion\",\n");
         json.append("    \"methods\": [\"loadOrder(Path,SymbolConfig)\", \"erhOrder(Path,SymbolConfig)\"],\n");
         json.append("    \"symbolConfigDefaults\": {\"ignoreCase\": true, \"sortFilenames\": true, \"debugMode\": false, \"collator\": \"JA_JP\"},\n");
         json.append("    \"erbCount\": ").append(erbRel.size()).append(",\n");

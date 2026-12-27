@@ -12,7 +12,7 @@ https://openfontlicense.org
 随包用途：本仓 render/src/main/resources/fonts/lxgw-wenkai-mono-subset.ttf 是其子集
 （按 tools/fontsubset/required-codepoints.txt 裁切，未改字形）。源字体声明了
 Reserved Font Name ⇒ 按 OFL-1.1 的 RFN 条款，子集（= Modified Version）**已改名**为
-`Eratw WenKai Mono`（build_font_pack.py 的 rename_family 只改名字表，不动字形）。
+`Kotera WenKai Mono`（build_font_pack.py 的 rename_family 只改名字表，不动字形）。
 
 -----------------------------------------------------------
 SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007

@@ -49,8 +49,8 @@ ErbcWriter.kt 与 FlatStatements.kt）是**落盘期**才炸的失败 —— 解
 3 = 带 --fail-on-encode-crash 时发现 encode 崩溃。
 
 环境：
-- JDK：--java → JAVA_HOME → PATH 上的 java → <ERATW_ROOT>/.tooling 下的 JDK。
-  直接 java -cp <dist>/lib/* 启动 com.eratw.port.erbcc.MainKt，不经过 installDist 的
+- JDK：--java → JAVA_HOME → PATH 上的 java → <KOTERA_ROOT>/.tooling 下的 JDK。
+  直接 java -cp <dist>/lib/* 启动 com.kotera.port.erbcc.MainKt，不经过 installDist 的
   erbcc.bat（避免 cmd 包装层对含中文/空格的语料路径做二次引号处理）。
 - 产物 dist：--dist（默认 tools/erbcc/build/install/erbcc，即 :tools:erbcc:installDist
   的落点），或 --classpath 直接给 jar。编 Kotera 自身不在本脚本职责内，见 README。
@@ -74,7 +74,7 @@ REPO = HERE.parent
 DEFAULT_DIST = REPO / "tools" / "erbcc" / "build" / "install" / "erbcc"
 DEFAULT_OUT = REPO / "tools" / "erbcc" / "build" / "corpus-sweep"
 
-MAIN_CLASS = "com.eratw.port.erbcc.MainKt"
+MAIN_CLASS = "com.kotera.port.erbcc.MainKt"
 ENCODE_MARK = "ErbcEncodeException"
 DEFAULT_TIMEOUT = 1800
 DEFAULT_HEAP = "6g"
@@ -130,7 +130,7 @@ def find_java(explicit: str | None) -> Path:
     for cand in (
         os.environ.get("JAVA_HOME"),
         # 共享根工具链约定（AGENTS §5）
-        r"/nonexistent/work-root/eratw-android/.tooling/jdk-17.0.20.1+1",
+        r"/nonexistent/work-root/kotera-android/.tooling/jdk-17.0.20.1+1",
     ):
         if not cand:
             continue
@@ -376,7 +376,7 @@ def classify(stdout: str, stderr: str, exit_code, timed_out: bool) -> dict:
         info["encode_crash"] = True
         info["encode_messages"] = _dedupe([s.strip() for s in re.findall(r"ErbcEncodeException[:：]\s*(.+)", both)])
         if not info["exception_type"]:
-            info["exception_type"] = "com.eratw.port.core.code.ErbcEncodeException"
+            info["exception_type"] = "com.kotera.port.core.code.ErbcEncodeException"
         if info["exception_message"] is None and info["encode_messages"]:
             info["exception_message"] = info["encode_messages"][0]
 

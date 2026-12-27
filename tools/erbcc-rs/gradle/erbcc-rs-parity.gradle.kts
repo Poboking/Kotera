@@ -24,7 +24,7 @@
 
 import java.io.File
 
-// 仓库根从**本脚本自身位置**上溯四级（…/gradle/x.kts → gradle → erbcc-rs → tools → eratw-android），
+// 仓库根从**本脚本自身位置**上溯四级（…/gradle/x.kts → gradle → erbcc-rs → tools → kotera-android），
 // 这样无论组长把 apply(from=…) 落在哪个项目里，路径都不会漂；拿不到脚本文件时退回 rootDir。
 val parityScriptFile = buildscript.sourceFile?.canonicalFile
 val parityRootDir = if (parityScriptFile != null) {
@@ -45,7 +45,7 @@ val parityClasspathFile = File(
 
 fun parityPython(): String =
     (providers.gradleProperty("parityPython").orNull
-        ?: providers.environmentVariable("ERATW_PYTHON").orNull
+        ?: providers.environmentVariable("KOTERA_PYTHON").orNull
         ?: if (parityIsWindows) "python" else "python3").let { it }
 
 // ---------------------------------------------------------------- ERBCC_CLASSPATH 产出方
@@ -85,7 +85,7 @@ tasks.register<Exec>("compileCorpusRs") {
     description = "Rust CLI erbcc 编语料出 erbc.v1/（-Pcorpus=<ERB目录> [-Pout=<目录>] [-Plimit=<N>]）"
     dependsOn(erbccClasspathFile)
     workingDir = parityRootDir
-    val corpusP = providers.gradleProperty("corpus").orElse(providers.environmentVariable("ERATW_CORPUS"))
+    val corpusP = providers.gradleProperty("corpus").orElse(providers.environmentVariable("KOTERA_CORPUS"))
     val outDefault = File(layout.buildDirectory.get().asFile, "erbc-rs-out").absolutePath
     val outP = providers.gradleProperty("out").orElse(outDefault)
     val limitP = providers.gradleProperty("limit")
@@ -98,7 +98,7 @@ tasks.register<Exec>("compileCorpusRs") {
     doFirst {
         val corpus = corpusP.orNull
         if (corpus.isNullOrBlank()) {
-            throw GradleException("缺 corpus：传 -Pcorpus=<ERB目录> 或设置 ERATW_CORPUS")
+            throw GradleException("缺 corpus：传 -Pcorpus=<ERB目录> 或设置 KOTERA_CORPUS")
         }
         if (!parityRustExe.isFile) {
             throw GradleException(

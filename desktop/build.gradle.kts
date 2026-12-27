@@ -15,7 +15,7 @@
  *  - 不写桩、不 mock、不用兜底假数据：真实装载、真实 boot、真实喂输入。
  *
  * 运行（工程根 = 本仓根）：
- *   gradlew :desktop:run -PeratwArtProfile=dummy.prof `
+ *   gradlew :desktop:run -PkoteraArtProfile=dummy.prof `
  *     -Pdesktop.erbcDir=<erbc.v1 目录> `
  *     -Pdesktop.gameDir=<游戏根目录>
  * 可选：-Pdesktop.xmx=3g（默认 3g）；main 也接受 --erbc-dir / --game-dir / --turns / --input。
@@ -27,7 +27,7 @@ plugins {
 }
 
 application {
-    mainClass.set("com.eratw.port.desktop.DesktopBootMainKt")
+    mainClass.set("com.kotera.port.desktop.DesktopBootMainKt")
 }
 
 kotlin {
@@ -59,36 +59,36 @@ dependencies {
 tasks.named<JavaExec>("run") {
     maxHeapSize = providers.gradleProperty("desktop.xmx").getOrElse("3g")
     jvmArgs(
-        "-Deratw.projectRoot=${rootProject.projectDir.absolutePath}",
+        "-Dkotera.projectRoot=${rootProject.projectDir.absolutePath}",
         "-Dfile.encoding=UTF-8",
         "-Dsun.stdout.encoding=UTF-8",
         "-Dsun.stderr.encoding=UTF-8",
     )
     providers.gradleProperty("desktop.erbcDir").orNull?.let {
-        jvmArgs("-Deratw.erbcDir=$it")
+        jvmArgs("-Dkotera.erbcDir=$it")
     }
     providers.gradleProperty("desktop.gameDir").orNull?.let {
-        jvmArgs("-Deratw.gameDir=$it")
+        jvmArgs("-Dkotera.gameDir=$it")
     }
     providers.gradleProperty("desktop.ffi").orNull?.let {
-        jvmArgs("-Deratw.desktop.ffi=$it")
+        jvmArgs("-Dkotera.desktop.ffi=$it")
     }
-    // 尽力透传 ERATW_* 环境变量（Gradle 守护进程若已在运行，其 System.getenv 是守护启动时
+    // 尽力透传 KOTERA_* 环境变量（Gradle 守护进程若已在运行，其 System.getenv 是守护启动时
     // 的快照，故权威路径仍以 -Pdesktop.* / main 参数为准；这里仅作补充）。
     System.getenv().entries
-        .filter { it.key.startsWith("ERATW_") }
+        .filter { it.key.startsWith("KOTERA_") }
         .forEach { (k, v) -> environment(k, v) }
 }
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
-    System.getenv("ERATW_DESKTOP_FFI")?.let { environment("ERATW_DESKTOP_FFI", it) }
-    System.getenv("ERATW_WINDOW_TEST")?.let { environment("ERATW_WINDOW_TEST", it) }
+    System.getenv("KOTERA_DESKTOP_FFI")?.let { environment("KOTERA_DESKTOP_FFI", it) }
+    System.getenv("KOTERA_WINDOW_TEST")?.let { environment("KOTERA_WINDOW_TEST", it) }
     providers.gradleProperty("desktop.ffi").orNull?.let {
-        systemProperty("eratw.desktop.ffi", it)
+        systemProperty("kotera.desktop.ffi", it)
     }
     providers.gradleProperty("desktop.window.test").orNull?.let {
-        systemProperty("eratw.window.test", it)
+        systemProperty("kotera.window.test", it)
     }
 }
 
@@ -96,11 +96,11 @@ tasks.withType<Test>().configureEach {
 tasks.register<JavaExec>("wgpu") {
     group = "application"
     description = "桌面 wgpu 壳（进程内 C ABI）"
-    mainClass.set("com.eratw.port.desktop.DesktopWgpuMainKt")
+    mainClass.set("com.kotera.port.desktop.DesktopWgpuMainKt")
     classpath = sourceSets["main"].runtimeClasspath
     workingDir = rootProject.projectDir
     providers.gradleProperty("desktop.ffi").orNull?.let {
-        jvmArgs("-Deratw.desktop.ffi=$it")
+        jvmArgs("-Dkotera.desktop.ffi=$it")
     }
     providers.gradleProperty("wgpuArgs").orNull?.split(' ')?.filter { it.isNotBlank() }?.let { args(it) }
 }

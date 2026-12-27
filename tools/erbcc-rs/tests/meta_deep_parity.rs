@@ -5,7 +5,7 @@
 //! `rust-sidecar-fuzz` 量出的账（`tests/data/rust-sidecar-fuzz/kotlin-vs-rust.tsv`）：110 档两侧对照里
 //! **60 档 `KOTLIN_REJECT_RUST_PASS`**，全部落在 `program.meta` 的头部三行之后。成因是唯一的：
 //! Kotlin 的 `erbcc check` 在 `ArtifactFreshness.kt:337` 走 `BootMetadata.read`
-//! （`core-vm/src/jvmMain/kotlin/com/eratw/port/core/loader/BootMetadata.kt:414-426`，全文两趟状态机
+//! （`core-vm/src/jvmMain/kotlin/com/kotera/port/core/loader/BootMetadata.kt:414-426`，全文两趟状态机
 //! `:1382-1818`）并把失败折成 `META_UNREADABLE`（`:344-349`）；Rust 的 `freshness::read_meta_head`
 //! 只解 `format-version` / `engine` / `program-sha256` 三行，头部之后的段计数、记录序、载荷口径
 //! 一条都不看 ⇒ 同一份坏档 Kotlin rc=1、Rust rc=0。rust-playable 那条「打包期放行、装机首启才暴露」
@@ -525,7 +525,7 @@ fn kotlin_leg(cp: &str, case_dir: &Path, corpus: &Path) -> Leg {
         .args(["-Xmx6g", "-Dsun.stdout.encoding=UTF-8", "-Dsun.stderr.encoding=UTF-8"])
         .arg("-cp")
         .arg(cp)
-        .arg("com.eratw.port.erbcc.MainKt")
+        .arg("com.kotera.port.erbcc.MainKt")
         .args(["check", "--corpus"])
         .arg(corpus)
         .arg("--out")

@@ -1,12 +1,12 @@
-//! 帧内分段计时探针（`ERATW_WGPU_PROBE` 环境变量开启；默认关，零 `Instant::now()` 开销）。
+//! 帧内分段计时探针（`KOTERA_WGPU_PROBE` 环境变量开启；默认关，零 `Instant::now()` 开销）。
 //!
 //! 只做观测：所有字段单位纳秒，未开启或该段未发生时保持 0。
-//! 跨语言出口见 `host-ffi` 的 `eratw_host_last_probe` / `EratwHostProbe`。
+//! 跨语言出口见 `host-ffi` 的 `kotera_host_last_probe` / `KoteraHostProbe`。
 
 use std::sync::OnceLock;
 
 /// 开关环境变量名。值 `1/true/yes/on`（大小写不敏感，忽略首尾空白）为开，其余为关。
-pub const ENV: &str = "ERATW_WGPU_PROBE";
+pub const ENV: &str = "KOTERA_WGPU_PROBE";
 
 fn flag_is_on(value: &str) -> bool {
     matches!(

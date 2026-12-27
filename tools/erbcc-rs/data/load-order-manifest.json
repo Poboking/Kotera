@@ -1,9 +1,9 @@
 {
   "schema": "r9-a-load-order-manifest-v1",
   "generatedAt": "2026-12-05T06:06:32.302616300Z",
-  "corpusRoot": "/nonexistent/work-root/eratw-android\\tools\\erbcc\\build\\corpus-staging\\42ae9e79a9b1340e\\ERB",
+  "corpusRoot": "/nonexistent/work-root/kotera-android\\tools\\erbcc\\build\\corpus-staging\\42ae9e79a9b1340e\\ERB",
   "kotlinReference": {
-    "class": "com.eratw.port.core.frontend.LabelTable$Companion",
+    "class": "com.kotera.port.core.frontend.LabelTable$Companion",
     "methods": ["loadOrder(Path,SymbolConfig)", "erhOrder(Path,SymbolConfig)"],
     "symbolConfigDefaults": {"ignoreCase": true, "sortFilenames": true, "debugMode": false, "collator": "JA_JP"},
     "erbCount": 4300,

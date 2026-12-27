@@ -123,14 +123,14 @@ CI 等价测试命令（与 `.github/workflows/ci.yml` 一致）：
 
 | 环境变量 / 属性 | 作用 |
 |---|---|
-| `ERATW_CORPUS` | 游戏 `ERB/` 目录；真实语料编译与语料审计用例 |
-| `ERATW_GAMEDIR` | 游戏根目录（含 `CSV/`、`resources/`、`emuera.config`）；XML / 配置 / 图像实测用例 |
-| `ERATW_ERBC_DIR` | 已编译的 `erbc.v1` 产物目录；装载 / 侧车 / mmap 用例 |
-| `ERATW_SAVE_SAMPLES` / `-PsaveSamples` | 真实 `.sav` 样本目录；存档回环与变异写入用例 |
-| `ERATW_ANDROID_JAR` | Android `android.jar`；未设置时自动探测 `ANDROID_HOME` / `ANDROID_SDK_ROOT`，仍找不到才排除 `AndroidApiCompatTest` |
-| `ERATW_ROOT` | 可选的共享检出根目录；仅少数内部重放用例使用，公开仓无默认值 |
+| `KOTERA_CORPUS` | 游戏 `ERB/` 目录；真实语料编译与语料审计用例 |
+| `KOTERA_GAMEDIR` | 游戏根目录（含 `CSV/`、`resources/`、`emuera.config`）；XML / 配置 / 图像实测用例 |
+| `KOTERA_ERBC_DIR` | 已编译的 `erbc.v1` 产物目录；装载 / 侧车 / mmap 用例 |
+| `KOTERA_SAVE_SAMPLES` / `-PsaveSamples` | 真实 `.sav` 样本目录；存档回环与变异写入用例 |
+| `KOTERA_ANDROID_JAR` | Android `android.jar`；未设置时自动探测 `ANDROID_HOME` / `ANDROID_SDK_ROOT`，仍找不到才排除 `AndroidApiCompatTest` |
+| `KOTERA_ROOT` | 可选的共享检出根目录；仅少数内部重放用例使用，公开仓无默认值 |
 
-导出任一 `ERATW_GAMEDIR` / `ERATW_CORPUS` / `ERATW_ERBC_DIR` / `ERATW_SAVE_SAMPLES`，把 `reference/emuera-cs` 放到仓库同级目录 `../reference/`，或显式传入 `-PeratwFullTests`，即可启用外部输入测试档。
+导出任一 `KOTERA_GAMEDIR` / `KOTERA_CORPUS` / `KOTERA_ERBC_DIR` / `KOTERA_SAVE_SAMPLES`，把 `reference/emuera-cs` 放到仓库同级目录 `../reference/`，或显式传入 `-PkoteraFullTests`，即可启用外部输入测试档。
 
 </details>
 
@@ -157,13 +157,13 @@ Kotera 目前尚未向 Maven Central 等公共仓库发布稳定的二进制 SDK
 ```kotlin
 includeBuild("Kotera") {
     dependencySubstitution {
-        substitute(module("com.eratw.port:core-vm")).using(project(":core-vm"))
-        substitute(module("com.eratw.port:core-async")).using(project(":core-async"))
-        substitute(module("com.eratw.port:render")).using(project(":render"))
-        substitute(module("com.eratw.port:render-api")).using(project(":render-api"))
-        substitute(module("com.eratw.port:erbcc")).using(project(":tools:erbcc"))
-        substitute(module("com.eratw.port:sqlite-adapter")).using(project(":sqlite-adapter"))
-        substitute(module("com.eratw.port:mod-api")).using(project(":himera-api"))
+        substitute(module("com.kotera.port:core-vm")).using(project(":core-vm"))
+        substitute(module("com.kotera.port:core-async")).using(project(":core-async"))
+        substitute(module("com.kotera.port:render")).using(project(":render"))
+        substitute(module("com.kotera.port:render-api")).using(project(":render-api"))
+        substitute(module("com.kotera.port:erbcc")).using(project(":tools:erbcc"))
+        substitute(module("com.kotera.port:sqlite-adapter")).using(project(":sqlite-adapter"))
+        substitute(module("com.kotera.port:mod-api")).using(project(":himera-api"))
     }
 }
 ```
@@ -172,9 +172,9 @@ includeBuild("Kotera") {
 
 ```kotlin
 dependencies {
-    implementation("com.eratw.port:core-vm")
-    implementation("com.eratw.port:render")
-    implementation("com.eratw.port:sqlite-adapter")
+    implementation("com.kotera.port:core-vm")
+    implementation("com.kotera.port:render")
+    implementation("com.kotera.port:sqlite-adapter")
 }
 ```
 
@@ -199,12 +199,12 @@ dependencies {
 
 ### 2. 开发 Himera Mod
 
-Kotera 的 Kotlin Mod 接口位于 `himera-api` 模块（包名 `com.eratw.port.modapi`）。这个模块**不依赖 `:core-vm`**，Mod 只需要使用公开接口和值类型，不必直接调用虚拟机内部实现。
+Kotera 的 Kotlin Mod 接口位于 `himera-api` 模块（包名 `com.kotera.port.modapi`）。这个模块**不依赖 `:core-vm`**，Mod 只需要使用公开接口和值类型，不必直接调用虚拟机内部实现。
 
 - **从模板开始**：可以复制 [`samples/template`](samples/template) 并在此基础上修改。[`samples/family`](samples/family)、[`samples/memory`](samples/memory) 和 [`samples/livingworld`](samples/livingworld) 则展示了更完整的 Mod 实现。
 - **实现方式**：实现 `EraMod` 接口，并按需提供 `onLoad`、`onEnable`、`onDisable`、`onUnload` 等生命周期回调，以及 `onNewGame`、`onSaveLoaded`、`onTurnBoundary` 等事件回调。Mod 可以通过 `ModContext` 使用实体、事件、Hook、任务、存储、随机数、三语文案、设置和 UI 扩展等接口；声明类资源则使用 `modDeclarations` 等 DSL。
 - **独立测试**：使用 `himera-testing` 模块提供的内存测试环境（`runMod`），无需启动完整 VM 就能测试 Mod 逻辑。
-- **本地 SDK 坐标**：`himera-api` 配置了 `maven-publish`，执行 `./gradlew :himera-api:publishToMavenLocal` 后会发布到本机 `~/.m2`，坐标为 `com.eratw.port:mod-api:1.0.0-api35`（包名与 artifactId 刻意保留 `mod-api`；具体版本号以 `himera-api/build.gradle.kts` 的 `publishing` 配置为准）。宿主用复合构建接入时，该坐标会自动替换为源码 `:himera-api` 项目。
+- **本地 SDK 坐标**：`himera-api` 配置了 `maven-publish`，执行 `./gradlew :himera-api:publishToMavenLocal` 后会发布到本机 `~/.m2`，坐标为 `com.kotera.port:mod-api:1.0.0-api35`（包名与 artifactId 刻意保留 `mod-api`；具体版本号以 `himera-api/build.gradle.kts` 的 `publishing` 配置为准）。宿主用复合构建接入时，该坐标会自动替换为源码 `:himera-api` 项目。
 - **骨架生成与自检工具**：`tools/modgen` 源码中提供 `new-mod` 骨架生成器（`NewModScaffold.kt`）与 `check-mod` 一致性自检（`ModCheck.kt`），命令行主入口见 `tools/modgen/src/main/kotlin/com/eratw/port/modgen/ManifestBuild.kt`。
 
 **当前限制**：Kotlin Mod 目前会和宿主一起编译并打包为 JVM 类，不支持在设备端动态加载外部 dex。装载时会检查 `apiVersion`：如果 Mod 声明的版本高于引擎的 `ModApi.VERSION`，只会拒绝加载这个 Mod，不影响游戏本体。当前版本号为 37，见 [`ModApi.kt`](himera-api/src/main/kotlin/com/eratw/port/modapi/ModApi.kt)。如果需要在不重新编译宿主的情况下扩展游戏脚本，可以使用可链接 ERB 补丁。格式和规则见 `specs/patch-format.yaml`。
@@ -240,8 +240,8 @@ Kotera 的 Kotlin Mod 接口位于 `himera-api` 模块（包名 `com.eratw.port.
 | `render-ir` | 帧图 IR（FrameIR）：场景装配与字节编码 |
 | `render-jvm` | 桌面与工具共用的纯 JVM 渲染配件：AWT 字形光栅、取图、GraphicsSink 与文字后处理 |
 | `render-wgpu` | wgpu 渲染层 JVM 门面（JNI 出口与门面语义；Android SurfaceView 绑定留在下游壳层仓） |
-| `crates/` | Rust 工作区：`frame-ir`（帧图编码）、`canvas`（wgpu 画布与文字渲染）、`host-ffi`、`android-jni`、`vm-native`（扁平语句原生解码）与 `eratw-tools` |
-| `himera-api` | Himera Mod SDK 契约层：实体 / 事件 / 函数 / Hook 等声明与宿主上下文（目录由 `mod-api` 更名，包名 `com.eratw.port.modapi` 与坐标 `mod-api` 不变） |
+| `crates/` | Rust 工作区：`frame-ir`（帧图编码）、`canvas`（wgpu 画布与文字渲染）、`host-ffi`、`android-jni`、`vm-native`（扁平语句原生解码）与 `kotera-tools` |
+| `himera-api` | Himera Mod SDK 契约层：实体 / 事件 / 函数 / Hook 等声明与宿主上下文（目录由 `mod-api` 更名，包名 `com.kotera.port.modapi` 与坐标 `mod-api` 不变） |
 | `himera-testing` | Mod 作者单测台架：内存能力面与 `runMod` 装配，不启动引擎即可验业务逻辑 |
 | `samples/family` / `samples/memory` / `samples/livingworld` | 内置官方 Mod 参考实现：家族谱系、记忆、生界 |
 | `samples/template` | 可直接复制修改的最小 Mod 骨架（不进入产品注册表） |
@@ -255,7 +255,7 @@ Kotera 的 Kotlin Mod 接口位于 `himera-api` 模块（包名 `com.eratw.port.
 | `tools/uipreview` | 桌面渲染预览：驱动真实的 `core-vm` + `render`，在浏览器查看画面 |
 | `tools/wgpu-parity` | wgpu 渲染层对拍工具（Java2D 参考图与 FrameIR 几何/渲染对比） |
 | `tools/fontsubset` | 字体子集再生成脚本（Python，非 Gradle 模块），维护内置字体资源 |
-| `tools/eratw-render` | 早期 wgpu 窗口初始化演示 crate（最小窗口清屏探针，非主渲染入口） |
+| `tools/kotera-render` | 早期 wgpu 窗口初始化演示 crate（最小窗口清屏探针，非主渲染入口） |
 | `tools/apkpack` | 随包资源与 APK 形态检查脚本（供下游 Android 打包链使用） |
 | `specs/` | 语义规格与对拍证据（ISA、内建函数、变量、装载、存档、RNG、补丁容器、引擎配置档、错误文案） |
 | `fixtures/` | 自包含测试夹具：golden ERB、回放轨迹、Rust 对拍数据等 |
@@ -329,7 +329,7 @@ Kotera 的 Kotlin Mod 接口位于 `himera-api` 模块（包名 `com.eratw.port.
 
 这些档位会同时影响运行时和编译期：
 
-- **运行期装配**：宿主通过 `SessionIdentity.compatProfile` 和 `SessionIdentity.engineSurface` 传给 `GameSession`（纯 JVM，`core-vm` 自身不读 Android 资源）。下游 Android 宿主的惯例是在 APK `assets/engine-profile.json` 写入四字段印章，例如 `{"schema":1,"profile":"snake_4981","engine":"snake","version":"4.981"}`，由 [`EngineStamp.kt`](core-vm/src/main/kotlin/com/eratw/port/core/proc/EngineStamp.kt) 严格解析：无印章（`Missing`）＝`LEGACY_ERATW_4981` 且不建函数过滤面（eraTW 零干扰）；印章格式错误或值不自洽（`Malformed`）＝直接判非法报错，绝不静默回落缺省档（防止「包做错了却跑着另一家引擎」）。
+- **运行期装配**：宿主通过 `SessionIdentity.compatProfile` 和 `SessionIdentity.engineSurface` 传给 `GameSession`（纯 JVM，`core-vm` 自身不读 Android 资源）。下游 Android 宿主的惯例是在 APK `assets/engine-profile.json` 写入四字段印章，例如 `{"schema":1,"profile":"snake_4981","engine":"snake","version":"4.981"}`，由 [`EngineStamp.kt`](core-vm/src/main/kotlin/com/eratw/port/core/proc/EngineStamp.kt) 严格解析：无印章（`Missing`）＝`LEGACY_KOTERA_4981` 且不建函数过滤面（eraTW 零干扰）；印章格式错误或值不自洽（`Malformed`）＝直接判非法报错，绝不静默回落缺省档（防止「包做错了却跑着另一家引擎」）。
 - **函数可见性**：[`EngineSurface.kt`](core-vm/src/main/kotlin/com/eratw/port/core/fn/EngineSurface.kt) 把可见内建函数限定为「该档声明函数集 ∪ `PORT_EXTENSIONS` ∩ 实际注册表」。被裁掉的名字走与原版一致的「未定义的函数」路径（编译期报未定义、运行期 `CodeEE`），不另造专属报错文案。
 - **语句头审计与编译期过滤**：语句头合法集 = 命令集 ∪ 函数集 ∪ `PORT_EXTENSIONS` ∪ 结构码（`__NULL__` / `SET` / `METHOD`）。存在显式 `engineSurface` 时，`GameSession` 装载期经 `CompatCommandAudit` 扫描，越界语句抛 `CompatProfileMismatchException`（`snake_4981` 因声明全覆盖短路跳过扫描）。编译期 `erbcc --engine-profile <profile_id>`（`scan` / `compile` / `audit` 通用）按同一权威表做行首过滤；不带该参数则零过滤，产物逐字节不变。
 
@@ -358,7 +358,7 @@ Kotera 的 Kotlin Mod 接口位于 `himera-api` 模块（包名 `com.eratw.port.
 | 函数重名解析（`functionResolution`） | 引擎档为 `LEGACY_LAST_WINS`；另有 `MODERN` | 三个引擎目标档默认都用「后注册者胜」；Mod 覆盖模式 `MODERN`（同名须显式声明覆盖）由调用方经 `RuntimeCompatibilityProfile.modern(...)` 或 `ModuleLinker.link` 的 `ResolverPolicy` 显式传入 |
 | 事件注册执行序（`eventRegistration`） | `FOUR_BUCKET` | 固定四桶顺序 `ONLY → PRI → NORMAL → LATER`，同桶按链接序（`LabelDictionary.cs:90-105`）；玩家可改的 `CompatiCallEvent` 是 Config 键，不属于 profile |
 | 存档装载 / 脚本重载（`saveLoad` / `reload`） | `RESET_THEN_PARSE` / `RE_REGISTER` | 读档先复位默认值再解析角色块（`VariableEvaluator.cs:2626-2627`）；`ReloadErb` 重注册到既有标签字典，胜者可随之改变（`Process.cs:350-358`） |
-| 语料版本声明（`corpusVersion`） | `V4_981` / `V4_980` | `LEGACY_ERATW_4981` 与 `LEGACY_ERATW_4980` 目前**除 `corpusVersion` 字段外逐字段相同**，没有暗藏的版本分叉代码路径 |
+| 语料版本声明（`corpusVersion`） | `V4_981` / `V4_980` | `LEGACY_KOTERA_4981` 与 `LEGACY_KOTERA_4980` 目前**除 `corpusVersion` 字段外逐字段相同**，没有暗藏的版本分叉代码路径 |
 | 懒加载（`lazyLoading`） | `EAGER_ONLY`（未实现 `UseLazyLoading`） | **当前尚未实现原版按需懒装载**，脚本按立即装载处理（全仓只有 config 键，无消费代码，见 `RuntimeCompatibilityProfile.kt:60-67`） |
 | 能力查询面 `capabilities`（schema v2） | 只读查询已就绪，消费门控未接线 | `LOCALF`/`ARGF`/`RESULTF` 保留名、`LOCALFSIZE` 语法扩展等查询接口（`EngineProfiles.capabilitiesOf` 等）已可查，但**编译器/运行期尚未据此放行或拒绝**（`EngineProfiles.kt:120-124`、`EngineProfileCapabilityTest.kt:27-31`） |
 

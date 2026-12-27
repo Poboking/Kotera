@@ -11,7 +11,7 @@
 //! - `:914-1204 GetKeywordDictionary`：变量码 → 槽位（详见本文件 `SPEC`）；`CDFLAG` 按
 //!   `index` 选 CDFLAG1/CDFLAG2。
 //!
-//! Kotlin 对偶：`core-vm/src/jvmMain/kotlin/com/eratw/port/core/compile/ConstantKeywordResolver.kt:59-88`
+//! Kotlin 对偶：`core-vm/src/jvmMain/kotlin/com/kotera/port/core/compile/ConstantKeywordResolver.kt:59-88`
 //! （空关键字不折、RELATION 不折、其余按 `SystemLayout.keywords` 查系统表）。
 //! 调用点：`core-vm/.../expr/Parser.kt:687-695` —— 字符串下标位在装载期折成 `IntLiteral`，
 //! 折不到才保留 `KeywordIndexArg`（运行期查表）。

@@ -618,15 +618,15 @@ fn event_order_flip_line_round_trip() {
 /// 全量语料第二档（基准在 `build/baseline/`，不入库）：报告文本逐行等。
 #[test]
 fn full_corpus_report_parity_env_gated() {
-    let corpus = match std::env::var("ERATW_CORPUS") {
+    let corpus = match std::env::var("KOTERA_CORPUS") {
         Ok(v) => PathBuf::from(v),
         Err(_) => {
-            eprintln!("SKIP full_corpus_report_parity: 未设 ERATW_CORPUS（第二档需真机全量语料）");
+            eprintln!("SKIP full_corpus_report_parity: 未设 KOTERA_CORPUS（第二档需真机全量语料）");
             return;
         }
     };
     if !corpus.is_dir() {
-        eprintln!("SKIP full_corpus_report_parity: ERATW_CORPUS 不是目录: {corpus:?}");
+        eprintln!("SKIP full_corpus_report_parity: KOTERA_CORPUS 不是目录: {corpus:?}");
         return;
     }
     for ordinal in [false, true] {
@@ -634,7 +634,7 @@ fn full_corpus_report_parity_env_gated() {
         let baseline = manifest_dir().join(format!("build/baseline/symbols/corpus-{tag}.stdout.bin"));
         assert!(
             baseline.is_file(),
-            "ERATW_CORPUS 已设但缺 Kotlin 基准 {baseline:?}（先跑 symbols --corpus … --collator-check）"
+            "KOTERA_CORPUS 已设但缺 Kotlin 基准 {baseline:?}（先跑 symbols --corpus … --collator-check）"
         );
         let bytes = std::fs::read(&baseline).expect("读全量基准");
         let text = String::from_utf8(bytes).expect("全量基准应是 UTF-8");

@@ -50,13 +50,13 @@ from pathlib import Path
 
 # ---------------- 环境事实（CONTRACT §1，devmachine-B 机） ----------------
 
-ERATW_ROOT = Path(r"/nonexistent/work-root/eratw-android")
-GAME_ROOT = ERATW_ROOT / "eraTW4.981-261116-EAGLOV3"
+KOTERA_ROOT = Path(r"/nonexistent/work-root/kotera-android")
+GAME_ROOT = KOTERA_ROOT / "eraTW4.981-261116-EAGLOV3"
 CORPUS_ERB = GAME_ROOT / "ERB"
 BASELINE_ERBC = Path(r"/nonexistent/work-root/rust8-baseline/full/erbc.v1/program.erbc")
 TMP_ROOT = Path(r"/nonexistent/work-root/.tmp/perfbench")
 
-REPO_DEVTOOLS = Path(__file__).resolve().parent          # eratw-android/devtools
+REPO_DEVTOOLS = Path(__file__).resolve().parent          # kotera-android/devtools
 ERBCC_RS = REPO_DEVTOOLS.parent / "tools" / "erbcc-rs"
 FAMILY_CMP = ERBCC_RS / "target" / "release" / "family-cmp.exe"
 BASELINE_JSON = REPO_DEVTOOLS / "perf-baseline.json"

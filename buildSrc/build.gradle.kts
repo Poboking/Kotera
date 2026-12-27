@@ -1,4 +1,4 @@
-// eratw-android 的 buildSrc：放 app 构建脚本用的纯函数与任务类（A-2 波抽出的三刀）。
+// kotera-android 的 buildSrc：放 app 构建脚本用的纯函数与任务类（A-2 波抽出的三刀）。
 //
 // 版本纪律：这里**接不到**主工程的 gradle/libs.versions.toml（buildSrc 是独立构建，
 // dependencyResolutionManagement 与主构建的 catalog 都不传导进来），所以依赖版本写字面值；
@@ -43,7 +43,7 @@ tasks.withType<Test>().configureEach {
         events("passed", "failed", "skipped")
     }
     // CMP-66 语料闸用例（CorpusPatchesRegistryTest 的 assumeTrue 族）需要真语料根；
-    // 发起方显式 export（AGENTS §5：ERATW_CORPUS 指到 .../ERB 子树），这里原样转发 ——
+    // 发起方显式 export（AGENTS §5：KOTERA_CORPUS 指到 .../ERB 子树），这里原样转发 ——
     // 注意：要转发值 == 发起方值，须用 --no-daemon（daemon 是旧会话起的话拿到的是旧 env）。
-    System.getenv().filterKeys { it.startsWith("ERATW_") }.forEach { (k, v) -> environment(k, v) }
+    System.getenv().filterKeys { it.startsWith("KOTERA_") }.forEach { (k, v) -> environment(k, v) }
 }

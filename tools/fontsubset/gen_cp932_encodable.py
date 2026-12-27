@@ -22,7 +22,7 @@
 
 用法
     python tools/fontsubset/gen_cp932_encodable.py
-    输出写死到 core-vm/src/main/kotlin/com/eratw/port/core/host/Cp932Encodable.kt，
+    输出写死到 core-vm/src/main/kotlin/com/kotera/port/core/host/Cp932Encodable.kt，
     文件头自带生成凭据；重跑幂等（同字节输出不落盘）。
 """
 
@@ -32,7 +32,7 @@ import sys
 
 OUT = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
-    "..", "..", "core-vm", "src", "main", "kotlin", "com", "eratw", "port", "core", "host",
+    "..", "..", "core-vm", "src", "main", "kotlin", "com", "kotera", "port", "core", "host",
     "Cp932Encodable.kt",
 )
 
@@ -61,7 +61,7 @@ def render_kotlin(words):
     py = sys.version_info
     lines = []
     ap = lines.append
-    ap("package com.eratw.port.core.host")
+    ap("package com.kotera.port.core.host")
     ap("")
     ap("/**")
     ap(" * CP932(Windows-31J) 可编码码点成员表 —— **生成文件，勿手改**。")

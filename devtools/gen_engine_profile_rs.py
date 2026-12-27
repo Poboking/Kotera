@@ -4,9 +4,9 @@
 ## 为什么以 Kotlin 生成物为上游
 
 档位事实的**唯一手写权威**是 `specs/engine-profiles.input.yaml`，它由
-`devtools/gen_engine_profiles.py` 从 `<ERATW_ROOT>/reference/` 下的 C# 参考树
+`devtools/gen_engine_profiles.py` 从 `<KOTERA_ROOT>/reference/` 下的 C# 参考树
 （`FunctionIdentifier.cs` 等注册表）投影成
-`core-vm/src/main/kotlin/com/eratw/port/core/compat/EngineProfileData.kt`。
+`core-vm/src/main/kotlin/com/kotera/port/core/compat/EngineProfileData.kt`。
 
 本脚本**不重猜那份名单**，只把已提交的 Kotlin 生成物里的常量集原样搬成 TSV ——
 理由：参考树只在生成机上，Rust 腿的构建/CI/第三方复现都拿不到它；
@@ -23,7 +23,7 @@
 ## 产物形状
 
     #format erbcc-engine-profiles 1
-    #source core-vm/src/main/kotlin/com/eratw/port/core/compat/EngineProfileData.kt
+    #source core-vm/src/main/kotlin/com/kotera/port/core/compat/EngineProfileData.kt
     target <profileId> <engine> <version> <family> <stringCompare> <nicknameKeywords> <relationMastername>
     function <profileId> <NAME>
     command <profileId> <NAME>
@@ -48,7 +48,7 @@ from pathlib import Path
 KOTERA_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_KT = (
     KOTERA_ROOT
-    / "core-vm/src/main/kotlin/com/eratw/port/core/compat/EngineProfileData.kt"
+    / "core-vm/src/main/kotlin/com/kotera/port/core/compat/EngineProfileData.kt"
 )
 DEFAULT_OUT = KOTERA_ROOT / "tools/erbcc-rs/data/engine-profiles.tsv"
 HEADER_FORMAT = "#format erbcc-engine-profiles 1"
@@ -113,7 +113,7 @@ def build(kt_text: str) -> str:
         HEADER_FORMAT,
         "# 生成物，勿手改：devtools/gen_engine_profile_rs.py 从下面这份 Kotlin 生成物投影。",
         "# 上游：reference/*.cs ─gen_engine_profiles.py→ EngineProfileData.kt ─本脚本→ 本文件。",
-        "#source core-vm/src/main/kotlin/com/eratw/port/core/compat/EngineProfileData.kt",
+        "#source core-vm/src/main/kotlin/com/kotera/port/core/compat/EngineProfileData.kt",
     ]
     for row in parse_targets(kt_text):
         lines.append("target " + " ".join(row))

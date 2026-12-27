@@ -1,7 +1,7 @@
 #format erbcc-engine-profiles 1
 # 生成物，勿手改：devtools/gen_engine_profile_rs.py 从下面这份 Kotlin 生成物投影。
 # 上游：reference/*.cs ─gen_engine_profiles.py→ EngineProfileData.kt ─本脚本→ 本文件。
-#source core-vm/src/main/kotlin/com/eratw/port/core/compat/EngineProfileData.kt
+#source core-vm/src/main/kotlin/com/kotera/port/core/compat/EngineProfileData.kt
 target snake_4981 snake 4.981 SNAKE_4981 FIXED NAME_CALLNAME_ONLY EXCLUDED
 target em_ee_1824_v22 em_ee 1824+v22+EMv18+EEv57 EM_EE_1824_V22 FIXED NAME_CALLNAME_ONLY INCLUDED
 target v24_1824 v24 1824+v24 V24_1824 LEGACY_BOTH_LT WITH_NICKNAME_MASTERNAME INCLUDED

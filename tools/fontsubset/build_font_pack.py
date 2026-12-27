@@ -91,19 +91,19 @@ CANDIDATES = [
         "family": "Sarasa Mono SC",
         "slug": "sarasa-mono-sc",
         "size": 18,
-        "source": os.environ.get("ERATW_FONT_SARASA", ""),
+        "source": os.environ.get("KOTERA_FONT_SARASA", ""),
         "source_note": "npm @be5invis/sarasa-gothic-sc 0.36.0 → package/sarasa-mono-sc-regular.ttf（OFL-1.1）",
         "license": "LICENSE-Sarasa.txt",
     },
     {
         "id": "lxgw",
         # 源字体声明了 Reserved Font Name（'LXGW' / '霞鹜文楷' …），OFL-1.1 的 RFN 条款要求
-        # Modified Version（子集即修改版）不得沿用保留名 ⇒ 子集族名改成 Eratw WenKai Mono。
-        "family": "Eratw WenKai Mono",
-        "rename": "Eratw WenKai Mono",
+        # Modified Version（子集即修改版）不得沿用保留名 ⇒ 子集族名改成 Kotera WenKai Mono。
+        "family": "Kotera WenKai Mono",
+        "rename": "Kotera WenKai Mono",
         "slug": "lxgw-wenkai-mono",
         "size": 18,
-        "source": os.environ.get("ERATW_FONT_LXGW", ""),
+        "source": os.environ.get("KOTERA_FONT_LXGW", ""),
         "source_note": "github lxgw/LxgwWenKai v1.530 LXGWWenKaiMono-Regular.ttf（OFL-1.1，有 RFN ⇒ 子集改名）",
         "license": "LICENSE-LXGWWenKai.txt",
     },
@@ -112,18 +112,18 @@ CANDIDATES = [
         "family": "Maple Mono CN",
         "slug": "maple-mono-cn",
         "size": 18,
-        "source": os.environ.get("ERATW_FONT_MAPLE", ""),
+        "source": os.environ.get("KOTERA_FONT_MAPLE", ""),
         "source_note": "npm maple-mono-cn 7.0.0 → package/MapleMono-CN-Regular.ttf（OFL-1.1）",
         "license": "LICENSE-MapleMono.txt",
     },
     {
         "id": "xiaolai",
         # 源字体声明了 Reserved Font Name（小赖 / Xiaolai / Kose …），子集必须改名。
-        "family": "Eratw Xiaolai Mono",
-        "rename": "Eratw Xiaolai Mono",
+        "family": "Kotera Xiaolai Mono",
+        "rename": "Kotera Xiaolai Mono",
         "slug": "xiaolai-mono",
         "size": 18,
-        "source": os.environ.get("ERATW_FONT_XIAOLAI", ""),
+        "source": os.environ.get("KOTERA_FONT_XIAOLAI", ""),
         "source_note": "github lxgw/kose-font v3.126 XiaolaiMono-Regular.ttf（OFL-1.1，有 RFN ⇒ 子集改名）",
         "license": "LICENSE-XiaolaiMono.txt",
     },
@@ -132,7 +132,7 @@ CANDIDATES = [
         "family": "Fusion Pixel 12px",
         "slug": "fusion-pixel-12px",
         "size": 12,
-        "source": os.environ.get("ERATW_FONT_FUSION", ""),
+        "source": os.environ.get("KOTERA_FONT_FUSION", ""),
         "source_note": "npm @fontpkg/fusion-pixel 20220405.0.0 → package/fusion-pixel.ttf（OFL-1.1）",
         "license": "LICENSE-FusionPixel.txt",
     },
@@ -150,7 +150,7 @@ CANDIDATES = [
         "family": "Unifont",
         "slug": "unifont",
         "size": 16,
-        "source": os.environ.get("ERATW_FONT_UNIFONT", ""),
+        "source": os.environ.get("KOTERA_FONT_UNIFONT", ""),
         "source_note": "npm @fontpkg/unifont 15.0.1 → package/unifont-15.0.01.ttf（OFL-1.1 / GPLv2+FE）",
         "license": "LICENSE-Unifont.txt",
     },
@@ -164,7 +164,7 @@ CANDIDATES = [
         "family": "UmePlus Gothic",
         "slug": "umeplus-gothic",
         "size": 18,
-        "source": os.environ.get("ERATW_FONT_UMEPLUS", "") or os.path.join(
+        "source": os.environ.get("KOTERA_FONT_UMEPLUS", "") or os.path.join(
             os.path.dirname(ANDROID_ROOT), "out", "font-src", "umeplus-fonts-20180604", "umeplus-gothic.ttf"
         ),
         "source_note": "Debian fonts-umeplus 20180604 → umeplus-gothic.ttf（梅フォント/M+ 许可，可再配布）",
@@ -287,9 +287,9 @@ def build_one(cand: dict, required: list[int], check_only: bool, freq: dict[int,
         raise SystemExit(
             "%s 的源字体缺失：%r\n"
             "用环境变量指路，例如：\n"
-            "  ERATW_FONT_SARASA=/path/sarasa-mono-sc-regular.ttf "
-            "ERATW_FONT_FUSION=/path/fusion-pixel.ttf "
-            "ERATW_FONT_UNIFONT=/path/unifont-15.0.01.ttf python build_font_pack.py"
+            "  KOTERA_FONT_SARASA=/path/sarasa-mono-sc-regular.ttf "
+            "KOTERA_FONT_FUSION=/path/fusion-pixel.ttf "
+            "KOTERA_FONT_UNIFONT=/path/unifont-15.0.01.ttf python build_font_pack.py"
             % (cand["id"], src)
         )
     guard_source(src)
@@ -430,7 +430,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", default=None, help="只处理某一族（id）")
     ap.add_argument("--check", action="store_true", help="只报读数，不落盘")
-    ap.add_argument("--gamedir", default=None, help="语料根（用于算字数覆盖），缺省读 ERATW_GAMEDIR")
+    ap.add_argument("--gamedir", default=None, help="语料根（用于算字数覆盖），缺省读 KOTERA_GAMEDIR")
     args = ap.parse_args()
 
     try:
@@ -440,12 +440,12 @@ def main() -> int:
 
     required = load_required()
     print("required = %d 码点" % len(required))
-    gamedir = args.gamedir or os.environ.get("ERATW_GAMEDIR", "")
+    gamedir = args.gamedir or os.environ.get("KOTERA_GAMEDIR", "")
     freq = load_corpus_freq(gamedir) if gamedir else {}
     if freq:
         print("语料字频 = %d 种 / %d 次（%s）" % (len(freq), sum(freq.values()), gamedir))
     else:
-        print("未给 --gamedir / ERATW_GAMEDIR ⇒ 只报码点种类覆盖，不报字数覆盖")
+        print("未给 --gamedir / KOTERA_GAMEDIR ⇒ 只报码点种类覆盖，不报字数覆盖")
     rows = []
     for cand in CANDIDATES:
         if args.only and cand["id"] != args.only:

@@ -4,11 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "eratw wgpu Android 出口：Java 调用约定 ↔ 宿主 C ABI v2（host-ffi）的薄胶水"
+description = "kotera wgpu Android 出口：Java 调用约定 ↔ 宿主 C ABI v2（host-ffi）的薄胶水"
 
-# 产物名 = Kotlin 侧 `System.loadLibrary("eratw_wgpu")` 找的 `liberatw_wgpu.so`。
+# 产物名 = Kotlin 侧 `System.loadLibrary("kotera_wgpu")` 找的 `libkotera_wgpu.so`。
 [lib]
-name = "eratw_wgpu"
+name = "kotera_wgpu"
 crate-type = ["cdylib"]
 
 # 渲染语义（Canvas / FrameIR 解码 / 资源带 / 统计 / 选档）全在 host-ffi：本 crate 只做

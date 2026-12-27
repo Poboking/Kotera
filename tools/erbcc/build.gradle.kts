@@ -1,10 +1,10 @@
-import com.eratw.port.buildlogic.CORPUS_PATCHES_DIGEST_LINE
-import com.eratw.port.buildlogic.CORPUS_PATCHES_MARKER
-import com.eratw.port.buildlogic.corpusPatchesDigest
-import com.eratw.port.buildlogic.CorpusPatchPlan
-import com.eratw.port.buildlogic.corpus
-import com.eratw.port.buildlogic.corpusStagingDir
-import com.eratw.port.buildlogic.planCorpusPatches
+import com.kotera.port.buildlogic.CORPUS_PATCHES_DIGEST_LINE
+import com.kotera.port.buildlogic.CORPUS_PATCHES_MARKER
+import com.kotera.port.buildlogic.corpusPatchesDigest
+import com.kotera.port.buildlogic.CorpusPatchPlan
+import com.kotera.port.buildlogic.corpus
+import com.kotera.port.buildlogic.corpusStagingDir
+import com.kotera.port.buildlogic.planCorpusPatches
 
 plugins {
     alias(libs.plugins.kotlin.jvm)
@@ -12,7 +12,7 @@ plugins {
 }
 
 application {
-    mainClass.set("com.eratw.port.erbcc.MainKt")
+    mainClass.set("com.kotera.port.erbcc.MainKt")
 }
 
 kotlin {
@@ -30,9 +30,9 @@ dependencies {
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
     // 真语料侧车用例（BootMetaRoundTripTest）编译 250 文件；默认 512m 会 OOM，
-    // 与 core-vm 的语料闸同口径给 3g；未设 ERATW_CORPUS 时用 Assumptions 跳过。
+    // 与 core-vm 的语料闸同口径给 3g；未设 KOTERA_CORPUS 时用 Assumptions 跳过。
     maxHeapSize = "3g"
-    System.getenv().filterKeys { it.startsWith("ERATW_") }.forEach { (k, v) -> environment(k, v) }
+    System.getenv().filterKeys { it.startsWith("KOTERA_") }.forEach { (k, v) -> environment(k, v) }
 }
 
 /**
@@ -44,15 +44,15 @@ tasks.withType<Test>().configureEach {
 tasks.register<JavaExec>("compileCorpus") {
     group = "build"
     description = "全量语料编译为 .erbc 容器 + 元数据侧车（-Pcorpus=<ERB目录> [-Pout=<目录>]）"
-    mainClass.set("com.eratw.port.erbcc.MainKt")
+    mainClass.set("com.kotera.port.erbcc.MainKt")
     classpath = sourceSets["main"].runtimeClasspath
     maxHeapSize = "6g"
 
-    // P0 诊断（CONTRACT-RUSTFULL §6.4）：`-Peratw.erbcc.jfr=1` 时给这个编译 JVM 挂一份 JFR，
+    // P0 诊断（CONTRACT-RUSTFULL §6.4）：`-Pkotera.erbcc.jfr=1` 时给这个编译 JVM 挂一份 JFR，
     // 退出时落盘到 build/reports/jfr/compile.jfr。默认关 ⇒ 不加任何 jvmArgs，生产行为零改动。
     // 目的：不写业务打点就把「全量 ~360 s」拆成方法级热点（ExecutionSample 聚合），
     // 先判断谁是大头（解析 / 逐函数编译 / 序列化落盘），再决定要不要上八步打点。
-    if (providers.gradleProperty("eratw.erbcc.jfr").orNull == "1") {
+    if (providers.gradleProperty("kotera.erbcc.jfr").orNull == "1") {
         val jfrDir = layout.buildDirectory.dir("reports/jfr").get().asFile
         jfrDir.mkdirs()
         jvmArgs("-XX:StartFlightRecording=filename=${jfrDir.resolve("compile.jfr")},settings=profile,dumponexit=true")
@@ -62,22 +62,22 @@ tasks.register<JavaExec>("compileCorpus") {
     // -D 只进 Gradle daemon、到不了这个子 JVM，所以必须显式走 jvmArgs。
     // 三个值都登记为任务输入的一部分，改了就会重跑（不会复用另一档的绿缓存）。
     listOf(
-        "ERATW_ERBC_PARALLEL" to "eratw.erbcc.parallel",
-        "ERATW_ERBC_PARALLEL_THREADS" to "eratw.erbcc.parallel.threads",
-        "ERATW_ERBC_PARALLEL_CHUNK" to "eratw.erbcc.parallel.chunk",
-        "ERATW_ERBC_FUNC_CACHE" to "eratw.erbcc.funcCache",
+        "KOTERA_ERBC_PARALLEL" to "kotera.erbcc.parallel",
+        "KOTERA_ERBC_PARALLEL_THREADS" to "kotera.erbcc.parallel.threads",
+        "KOTERA_ERBC_PARALLEL_CHUNK" to "kotera.erbcc.parallel.chunk",
+        "KOTERA_ERBC_FUNC_CACHE" to "kotera.erbcc.funcCache",
     ).forEach { (envKey, propKey) ->
         System.getenv(envKey)?.takeIf { it.isNotBlank() }?.let { value ->
             jvmArgs("-D$propKey=$value")
         }
     }
 
-    // CMP-67：语料/产物路径的来源统一走 Provider 链（`-Pcorpus` 优先，其次 `ERATW_CORPUS`）。
+    // CMP-67：语料/产物路径的来源统一走 Provider 链（`-Pcorpus` 优先，其次 `KOTERA_CORPUS`）。
     //
-    // 旧实现是配置期直接 `System.getenv("ERATW_CORPUS")`：
+    // 旧实现是配置期直接 `System.getenv("KOTERA_CORPUS")`：
     //  - 值本身并不陈旧 —— Gradle 8.10.2 的 daemon 会把 client 的环境同步进 daemon 进程
     //    （`native setenv` + 刷新 JDK 的环境快照，见 gradle/gradle#10483 的维护者说明；
-    //    本机实测同一 daemon 下改 `ERATW_L15_PROBE` 再跑，`System.getenv` 与
+    //    本机实测同一 daemon 下改 `KOTERA_L15_PROBE` 再跑，`System.getenv` 与
     //    `providers.environmentVariable` 都读到新值）；
     //  - 真缺陷是**不可跟踪**：路径没有声明成任务输入，`inputs.dir` 只留语料文件指纹，
     //    换路径/空目录/受限档时任务仍可能命中 UP-TO-DATE，读到的值不在指纹里；
@@ -85,13 +85,13 @@ tasks.register<JavaExec>("compileCorpus") {
     // 现在：provider 的值进 `inputs.property`（声明为输入、执行前参与指纹），`args` 在
     // `doFirst` 里取**同一个** provider（单源，不再有「配置期读一次、执行期用另一次」分叉）。
     val corpusProvider = project.providers.gradleProperty("corpus")
-        .orElse(project.providers.environmentVariable("ERATW_CORPUS"))
+        .orElse(project.providers.environmentVariable("KOTERA_CORPUS"))
         .orElse("")
     val outProvider = project.providers.gradleProperty("out")
         .orElse(project.providers.provider { layout.buildDirectory.dir("erbc-out").get().asFile.absolutePath })
     inputs.property("corpusPath", corpusProvider)
     inputs.property("outPath", outProvider)
-    // 第三方口上容错档（`-PallowParseFailures=<容错清单>` 或 `ERATW_ALLOW_PARSE_FAILURES=<清单>`）：
+    // 第三方口上容错档（`-PallowParseFailures=<容错清单>` 或 `KOTERA_ALLOW_PARSE_FAILURES=<清单>`）：
     // 清单（每行 `相对路径:行号`）内的解析失败切片按 THROW 空体桩随包，manifest 追加 degraded-slices 段。
     // 清单外的任何失败、或清单项未命中都由 erbcc 以退出码 1 拒掉，所以容错档不会吞掉未来的编译器回归。
     // 未命中分两种成因分开报（2026-11-04 lane allowlist）：清单项的**源文件不在语料根**（口上包没复制
@@ -104,7 +104,7 @@ tasks.register<JavaExec>("compileCorpus") {
     // 「value is not present ⇒ 无法计算任务哈希」—— 干净环境里（没 export 过这两个变量的
     // 构建机）`compileCorpus` 会在执行阶段失败，且报错与语料毫无关系。
     val allowParseFailuresProvider = project.providers.gradleProperty("allowParseFailures")
-        .orElse(project.providers.environmentVariable("ERATW_ALLOW_PARSE_FAILURES"))
+        .orElse(project.providers.environmentVariable("KOTERA_ALLOW_PARSE_FAILURES"))
         .orElse("")
     inputs.property("allowParseFailures", allowParseFailuresProvider)
     // 相对路径一律按**仓根**解析：JavaExec 的 workingDir 是本子工程（`tools/erbcc`），
@@ -118,31 +118,31 @@ tasks.register<JavaExec>("compileCorpus") {
     allowParseFailuresProvider.orNull?.trim()?.takeIf { it.isNotEmpty() }?.let { p ->
         inputs.files(resolveAllowListPath(p)).withPropertyName("allowParseFailuresList")
     }
-    // 编译档（`-PcompileMode=strict|compat` 或 `ERATW_COMPILE_MODE`）：strict 是出包默认；
+    // 编译档（`-PcompileMode=strict|compat` 或 `KOTERA_COMPILE_MODE`）：strict 是出包默认；
     // compat 只在带容错清单时生效（清单内的失败切片降级为 THROW 桩）。声明为输入，
     // 档位变化必须让任务重跑，否则复用另一档的旧产物。
     val compileModeProvider = project.providers.gradleProperty("compileMode")
-        .orElse(project.providers.environmentVariable("ERATW_COMPILE_MODE"))
+        .orElse(project.providers.environmentVariable("KOTERA_COMPILE_MODE"))
         .orElse("strict")
     inputs.property("compileMode", compileModeProvider)
-    // 引擎档透传（CONTRACT-ENGCOMPAT §8.0.4）：`-PeratwEngineProfile=<profile_id>` 非空时
+    // 引擎档透传（CONTRACT-ENGCOMPAT §8.0.4）：`-PkoteraEngineProfile=<profile_id>` 非空时
     // 在 doFirst 给 erbcc 追加 `--engine-profile <值>`（erbcc 侧实现归 B6-ERBCC lane）。
     // 缺省/空 ⇒ args 与不带它时逐字一致（I7：eraTW 无配置路径零干扰）。
     // 声明为任务输入（与 corpusPath/compileMode 同一模式）：换档必须重跑，
     // 不许复用另一档的绿缓存。
-    val engineProfileProvider = project.providers.gradleProperty("eratwEngineProfile")
+    val engineProfileProvider = project.providers.gradleProperty("koteraEngineProfile")
     inputs.property("engineProfile", engineProfileProvider.orElse(""))
     // NativePlugin 启用集合透传：erbcc 侧缺省即清单全量（2026-12-04 解耦重构后与禁载无关），
-    // 这里只在 -PeratwNativePlugins 非空时显式透传（想传 none 也行）。缺省/空 = erbcc 缺省，
+    // 这里只在 -PkoteraNativePlugins 非空时显式透传（想传 none 也行）。缺省/空 = erbcc 缺省，
     // args 与不带它时逐字一致。声明为输入：换档必须重跑，不许复用另一档产物。
-    val nativePluginsProvider = project.providers.gradleProperty("eratwNativePlugins")
+    val nativePluginsProvider = project.providers.gradleProperty("koteraNativePlugins")
     inputs.property("nativePlugins", nativePluginsProvider.orElse(""))
-    // ERB 禁载**待适配档**追加清单透传（PLUGIN-ENABLE-1）：-PeratwErbDisable=<清单路径> 非空时在
+    // ERB 禁载**待适配档**追加清单透传（PLUGIN-ENABLE-1）：-PkoteraErbDisable=<清单路径> 非空时在
     // doFirst 给 erbcc 追加 --erb-disable <路径>（specs/erb-disable.list，将来可能适配回来的补丁）。
     // **缺省/空 = 不追加**；插件侧的禁载由账本 enabled=false 派生、在 erbcc 内恒生效，
     // 与本参数无关（所以缺省 ≠ 零禁载，而是「只有账本派生那一层」）。
     // 声明为输入：翻这个值必须重跑，不许复用另一档的产物。
-    val erbDisableProvider = project.providers.gradleProperty("eratwErbDisable")
+    val erbDisableProvider = project.providers.gradleProperty("koteraErbDisable")
     inputs.property("erbDisable", erbDisableProvider.orElse(""))
     // ERB 禁载**永久档**清单（两档划分，2026-12-05）：specs/erb-disable-permanent.list 是
     // 「以后都不打算适配」的补丁，构建/出包**默认强制**传给 erbcc，不靠人记得加 -P 开关。
@@ -188,16 +188,16 @@ tasks.register<JavaExec>("compileCorpus") {
     inputs.dir(rootProject.projectDir.resolve("devtools/corpus-patches"))
         .withPropertyName("corpusPatches")
         .optional(true)
-    // `-PeratwForeignCorpus=1`（pack `--foreign-corpus`，ENGC-6 构建期通道）：声明本语料根不是
+    // `-PkoteraForeignCorpus=1`（pack `--foreign-corpus`，ENGC-6 构建期通道）：声明本语料根不是
     // eraTW 补丁表的根 ⇒ 整表不适用（不 staging、不套用、也不要求 index 在场）。
     // 登记为输入：翻这个值必须重跑，不许复用另一根的产物。缺省 false = args 与判据逐字节不变。
-    val foreignCorpusAtConfig = providers.gradleProperty("eratwForeignCorpus").orNull
+    val foreignCorpusAtConfig = providers.gradleProperty("koteraForeignCorpus").orNull
         ?.trim()?.lowercase() in setOf("1", "true")
     inputs.property("foreignCorpus", foreignCorpusAtConfig)
     outputs.dir(outProvider.get()).withPropertyName("erbcOut")
     doFirst {
         val corpus = corpusProvider.get()
-        require(corpus.isNotBlank()) { "缺 corpus：传 -Pcorpus=<ERB目录> 或设置 ERATW_CORPUS" }
+        require(corpus.isNotBlank()) { "缺 corpus：传 -Pcorpus=<ERB目录> 或设置 KOTERA_CORPUS" }
         val mode = compileModeProvider.get().trim().lowercase()
         require(mode in setOf("strict", "compat")) { "compileMode 只能是 strict|compat，收到 '$mode'" }
         // ---- 语料内容补丁（specs/corpus-bugs.md §3；机制本体在 buildSrc 的 CorpusPatches）----
@@ -317,21 +317,21 @@ tasks.register<JavaExec>("compileCorpus") {
  */
 tasks.register<JavaExec>("symbolAudit") {
     group = "verification"
-    description = "装载期符号链接审计（-Pcorpus=<ERB目录> [-PgameRoot=<游戏根>] [-Pout=<TSV>] [-Pstrict] [-PeratwReachability [-PeratwReachOut=<TSV>]])"
-    mainClass.set("com.eratw.port.erbcc.MainKt")
+    description = "装载期符号链接审计（-Pcorpus=<ERB目录> [-PgameRoot=<游戏根>] [-Pout=<TSV>] [-Pstrict] [-PkoteraReachability [-PkoteraReachOut=<TSV>]])"
+    mainClass.set("com.kotera.port.erbcc.MainKt")
     classpath = sourceSets["main"].runtimeClasspath
     maxHeapSize = "6g"
     val corpus = (project.findProperty("corpus") as String?)
-        ?: System.getenv("ERATW_CORPUS")
+        ?: System.getenv("KOTERA_CORPUS")
         ?: ""
     val gameRoot = (project.findProperty("gameRoot") as String?)
-        ?: System.getenv("ERATW_GAMEDIR")
+        ?: System.getenv("KOTERA_GAMEDIR")
         ?: ""
     val out = (project.findProperty("out") as String?)
         ?: layout.buildDirectory.file("symbol-audit/unresolved-symbols.tsv").get().asFile.absolutePath
     val limit = (project.findProperty("limit") as String?)
     val strict = project.hasProperty("strict")
-    doFirst { require(corpus.isNotBlank()) { "缺 corpus：传 -Pcorpus=<ERB目录> 或设置 ERATW_CORPUS" } }
+    doFirst { require(corpus.isNotBlank()) { "缺 corpus：传 -Pcorpus=<ERB目录> 或设置 KOTERA_CORPUS" } }
     if (corpus.isNotBlank()) inputs.dir(corpus).withPropertyName("corpus")
     if (gameRoot.isNotBlank()) {
         // 只把影响命名空间的两处算输入：CSV 名字表/角色模板 + 存档模式配置。
@@ -352,12 +352,12 @@ tasks.register<JavaExec>("symbolAudit") {
     if (gameRoot.isNotBlank()) args("--game-root", gameRoot)
     limit?.let { args("--limit", it) }
     if (strict) args("--strict")
-    // MODERN-R6：可达性/可移植性报告是可选附加产物。**不带** `-PeratwReachability` 时
+    // MODERN-R6：可达性/可移植性报告是可选附加产物。**不带** `-PkoteraReachability` 时
     // 上面那条命令行与以前逐字符相同（缺省 OFF 的可复现读数见 ReachabilityCliTest 的基准）；
     // 带上才追加 `--reachability`（以及可选的 `--reach-out`）并把报告 TSV 登记成输出。
-    val reachability = project.hasProperty("eratwReachability")
+    val reachability = project.hasProperty("koteraReachability")
     if (reachability) {
-        val reachOut = (project.findProperty("eratwReachOut") as String?)
+        val reachOut = (project.findProperty("koteraReachOut") as String?)
             ?.takeIf { it.isNotBlank() }
             ?: File(File(out).parentFile, "reachability.tsv").absolutePath
         inputs.property("reachability", "on")
@@ -372,11 +372,11 @@ tasks.register<JavaExec>("symbolAudit") {
 //
 // 病灶：`Com641RealCorpusScanTest` 钉的 `COMF641 アビリティカード_カードパラメータ.ERH`
 // 原文只在 4.981 打包根（4.980 根无 COMF640-641 目录），而 erbcc §5 标准闸（configureEach
-// 的 ERATW_* 透传）导出的是 4.980 根 ⇒ 用例第二道 assumeTrue 恒 false、静默 skip ——
+// 的 KOTERA_* 透传）导出的是 4.980 根 ⇒ 用例第二道 assumeTrue 恒 false、静默 skip ——
 // 2026-11-06 本路实读 1/0/0/1，闸跑全绿、钉零判定（假绿第四形态：语料根口径不匹配；
 // core-vm 侧 gate981 路已登记同款并落了第一座闸）。
 //
-// 修法不在钉的用例文件里（那会越权），而在跑法口径：本任务把 ERATW_GAMEDIR / ERATW_CORPUS
+// 修法不在钉的用例文件里（那会越权），而在跑法口径：本任务把 KOTERA_GAMEDIR / KOTERA_CORPUS
 // 任务级指向 4.981 根，再点名这枚钉 —— 从「静默跳」变成「有判定力的 PASS」。根的发现
 // 不硬编本机绝对路径：`-Pcorpus981` 显式指定优先，否则走候选链，逐候选用 4.981 标记
 // `ERB/DLC/AI对话补丁/对话调用.erb` 验明正身（与 core-vm 的 CORPUS_981_MARKER 同一份生成物
@@ -386,7 +386,7 @@ tasks.register<JavaExec>("symbolAudit") {
 //
 //   ./gradlew --configure-on-demand :tools:erbcc:gate981Corpus
 //
-// 注意：本闸**不读**外部 ERATW_GAMEDIR / ERATW_CORPUS（外部给 4.980 也照样跑 4.981，
+// 注意：本闸**不读**外部 KOTERA_GAMEDIR / KOTERA_CORPUS（外部给 4.980 也照样跑 4.981，
 // 这正是它的存在意义）；4.980 口径读数照旧由 :tools:erbcc:test 标准闸产出，两边对照就是
 // 「按根两列」。结果落 tools/erbcc/build/test-results/gate981Corpus/（Test 任务按任务名
 // 分目录，与标准闸互不覆盖）。
@@ -422,21 +422,21 @@ fun corpus981MarkerHit(dir: File): Boolean =
  * 4.981 打包根候选链（**取证面**：解析与判红文案同源，只此一处；链形状与 core-vm 逐条同形）。
  *
  * 1. `-Pcorpus981=<游戏根>` 显式指定（权威，指错由 doFirst 判红，不悄悄换目录）；
- * 2. `ERATW_ROOT` 环境变量下的 4.981 打包根（AGENTS §1 的共享根约定）；
+ * 2. `KOTERA_ROOT` 环境变量下的 4.981 打包根（AGENTS §1 的共享根约定）；
  * 3. 仓库检出根（`rootDir.parentFile`）直挂的 4.981 根；
  * 4. worktree 根上级的 `shared-root/eraTW4.981-261017-EAGLOV3`（两台主机的共享根形状）；
  * 5. worktree 根上级直挂的 4.981 根（根直接放 `/nonexistent/work-root` 或 `/nonexistent/work-root` 下的摆放）；
  * 6. 两台主机已知共享根的绝对路径（兜底）。
  *
- * 外部 `ERATW_GAMEDIR` / `ERATW_CORPUS` **故意不进**候选链：§5 闸给的是 4.980，
+ * 外部 `KOTERA_GAMEDIR` / `KOTERA_CORPUS` **故意不进**候选链：§5 闸给的是 4.980，
  * 本闸的判定力必须不依赖外口径给对根。
  */
 fun corpus981Candidates(): List<Pair<File, String>> = buildList {
     providers.gradleProperty("corpus981").orNull?.trim()?.takeIf { it.isNotEmpty() }?.let {
         add(File(it) to "-Pcorpus981 显式指定")
     }
-    System.getenv("ERATW_ROOT")?.trim()?.takeIf { it.isNotEmpty() }?.let {
-        add(File(it).resolve(CORPUS_981_DIR) to "ERATW_ROOT 下的 4.981 打包根")
+    System.getenv("KOTERA_ROOT")?.trim()?.takeIf { it.isNotEmpty() }?.let {
+        add(File(it).resolve(CORPUS_981_DIR) to "KOTERA_ROOT 下的 4.981 打包根")
     }
     add(rootDir.parentFile.resolve(CORPUS_981_DIR) to "仓库检出根（rootDir.parentFile）直挂的 4.981 打包根")
     rootDir.parentFile.parentFile?.let { up ->
@@ -513,9 +513,9 @@ tasks.register<Test>("gate981Corpus") {
                 corpus981Verdicts(),
         )
     } else {
-        // configureEach 的 ERATW_* 透传先把外口径（可能是 4.980）拷进来，这里按任务口径覆盖：
-        environment("ERATW_GAMEDIR", root981.absolutePath)
-        environment("ERATW_CORPUS", root981.resolve("ERB").absolutePath)
+        // configureEach 的 KOTERA_* 透传先把外口径（可能是 4.980）拷进来，这里按任务口径覆盖：
+        environment("KOTERA_GAMEDIR", root981.absolutePath)
+        environment("KOTERA_CORPUS", root981.resolve("ERB").absolutePath)
         inputs.property("corpus981Root", root981.absolutePath)
     }
     doFirst {

@@ -4,7 +4,7 @@
 为什么是脚本而不是文档：三个目标 —— ①删一半、②bug→属性测试、③不变量形式化 ——
 都需要可复现的机器读数；散文不可复核，也无法在每刀之后重跑。
 
-用法（在 eratw-android 下）：
+用法（在 kotera-android 下）：
   python devtools/triple_baseline.py ledger   # 历史 fix 台账 -> build/audit/bug-ledger.tsv
   python devtools/triple_baseline.py guards   # 运行期守卫点 -> build/audit/guards.tsv
   python devtools/triple_baseline.py all      # 两者都跑
@@ -46,9 +46,9 @@ def git(*args: str) -> str:
 
 
 def module_of(path: str) -> str:
-    """从路径推断模块：eratw-android/<module>/... -> <module>；否则取首段。"""
+    """从路径推断模块：kotera-android/<module>/... -> <module>；否则取首段。"""
     parts = path.replace("\\", "/").split("/")
-    if len(parts) >= 2 and parts[0] == "eratw-android":
+    if len(parts) >= 2 and parts[0] == "kotera-android":
         return parts[1]
     return parts[0] if parts else "?"
 

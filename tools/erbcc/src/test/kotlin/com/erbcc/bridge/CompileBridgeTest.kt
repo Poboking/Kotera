@@ -1,12 +1,12 @@
 package com.erbcc.bridge
 
-import com.eratw.port.core.code.SlotAddr
-import com.eratw.port.core.compile.DimSpecLayout
-import com.eratw.port.core.compile.LocalDim
-import com.eratw.port.core.compile.GlobalNameLayout
-import com.eratw.port.erbcc.DimKeyword
-import com.eratw.port.erbcc.DimSpec
-import com.eratw.port.erbcc.LabelDef
+import com.kotera.port.core.code.SlotAddr
+import com.kotera.port.core.compile.DimSpecLayout
+import com.kotera.port.core.compile.LocalDim
+import com.kotera.port.core.compile.GlobalNameLayout
+import com.kotera.port.erbcc.DimKeyword
+import com.kotera.port.erbcc.DimSpec
+import com.kotera.port.erbcc.LabelDef
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -160,15 +160,15 @@ class CompileBridgeTest {
         assertEquals(mapOf("A" to 5L, "B" to 7L), macroConsts(mapOf("A" to "5", "B" to "1+2+4", "C" to "X")))
     }
 
-    // ---- 全语料：收集前后「因尺寸不可求值而丢弃的声明数」对比（ERATW_CORPUS 缺失则 skip）----
+    // ---- 全语料：收集前后「因尺寸不可求值而丢弃的声明数」对比（KOTERA_CORPUS 缺失则 skip）----
 
     @Test
     fun `全语料 宏与常量收集恢复被丢弃的尺寸声明`() {
-        val raw = System.getenv("ERATW_CORPUS") ?: System.getProperty("eratw.corpus")
+        val raw = System.getenv("KOTERA_CORPUS") ?: System.getProperty("kotera.corpus")
         org.junit.jupiter.api.Assumptions.assumeTrue(!raw.isNullOrBlank(), "未提供语料路径，跳过全量对比")
         val corpus = java.nio.file.Path.of(raw!!)
         org.junit.jupiter.api.Assumptions.assumeTrue(java.nio.file.Files.isDirectory(corpus), "语料目录不存在: $corpus")
-        val table = com.eratw.port.erbcc.LabelTable.build((corpus).toString(), sizeConsts = ::sizeConsts)
+        val table = com.kotera.port.erbcc.LabelTable.build((corpus).toString(), sizeConsts = ::sizeConsts)
         val consts = sizeConsts(table)
         var dropBefore = 0
         var dropAfter = 0

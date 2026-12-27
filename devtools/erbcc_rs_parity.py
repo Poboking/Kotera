@@ -57,7 +57,7 @@ selftest   反向证明：造一个被篡改的「假 Rust 腿」与一条错的
 
 ## 环境（开发机 A 机，AGENTS.md §5）
 
-`JAVA_HOME` 指到工具链 JDK；全量档 `--corpus` 用 `$ERATW_CORPUS`（必须指到 ERB 子树）。
+`JAVA_HOME` 指到工具链 JDK；全量档 `--corpus` 用 `$KOTERA_CORPUS`（必须指到 ERB 子树）。
 """
 
 from __future__ import annotations
@@ -75,7 +75,7 @@ import time
 # ---------------------------------------------------------------- 路径常量
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-APP_ROOT = os.path.dirname(HERE)                       # <worktree>/eratw-android
+APP_ROOT = os.path.dirname(HERE)                       # <worktree>/kotera-android
 RS_DIR = os.path.join(APP_ROOT, "tools", "erbcc-rs")
 DATA_DIR = os.path.join(RS_DIR, "tests", "data")
 MANIFEST_DATA = os.path.join(DATA_DIR, "rust-manifest")
@@ -105,7 +105,7 @@ ERBC_DIR = "erbc.v1"
 FOUR = ["program.erbc", "program.meta", "program.stmt.idx", "manifest.txt"]
 THREE = FOUR[:3]
 
-MAIN_CLASS = "com.eratw.port.erbcc.MainKt"
+MAIN_CLASS = "com.kotera.port.erbcc.MainKt"
 JVM_OPTS = ["-Dsun.stdout.encoding=UTF-8", "-Dsun.stderr.encoding=UTF-8"]
 COMPILE_HEAP_OPT = "-Xmx6g"          # 与 tools/erbcc/build.gradle.kts:40 同尺
 INSTALL_DIST_HINT = "./gradlew --configure-on-demand :tools:erbcc:installDist"
@@ -809,7 +809,7 @@ def cmd_parity(ns: argparse.Namespace) -> int:
             r_rc, r_out, r_err = rust_compile_leg(
                 rust_exe, classpath, corpus, r_dir, ns.limit, "parity",
                 mode=mode, allow_parse_failures=allow_list, collect=True,
-                extra_env={"ERATW_PARSE_FAILURE_DUMP": rust_dump})
+                extra_env={"KOTERA_PARSE_FAILURE_DUMP": rust_dump})
         report["kotlin_rc"] = k_rc
         report["rust_rc"] = r_rc
         k_text = k_out + "\n" + k_err
@@ -855,7 +855,7 @@ def cmd_parity(ns: argparse.Namespace) -> int:
                     f"  Rust   stderr 尾部：{tail(r_err)}"
                 )
             # 「同一错误集合」必须有完整键集合，不只比日志里被截到 50 行的样本。
-            # Kotlin 侧走只读观测器（不改编译器）；Rust 侧走 ERATW_PARSE_FAILURE_DUMP。
+            # Kotlin 侧走只读观测器（不改编译器）；Rust 侧走 KOTERA_PARSE_FAILURE_DUMP。
             k_keys = dump_kotlin_failure_keys(
                 java, classpath, corpus, kotlin_dump, base_out)
             r_keys = read_failure_keys(rust_dump)
@@ -873,7 +873,7 @@ def cmd_parity(ns: argparse.Namespace) -> int:
                 f"Kotlin rc={k_rc} failures={kc} parse={kp}；Rust rc={r_rc} "
                 f"failures={rc_} parse={rp_}；完整失败键集合相等 "
                 f"{failure_parity['unique_keys']} 键 / {failure_parity['count']} 条"
-                "（观测器与 ERATW_PARSE_FAILURE_DUMP 全量导出，不依赖日志前 50 样本）"
+                "（观测器与 KOTERA_PARSE_FAILURE_DUMP 全量导出，不依赖日志前 50 样本）"
             )
             report["four_piece"] = {"kotlin": four_piece(k_dir), "rust": four_piece(r_dir)}
             if ns.json_report:
@@ -1303,13 +1303,13 @@ def regen_rust_full(java: str, classpath: str, dry: bool) -> list[tuple[str, str
     - Windows 上 Kotlin 的 stdout 结尾带 `\r\n`，而 `full_corpus_artifact_verdict_matches_kotlin`
       拿 `report.summary()`（无结尾换行）逐字节比 —— 不剥掉就差一个换行红。
     """
-    corpus = os.environ.get("ERATW_CORPUS", "").strip()
+    corpus = os.environ.get("KOTERA_CORPUS", "").strip()
     if not corpus:
-        raise EnvError("全量档要 ERATW_CORPUS，且必须指到语料的 ERB 子树（指游戏根会把教程 "
+        raise EnvError("全量档要 KOTERA_CORPUS，且必须指到语料的 ERB 子树（指游戏根会把教程 "
                        "ERB/ERH 一起扫进清单，与基线 3971 口径不可比）")
     corpus_abs = winpath(os.path.abspath(corpus))
     if not os.path.isdir(corpus_abs):
-        raise EnvError(f"ERATW_CORPUS 不是目录：{corpus_abs}")
+        raise EnvError(f"KOTERA_CORPUS 不是目录：{corpus_abs}")
     out_dir = winpath(FULL_BASELINE_DIR)
     bin_path = winpath(FULL_CHECK_BIN)
     recorded = [os.path.join(out_dir, ERBC_DIR, n) for n in FOUR] + [bin_path]

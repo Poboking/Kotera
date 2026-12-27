@@ -28,7 +28,7 @@
 #
 # 不使用 `erbPathPrefixes` 的纯禁载补丁（没有适配器、也不打算适配）写在
 # `specs/erb-disable.list`，与本账本正交：那边管「永远不编译」，这边管「插件开没开」。
-schema: eratw.native-plugins-input/v2
+schema: kotera.native-plugins-input/v2
 
 plugins:
   - id: ai-chat

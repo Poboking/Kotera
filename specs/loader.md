@@ -316,7 +316,7 @@ C.8 的「267 个重名标签 → 死文件」反证**被推翻**：原版对重
 | 重名名字 | **6** | 289 |
 | 同名次条定义（非首个） | 24（事件函数全部执行，此列**不代表遮蔽**） | 322 |
 
-> **4.981 根口径（2026-11-14 L34 复测）**：`ERATW_CORPUS` 指向 4.981（`NOW_VERSION=20261017`）时同一脚本口径实测 **4,324 文件 / 118,527 条 @标签 / 118,497 去重 / 7 组**——同一版本号下语料加了口上包（4,258→4,324 文件），上表 110,066 一族是 4.980 基线；4.981 钉值见 `CorpusProfile`（`smokeFileCount`/`smokeSliceFloor`）与 `ErbccCorpusProfile`（`labelsTotal`/`labelsUnique`），两处必须同步。
+> **4.981 根口径（2026-11-14 L34 复测）**：`KOTERA_CORPUS` 指向 4.981（`NOW_VERSION=20261017`）时同一脚本口径实测 **4,324 文件 / 118,527 条 @标签 / 118,497 去重 / 7 组**——同一版本号下语料加了口上包（4,258→4,324 文件），上表 110,066 一族是 4.980 基线；4.981 钉值见 `CorpusProfile`（`smokeFileCount`/`smokeSliceFloor`）与 `ErbccCorpusProfile`（`labelsTotal`/`labelsUnique`），两处必须同步。
 
 分类（引擎层 6 组）：
 
@@ -474,7 +474,7 @@ CLI：`erbcc symbols --corpus <ERB> [--json <file>]` 打印统计与全部重名
 `FUNC_CASINO` → 3/1/1、`GET_MOB_ELEMENT_COLORNAME` → 1/1/1、`PRINT_COLORBAR` → 7/1/1。
 
 > 断言已固化：`tools/erbcc/src/test/kotlin/com/eratw/port/erbcc/SymbolsTest.kt`
-> （`gradle :tools:erbcc:test`；全量语料段需 `ERATW_CORPUS=<游戏>/ERB`，缺失自动 skip）。
+> （`gradle :tools:erbcc:test`；全量语料段需 `KOTERA_CORPUS=<游戏>/ERB`，缺失自动 skip）。
 
 ### D.7 残留风险 / 需运行验证
 

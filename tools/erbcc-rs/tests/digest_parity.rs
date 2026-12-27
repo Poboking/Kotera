@@ -13,7 +13,7 @@
 //! * `compiler-sources` 由同一处写（`ErbcCompilerDigest.kt:69`、`ErbcArtifacts.kt:259`）。
 //!
 //! 第二读数（全量语料）走 `build/baseline/full/erbc.v1/manifest.txt`（体积 658 KB，不入库），
-//! 由 `:tools:erbcc:compileCorpus -Pcorpus=$ERATW_CORPUS -Pout=build/baseline/full` 产出；
+//! 由 `:tools:erbcc:compileCorpus -Pcorpus=$KOTERA_CORPUS -Pout=build/baseline/full` 产出；
 //! 缺该产物时本文件的全量用例只打印跳过 —— **小语料用例始终在跑，闸不因为缺第二档而变松**。
 
 use std::path::{Path, PathBuf};
@@ -29,7 +29,7 @@ fn data_dir() -> PathBuf {
     current_dir().join("tests/data/rust-manifest")
 }
 
-/// 仓库根：测试的工作目录在 `eratw-android/tools/erbcc-rs`，上溯必命中 `MARKER_REL`。
+/// 仓库根：测试的工作目录在 `kotera-android/tools/erbcc-rs`，上溯必命中 `MARKER_REL`。
 fn repo_root() -> PathBuf {
     find_repo_root(&current_dir())
         .unwrap_or_else(|| panic!("找不到仓库根（{} 应从 cwd 上溯可见）", MARKER_REL))
@@ -144,33 +144,33 @@ fn synthetic_tree_digest_is_sensitive_to_one_byte_change() {
     let _ = std::fs::remove_dir_all(&repo);
     let write_tree = |compiler_body: &str, driver_body: &str| {
         for rel in [
-            "core-vm/src/main/kotlin/com/eratw/port/core/compile/ErbProgramCompiler.kt",
-            "core-vm/src/main/kotlin/com/eratw/port/core/code/ErbcWriter.kt",
-            "tools/erbcc/src/main/kotlin/com/eratw/port/erbcc/compile/CorpusCompile.kt",
-            "tools/erbcc/src/main/kotlin/com/eratw/port/erbcc/Main.kt",
+            "core-vm/src/main/kotlin/com/kotera/port/core/compile/ErbProgramCompiler.kt",
+            "core-vm/src/main/kotlin/com/kotera/port/core/code/ErbcWriter.kt",
+            "tools/erbcc/src/main/kotlin/com/kotera/port/erbcc/compile/CorpusCompile.kt",
+            "tools/erbcc/src/main/kotlin/com/kotera/port/erbcc/Main.kt",
         ] {
             let p = repo.join(rel);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         }
         std::fs::write(
             repo.join(
-                "core-vm/src/main/kotlin/com/eratw/port/core/compile/ErbProgramCompiler.kt",
+                "core-vm/src/main/kotlin/com/kotera/port/core/compile/ErbProgramCompiler.kt",
             ),
             compiler_body.as_bytes(),
         )
         .unwrap();
         std::fs::write(
-            repo.join("core-vm/src/main/kotlin/com/eratw/port/core/code/ErbcWriter.kt"),
+            repo.join("core-vm/src/main/kotlin/com/kotera/port/core/code/ErbcWriter.kt"),
             b"fun write() = 2\n",
         )
         .unwrap();
         std::fs::write(
-            repo.join("tools/erbcc/src/main/kotlin/com/eratw/port/erbcc/compile/CorpusCompile.kt"),
+            repo.join("tools/erbcc/src/main/kotlin/com/kotera/port/erbcc/compile/CorpusCompile.kt"),
             driver_body.as_bytes(),
         )
         .unwrap();
         std::fs::write(
-            repo.join("tools/erbcc/src/main/kotlin/com/eratw/port/erbcc/Main.kt"),
+            repo.join("tools/erbcc/src/main/kotlin/com/kotera/port/erbcc/Main.kt"),
             b"fun main() = 4\n",
         )
         .unwrap();
@@ -196,7 +196,7 @@ fn synthetic_tree_digest_is_sensitive_to_one_byte_change() {
     );
 
     // 只改 erbcc 驱动文件 ⇒ digest 必变（集合扩根前改驱动不重编、旧 .erbc 照放行的盲区）
-    let base = repo.join("tools/erbcc/src/main/kotlin/com/eratw/port/erbcc/compile/CorpusCompile.kt");
+    let base = repo.join("tools/erbcc/src/main/kotlin/com/kotera/port/erbcc/compile/CorpusCompile.kt");
     std::fs::write(&base, b"fun drive() = 99\n").unwrap();
     let driver_changed = compiler_digest(&repo).expect("改驱动后仍要能算指纹");
     assert_ne!(
@@ -205,8 +205,8 @@ fn synthetic_tree_digest_is_sensitive_to_one_byte_change() {
     );
 
     // 排序键是「相对仓库根的 `/` 分隔路径」：把一个文件挪到另一个目录 ⇒ 指纹变、计数不变
-    let moved_from = repo.join("core-vm/src/main/kotlin/com/eratw/port/core/code/ErbcWriter.kt");
-    let moved_to = repo.join("core-vm/src/main/kotlin/com/eratw/port/core/code2/ErbcWriter.kt");
+    let moved_from = repo.join("core-vm/src/main/kotlin/com/kotera/port/core/code/ErbcWriter.kt");
+    let moved_to = repo.join("core-vm/src/main/kotlin/com/kotera/port/core/code2/ErbcWriter.kt");
     std::fs::create_dir_all(moved_to.parent().unwrap())
         .expect("目标目录要能建出来（否则这条断言根本没跑到）");
     std::fs::rename(&moved_from, &moved_to).expect("文件挪动必须成功，否则路径判据用例形同虚设");
@@ -246,9 +246,9 @@ fn missing_or_empty_source_tree_is_an_error_not_an_empty_hash() {
     let half_repo = base.join("half-repo");
     for rel in [COMPILER_SOURCE_ROOTS[0]] {
         let core_root = half_repo.join(rel);
-        std::fs::create_dir_all(core_root.join("com/eratw/port/core/compile")).unwrap();
+        std::fs::create_dir_all(core_root.join("com/kotera/port/core/compile")).unwrap();
         std::fs::write(
-            core_root.join("com/eratw/port/core/compile/ErbProgramCompiler.kt"),
+            core_root.join("com/kotera/port/core/compile/ErbProgramCompiler.kt"),
             b"fun compile() = 1\n",
         )
         .unwrap();
@@ -269,10 +269,10 @@ fn missing_or_empty_source_tree_is_an_error_not_an_empty_hash() {
     // 3) 两根都在但一个 .kt 都没有
     let empty_base = base.join("empty-tree");
     for rel in COMPILER_SOURCE_ROOTS {
-        std::fs::create_dir_all(empty_base.join(rel).join("com/eratw/port/core")).unwrap();
+        std::fs::create_dir_all(empty_base.join(rel).join("com/kotera/port/core")).unwrap();
     }
     std::fs::write(
-        empty_base.join(COMPILER_SOURCE_ROOTS[0]).join("com/eratw/port/core/README.txt"),
+        empty_base.join(COMPILER_SOURCE_ROOTS[0]).join("com/kotera/port/core/README.txt"),
         b"not a kotlin file\n",
     )
     .unwrap();
@@ -303,7 +303,7 @@ fn rust_digest_equals_kotlin_manifest_compiler_digest_full_corpus() {
         eprintln!(
             "SKIP(第二读数)：没有全量基准 {manifest:?}\n\
              生成：./gradlew --configure-on-demand :tools:erbcc:compileCorpus \
-             -Pcorpus=\"$ERATW_CORPUS\" -Pout=tools/erbcc-rs/build/baseline/full"
+             -Pcorpus=\"$KOTERA_CORPUS\" -Pout=tools/erbcc-rs/build/baseline/full"
         );
         return;
     }

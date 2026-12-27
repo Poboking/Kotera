@@ -29,7 +29,7 @@ fn collect_files(tag: &str, files: &[(&str, &str)]) -> Unit {
     static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
-        "eratw_rs_l04_{tag}_{}_{seq}",
+        "kotera_rs_l04_{tag}_{}_{seq}",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&dir);

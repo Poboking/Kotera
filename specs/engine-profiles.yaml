@@ -1,8 +1,8 @@
-schema: 'eratw.engine-profiles/v2'
+schema: 'kotera.engine-profiles/v2'
 meta:
   generated_by: 'devtools/gen_engine_profiles.py'
   generated_at: '2026-12-01'
-  purpose: 'Machine-readable engine capability + bug-dialect profiles to drive the eratw-android compatibility layer (feature gates + dialect switches).'
+  purpose: 'Machine-readable engine capability + bug-dialect profiles to drive the kotera-android compatibility layer (feature gates + dialect switches).'
   extraction_method: 'Comments and disabled #if text stripped first (string literals kept). Functions: the single methodList Dictionary collection initializer in each engine''s FunctionMethodCreator static ctor; every top-level entry consumed, unknown RHS/duplicate/dangling-alias rejected. Commands: addFunction/addPrintFunction/addPrintDataFunction(FunctionCode.NAME) inside static FunctionIdentifier(), with enclosing if-conditions recorded (VARI/VARS gated on UseScopedVariableInstruction); registrations inside loops/else rejected. FunctionCode enum cross-checked: registered subset of enum, enum-minus-registered pinned to {SET,__NULL__}. Statement face = commands union functions (METHOD fallback). Independently verified name-for-name against a Roslyn syntax-tree parse (build/b0-registry-roslyn.json, 2026-11-10).'
   counts:
     v24:
@@ -55,7 +55,7 @@ sources:
     path: 'reference/emuera-skia-4.981'
     version: '1824+v24+EMv18+EEv56+Skiav16'
     runtime: 'net8.0-windows'
-    branch: 'eratw 4.981 snake (SkiaSharp)'
+    branch: 'kotera 4.981 snake (SkiaSharp)'
     version_anchor: 'reference/emuera-skia-4.981/CHANGELOG.md:11'
   cs_reference:
     path: 'reference/emuera-cs'
@@ -3412,7 +3412,7 @@ corpora:
     marker_file: 'ERB/DLC/AI对话补丁/对话调用.erb'
     retired: true
   V4_980:
-    root_dir: 'eratw-画蛇添足版eratw4.980'
+    root_dir: 'kotera-画蛇添足版kotera4.980'
     marker_file: null
     retired: true
 capabilities:

@@ -23,7 +23,7 @@ dependencies {
 }
 
 application {
-    mainClass.set("com.eratw.port.tools.wgpu.ParityMainKt")
+    mainClass.set("com.kotera.port.tools.wgpu.ParityMainKt")
 }
 
 tasks.withType<Test>().configureEach {

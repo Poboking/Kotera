@@ -30,7 +30,7 @@
 //!
 //! ## 单源
 //!
-//! 分类表的唯一权威是 `core-vm/src/jvmMain/kotlin/com/eratw/port/core/code/OpcodeRelocation.kt`
+//! 分类表的唯一权威是 `core-vm/src/jvmMain/kotlin/com/kotera/port/core/code/OpcodeRelocation.kt`
 //! （`:12-44` 的 `PoolRef`、`:99-236` 的静态 `TABLE`/`of`）。Kotlin 的 `OpcodeRelocation`
 //! 在 `core-vm`，编译器不能直接调，故本文件是**逐槽移植**；终局判据是双腿四件套逐字节
 //! 相等（`tests/compile_parity.rs`），不另造跨腿表对拍工具。

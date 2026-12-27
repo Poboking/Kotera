@@ -18,7 +18,7 @@ drop	  --require-fold  正式产物口径：要求常量关键字解析期折叠
 drop	                数据面缺失时折叠会静默归零、产物退回运行期按名查表，故这里直接退出码 1。
 drop	                gradle :tools:erbcc:compileCorpus 恒带此开关，手工调试可不带。
 drop	  --foreign-corpus
-drop	                声明本语料根是第三方游戏（= gradle `-PeratwForeignCorpus=1` 同一身份）。
+drop	                声明本语料根是第三方游戏（= gradle `-PkoteraForeignCorpus=1` 同一身份）。
 drop	                ERD 一项随之按官方口径放宽：没有用户 ERD 表不是错误（ErhLoader.cs:274-283），
 drop	                只对 eraTW 语料保留「ERD 表必须非空」的打包判据。
 drop	  --native-plugins <id[,id...]>

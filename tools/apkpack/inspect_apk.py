@@ -2,12 +2,12 @@
 """检查 APK 的「随包装机即玩」形态：条目齐不齐、是不是真 STORED、体积在不在上限内，
 以及**清单 <-> 随包文件集**能不能对账（CMP-74）。
 
-用法（在 eratw-android 下）::
+用法（在 kotera-android 下）::
 
     python tools/apkpack/inspect_apk.py                       # 默认读 debug 包
     python tools/apkpack/inspect_apk.py --apk path/to.apk
     python tools/apkpack/inspect_apk.py --require-bundled     # 装机即玩判据：六类缺一项就算失败
-    python tools/apkpack/inspect_apk.py --allow-compressed    # -PeratwErbcCompress 打出来的包
+    python tools/apkpack/inspect_apk.py --allow-compressed    # -PkoteraErbcCompress 打出来的包
     python tools/apkpack/inspect_apk.py --max-mb 420          # 覆盖体积上限
 
 四类口径：
@@ -24,7 +24,7 @@
 3. **体积上限**：缺省取报告里的 ``apk-ceiling-bytes``（随包字节 + 代码/资源开销余量），
    报告缺席时退成 ``--max-mb``（缺省 420 MB，对应「程序条目 DEFLATE」那档）。
    两条实测地板（2026-10-21 语料字节数）：程序 STORED 的全随包 ≈ **717 MB**，
-   程序 DEFLATE（-PeratwErbcCompress）≈ **424 MB**。写死 420 判「全 STORED」的包必红。
+   程序 DEFLATE（-PkoteraErbcCompress）≈ **424 MB**。写死 420 判「全 STORED」的包必红。
 4. **清单 <-> 随包对账**（CMP-74）：``assets/erbc.v1/manifest.txt`` 的
    ``package-artifacts`` 表必须与 zip 里 ``erbc.v1/`` 的实际文件集**双向相等**（逐条字节数 +
    SHA-256；``manifest.txt`` 与 ``package.report`` 自身不在表里），分片时还要按 ``shard`` 行
@@ -46,7 +46,7 @@ from pathlib import Path
 
 ENTRY_CAP = 2 * 1024 * 1024 * 1024 - 1          # ZIP32 单条目上限
 PLAY_BASE_LIMIT = 200 * 1024 * 1024             # Google Play 基础 APK 上限
-REPO_ROOT = Path(__file__).resolve().parent.parent.parent   # eratw-android
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent   # kotera-android
 DEFAULT_APK = REPO_ROOT / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk"
 
 METHODS = {0: "STORED", 8: "DEFLATE", 12: "BZIP2", 14: "LZMA"}
@@ -63,7 +63,7 @@ MUST_BE_STORED = {"webp", "png", "jpg", "jpeg", "gif", "ogg", "mp3", "wav", "erb
 BUNDLED_DIRS = ("CSV", "resources", "sound", "plugins")
 # `staged_scope()` 的判定范围要**比 BUNDLED_DIRS 宽**：`bad/`（BADAPPLE 文本帧）也是
 # staging 搬进来的（`stagedDataDirs(!skipBadFrames)` 的第五项），它的字节进了
-# `package.report` 的 `staged-bytes`。少了它，只要没加 `-PeratwSkipBadFrames`，
+# `package.report` 的 `staged-bytes`。少了它，只要没加 `-PkoteraSkipBadFrames`，
 # 「报告 ↔ 实包」对账就恒差 42.9 MiB / 6,572 条（2026-12-08 实测：报告 11,480 / 实包 4,905）。
 # 它不进 BUNDLED_DIRS 是因为 `--require-bundled` 的「六类齐」判据不含 bad（bad 可被开关摘掉）。
 STAGED_DIRS = BUNDLED_DIRS + ("bad", "ERB", "ktx2")
@@ -361,7 +361,7 @@ def check(apk: Path, require_erbc: bool, allow_compressed: bool,
 
         # ---------------- 3. STORED 口径 ----------------
         declared = {s for s in pkg.get("no-compress-suffixes", "").split(",") if s}
-        # 程序条目走 DEFLATE 是**显式变体**（-PeratwErbcCompress，或报告里 program-mode deflate），
+        # 程序条目走 DEFLATE 是**显式变体**（-PkoteraErbcCompress，或报告里 program-mode deflate），
         # 上面已经单独 WARN 过；这里再判成「媒体条目回退」就是重复报红。
         program_names = {
             i.filename for i in erbc_items
@@ -409,7 +409,7 @@ def check(apk: Path, require_erbc: bool, allow_compressed: bool,
             elif pkg.get("program-mode") == "deflate":
                 rep.warn(f"程序产物是 DEFLATE（{names_text}）：package.report 声明 program-mode deflate")
             else:
-                rep.fail(f"程序产物是 DEFLATE（{names_text}）：noCompress 没生效或用了 -PeratwErbcCompress")
+                rep.fail(f"程序产物是 DEFLATE（{names_text}）：noCompress 没生效或用了 -PkoteraErbcCompress")
 
         if bad_media:
             waste = sum(i.file_size - i.compress_size for i in bad_media)
@@ -691,7 +691,7 @@ def check(apk: Path, require_erbc: bool, allow_compressed: bool,
             rep.out("")
             rep.warn(
                 "包里没有 assets/erbc.v1/package.report：这是未随包的旧口径构建"
-                "（-PeratwSkipAssets 或缺游戏根/产物），只能靠 adb push 喂数据"
+                "（-PkoteraSkipAssets 或缺游戏根/产物），只能靠 adb push 喂数据"
             )
 
         limit_mb = max_mb if max_mb else (ceiling / 1000 / 1000 if ceiling else DEFAULT_MAX_MB)
@@ -779,7 +779,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument(
         "--allow-compressed",
         action="store_true",
-        help="允许程序产物是 DEFLATE（-PeratwErbcCompress 打出来的包）",
+        help="允许程序产物是 DEFLATE（-PkoteraErbcCompress 打出来的包）",
     )
     ap.add_argument(
         "--max-mb",

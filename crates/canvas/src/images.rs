@@ -813,7 +813,7 @@ impl ImageStore {
             self.used_bytes = self.used_bytes.saturating_sub(old.bytes);
         }
         let tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("eratw-image"),
+            label: Some("kotera-image"),
             size: wgpu::Extent3d {
                 width: spec.width,
                 height: spec.height,
@@ -1096,7 +1096,7 @@ fn make_bind_group(
     sampler: &wgpu::Sampler,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("eratw-image-bind-group"),
+        label: Some("kotera-image-bind-group"),
         layout,
         entries: &[
             wgpu::BindGroupEntry {

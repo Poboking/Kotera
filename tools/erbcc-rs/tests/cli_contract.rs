@@ -39,7 +39,7 @@
 //!
 //! ## `kotlin-usage.txt` 的生成命令（**禁止手抄/手写**）
 //!
-//! USAGE 文案变了、或 Kotlin 加/删开关，就要按这两条重出基准（在 `eratw-android/` 下执行；
+//! USAGE 文案变了、或 Kotlin 加/删开关，就要按这两条重出基准（在 `kotera-android/` 下执行；
 //! `ERBCC_CLASSPATH` 必须是 installDist 的 lib 通配或分号直串，**绝不能**指到
 //! `erbcc-rs-classpath.txt` 那个 `.txt` 文件路径 —— 指到文件会让腿报「找不到主类」而整片假红，
 //! 见 AGENTS.md §5 与派单简报的坑位）：
@@ -47,7 +47,7 @@
 //! ```text
 //! ./gradlew --configure-on-demand :tools:erbcc:installDist
 //! export ERBCC_CLASSPATH="tools/erbcc/build/install/erbcc/lib/*"
-//! java -Dsun.stdout.encoding=UTF-8 -cp "$ERBCC_CLASSPATH" com.eratw.port.erbcc.MainKt --help \
+//! java -Dsun.stdout.encoding=UTF-8 -cp "$ERBCC_CLASSPATH" com.kotera.port.erbcc.MainKt --help \
 //!   > tools/erbcc-rs/tests/data/rust-scan/kotlin-usage.txt
 //! ```
 //!

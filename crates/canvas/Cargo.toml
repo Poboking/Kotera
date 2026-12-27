@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "eratw wgpu 画布核心：batcher + 图集 + cosmic-text 文本 + 后端适配"
+description = "kotera wgpu 画布核心：batcher + 图集 + cosmic-text 文本 + 后端适配"
 
 [dependencies]
 frame-ir.workspace = true

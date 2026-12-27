@@ -44,11 +44,11 @@ fn bom_at_file_start_keeps_user_function_return_type() {
     );
 }
 /// 诊断（不 constante 进验收）：查语料级 `#FUNCTION[S/F]` 预扫是否收到几个实测缺失的名字。
-/// 跑法：`$env:ERATW_CORPUS=<corpus>\ERB; cargo test --test rust6_assign -- --ignored diag_user_funcs`。
+/// 跑法：`$env:KOTERA_CORPUS=<corpus>\ERB; cargo test --test rust6_assign -- --ignored diag_user_funcs`。
 #[test]
 #[ignore]
 fn diag_user_funcs_in_corpus() {
-    let Ok(root) = std::env::var("ERATW_CORPUS") else { return };
+    let Ok(root) = std::env::var("KOTERA_CORPUS") else { return };
     let s = erbcc_rs::form_brace::scan(std::path::Path::new(&root)).expect("语料扫描应成功");
     for name in ["SLUR", "PRINT_CLIT", "BASE_TR", "CLOTHES_TR", "WEATHERDLC_EV15"] {
         println!("{name} -> {:?}", s.funcs.get(name));

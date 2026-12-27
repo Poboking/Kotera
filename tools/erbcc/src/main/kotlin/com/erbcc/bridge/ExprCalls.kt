@@ -1,11 +1,11 @@
 package com.erbcc.bridge
 
-import com.eratw.port.core.compile.ExprCallTable
-import com.eratw.port.core.expr.OperandType
-import com.eratw.port.core.fn.CompileBuiltinView
-import com.eratw.port.core.fn.FullRegistryView
-import com.eratw.port.erbcc.LabelDef
-import com.eratw.port.erbcc.LabelTable
+import com.kotera.port.core.compile.ExprCallTable
+import com.kotera.port.core.expr.OperandType
+import com.kotera.port.core.fn.CompileBuiltinView
+import com.kotera.port.core.fn.FullRegistryView
+import com.kotera.port.erbcc.LabelDef
+import com.kotera.port.erbcc.LabelTable
 import java.util.Locale
 
 /**
@@ -14,7 +14,7 @@ import java.util.Locale
  * `ErbProgramCompiler.compileFunction(..., exprCalls)` 拿到本表才会把表达式位的
  * 用户 `#FUNCTION` 方法调用降级成"实参升序求值 → `_MOV` R0.. → `_CALL`(c=返回槽) →
  * `#EXPR_RET#<k>` 哨兵读槽"（降级形态 spec: UserDefinedFunctionArgument.cs:35-69、
- * ProcessState.cs:435-452；哨兵运行期桥 = [com.eratw.port.core.proc.ProcessRuntime.evalContext]）。
+ * ProcessState.cs:435-452；哨兵运行期桥 = [com.kotera.port.core.proc.ProcessRuntime.evalContext]）。
  * `#FUNCTIONS`（str）同形降级，走 `_RETS` 字符串通道 + `#EXPR_RETS#<k>` 哨兵
  * （合同 M3-A §3 A7）。传 null 则保持旧行为（语料零回退，但 E2E 的表达式调用全部撞运行期桩）。
  *
@@ -55,7 +55,7 @@ fun buildExprCallTable(
     builtinView: CompileBuiltinView = FullRegistryView,
 ): ExprCallTable {
     // 生效定义 = 同键的**后装载者**（spec: LabelDictionary.cs:60-68 字典直接赋值；
-    // erbcc 侧同口径见 com.eratw.port.erbcc.DuplicateGroup.winner）。
+    // erbcc 侧同口径见 com.kotera.port.erbcc.DuplicateGroup.winner）。
     // 纯事件名先剔除：原版表达式位查的是 GetNonEventLabel，事件组不参与本表（:552-560）。
     val winnerByKey = LinkedHashMap<String, LabelDef>()
     for (def in defs) {
@@ -98,7 +98,7 @@ fun buildExprCallTable(
 
 /**
  * [LabelTable] 形态的便捷入口（与 [com.erbcc.bridge.buildFuncDims] 一样吃 `LabelDef` 全集）。
- * 同键多条定义只看生效者（[com.eratw.port.erbcc.DuplicateGroup.winner] 同口径）。
+ * 同键多条定义只看生效者（[com.kotera.port.erbcc.DuplicateGroup.winner] 同口径）。
  */
 fun buildExprCallTable(
     table: LabelTable,

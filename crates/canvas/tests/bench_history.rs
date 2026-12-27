@@ -1,11 +1,11 @@
-//! 离屏历史帧分段耗时探针（`ERATW_BENCH=1` 才跑；默认 `cargo test` 忽略）。
+//! 离屏历史帧分段耗时探针（`KOTERA_BENCH=1` 才跑；默认 `cargo test` 忽略）。
 //!
 //! 目的：把「行数 × 单帧提交耗时」测出来，定位成本落在 canvas 上传/实例化/渲染哪一段。
 //! 只观测，不改变渲染结果；分段口径见 `canvas::probe::FrameProbe`。
 //!
 //! 跑法（cargo test 不会自动执行忽略用例）：
 //! ```sh
-//! ERATW_WGPU_PROBE=1 ERATW_BENCH=1 cargo test --offline -p canvas --test bench_history -- --nocapture --ignored
+//! KOTERA_WGPU_PROBE=1 KOTERA_BENCH=1 cargo test --offline -p canvas --test bench_history -- --nocapture --ignored
 //! ```
 use canvas::{Canvas, CanvasConfig};
 use frame_ir::{Clip, Frame, FrameBuilder, TextRun, TextStyle};
@@ -71,12 +71,12 @@ fn median(v: &[u64]) -> u64 {
 }
 
 #[test]
-#[ignore = "需 ERATW_BENCH=1 显式运行；离屏分段耗时基准"]
+#[ignore = "需 KOTERA_BENCH=1 显式运行；离屏分段耗时基准"]
 fn bench_history_rows_per_frame() {
-    if std::env::var("ERATW_BENCH").map(|v| v.trim() != "1").unwrap_or(true) {
+    if std::env::var("KOTERA_BENCH").map(|v| v.trim() != "1").unwrap_or(true) {
         return;
     }
-    std::env::set_var("ERATW_WGPU_PROBE", "1");
+    std::env::set_var("KOTERA_WGPU_PROBE", "1");
 
     let resolutions: &[(u32, u32, &str)] = &[(960, 540, "960x540"), (1600, 900, "1600x900")];
     let rows: &[usize] = &[50, 200, 1000];

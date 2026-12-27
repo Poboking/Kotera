@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         感谢反馈！本仓只处理 **Kotera 引擎层**问题。
-        - Android 安装包、资源解包、触摸界面、APK 闪退等平台问题请前往 [EraTW Pocket Issues](https://github.com/Poboking/eratw-pocket/issues)。
+        - Android 安装包、资源解包、触摸界面、APK 闪退等平台问题请前往 [EraTW Pocket Issues](https://github.com/Poboking/kotera-pocket/issues)。
         - 第三方 ERA 游戏批量出包问题请前往 [EraPorter Issues](https://github.com/Poboking/EraPorter/issues)。
   - type: dropdown
     id: profile
@@ -17,7 +17,7 @@ body:
         - snake_4981（缺省，eraTW 4.981 / Skia 系）
         - em_ee_1824_v22（EM + EE 系）
         - v24_1824（Emuera 1.824 系）
-        - 无印章 / LEGACY_ERATW_4981
+        - 无印章 / LEGACY_KOTERA_4981
         - 不确定
       default: 0
     validations:

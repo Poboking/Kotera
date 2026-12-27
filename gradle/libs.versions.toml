@@ -1,4 +1,4 @@
-# eratw-android 版本目录（A-5 波）：全仓依赖坐标与构建常量的唯一落点。
+# kotera-android 版本目录（A-5 波）：全仓依赖坐标与构建常量的唯一落点。
 # 纪律：只收纳现状，禁止顺手升级任何版本；JVM 面统一 17（纯 JVM 模块的
 # jvmToolchain 与 Android 模块的 jvmTarget / compileOptions 同值）；
 # compileSdk 以 app 为准（36）。render-canvas 仍锁 35 —— 本波零行为变化纪律

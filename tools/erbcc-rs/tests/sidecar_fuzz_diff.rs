@@ -15,7 +15,7 @@
 //!
 //! `rust-playable` 那条「`erbcc check` 放行坏侧车」的读数只跑了 Rust 一条腿，结论被推翻
 //! （同一份坏档 Kotlin rc=1、Rust rc=0 ⇒ 分歧在 Rust 侧）。故对照表的 Kotlin 列一律来自
-//! 真跑 `com.eratw.port.erbcc.MainKt check`，Rust 列一律来自真跑 `freshness::check`
+//! 真跑 `com.kotera.port.erbcc.MainKt check`，Rust 列一律来自真跑 `freshness::check`
 //! （= `erbcc.exe check` 调的那一个函数；[rust_cli腿与库函数腿同判] 抽查过二者一致）。
 //!
 //! ## 假一致防线（照 `malformed_diff.rs` 的做法，不自创第二套）
@@ -981,7 +981,7 @@ fn kotlin_leg(cp: &str, corpus: &Path, out: &Path, case_dir: &Path) -> Leg {
         .args(["-Xmx2g", "-Dsun.stdout.encoding=UTF-8", "-Dsun.stderr.encoding=UTF-8"])
         .arg("-cp")
         .arg(cp)
-        .arg("com.eratw.port.erbcc.MainKt")
+        .arg("com.kotera.port.erbcc.MainKt")
         .args(["check", "--corpus"])
         .arg(corpus)
         .arg("--out")
@@ -1472,7 +1472,7 @@ fn 侧车结构判据_两侧同判_清单族两侧同判() {
     }
 }
 
-/// 纯 Kotlin 腿的真跑复验（默认抽 8 档；开 `ERATW_SIDECAR_FUZZ_JVM=1` 逐档全跑）。
+/// 纯 Kotlin 腿的真跑复验（默认抽 8 档；开 `KOTERA_SIDECAR_FUZZ_JVM=1` 逐档全跑）。
 ///
 /// 这一条是「表里的 Kotlin 列不是抄来的」的第二次观察：`rust-playable` 那条反向结论
 /// 就是只跑一条腿造成的，故本闸把「两条腿都跑」做成常驻用例，而不是手一次算完。
@@ -1484,7 +1484,7 @@ fn kotlin腿真跑_与钉下的表一致() {
              （或设 ERBCC_CLASSPATH）—— 否则本趟没有任何 Kotlin 侧观察"
         );
     };
-    let full = std::env::var("ERATW_SIDECAR_FUZZ_JVM").map(|v| v == "1").unwrap_or(false);
+    let full = std::env::var("KOTERA_SIDECAR_FUZZ_JVM").map(|v| v == "1").unwrap_or(false);
     let rows = table();
     let corpus = tool_dir().join(CORPUS_REL);
     let sample = [
@@ -1629,12 +1629,12 @@ fn reproduce_recipe() {
 /// `cargo test --test sidecar_fuzz_diff dump_verdicts -- --ignored --nocapture`
 /// 把两腿真跑读数按 TSV 打到 stdout；重定向进 [TABLE_REL] 就是新的基准。
 ///
-/// `ERATW_SIDECAR_FUZZ_RUSTONLY=1` 只跑 Rust 腿（Kotlin 列打 `?`）—— 用它先过一遍
+/// `KOTERA_SIDECAR_FUZZ_RUSTONLY=1` 只跑 Rust 腿（Kotlin 列打 `?`）—— 用它先过一遍
 /// 「每档变异是否真的改到了」（各 helper 都带命中断言），再跑全量，省一半 JVM 启动。
 #[test]
 #[ignore = "重生成对照表才跑：cargo test --test sidecar_fuzz_diff dump_verdicts -- --ignored --nocapture"]
 fn dump_verdicts() {
-    let rust_only = std::env::var("ERATW_SIDECAR_FUZZ_RUSTONLY").map(|v| v == "1").unwrap_or(false);
+    let rust_only = std::env::var("KOTERA_SIDECAR_FUZZ_RUSTONLY").map(|v| v == "1").unwrap_or(false);
     let cp = if rust_only { None } else { Some(kotlin_classpath().expect("dump 需要纯 Kotlin 工具链（installDist 或 ERBCC_CLASSPATH）")) };
     let corpus = tool_dir().join(CORPUS_REL);
     println!("# id\tfamily\tdesc\tkotlin_rc\tkotlin_issues\trust_rc\trust_issues\tverdict");

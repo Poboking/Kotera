@@ -242,7 +242,7 @@ fn full_corpus_artifact_verdict_matches_kotlin() {
     if !manifest_path.is_file() {
         eprintln!(
             "SKIP(第二读数)：没有全量产物 {manifest_path:?}\n生成：./gradlew --configure-on-demand \
-             :tools:erbcc:compileCorpus -Pcorpus=\"$ERATW_CORPUS\" -Pout=tools/erbcc-rs/build/baseline/full"
+             :tools:erbcc:compileCorpus -Pcorpus=\"$KOTERA_CORPUS\" -Pout=tools/erbcc-rs/build/baseline/full"
         );
         return;
     }

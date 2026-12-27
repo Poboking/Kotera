@@ -1,12 +1,12 @@
 package com.erbcc.bridge
 
-import com.eratw.port.core.compile.DimSizeEvaluator
-import com.eratw.port.core.vars.DimFunctionFolders
-import com.eratw.port.core.vars.DimVarSizes
-import com.eratw.port.erbcc.DimKeyword
-import com.eratw.port.erbcc.DimSpec
-import com.eratw.port.erbcc.LabelDef
-import com.eratw.port.erbcc.LabelTable
+import com.kotera.port.core.compile.DimSizeEvaluator
+import com.kotera.port.core.vars.DimFunctionFolders
+import com.kotera.port.core.vars.DimVarSizes
+import com.kotera.port.erbcc.DimKeyword
+import com.kotera.port.erbcc.DimSpec
+import com.kotera.port.erbcc.LabelDef
+import com.kotera.port.erbcc.LabelTable
 import org.junit.jupiter.api.Assumptions
 import java.nio.file.Files
 import java.nio.file.Path
@@ -118,7 +118,7 @@ class DimSpecValidationTest {
     }
 
     /**
-     * 全语料读数（只读诊断，无 ERATW_CORPUS 时跳过）：给「与基准差异」一节一组实测数字。
+     * 全语料读数（只读诊断，无 KOTERA_CORPUS 时跳过）：给「与基准差异」一节一组实测数字。
      *
      * - 旧判据 = 修复前的 `droppedByUnresolvableDim`（只看「能不能求值」，不看值域/REF，
      *   也不挂折叠器）；
@@ -128,7 +128,7 @@ class DimSpecValidationTest {
      */
     @Test
     fun `全语料尺寸校验读数`() {
-        val raw = System.getenv("ERATW_CORPUS") ?: System.getProperty("eratw.corpus")
+        val raw = System.getenv("KOTERA_CORPUS") ?: System.getProperty("kotera.corpus")
         Assumptions.assumeTrue(!raw.isNullOrBlank(), "未提供语料路径，跳过全量读数")
         val corpus = Path.of(raw!!)
         Assumptions.assumeTrue(Files.isDirectory(corpus), "语料目录不存在: $corpus")

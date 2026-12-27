@@ -2,7 +2,7 @@
 # 列：id / family / desc / kotlin_rc / kotlin_issues / rust_rc / rust_issues / verdict
 # 每一行都是**两腿真跑**读数（禁手抄、禁拿 Rust 输出当基准）：
 #   cargo test --test sidecar_fuzz_diff dump_verdicts -- --ignored --nocapture > 新表
-#   （Kotlin 腿 = java -cp "tools/erbcc/build/install/erbcc/lib/*" com.eratw.port.erbcc.MainKt check
+#   （Kotlin 腿 = java -cp "tools/erbcc/build/install/erbcc/lib/*" com.kotera.port.erbcc.MainKt check
 #     --corpus <本目录 corpus/ERB 的绝对路径> --out <变异产物目录的父级>；
 #     Rust 腿 = erbcc_rs::freshness::check = erbcc.exe check 的同一函数，档位抽查二者一致）
 # 变异体本体不入库（落 tools/erbcc-rs/build/sidecar-fuzz/mut/）；被检目录的绝对路径一律折成 <CASE>。

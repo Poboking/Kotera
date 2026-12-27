@@ -21,7 +21,7 @@
 #   zhs_xml     **仓内 reference 内嵌表**的行号 =
 #               `reference/emuera-cs/MinorShift.Emuera.Properties.lang.emuera-zhs.xml`
 #   zhs_root_xml 语料根表的行号 =
-#               `eratw-画蛇添足版eratw4.980/lang/emuera.zhs.xml`（只随附录段一起记，
+#               `kotera-画蛇添足版kotera4.980/lang/emuera.zhs.xml`（只随附录段一起记，
 #               不参与对账：该表不在仓内、随共享根走）
 #   args        占位符个数 = string.Format 实参个数
 #   status      wired = 本轮已接线；registered = 键已登记、调用点仍用旧串（见 used_at）
@@ -32,10 +32,10 @@
 #                 - 已走通道的键 → 写 `LangKey.<键名>`（调用式，如 `LangKey.MissingArg`）；
 #                 - 判「不改-同形」未入通道的键 → 写屏上原文的**静态前缀**（不带 `${}` 插值段）；
 #                 - 尚未接线的键 → 写**将来落点的函数名**（如 `private fun changeable`）。
-#               路径一律相对 `core-vm/src/main/kotlin/com/eratw/port/core/`（`sem/`、`stmt/`、
+#               路径一律相对 `core-vm/src/main/kotlin/com/kotera/port/core/`（`sem/`、`stmt/`、
 #               `vars/`、`err/`、`fn/`、`lexer/`、`code/`、`frontend/`、`data/save/`）；
 #               唯一例外：`tools/` 开头 = erbcc 编译面的抛点，相对仓库根
-#               `eratw-android/` 解析（MODERN-R12-PRE 补）。
+#               `kotera-android/` 解析（MODERN-R12-PRE 补）。
 #               没有「」的条目 = 本条无可核锚点（无消费点 / 未移植 / 待接线），闸会打印清单。
 #               为什么不留行号：行号每次重构必漂，且**过去没有任何闸核对过它**。2026-11-05
 #               lane usedat 全量对账读数：97 条里 70 条带 `文件.kt:行号`、共 100 处行号，
@@ -53,7 +53,7 @@
 #   - 全量复核：本文件 42 条既有条目逐条回读 reference 表 `zhs_xml` 那一行，
 #     `tr id` 与 CDATA 文本 42/42 命中（同时 `lang_cs` 那一行的 `TranslatableString`
 #     属性名与日文模板也是 42/42 命中）。闸见
-#     `core-vm/src/test/kotlin/com/eratw/port/core/lexer/LangKeySourceTableTest.kt`。
+#     `core-vm/src/test/kotlin/com/kotera/port/core/lexer/LangKeySourceTableTest.kt`。
 #   - ⇒ 新条目一律按「reference 表行号进 `zhs_xml`、语料根表行号进 `zhs_root_xml`」登记，
 #     并逐条自己验过两表同文才落（两表不同文的键按组长裁定不进本表）。
 
@@ -1849,7 +1849,7 @@ keys:
     zhs_root_xml: 99
     args: 0
     status: wired
-    used_at: tools/erbcc/src/main/kotlin/com/eratw/port/erbcc/compile/CorpusCompile.kt degradedBody 的「LangKey.CalledFailedFunc.renderZhs()」
+    used_at: tools/erbcc/src/main/kotlin/com/kotera/port/erbcc/compile/CorpusCompile.kt degradedBody 的「LangKey.CalledFailedFunc.renderZhs()」
     ja: |-
       ロード時に解析に失敗した関数が呼び出されました
     zhs: |-
@@ -1937,7 +1937,7 @@ keys:
     eng_xml: 946
     args: 4
     status: wired
-    used_at: fn/MapDataTableMethods.kt dtRowAdd 的「CodeEE.keyed(LangKey.ArgsNotFitExpr」+ compile/ArgSignatureCheck.kt checkOneBuiltin 的「LangKey.ArgsNotFitExpr」+ tools/erbcc/src/main/kotlin/com/eratw/port/erbcc/compile/PairedArgLoadCheck.kt pairedArgLoadWarning 的「LangKey.ArgsNotFitExpr」
+    used_at: fn/MapDataTableMethods.kt dtRowAdd 的「CodeEE.keyed(LangKey.ArgsNotFitExpr」+ compile/ArgSignatureCheck.kt checkOneBuiltin 的「LangKey.ArgsNotFitExpr」+ tools/erbcc/src/main/kotlin/com/kotera/port/erbcc/compile/PairedArgLoadCheck.kt pairedArgLoadWarning 的「LangKey.ArgsNotFitExpr」
     ja: |-
       {0}関数: 引数の数({1})が{2}+{3}nではありません
     zhs: |-

@@ -41,7 +41,7 @@ use crate::types::{
 /// `err()` 恒退 2；缺档提示见 `Main.kt:887-890`，打一行后返回 `AllowList.EMPTY`、不占退出码）。
 /// **这两行刻意不增减行数**：`Main.kt` 的 `USAGE` 区间（`:53-123`）与 `:123` 之后的行号在全仓
 /// 各处被点名引用，USAGE 里多一行会把它们整体错位。
-pub const USAGE: &str = r#"erbcc - EraBasic 编译器 (eratw-android)
+pub const USAGE: &str = r#"erbcc - EraBasic 编译器 (kotera-android)
 
 用法:
   erbcc scan --corpus <ERB目录> [--use-index <lazyloadingfiles.dat>] [--rename <_Rename.csv>] [--out <报告目录>]

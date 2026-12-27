@@ -26,14 +26,14 @@
 #（防上游语料换版悄悄绕过补丁）。
 #
 # 整表不适用（第三方 era 游戏出包，CONTRACT-ENGCOMPAT §8.0.5）：pack `--foreign-corpus`
-#   = `-PeratwForeignCorpus=1`，声明本根不是上面 corpus 列的那个 eraTW 根 ⇒ 编译面与出包
+#   = `-PkoteraForeignCorpus=1`，声明本根不是上面 corpus 列的那个 eraTW 根 ⇒ 编译面与出包
 #   staging 面同时跳过整表（不套、也不要求本目录在场）。必须配显式 --game-root，且**只能显式**：
-#   不从 -PeratwEngineProfile 推（用缺省 snake 档重编 eraTW 是合法组合，那种包仍要吃这批补丁）。
+#   不从 -PkoteraEngineProfile 推（用缺省 snake 档重编 eraTW 是合法组合，那种包仍要吃这批补丁）。
 #   不带该声明时，出包 staging 面对「目标缺席」仍判红 —— 比编译面严是刻意的，
 #   防的是 eraTW 出包根指错却静默少随一份修后 CSV（CorpusPatchesTest 两侧都钉着）。
 #
 # 261111 出包语料根取得口径（2026-11-15，开发机 A）：官方仓 gitgud
-#   `era-games-zh/touhou/eratw-sub-modding` 提交
+#   `era-games-zh/touhou/kotera-sub-modding` 提交
 #   278662ced155253f47daf514bbf0dbad44e0e3b7（2026-11-11 23:12）的 archive.zip，
 #   走 Clash 7890 取回。仓 blob 为 LF、磁盘发行根为 CRLF ⇒ 文本文件做 LF→CRLF 归一、
 #   二进制原样；还原后 CB-001/005/006/009 四个目标文件 sha256 与本表 261111 病灶值
@@ -737,7 +737,7 @@ patches:
     # 默认 0 ⇒ 插件已编译进包、CALLSHARP 方法也已注入，玩家在行动列表里却看不到任何
     # 入口（原生插件装配层的「编进来了但用不上」缺口）。
     # 修法不碰 DLC 语义、不改任何既有变量值：判据 OR 一个**编译期哨兵**
-    # 模型API == "native:ai-chat"。该值只由 erbcc -PeratwNativePlugins=ai-chat 的
+    # 模型API == "native:ai-chat"。该值只由 erbcc -PkoteraNativePlugins=ai-chat 的
     # constOverrides（foldErhStringConsts，见 HANDOFF-NATIVE-PLUGIN.md §2）注入；
     # 未启用档 模型API 仍是上游的 DeepSeek URL ⇒ 本补丁在默认档是**严格 no-op**，
     # 逐字节等价、零行为差。
@@ -750,7 +750,7 @@ patches:
     skip-sha256: 63bec9aea85ca8dc34eb268c0cb82f469b7cd7edc7c99d9ecfaaef6b4d4ca476,4f294125f45c1438a3ebad231737b1fe0edd1279127676b84d8249fe33e44a35
     corpus: eraTW4.981-261116-EAGLOV3
     status: 已适配（补丁 CB-042，2026-12-02 玩家可用化收口）——编译期应用，玩家获得适配 = 重新出包
-    summary: 行动列表 [AI对话] 按钮的显示判据 IF AI对话补丁 改为 IF AI对话补丁 || 模型API == "native:ai-chat"——哨兵只在 -PeratwNativePlugins=ai-chat 档存在，默认档判据与原版逐字节等价
+    summary: 行动列表 [AI对话] 按钮的显示判据 IF AI对话补丁 改为 IF AI对话补丁 || 模型API == "native:ai-chat"——哨兵只在 -PkoteraNativePlugins=ai-chat 档存在，默认档判据与原版逐字节等价
     evidence: specs/corpus-bugs.md §1 CB-042 行；语料锚 OPTION_COM_FILTER.ERB:76-89（按钮显示 + AI对话开关 三态）、USERCOM.ERB:35-42（按下后的 8955 分派）、AI返回参数.ERH:6（模型API 是 #DIMS CONST，constOverrides 的折叠面）、Addition_DLC_70.ERB:31/33（AI对话补丁 只由 DLC_Toggle:70 镜像）；Kotlin 锚 CorpusCompile.foldErhStringConsts → ParamConsts.strs；真机 0.2.487 玩家侧读数「装了插件但行动列表没有 AI 对话入口」（2026-12-02）
   - id: CB-043
     target: コマンド関連/USERCOM.ERB

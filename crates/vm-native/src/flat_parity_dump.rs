@@ -8,7 +8,7 @@
 //! - `scan --erbc DIR_OR_FILE --enum BLOB --func-tag ORD --scan-out TXT [--top N] [--block-size N]`
 //! - `tags --erbc DIR_OR_FILE --enum BLOB --out TAGS_BIN`
 
-use eratw_vm_native::Image;
+use kotera_vm_native::Image;
 use std::collections::HashMap;
 use std::env;
 use std::fs;

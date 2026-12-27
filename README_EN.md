@@ -123,14 +123,14 @@ Some tests depend on a real game corpus, compiled artifacts, save samples, decom
 
 | Environment variable / property | Purpose |
 |---|---|
-| `ERATW_CORPUS` | Game `ERB/` directory; real-corpus compilation and corpus-audit cases |
-| `ERATW_GAMEDIR` | Game root (containing `CSV/`, `resources/`, `emuera.config`); XML / config / image cases |
-| `ERATW_ERBC_DIR` | Compiled `erbc.v1` artifact directory; loading / sidecar / mmap cases |
-| `ERATW_SAVE_SAMPLES` / `-PsaveSamples` | Real `.sav` sample directory; save round-trip and mutated-write cases |
-| `ERATW_ANDROID_JAR` | Android `android.jar`; when unset, `ANDROID_HOME` / `ANDROID_SDK_ROOT` are probed, and `AndroidApiCompatTest` is excluded only if none is found |
-| `ERATW_ROOT` | Optional shared checkout root used by a few internal replay cases; no public default |
+| `KOTERA_CORPUS` | Game `ERB/` directory; real-corpus compilation and corpus-audit cases |
+| `KOTERA_GAMEDIR` | Game root (containing `CSV/`, `resources/`, `emuera.config`); XML / config / image cases |
+| `KOTERA_ERBC_DIR` | Compiled `erbc.v1` artifact directory; loading / sidecar / mmap cases |
+| `KOTERA_SAVE_SAMPLES` / `-PsaveSamples` | Real `.sav` sample directory; save round-trip and mutated-write cases |
+| `KOTERA_ANDROID_JAR` | Android `android.jar`; when unset, `ANDROID_HOME` / `ANDROID_SDK_ROOT` are probed, and `AndroidApiCompatTest` is excluded only if none is found |
+| `KOTERA_ROOT` | Optional shared checkout root used by a few internal replay cases; no public default |
 
-Exporting any of `ERATW_GAMEDIR` / `ERATW_CORPUS` / `ERATW_ERBC_DIR` / `ERATW_SAVE_SAMPLES`, placing `reference/emuera-cs` next to the repo at `../reference/`, or explicitly passing `-PeratwFullTests` enables the external-input test profile.
+Exporting any of `KOTERA_GAMEDIR` / `KOTERA_CORPUS` / `KOTERA_ERBC_DIR` / `KOTERA_SAVE_SAMPLES`, placing `reference/emuera-cs` next to the repo at `../reference/`, or explicitly passing `-PkoteraFullTests` enables the external-input test profile.
 
 </details>
 
@@ -157,13 +157,13 @@ Suppose your host project keeps this repository in a `Kotera/` subdirectory (or 
 ```kotlin
 includeBuild("Kotera") {
     dependencySubstitution {
-        substitute(module("com.eratw.port:core-vm")).using(project(":core-vm"))
-        substitute(module("com.eratw.port:core-async")).using(project(":core-async"))
-        substitute(module("com.eratw.port:render")).using(project(":render"))
-        substitute(module("com.eratw.port:render-api")).using(project(":render-api"))
-        substitute(module("com.eratw.port:erbcc")).using(project(":tools:erbcc"))
-        substitute(module("com.eratw.port:sqlite-adapter")).using(project(":sqlite-adapter"))
-        substitute(module("com.eratw.port:mod-api")).using(project(":himera-api"))
+        substitute(module("com.kotera.port:core-vm")).using(project(":core-vm"))
+        substitute(module("com.kotera.port:core-async")).using(project(":core-async"))
+        substitute(module("com.kotera.port:render")).using(project(":render"))
+        substitute(module("com.kotera.port:render-api")).using(project(":render-api"))
+        substitute(module("com.kotera.port:erbcc")).using(project(":tools:erbcc"))
+        substitute(module("com.kotera.port:sqlite-adapter")).using(project(":sqlite-adapter"))
+        substitute(module("com.kotera.port:mod-api")).using(project(":himera-api"))
     }
 }
 ```
@@ -172,9 +172,9 @@ Then declare the dependencies you need in the host module's `build.gradle.kts` (
 
 ```kotlin
 dependencies {
-    implementation("com.eratw.port:core-vm")
-    implementation("com.eratw.port:render")
-    implementation("com.eratw.port:sqlite-adapter")
+    implementation("com.kotera.port:core-vm")
+    implementation("com.kotera.port:render")
+    implementation("com.kotera.port:sqlite-adapter")
 }
 ```
 
@@ -199,12 +199,12 @@ See [`desktop/README.md`](desktop/README.md) for extra arguments (such as `--tur
 
 ### 2. Develop Himera Mods
 
-Kotera's Kotlin Mod interfaces live in `himera-api` (package `com.eratw.port.modapi`). This module **has no dependency on `:core-vm`**: Mod authors program against interfaces and value types rather than internal engine classes.
+Kotera's Kotlin Mod interfaces live in `himera-api` (package `com.kotera.port.modapi`). This module **has no dependency on `:core-vm`**: Mod authors program against interfaces and value types rather than internal engine classes.
 
 - **Starting point**: copy [`samples/template`](samples/template) and modify it. [`samples/family`](samples/family), [`samples/memory`](samples/memory), and [`samples/livingworld`](samples/livingworld) are three complete built-in reference Mods.
 - **Entry contracts**: implement `EraMod` (`onLoad` / `onEnable` / `onDisable` / `onUnload` lifecycle plus optional callbacks such as `onNewGame` / `onSaveLoaded` / `onTurnBoundary`), and access entities, events, hooks, jobs, storage, RNG, localized strings, settings, and UI extensions via `ModContext`. Declare assets with DSL builders such as `modDeclarations`.
 - **Unit tests without booting the engine**: use the in-memory test bench in `himera-testing` (`runMod` assembly) to test Mod business logic without launching a full VM.
-- **Local SDK coordinate**: `himera-api` configures `maven-publish`. Running `./gradlew :himera-api:publishToMavenLocal` publishes to your local `~/.m2` as `com.eratw.port:mod-api:1.0.0-api35` (the `mod-api` artifact ID is intentionally kept; check `publishing` in `himera-api/build.gradle.kts` for the exact version string). When integrated via composite build, this coordinate is substituted with the `:himera-api` project automatically.
+- **Local SDK coordinate**: `himera-api` configures `maven-publish`. Running `./gradlew :himera-api:publishToMavenLocal` publishes to your local `~/.m2` as `com.kotera.port:mod-api:1.0.0-api35` (the `mod-api` artifact ID is intentionally kept; check `publishing` in `himera-api/build.gradle.kts` for the exact version string). When integrated via composite build, this coordinate is substituted with the `:himera-api` project automatically.
 - **Scaffolding and checking tools**: `tools/modgen` includes a `new-mod` scaffold generator (`NewModScaffold.kt`) and a `check-mod` consistency checker (`ModCheck.kt`); see `tools/modgen/src/main/kotlin/com/eratw/port/modgen/ManifestBuild.kt` for the CLI entry point.
 
 **Current limitations**: Kotlin Mods are currently compiled and packaged together with the host as JVM classes; dynamically loading external dex files on device is not supported. Loading checks `apiVersion`: if a Mod declares a version higher than the engine's `ModApi.VERSION`, only that Mod is rejected, leaving the base game unaffected. The current version is 37 — see [`ModApi.kt`](himera-api/src/main/kotlin/com/eratw/port/modapi/ModApi.kt). If you need to extend game script logic without recompiling the host, use linkable ERB patches. Format and rules are specified in `specs/patch-format.yaml`.
@@ -240,8 +240,8 @@ Commonly used modules:
 | `render-ir` | Frame graph IR (FrameIR): scene assembly and byte encoding |
 | `render-jvm` | Pure-JVM rendering helpers shared by desktop and tools: AWT font rasterization, image loading, GraphicsSink, and text post-processing |
 | `render-wgpu` | JVM facade for wgpu rendering (JNI exports and facade semantics; Android SurfaceView binding lives in the downstream shell repo) |
-| `crates/` | Rust workspace: `frame-ir` (frame encoding), `canvas` (wgpu canvas and text rendering), `host-ffi`, `android-jni`, `vm-native` (native flat-statement decoding), and `eratw-tools` |
-| `himera-api` | Himera Mod SDK contracts: entity / event / function / hook declarations and host context (directory renamed from `mod-api`; package `com.eratw.port.modapi` and coordinate `mod-api` unchanged) |
+| `crates/` | Rust workspace: `frame-ir` (frame encoding), `canvas` (wgpu canvas and text rendering), `host-ffi`, `android-jni`, `vm-native` (native flat-statement decoding), and `kotera-tools` |
+| `himera-api` | Himera Mod SDK contracts: entity / event / function / hook declarations and host context (directory renamed from `mod-api`; package `com.kotera.port.modapi` and coordinate `mod-api` unchanged) |
 | `himera-testing` | Mod unit-test bench: in-memory capabilities and `runMod` assembly, validating logic without booting the engine |
 | `samples/family` / `samples/memory` / `samples/livingworld` | Official built-in Mod reference implementations: lineage, memory, living world |
 | `samples/template` | Minimal Mod skeleton ready to copy and edit (excluded from production registries) |
@@ -255,7 +255,7 @@ Commonly used modules:
 | `tools/uipreview` | Desktop render preview: drives real `core-vm` + `render` in a browser |
 | `tools/wgpu-parity` | wgpu rendering parity tool (compares Java2D reference images against FrameIR geometry/rendering) |
 | `tools/fontsubset` | Font subsetting scripts (Python, not a Gradle module) maintaining bundled fonts |
-| `tools/eratw-render` | Early wgpu window initialization demo crate (minimal clear-screen probe, not the main render entry) |
+| `tools/kotera-render` | Early wgpu window initialization demo crate (minimal clear-screen probe, not the main render entry) |
 | `tools/apkpack` | Bundled-asset and APK layout inspection script (used by the downstream Android packaging pipeline) |
 | `specs/` | Semantic specs and differential evidence (ISA, built-ins, variables, loading, saves, RNG, patch containers, engine profiles, error texts) |
 | `fixtures/` | Self-contained test fixtures: golden ERB, replay traces, Rust parity data |
@@ -329,7 +329,7 @@ Engine profiles and compatibility capabilities are governed by [`specs/engine-pr
 
 How gating connects to runtime and compile time:
 
-- **Runtime assembly**: the host passes `compatProfile` and `engineSurface` via `SessionIdentity` to `GameSession` (pure JVM — `core-vm` itself never reads Android resources). Downstream Android hosts conventionally write a four-field stamp into APK `assets/engine-profile.json`, such as `{"schema":1,"profile":"snake_4981","engine":"snake","version":"4.981"}`, parsed strictly by [`EngineStamp`](core-vm/src/main/kotlin/com/eratw/port/core/proc/EngineStamp.kt): **missing stamp** (`Missing`) means `LEGACY_ERATW_4981` with **no function filter surface** (zero interference with eraTW); **malformed or inconsistent stamp** (`Malformed`) is rejected outright rather than silently falling back to defaults (preventing a misconfigured package from quietly running another engine's rules).
+- **Runtime assembly**: the host passes `compatProfile` and `engineSurface` via `SessionIdentity` to `GameSession` (pure JVM — `core-vm` itself never reads Android resources). Downstream Android hosts conventionally write a four-field stamp into APK `assets/engine-profile.json`, such as `{"schema":1,"profile":"snake_4981","engine":"snake","version":"4.981"}`, parsed strictly by [`EngineStamp`](core-vm/src/main/kotlin/com/eratw/port/core/proc/EngineStamp.kt): **missing stamp** (`Missing`) means `LEGACY_KOTERA_4981` with **no function filter surface** (zero interference with eraTW); **malformed or inconsistent stamp** (`Malformed`) is rejected outright rather than silently falling back to defaults (preventing a misconfigured package from quietly running another engine's rules).
 - **Function visibility**: [`EngineSurface`](core-vm/src/main/kotlin/com/eratw/port/core/fn/EngineSurface.kt) restricts visible built-in functions to `profile functions ∪ PORT_EXTENSIONS ∩ registered builtins`. Cut names take the exact same "undefined function" path as the original engine (compile-time undefined error, runtime `CodeEE`) without inventing a second error message.
 - **Statement-head audit and compile-time filtering**: legal statement heads = commands ∪ functions ∪ `PORT_EXTENSIONS` ∪ structural codes (`__NULL__` / `SET` / `METHOD`). When an explicit `engineSurface` is present, `GameSession` scans at load time via `CompatCommandAudit` and throws `CompatProfileMismatchException` on out-of-profile statements (`snake_4981` short-circuits because it declares full coverage). At compile time, `erbcc --engine-profile <profile_id>` (shared by `scan` / `compile` / `audit`) applies statement-head filtering from the same table; without the flag there is zero filtering and output bytes are unchanged.
 
@@ -358,7 +358,7 @@ Beyond the dialect differences above, `RuntimeCompatibilityProfile` also records
 | Function name resolution (`functionResolution`) | `LEGACY_LAST_WINS` for engine profiles; `MODERN` available | All three engine targets use last-wins registration. `MODERN` (unique symbols unless explicitly overridden) is opted into by callers via `RuntimeCompatibilityProfile.modern(...)` or `ResolverPolicy` passed to `ModuleLinker.link` |
 | Event dispatch order (`eventRegistration`) | `FOUR_BUCKET` | Fixed four-bucket order `ONLY → PRI → NORMAL → LATER`, link order within a bucket (`LabelDictionary.cs:90-105`); the player-editable `CompatiCallEvent` is a Config key, not a profile facet |
 | Save loading / script reload (`saveLoad` / `reload`) | `RESET_THEN_PARSE` / `RE_REGISTER` | Loading resets defaults before parsing character blocks (`VariableEvaluator.cs:2626-2627`); `ReloadErb` re-registers into the existing label dictionary, allowing winners to change (`Process.cs:350-358`) |
-| Corpus version label (`corpusVersion`) | `V4_981` / `V4_980` | `LEGACY_ERATW_4981` and `LEGACY_ERATW_4980` are currently **field-for-field identical except `corpusVersion`** — no hidden version-branching code paths |
+| Corpus version label (`corpusVersion`) | `V4_981` / `V4_980` | `LEGACY_KOTERA_4981` and `LEGACY_KOTERA_4980` are currently **field-for-field identical except `corpusVersion`** — no hidden version-branching code paths |
 | Lazy loading (`lazyLoading`) | `EAGER_ONLY` (`UseLazyLoading` not implemented) | **Upstream lazy script loading is not yet implemented**; scripts are loaded eagerly (only a config key exists in the repo, with no consumer code — see `RuntimeCompatibilityProfile.kt:60-67`) |
 | Capability query surface `capabilities` (schema v2) | Read-only queries ready; consumption gating not wired | Query APIs such as `EngineProfiles.capabilitiesOf` for `LOCALF`/`ARGF`/`RESULTF` reservations and `LOCALFSIZE` syntax support exist, but **the compiler and runtime do not yet accept/reject based on them** (`EngineProfiles.kt:120-124`, `EngineProfileCapabilityTest.kt:27-31`) |
 

@@ -6,17 +6,17 @@
 # rust-meta-parity 的代价读数：Kotlin / Rust 两腿 × 小语料 / 全量语料。
 # 用法：bash build/meta-parity/run.sh [small|full|all]
 set -u
-export JAVA_HOME='C:\eras\eratw-android-local-tree\.tooling\jdk-17.0.20.1+1'
+export JAVA_HOME='C:\eras\kotera-android-local-tree\.tooling\jdk-17.0.20.1+1'
 export PATH="$JAVA_HOME/bin:$PATH"
-RS="C:/eras/eratw-android-workspace-001/eratw-android/tools/erbcc-rs"
-REPO_WIN='/nonexistent/work-root\eratw-android'
+RS="C:/eras/kotera-android-workspace-001/kotera-android/tools/erbcc-rs"
+REPO_WIN='/nonexistent/work-root\kotera-android'
 LIB="$RS/../erbcc/build/install/erbcc/lib"
 CPWIN="$LIB/annotations-13.0.jar;$LIB/core-vm-0.1.0-SNAPSHOT.jar;$LIB/erbcc-0.1.0-SNAPSHOT.jar;$LIB/kotlin-stdlib-2.0.20.jar"
 JAVA_EXE="$JAVA_HOME/bin/java.exe"
 SMALL_CASE="$RS/build/meta-parity/small-case"
 SMALL_CORPUS="$RS/tests/data/rust-sidecar-fuzz/corpus/ERB"
 FULL_CASE="$RS/build/baseline/full"
-FULL_CORPUS_WIN='C:\eras\eratw-android-local-tree\eratw-画蛇添足版eratw4.980\ERB'
+FULL_CORPUS_WIN='C:\eras\kotera-android-local-tree\kotera-画蛇添足版kotera4.980\ERB'
 
 mkdir -p "$SMALL_CASE"
 rm -rf "$SMALL_CASE/erbc.v1"
@@ -34,7 +34,7 @@ run() {
     -Exe "$exe" -ArgFile "$af" -WorkDir "$REPO_WIN" -OutFile "$RS/build/meta-parity/out-$label.txt"
 }
 
-kotlin_check() { run "$1-kotlin" "$JAVA_EXE" -Xmx6g -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 -cp "$CPWIN" com.eratw.port.erbcc.MainKt check --corpus "$2" --out "$3"; }
+kotlin_check() { run "$1-kotlin" "$JAVA_EXE" -Xmx6g -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 -cp "$CPWIN" com.kotera.port.erbcc.MainKt check --corpus "$2" --out "$3"; }
 rust_check()   { run "$1-rust"   "$RS/target/release/erbcc.exe" check --corpus "$2" --out "$3"; }
 
 case "${1:-all}" in

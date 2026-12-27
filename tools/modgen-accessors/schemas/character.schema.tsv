@@ -1,4 +1,4 @@
-schema	com.eratw.port.modlivingworld.generated	Npc
+schema	com.kotera.port.modlivingworld.generated	Npc
 component	lw.char.persona	persona
 field	lwWarmth	INT	false	warmth
 field	lwGrit	INT	false	grit
