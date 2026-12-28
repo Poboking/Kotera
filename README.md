@@ -186,7 +186,7 @@ dependencies {
 - **输入与控制台**：通过会话的输入汇提交玩家输入，读取 `console` 缓冲或画面快照。
 - **图形与显示列表**：需要 `GRAPH_*` 图层能力的宿主可实现 `core-vm` 的纯 JVM 接口 `GraphicsSink`；使用文字网格与按钮命中模型时消费 `render` 模块的 `ConsoleScreen`、`FragmentExtractor` 与 `DisplayList`（以及 `GraphicsSinkBridge`）。
 - **参考实现**：可以先看本仓库的 `desktop` 模块：
-  - `desktop/src/main/kotlin/com/eratw/port/desktop/DesktopBootMain.kt`：只用 `core-vm` 公共 API 完成装载、boot（`BEGIN TITLE`）与回合推进的无窗口宿主；
+  - `desktop/src/main/kotlin/com/kotera/port/desktop/DesktopBootMain.kt`：只用 `core-vm` 公共 API 完成装载、boot（`BEGIN TITLE`）与回合推进的无窗口宿主；
   - `tools/uipreview`：在桌面驱动真实 `core-vm` + `render` 并在浏览器查看画面的预览宿主。
 
 编译得到 `erbc.v1` 目录后，可以运行桌面宿主，检查从装载到游戏回合推进的完整流程。运行时还需要一份合法获得的游戏目录：
@@ -207,9 +207,9 @@ Kotera 的 Kotlin Mod 接口位于 `himera-api` 模块（包名 `com.kotera.port
 - **实现方式**：实现 `EraMod` 接口，并按需提供 `onLoad`、`onEnable`、`onDisable`、`onUnload` 等生命周期回调，以及 `onNewGame`、`onSaveLoaded`、`onTurnBoundary` 等事件回调。Mod 可以通过 `ModContext` 使用实体、事件、Hook、任务、存储、随机数、三语文案、设置和 UI 扩展等接口；声明类资源则使用 `modDeclarations` 等 DSL。
 - **独立测试**：使用 `himera-testing` 模块提供的内存测试环境（`runMod`），无需启动完整 VM 就能测试 Mod 逻辑。
 - **本地 SDK 坐标**：`himera-api` 配置了 `maven-publish`，执行 `./gradlew :himera-api:publishToMavenLocal` 后会发布到本机 `~/.m2`，坐标为 `com.kotera.port:mod-api:1.0.0-api35`（包名与 artifactId 刻意保留 `mod-api`；具体版本号以 `himera-api/build.gradle.kts` 的 `publishing` 配置为准）。宿主用复合构建接入时，该坐标会自动替换为源码 `:himera-api` 项目。
-- **骨架生成与自检工具**：`tools/modgen` 源码中提供 `new-mod` 骨架生成器（`NewModScaffold.kt`）与 `check-mod` 一致性自检（`ModCheck.kt`），命令行主入口见 `tools/modgen/src/main/kotlin/com/eratw/port/modgen/ManifestBuild.kt`。
+- **骨架生成与自检工具**：`tools/modgen` 源码中提供 `new-mod` 骨架生成器（`NewModScaffold.kt`）与 `check-mod` 一致性自检（`ModCheck.kt`），命令行主入口见 `tools/modgen/src/main/kotlin/com/kotera/port/modgen/ManifestBuild.kt`。
 
-**当前限制**：Kotlin Mod 目前会和宿主一起编译并打包为 JVM 类，不支持在设备端动态加载外部 dex。装载时会检查 `apiVersion`：如果 Mod 声明的版本高于引擎的 `ModApi.VERSION`，只会拒绝加载这个 Mod，不影响游戏本体。当前版本号为 37，见 [`ModApi.kt`](himera-api/src/main/kotlin/com/eratw/port/modapi/ModApi.kt)。如果需要在不重新编译宿主的情况下扩展游戏脚本，可以使用可链接 ERB 补丁。格式和规则见 `specs/patch-format.yaml`。
+**当前限制**：Kotlin Mod 目前会和宿主一起编译并打包为 JVM 类，不支持在设备端动态加载外部 dex。装载时会检查 `apiVersion`：如果 Mod 声明的版本高于引擎的 `ModApi.VERSION`，只会拒绝加载这个 Mod，不影响游戏本体。当前版本号为 37，见 [`ModApi.kt`](himera-api/src/main/kotlin/com/kotera/port/modapi/ModApi.kt)。如果需要在不重新编译宿主的情况下扩展游戏脚本，可以使用可链接 ERB 补丁。格式和规则见 `specs/patch-format.yaml`。
 
 ## 核心模块
 
@@ -321,7 +321,7 @@ Kotera 的 Kotlin Mod 接口位于 `himera-api` 模块（包名 `com.kotera.port
 
 ### 引擎档位与能力面
 
-引擎档位和兼容能力以 [`specs/engine-profiles.input.yaml`](specs/engine-profiles.input.yaml) 为准。构建时，`devtools/gen_engine_profiles.py` 会据此生成 `EngineProfileData.kt`，其中包含函数表、命令表、方言设置和目标档。运行时通过 [`EngineProfiles.kt`](core-vm/src/main/kotlin/com/eratw/port/core/proc/EngineProfiles.kt) 读取这些配置。目前支持三个目标档：
+引擎档位和兼容能力以 [`specs/engine-profiles.input.yaml`](specs/engine-profiles.input.yaml) 为准。构建时，`devtools/gen_engine_profiles.py` 会据此生成 `EngineProfileData.kt`，其中包含函数表、命令表、方言设置和目标档。运行时通过 [`EngineProfiles.kt`](core-vm/src/main/kotlin/com/kotera/port/core/proc/EngineProfiles.kt) 读取这些配置。目前支持三个目标档：
 
 | 档位 `profileId` | 印章 `engine` / `version` | 对应的 PC 引擎系 | 函数与语句能力面特征 |
 |---|---|---|---|
@@ -331,13 +331,13 @@ Kotera 的 Kotlin Mod 接口位于 `himera-api` 模块（包名 `com.kotera.port
 
 这些档位会同时影响运行时和编译期：
 
-- **运行期装配**：宿主通过 `SessionIdentity.compatProfile` 和 `SessionIdentity.engineSurface` 传给 `GameSession`（纯 JVM，`core-vm` 自身不读 Android 资源）。下游 Android 宿主的惯例是在 APK `assets/engine-profile.json` 写入四字段印章，例如 `{"schema":1,"profile":"snake_4981","engine":"snake","version":"4.981"}`，由 [`EngineStamp.kt`](core-vm/src/main/kotlin/com/eratw/port/core/proc/EngineStamp.kt) 严格解析：无印章（`Missing`）＝`LEGACY_KOTERA_4981` 且不建函数过滤面（eraTW 零干扰）；印章格式错误或值不自洽（`Malformed`）＝直接判非法报错，绝不静默回落缺省档（防止「包做错了却跑着另一家引擎」）。
-- **函数可见性**：[`EngineSurface.kt`](core-vm/src/main/kotlin/com/eratw/port/core/fn/EngineSurface.kt) 把可见内建函数限定为「该档声明函数集 ∪ `PORT_EXTENSIONS` ∩ 实际注册表」。被裁掉的名字走与原版一致的「未定义的函数」路径（编译期报未定义、运行期 `CodeEE`），不另造专属报错文案。
+- **运行期装配**：宿主通过 `SessionIdentity.compatProfile` 和 `SessionIdentity.engineSurface` 传给 `GameSession`（纯 JVM，`core-vm` 自身不读 Android 资源）。下游 Android 宿主的惯例是在 APK `assets/engine-profile.json` 写入四字段印章，例如 `{"schema":1,"profile":"snake_4981","engine":"snake","version":"4.981"}`，由 [`EngineStamp.kt`](core-vm/src/main/kotlin/com/kotera/port/core/proc/EngineStamp.kt) 严格解析：无印章（`Missing`）＝`LEGACY_KOTERA_4981` 且不建函数过滤面（eraTW 零干扰）；印章格式错误或值不自洽（`Malformed`）＝直接判非法报错，绝不静默回落缺省档（防止「包做错了却跑着另一家引擎」）。
+- **函数可见性**：[`EngineSurface.kt`](core-vm/src/main/kotlin/com/kotera/port/core/fn/EngineSurface.kt) 把可见内建函数限定为「该档声明函数集 ∪ `PORT_EXTENSIONS` ∩ 实际注册表」。被裁掉的名字走与原版一致的「未定义的函数」路径（编译期报未定义、运行期 `CodeEE`），不另造专属报错文案。
 - **语句头审计与编译期过滤**：语句头合法集 = 命令集 ∪ 函数集 ∪ `PORT_EXTENSIONS` ∪ 结构码（`__NULL__` / `SET` / `METHOD`）。存在显式 `engineSurface` 时，`GameSession` 装载期经 `CompatCommandAudit` 扫描，越界语句抛 `CompatProfileMismatchException`（`snake_4981` 因声明全覆盖短路跳过扫描）。编译期 `erbcc --engine-profile <profile_id>`（`scan` / `compile` / `audit` 通用）按同一权威表做行首过滤；不带该参数则零过滤，产物逐字节不变。
 
 ### 已取证的引擎方言分歧
 
-不同 Emuera 分支在少数表达式和变量查询规则上存在行为差异。Kotera 将这些差异集中放在 [`RuntimeCompatibilityProfile.kt`](core-vm/src/main/kotlin/com/eratw/port/core/proc/RuntimeCompatibilityProfile.kt) 中管理，不在各个调用位置分别判断引擎家族。三个差异项均已接入运行时，具体取值由生成的 `DIALECT` 配置提供：
+不同 Emuera 分支在少数表达式和变量查询规则上存在行为差异。Kotera 将这些差异集中放在 [`RuntimeCompatibilityProfile.kt`](core-vm/src/main/kotlin/com/kotera/port/core/proc/RuntimeCompatibilityProfile.kt) 中管理，不在各个调用位置分别判断引擎家族。三个差异项均已接入运行时，具体取值由生成的 `DIALECT` 配置提供：
 
 | 运行期 facet | `v24_1824` | `em_ee_1824_v22` | `snake_4981`（缺省） |
 |---|---|---|---|
@@ -416,6 +416,8 @@ Kotera 的 Kotlin Mod 接口位于 `himera-api` 模块（包名 `com.kotera.port
 4. 相关错误日志或运行环境信息。
 
 提交代码前，请运行受影响模块的定向测试，例如 `./gradlew :core-vm:test --tests "*相关测试类*"`，并执行 `./gradlew detekt`。Detekt 的增量检查只会将本次改动涉及的行标记为错误。涉及 Emuera 兼容性的修改，还请在提交说明中注明对应的规格条目。
+
+安全问题请不要公开贴出漏洞细节，按 [SECURITY.md](SECURITY.md) 私下报告。本仓没有自动分诊/评审机器人，Issue 与 PR 均由维护者人工查看，协助方式见 [CONTRIBUTING.md](CONTRIBUTING.md) 的「协助规范」。
 
 ## 游戏数据与版权
 

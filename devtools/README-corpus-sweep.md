@@ -1,7 +1,7 @@
 # erbcc 离线语料扫荡（encode 期崩溃）
 
 `devtools/erbcc_corpus_sweep.py` 把一批第三方语料逐一真编，统计 **encode 期崩溃**
-（`ErbcEncodeException`，抛点见 `core-vm/src/main/kotlin/com/eratw/port/core/code/ErbcWriter.kt`
+（`ErbcEncodeException`，抛点见 `core-vm/src/main/kotlin/com/kotera/port/core/code/ErbcWriter.kt`
 与同目录 `FlatStatements.kt`；异常类定义在 `ErbcFormat.kt:385`）。
 
 为什么单开一个脚本：这类失败是**落盘期**才炸的 —— 解析与逐函数编译可以全绿（0 失败、0 解析失败），

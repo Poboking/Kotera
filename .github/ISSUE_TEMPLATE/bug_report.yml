@@ -6,8 +6,9 @@ body:
     attributes:
       value: |
         感谢反馈！本仓只处理 **Kotera 引擎层**问题。
-        - Android 安装包、资源解包、触摸界面、APK 闪退等平台问题请前往 [EraTW Pocket Issues](https://github.com/Poboking/kotera-pocket/issues)。
+        - Android 安装包、资源解包、触摸界面、APK 闪退等平台问题请前往 [EraTW Pocket Issues](https://github.com/Poboking/eratw-pocket/issues)。
         - 第三方 ERA 游戏批量出包问题请前往 [EraPorter Issues](https://github.com/Poboking/EraPorter/issues)。
+        - Rust 引擎、erbcc-rs、原生绑定与 wgpu/canvas 呈现层问题请前往 [Rusera Issues](https://github.com/Poboking/Rusera/issues)。
   - type: dropdown
     id: profile
     attributes:

@@ -400,8 +400,8 @@
   （§1-§3 与 §7-§10 的全部 `.sav` 语义不动）。mod 的每包存储、Mod CSV 注入值、实体图、注册表
   快照、虚拟 NO 映射、决策/任务态全部走本体文件名后接 `.rt2` 的伴生容器（`saveNN.sav.rt2` /
   `global.sav.rt2`），与本体组成一个逻辑存档单元、走同一配对事务。
-  锚：`core-vm/src/main/kotlin/com/eratw/port/core/save/FileSystemOps.kt:385-386`（伴生路径）、
-  `:476-498`（两成员事务）；`core-vm/src/main/kotlin/com/eratw/port/core/save/SidecarSaveBundle.kt:12`。
+  锚：`core-vm/src/main/kotlin/com/kotera/port/core/save/FileSystemOps.kt:385-386`（伴生路径）、
+  `:476-498`（两成员事务）；`core-vm/src/main/kotlin/com/kotera/port/core/save/SidecarSaveBundle.kt:12`。
 - **PC 互通诚实口径（规约面）**：`.sav` 本体可被 PC Emuera 读写；随行的 `.rt2` 扩展数据 PC
   不识别——**完整扩展存档（带 `.rt2`）在 PC Emuera 上不保证可继续游戏**。PC 玩过同一槽再传回
   安卓 = 检测 `.rt2` 绑定失配/缺失 → 上警告（扩展状态可能滞后或丢失），不是静默应用；不存在

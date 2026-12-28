@@ -146,9 +146,9 @@ core-vm 类/方法/行号与调用链**、线程、相对/墙钟时间、phase�
 
 ## 源码
 
-- `src/main/kotlin/com/eratw/port/desktop/DesktopBootMain.kt`：参数/路径解析、manifest
+- `src/main/kotlin/com/kotera/port/desktop/DesktopBootMain.kt`：参数/路径解析、manifest
   核对、装载计时、会话装配、boot+回合驱动、渲染记录器安装与读数输出。
-- `src/main/kotlin/com/eratw/port/desktop/RenderEventRecorder.kt`：JSONL 事件记录器、
+- `src/main/kotlin/com/kotera/port/desktop/RenderEventRecorder.kt`：JSONL 事件记录器、
   `RecordingGraphicsSink`（core-vm `GraphicsSink` headless 实现）、`ConsoleFramePoller`。
-- `src/main/kotlin/com/eratw/port/desktop/ScriptPump.kt`：守护线程上的
+- `src/main/kotlin/com/kotera/port/desktop/ScriptPump.kt`：守护线程上的
   `beginStep(TITLE) -> resumeSystem()` 状态机泵（只读参照 core-vm 测试源集 VmPump 形态）。

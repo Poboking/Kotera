@@ -186,7 +186,7 @@ Key public surfaces for host authors:
 - **Input and console**: submit player input through the session's input sink and read the `console` buffer or frame snapshots.
 - **Graphics and display lists**: hosts needing `GRAPH_*` layer support can implement `core-vm`'s pure-JVM `GraphicsSink` interface; for text-grid rendering, consume `ConsoleScreen`, `FragmentExtractor`, and `DisplayList` (plus `GraphicsSinkBridge`) from `render`.
 - **Minimal complete reference implementations**: read the `desktop` module in this repo directly:
-  - `desktop/src/main/kotlin/com/eratw/port/desktop/DesktopBootMain.kt`: a headless host that uses only `core-vm` public APIs to load, boot (`BEGIN TITLE`), and advance turns;
+  - `desktop/src/main/kotlin/com/kotera/port/desktop/DesktopBootMain.kt`: a headless host that uses only `core-vm` public APIs to load, boot (`BEGIN TITLE`), and advance turns;
   - `tools/uipreview`: a desktop preview host that runs real `core-vm` + `render` and displays the result in a browser.
 
 With an `erbc.v1` directory produced above, you can run the desktop host directly to verify the full loop (requires a legally obtained game root):
@@ -207,9 +207,9 @@ Kotera's Kotlin Mod interfaces live in `himera-api` (package `com.kotera.port.mo
 - **Entry contracts**: implement `EraMod` (`onLoad` / `onEnable` / `onDisable` / `onUnload` lifecycle plus optional callbacks such as `onNewGame` / `onSaveLoaded` / `onTurnBoundary`), and access entities, events, hooks, jobs, storage, RNG, localized strings, settings, and UI extensions via `ModContext`. Declare assets with DSL builders such as `modDeclarations`.
 - **Unit tests without booting the engine**: use the in-memory test bench in `himera-testing` (`runMod` assembly) to test Mod business logic without launching a full VM.
 - **Local SDK coordinate**: `himera-api` configures `maven-publish`. Running `./gradlew :himera-api:publishToMavenLocal` publishes to your local `~/.m2` as `com.kotera.port:mod-api:1.0.0-api35` (the `mod-api` artifact ID is intentionally kept; check `publishing` in `himera-api/build.gradle.kts` for the exact version string). When integrated via composite build, this coordinate is substituted with the `:himera-api` project automatically.
-- **Scaffolding and checking tools**: `tools/modgen` includes a `new-mod` scaffold generator (`NewModScaffold.kt`) and a `check-mod` consistency checker (`ModCheck.kt`); see `tools/modgen/src/main/kotlin/com/eratw/port/modgen/ManifestBuild.kt` for the CLI entry point.
+- **Scaffolding and checking tools**: `tools/modgen` includes a `new-mod` scaffold generator (`NewModScaffold.kt`) and a `check-mod` consistency checker (`ModCheck.kt`); see `tools/modgen/src/main/kotlin/com/kotera/port/modgen/ManifestBuild.kt` for the CLI entry point.
 
-**Current limitations**: Kotlin Mods are currently compiled and packaged together with the host as JVM classes; dynamically loading external dex files on device is not supported. Loading checks `apiVersion`: if a Mod declares a version higher than the engine's `ModApi.VERSION`, only that Mod is rejected, leaving the base game unaffected. The current version is 37 — see [`ModApi.kt`](himera-api/src/main/kotlin/com/eratw/port/modapi/ModApi.kt). If you need to extend game script logic without recompiling the host, use linkable ERB patches. Format and rules are specified in `specs/patch-format.yaml`.
+**Current limitations**: Kotlin Mods are currently compiled and packaged together with the host as JVM classes; dynamically loading external dex files on device is not supported. Loading checks `apiVersion`: if a Mod declares a version higher than the engine's `ModApi.VERSION`, only that Mod is rejected, leaving the base game unaffected. The current version is 37 — see [`ModApi.kt`](himera-api/src/main/kotlin/com/kotera/port/modapi/ModApi.kt). If you need to extend game script logic without recompiling the host, use linkable ERB patches. Format and rules are specified in `specs/patch-format.yaml`.
 
 ## Core Modules
 
@@ -321,7 +321,7 @@ The following files and records also document current scope and limitations:
 
 ### Engine Profiles and Capability Surfaces
 
-Engine profiles and compatibility capabilities are governed by [`specs/engine-profiles.input.yaml`](specs/engine-profiles.input.yaml). At build time, `devtools/gen_engine_profiles.py` generates `EngineProfileData.kt` from it, containing the function tables, command tables, dialect settings, and target profiles. At runtime these configurations are read through [`EngineProfiles.kt`](core-vm/src/main/kotlin/com/eratw/port/core/proc/EngineProfiles.kt). Three targets are currently supported:
+Engine profiles and compatibility capabilities are governed by [`specs/engine-profiles.input.yaml`](specs/engine-profiles.input.yaml). At build time, `devtools/gen_engine_profiles.py` generates `EngineProfileData.kt` from it, containing the function tables, command tables, dialect settings, and target profiles. At runtime these configurations are read through [`EngineProfiles.kt`](core-vm/src/main/kotlin/com/kotera/port/core/proc/EngineProfiles.kt). Three targets are currently supported:
 
 | Target `profileId` | Stamp `engine` / `version` | Corresponding PC engine line | Function and statement surface traits |
 |---|---|---|---|
@@ -331,13 +331,13 @@ Engine profiles and compatibility capabilities are governed by [`specs/engine-pr
 
 How gating connects to runtime and compile time:
 
-- **Runtime assembly**: the host passes `compatProfile` and `engineSurface` via `SessionIdentity` to `GameSession` (pure JVM — `core-vm` itself never reads Android resources). Downstream Android hosts conventionally write a four-field stamp into APK `assets/engine-profile.json`, such as `{"schema":1,"profile":"snake_4981","engine":"snake","version":"4.981"}`, parsed strictly by [`EngineStamp`](core-vm/src/main/kotlin/com/eratw/port/core/proc/EngineStamp.kt): **missing stamp** (`Missing`) means `LEGACY_KOTERA_4981` with **no function filter surface** (zero interference with eraTW); **malformed or inconsistent stamp** (`Malformed`) is rejected outright rather than silently falling back to defaults (preventing a misconfigured package from quietly running another engine's rules).
-- **Function visibility**: [`EngineSurface`](core-vm/src/main/kotlin/com/eratw/port/core/fn/EngineSurface.kt) restricts visible built-in functions to `profile functions ∪ PORT_EXTENSIONS ∩ registered builtins`. Cut names take the exact same "undefined function" path as the original engine (compile-time undefined error, runtime `CodeEE`) without inventing a second error message.
+- **Runtime assembly**: the host passes `compatProfile` and `engineSurface` via `SessionIdentity` to `GameSession` (pure JVM — `core-vm` itself never reads Android resources). Downstream Android hosts conventionally write a four-field stamp into APK `assets/engine-profile.json`, such as `{"schema":1,"profile":"snake_4981","engine":"snake","version":"4.981"}`, parsed strictly by [`EngineStamp`](core-vm/src/main/kotlin/com/kotera/port/core/proc/EngineStamp.kt): **missing stamp** (`Missing`) means `LEGACY_KOTERA_4981` with **no function filter surface** (zero interference with eraTW); **malformed or inconsistent stamp** (`Malformed`) is rejected outright rather than silently falling back to defaults (preventing a misconfigured package from quietly running another engine's rules).
+- **Function visibility**: [`EngineSurface`](core-vm/src/main/kotlin/com/kotera/port/core/fn/EngineSurface.kt) restricts visible built-in functions to `profile functions ∪ PORT_EXTENSIONS ∩ registered builtins`. Cut names take the exact same "undefined function" path as the original engine (compile-time undefined error, runtime `CodeEE`) without inventing a second error message.
 - **Statement-head audit and compile-time filtering**: legal statement heads = commands ∪ functions ∪ `PORT_EXTENSIONS` ∪ structural codes (`__NULL__` / `SET` / `METHOD`). When an explicit `engineSurface` is present, `GameSession` scans at load time via `CompatCommandAudit` and throws `CompatProfileMismatchException` on out-of-profile statements (`snake_4981` short-circuits because it declares full coverage). At compile time, `erbcc --engine-profile <profile_id>` (shared by `scan` / `compile` / `audit`) applies statement-head filtering from the same table; without the flag there is zero filtering and output bytes are unchanged.
 
 ### Verified Engine Dialect Differences
 
-Different Emuera branches behave differently on a few expression and variable-lookup rules. Kotera manages these differences in one place in [`RuntimeCompatibilityProfile.kt`](core-vm/src/main/kotlin/com/eratw/port/core/proc/RuntimeCompatibilityProfile.kt) rather than checking engine families at each call site. All three items are wired into the runtime, with values supplied by the generated `DIALECT` configuration:
+Different Emuera branches behave differently on a few expression and variable-lookup rules. Kotera manages these differences in one place in [`RuntimeCompatibilityProfile.kt`](core-vm/src/main/kotlin/com/kotera/port/core/proc/RuntimeCompatibilityProfile.kt) rather than checking engine families at each call site. All three items are wired into the runtime, with values supplied by the generated `DIALECT` configuration:
 
 | Runtime facet | `v24_1824` | `em_ee_1824_v22` | `snake_4981` (default) |
 |---|---|---|---|
@@ -416,6 +416,8 @@ Changes to game semantics carry one prerequisite: **write the evidence down in `
 4. Relevant error logs or environment details.
 
 Before submitting code, run targeted tests for the modules you touched (e.g. `./gradlew :core-vm:test --tests "*RelevantTest*"` and `./gradlew detekt`, whose incremental gate only flags changed lines). For changes tied to Emuera parity, referencing the relevant spec section in the commit message is appreciated.
+
+Please do not post vulnerability details publicly — report them privately as described in [SECURITY.md](SECURITY.md). This repository has no automated triage or review bot; issues and pull requests are read manually, and contribution/help guidelines are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Game Data and Copyright
 

@@ -5,6 +5,7 @@
 ## 先判断改动该落在哪个仓
 
 - **游戏语义、内建函数、变量系统、ERB 编译、装载、存档格式、引擎方言**：在 Kotera 提 Issue 或 PR。
+- **Rust 引擎、`erbcc-rs`、原生绑定与 wgpu/canvas 呈现层**：在 [Rusera](https://github.com/Poboking/Rusera) 提 Issue 或 PR（持续开发已迁入该仓；本仓 `crates/` 与 `render-wgpu` 的 Rust 桥是冻结的遗留副本，仅供现有宿主切换，不再承接新功能）。
 - **Android APK 打包、资源解包、触摸界面、Mod/口上包导入体验**：在 [EraTW Pocket](https://github.com/Poboking/eratw-pocket) 处理；宿主层不应自行改写游戏规则。
 - **第三方 ERA 游戏的批量出包声明、降级清单或出包工具**：在 [EraPorter](https://github.com/Poboking/EraPorter) 处理。
 
@@ -44,3 +45,20 @@
 - 每个 PR 聚焦一个主题；大重构或改变公开契约前，先开一个简短 Issue 说明动机与边界，避免方向不合白写。
 - 代码里注释保持克制：只解释「为什么这样做」、不变量和非显而易见的 Emuera 兼容约束，不复述代码本身。
 - 按 `.github/pull_request_template.md` 填好 `specs/` 条目、C# 锚和定向测试读数。涉及 Emuera 兼容性的修改，建议在提交说明里注明对应规格条目。
+
+## 协助规范（人工审核，无自动机器人）
+
+本仓由小规模维护团队**人工**处理 Issue 与 PR，没有自动分诊、自动评审或自动合并机器人，也不承诺响应时限：
+
+- **按模板提交**：Issue 用 `.github/ISSUE_TEMPLATE/` 的模板，写清引擎档、提交哈希、最小 ERB 复现与 PC 原版 Emuera 对照表现；PR 用 `.github/pull_request_template.md`，附真实定向测试读数（不要只写「编译通过」）。
+- **先对齐再动手**：大重构、公开契约/API 变更前先开 Issue 说明动机与边界，避免方向不合白写。
+- **单一主题**：一个 PR 只解决一件事，顺手重构请拆开；不要改无关模块、版本号或测试阈值，不要往抑制文件里加豁免。
+- **AI 辅助**：欢迎使用 AI 辅助，提交者对内容负责；在 PR 末尾简短说明 AI 参与的范围即可。
+- **安全问题**：不要公开贴漏洞细节，按 [SECURITY.md](SECURITY.md) 私下报告。
+
+### 不写代码也可以协助
+
+- 用你手头的语料、设备或模拟器复现 Issue，贴出完整命令、环境与读数（能区分「平台问题 / 引擎语义差异」最有价值）；
+- 补充 `specs/` 的 Emuera 源码 `文件:行号` 证据或最小复现 ERB 夹具；
+- 校对三语 README、文档与翻译，指出与当前实现不一致的描述；
+- 协助分诊：确认、去重、把缺信息的 Issue 补齐为可复现报告。

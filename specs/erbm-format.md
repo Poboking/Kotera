@@ -11,13 +11,13 @@
 | 名字 | 是什么 | magic | 盘面位置 | 权威规约 |
 |---|---|---|---|---|
 | legacy 窗口补丁 | R7 时代 `.patch`（v1/v2 文本头 + `---` + .erbc 字节），**只在进口存在**（进口即转码，M2-4） | —（文本头 `erbc-patch`） | 导入输入，不落盘 | specs/patch-format.yaml |
-| 四池容器补丁 | M2-4 转码产线之外的 Module 容器（零基线四池 + imports + callTargets + relocations + exports），**免 manifest**（容器自带 ContainerDescriptor） | 前 4 字节 `ERBM` | `mods/` 根目录 `.patch` 且 probe 命中 | 无独立 specs（唯一规约面 = `core-vm/src/main/kotlin/com/eratw/port/core/patch/ModuleContainer.kt` 代码；本文件只记装配面事实） |
+| 四池容器补丁 | M2-4 转码产线之外的 Module 容器（零基线四池 + imports + callTargets + relocations + exports），**免 manifest**（容器自带 ContainerDescriptor） | 前 4 字节 `ERBM` | `mods/` 根目录 `.patch` 且 probe 命中 | 无独立 specs（唯一规约面 = `core-vm/src/main/kotlin/com/kotera/port/core/patch/ModuleContainer.kt` 代码；本文件只记装配面事实） |
 | **ERB 模块容器 `.erbm`** | **本文件的对象**：erbcc `compile-module` / 导入链产出的 Mod 代码包容器，直存 Program + FuncMeta + 签名指纹表 | 5 字节 ASCII `ERTM1` | `mods/rt2/<packageId>.erbm` | 本文件 §2-§4 |
 
 magic 取 `ERTM1` 是刻意的：`ModuleContainerCodec.decode` 读前 4 字节判 role（`ERBM` → MODULE /
 `ERBC` → LINKED_PROGRAM），`.erbm` 的 magic 前 4 字节 `ERTM` 刻意避开这两个前缀，防同名被误判成
 legacy MODULE 容器后按四池格式解出垃圾；扩展名沿用 `.erbm` 与 magic 不同名，同为防解码歧义。
-（`core-vm/src/main/kotlin/com/eratw/port/core/mod/ErbModuleContainer.kt:29-34`、`:46-47`）
+（`core-vm/src/main/kotlin/com/kotera/port/core/mod/ErbModuleContainer.kt:29-34`、`:46-47`）
 
 ## 1. packageId 与包身份
 
@@ -32,7 +32,7 @@ legacy MODULE 容器后按四池格式解出垃圾；扩展名沿用 `.erbm` 与
 
 ## 2. `.erbm` 容器（ERTM1，v1 基线 + v2 内嵌资源段）字节布局
 
-编解码唯一真源：`core-vm/src/main/kotlin/com/eratw/port/core/mod/ErbModuleContainer.kt`
+编解码唯一真源：`core-vm/src/main/kotlin/com/kotera/port/core/mod/ErbModuleContainer.kt`
 （下称 EMC）；v2 资源段真源 = 同目录 `ErbResourceSection.kt`（下称 ERS）。所有整数大端
 （java DataOutputStream）；读写均 fail-closed，坏档一律抛 `IllegalArgumentException` 整包拒，
 不返回半成品（EMC 类 KDoc）。
@@ -74,14 +74,14 @@ bit6 `returnsStr`、bit7 `returnsFloat`。
 - `allowSuperCalls` 位**必须置位**：不是 Mod 包编译档（位为 0）= 整包拒——生产装配闸
   `ModChainAssembly` 只收 Mod 包形状（`app/src/main/kotlin/com/eratw/port/android/ModChainAssembly.kt:399-406`）。
 - 签名指纹表语义：只有**覆盖集**（模块函数名 ∩ base 函数名，事件名除外）的键带补丁真实签名；
-  其余补丁函数指纹为空串——非覆盖键不参与签名闸比较（`core-vm/src/main/kotlin/com/eratw/port/core/mod/PatchImportTranscoder.kt:67-70`）。
+  其余补丁函数指纹为空串——非覆盖键不参与签名闸比较（`core-vm/src/main/kotlin/com/kotera/port/core/mod/PatchImportTranscoder.kt:67-70`）。
 - 语义权威 TODO(verify)：`.erbm` 与 Mod 链装配是 RT2 自研（原版 Emuera 无 Mod 代码容器可比），
   无 C# 锚；锚定 = 蓝图 era-arch-v61u.md §16.1 / §10 / §12.1 与 `LinkableModule` 契约
   （EMC 类 KDoc 自认、`ModChainAssembly.kt:137-138` 同）。
 
 ### 2.3 资源段（version=2 可选段；EMBED v2，2026-11-29 落地）
 
-真源 = `core-vm/src/main/kotlin/com/eratw/port/core/mod/ErbResourceSection.kt`（ERS）。
+真源 = `core-vm/src/main/kotlin/com/kotera/port/core/mod/ErbResourceSection.kt`（ERS）。
 段插在签名记录之后、32 字节尾摘要之前，**计入尾部摘要覆盖**（D2a：段内任一字节被改且不重封
 摘要 ⇒ 装载期摘要闸整包拒；正向钉 ErbResourceSectionTest T6）。容器 = [v1 记录区][资源段][尾摘要]；
 无段（v1 或 v2 不带段）= 合法形态，资源面走磁盘 `.assets` 通道。
@@ -167,7 +167,7 @@ size 首趟缓存后 999 连调 2 ms vs 单次取件（读+inflate+sha）234 µs
 
 ## 4. manifest（`.manifest`，RT2MANIFEST 线格式）与配对关系
 
-### 4.1 线格式要点（权威 = `core-vm/src/main/kotlin/com/eratw/port/core/patch/ManifestCodec.kt`）
+### 4.1 线格式要点（权威 = `core-vm/src/main/kotlin/com/kotera/port/core/patch/ManifestCodec.kt`）
 
 - 首行版本 token：`RT2MANIFEST/3`（基础 18 段）→ `/4`（meta 段 5 值）→ `/5`（+`settings`）→
   `/6`（+`min-api`）→ `/7`（+`declaration-positions`）。**只有真声明了对应内容才升版**；空表
@@ -271,7 +271,7 @@ manifest 的 `version` 与 `min-api` 由导入端赋值，不交给转码器（c
 | 内容指纹 | `<pkg>.sources.sha256` | 头 `RT2SOURCES/1` + 每行 `<64 位小写 hex>  <diskName>`（摘要 = SHA-256(diskName UTF-8 + NUL + 源字节)，按 compareNames 排序）；重编判「内容一致」，缺失退回 mtime | 可选件 | `ModPackageInventory.kt:131-136`；线格式 `ModSourceFingerprint.kt:16-34`、:44 |
 | manifest | `<pkg>.manifest` | §4 的 RT2MANIFEST | 必需（与容器同 packageId 单向配对） | `ModPackageInventory.kt:125-126` |
 | 容器 | `<pkg>.erbm` | §2 的 ERTM1；纯资源包不落 | 代码包必需（manifest-only 载体合法例外见 §7） | `ModPackageInventory.kt:122-123` |
-| 覆盖侧车 | `<pkg>.assetmap` | 头三行固定（`ERATW-ASSETMAP/1` + 包名 + 条目数）+ tab 三列数据行（`SPRITE`/`BGM` → 官方资源名 → mod 资源名，稳定序）；坏档整份不采信 | 可选件（导入链无论有无 overrides 都写，无声明 = 空表） | `core-vm/src/main/kotlin/com/eratw/port/core/mod/ModDx3AssetMap.kt:13-25`、:44-47 |
+| 覆盖侧车 | `<pkg>.assetmap` | 头三行固定（`ERATW-ASSETMAP/1` + 包名 + 条目数）+ tab 三列数据行（`SPRITE`/`BGM` → 官方资源名 → mod 资源名，稳定序）；坏档整份不采信 | 可选件（导入链无论有无 overrides 都写，无声明 = 空表） | `core-vm/src/main/kotlin/com/kotera/port/core/mod/ModDx3AssetMap.kt:13-25`、:44-47 |
 | 代码身份 | `<pkg>.codeid` | 两行 `RT2CODEID/1` + 运行期包名（作者声明）；**只有带 `code.mod` 的包写**，无代码产物的包显式清掉 | 可选件 | `ModPackageInventory.kt:165-172`；线格式 `ModCodeIdentity.kt:44-48`、:68、:102 |
 
 包成员还有**非文件成员**：目录 `<pkg>.assets/`（资源树）、`<pkg>.chara/`（随包角色模板目录）、
@@ -355,5 +355,5 @@ dex 产物树，永不进包成员枚举（`ModPackageInventory.kt:28-38`、:56-
 - **升级顺序红线（出包纪律，重打点与出包链归组长）**：先铺含 v2 读侧（收 {1,2}）的 App 版本，
   **后**才允许任何随包分发的 `.erbm` 重打为 v2（顺序倒置 = 旧 App 玩家整包拒载
   「.erbm 版本不符（期望 1，实为 2）」用户可见事故）；kojo-market 索引侧同步抬
-  `minAppVersion`（版本判式单源 `himera-runtime/src/main/kotlin/com/eratw/port/android/market/MarketFields.kt`：
+  `minAppVersion`（版本判式单源 `mod-runtime/src/main/kotlin/com/eratw/port/android/market/MarketFields.kt`：
   `compareVersionsOrNull :136`、minAppVersion 闸 :166）。

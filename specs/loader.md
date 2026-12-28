@@ -283,7 +283,7 @@ C.8 的「267 个重名标签 → 死文件」反证**被推翻**：原版对重
 
 ## 附录 D：@函数标签重名与覆盖规则（定稿，2026-10-17，m2-symbols）
 
-本附录回答「重名 @标签谁生效」，为 erbcc 符号表（`tools/erbcc/src/main/kotlin/com/eratw/port/erbcc/Symbols.kt`）的依据，
+本附录回答「重名 @标签谁生效」，为 erbcc 符号表（`tools/erbcc/src/main/kotlin/com/kotera/port/erbcc/Symbols.kt`）的依据，
 并用 `tools/symbols_analysis.py` 对全量语料实测。**本节更正正文第 3 节与附录 C.9 的「先装载者生效」表述**（正文其他节未改动）。
 
 ### D.1 七问定稿
@@ -398,7 +398,7 @@ C.8 的「267 个重名标签 → 死文件」反证**被推翻**：原版对重
 3. 附录 C.8 的「267 个重名由死文件引入」与本附录的 283 个幽灵重名**部分同源**（禁用区 vs 磁盘死文件），二者已由 C.9 统一降级为历史推断，不再作为编译输入判据。
 4. 正文第 3 节关于事件函数分桶与 `AllowFunctionOverloading` 的描述**正确，无需更正**。
 
-### D.6 符号表 API（`tools/erbcc/src/main/kotlin/com/eratw/port/erbcc/Symbols.kt`）
+### D.6 符号表 API（`tools/erbcc/src/main/kotlin/com/kotera/port/erbcc/Symbols.kt`）
 
 ```kotlin
 data class SymbolConfig(ignoreCase: Boolean = true, sortFilenames: Boolean = true,
@@ -473,7 +473,7 @@ CLI：`erbcc symbols --corpus <ERB> [--json <file>]` 打印统计与全部重名
 `erbcc symbols --json` 的每个定义都带这三项。实际抽样（全量语料）：
 `FUNC_CASINO` → 3/1/1、`GET_MOB_ELEMENT_COLORNAME` → 1/1/1、`PRINT_COLORBAR` → 7/1/1。
 
-> 断言已固化：`tools/erbcc/src/test/kotlin/com/eratw/port/erbcc/SymbolsTest.kt`
+> 断言已固化：`tools/erbcc/src/test/kotlin/com/kotera/port/erbcc/SymbolsTest.kt`
 > （`gradle :tools:erbcc:test`；全量语料段需 `KOTERA_CORPUS=<游戏>/ERB`，缺失自动 skip）。
 
 ### D.7 残留风险 / 需运行验证

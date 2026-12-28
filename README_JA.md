@@ -186,7 +186,7 @@ dependencies {
 - **入力とコンソール**：セッションの入力シンクにプレイヤー入力を渡し、`console` バッファやフレームスナップショットを読み取ります。
 - **グラフィックとディスプレイリスト**：`GRAPH_*` レイヤー機能が必要なホストは `core-vm` の純 JVM インターフェース `GraphicsSink` を実装します。テキストグリッド描画を使う場合は `render` の `ConsoleScreen`、`FragmentExtractor`、`DisplayList`（および `GraphicsSinkBridge`）を利用します。
 - **最小の完全なリファレンス実装**：本リポジトリの `desktop` モジュールを読むのが一番近道です：
-  - `desktop/src/main/kotlin/com/eratw/port/desktop/DesktopBootMain.kt`：`core-vm` の公開 API だけでロード・boot（`BEGIN TITLE`）・ターン進行を行うヘッドレスホスト；
+  - `desktop/src/main/kotlin/com/kotera/port/desktop/DesktopBootMain.kt`：`core-vm` の公開 API だけでロード・boot（`BEGIN TITLE`）・ターン進行を行うヘッドレスホスト；
   - `tools/uipreview`：本物の `core-vm` + `render` をデスクトップで動かし、ブラウザに画面を表示するプレビューホスト。
 
 上記で生成した `erbc.v1` ディレクトリがあれば、デスクトップホストを直接実行して一連の流れを検証できます（正規に入手したゲームルートが必要です）：
@@ -207,9 +207,9 @@ Kotera の Kotlin Mod 用インターフェースは `himera-api` モジュー�
 - **実装の入口**：`EraMod` インターフェース（`onLoad` / `onEnable` / `onDisable` / `onUnload` のライフサイクルと、`onNewGame` / `onSaveLoaded` / `onTurnBoundary` などの任意コールバック）を実装し、コールバック内では `ModContext` 経由でエンティティ、イベント、Hook、ジョブ、ストレージ、乱数、三言語文言、設定、UI 拡張などの API にアクセスします。資産の宣言には `modDeclarations` などの DSL を使います。
 - **エンジンを起動しない単体テスト**：`himera-testing` モジュールのインメモリ台（`runMod` による組み立て）を使えば、VM 全体を起動せずに Mod の業務ロジックを検証できます。
 - **ローカル SDK 座標**：`himera-api` は `maven-publish` を設定しています。`./gradlew :himera-api:publishToMavenLocal` を実行すると、ローカルの `~/.m2` に `com.kotera.port:mod-api:1.0.0-api35` として公開されます（artifactId の `mod-api` は意図的に維持。正確なバージョン文字列は `himera-api/build.gradle.kts` の `publishing` 設定をご確認ください）。複合ビルドで組み込む場合、この座標は自動的にソースの `:himera-api` プロジェクトへ置き換えられます。
-- **骨組み生成と検査ツール**：`tools/modgen` には `new-mod` 骨組みジェネレータ（`NewModScaffold.kt`）と `check-mod` 整合性チェッカー（`ModCheck.kt`）が含まれます。CLI のエントリーポイントは `tools/modgen/src/main/kotlin/com/eratw/port/modgen/ManifestBuild.kt` です。
+- **骨組み生成と検査ツール**：`tools/modgen` には `new-mod` 骨組みジェネレータ（`NewModScaffold.kt`）と `check-mod` 整合性チェッカー（`ModCheck.kt`）が含まれます。CLI のエントリーポイントは `tools/modgen/src/main/kotlin/com/kotera/port/modgen/ManifestBuild.kt` です。
 
-**現在の制限**：現在の Kotlin Mod はホストと一緒にコンパイルされて JVM クラスとしてパッケージされ、デバイス上で外部 dex を動的ロードする方式には対応していません。ロード時には `apiVersion` をチェックし、Mod が要求するバージョンがエンジンの `ModApi.VERSION` より高い場合はその Mod だけを拒否し、ゲーム本体には影響しません。現在のバージョンは 37 です（[`ModApi.kt`](himera-api/src/main/kotlin/com/eratw/port/modapi/ModApi.kt) 参照）。ホストの再コンパイルなしにゲームスクリプトを拡張したい場合は、リンク可能な ERB パッチを使います。形式と規則は `specs/patch-format.yaml` を参照してください。
+**現在の制限**：現在の Kotlin Mod はホストと一緒にコンパイルされて JVM クラスとしてパッケージされ、デバイス上で外部 dex を動的ロードする方式には対応していません。ロード時には `apiVersion` をチェックし、Mod が要求するバージョンがエンジンの `ModApi.VERSION` より高い場合はその Mod だけを拒否し、ゲーム本体には影響しません。現在のバージョンは 37 です（[`ModApi.kt`](himera-api/src/main/kotlin/com/kotera/port/modapi/ModApi.kt) 参照）。ホストの再コンパイルなしにゲームスクリプトを拡張したい場合は、リンク可能な ERB パッチを使います。形式と規則は `specs/patch-format.yaml` を参照してください。
 
 ## コアモジュール
 
@@ -321,7 +321,7 @@ Kotera の Kotlin Mod 用インターフェースは `himera-api` モジュー�
 
 ### エンジンプロファイルと機能面
 
-エンジンプロファイルと互換性の機能面は [`specs/engine-profiles.input.yaml`](specs/engine-profiles.input.yaml) を正とします。ビルド時に `devtools/gen_engine_profiles.py` がこれに基づいて `EngineProfileData.kt` を生成し、関数表・命令表・方言設定・ターゲットプロファイルが含まれます。実行時は [`EngineProfiles.kt`](core-vm/src/main/kotlin/com/eratw/port/core/proc/EngineProfiles.kt) を通じてこれらの設定を読み取ります。現在サポートされているターゲットは 3 つです：
+エンジンプロファイルと互換性の機能面は [`specs/engine-profiles.input.yaml`](specs/engine-profiles.input.yaml) を正とします。ビルド時に `devtools/gen_engine_profiles.py` がこれに基づいて `EngineProfileData.kt` を生成し、関数表・命令表・方言設定・ターゲットプロファイルが含まれます。実行時は [`EngineProfiles.kt`](core-vm/src/main/kotlin/com/kotera/port/core/proc/EngineProfiles.kt) を通じてこれらの設定を読み取ります。現在サポートされているターゲットは 3 つです：
 
 | ターゲット `profileId` | スタンプの `engine` / `version` | 対応する PC エンジン系列 | 関数・命令の機能面の特徴 |
 |---|---|---|---|
@@ -331,13 +331,13 @@ Kotera の Kotlin Mod 用インターフェースは `himera-api` モジュー�
 
 ゲーティングが実行時とコンパイル時にどう組み込まれるか：
 
-- **実行時の組み立て**：ホストが `SessionIdentity` の `compatProfile` と `engineSurface` を介して `GameSession` に渡します（純 JVM で、`core-vm` 自身が Android リソースを読むことはありません）。下流の Android ホストでは、APK の `assets/engine-profile.json` に 4 フィールドのスタンプを書き込むのが一般的です。例：`{"schema":1,"profile":"snake_4981","engine":"snake","version":"4.981"}`。これを [`EngineStamp`](core-vm/src/main/kotlin/com/eratw/port/core/proc/EngineStamp.kt) が厳密に解析します。**スタンプ無し**（`Missing`）＝`LEGACY_KOTERA_4981` で**関数フィルター面を作らない**（eraTW への干渉ゼロ）。**形式不正や値の不整合**（`Malformed`）＝既定値へ黙って戻さず、不正なスタンプとして明示的に拒否します（「間違ったパッケージが別のエンジンの規則で動く」事故を防ぐため）。
-- **関数の可視性**：[`EngineSurface`](core-vm/src/main/kotlin/com/eratw/port/core/fn/EngineSurface.kt) は可視な組み込み関数を「そのプロファイルの宣言関数集合 ∪ `PORT_EXTENSIONS` ∩ 実際の登録表」に限定します。カットされた名前はオリジナルと同じ「未定義の関数」の経路をたどります（コンパイル時の未定義エラー、実行時の `CodeEE`）。専用の別エラーメッセージは作りません。
+- **実行時の組み立て**：ホストが `SessionIdentity` の `compatProfile` と `engineSurface` を介して `GameSession` に渡します（純 JVM で、`core-vm` 自身が Android リソースを読むことはありません）。下流の Android ホストでは、APK の `assets/engine-profile.json` に 4 フィールドのスタンプを書き込むのが一般的です。例：`{"schema":1,"profile":"snake_4981","engine":"snake","version":"4.981"}`。これを [`EngineStamp`](core-vm/src/main/kotlin/com/kotera/port/core/proc/EngineStamp.kt) が厳密に解析します。**スタンプ無し**（`Missing`）＝`LEGACY_KOTERA_4981` で**関数フィルター面を作らない**（eraTW への干渉ゼロ）。**形式不正や値の不整合**（`Malformed`）＝既定値へ黙って戻さず、不正なスタンプとして明示的に拒否します（「間違ったパッケージが別のエンジンの規則で動く」事故を防ぐため）。
+- **関数の可視性**：[`EngineSurface`](core-vm/src/main/kotlin/com/kotera/port/core/fn/EngineSurface.kt) は可視な組み込み関数を「そのプロファイルの宣言関数集合 ∪ `PORT_EXTENSIONS` ∩ 実際の登録表」に限定します。カットされた名前はオリジナルと同じ「未定義の関数」の経路をたどります（コンパイル時の未定義エラー、実行時の `CodeEE`）。専用の別エラーメッセージは作りません。
 - **行頭命令の監査とコンパイル時フィルタ**：行頭の合法集合 = 命令集合 ∪ 関数集合 ∪ `PORT_EXTENSIONS` ∪ 構造コード（`__NULL__` / `SET` / `METHOD`）。明示的な `engineSurface` がある場合、`GameSession` はロード時に `CompatCommandAudit` で走査し、プロファイル外の命令には `CompatProfileMismatchException` を投げます（`snake_4981` は全覆盖を宣言しているため走査を短絡します）。コンパイル時には `erbcc --engine-profile <profile_id>`（`scan` / `compile` / `audit` で共通）が同じ正本テーブルで行頭を絞り込みます。このフラグを付けなければ無絞り込みで、生成物はバイト単位で変わりません。
 
 ### 実測で確認された方言の相違
 
-Emuera のブランチによっては、少数の式評価や変数検索ルールで挙動が異なります。Kotera はこれらの差異を各呼び出し箇所で個別にエンジン系統を判定するのではなく、[`RuntimeCompatibilityProfile.kt`](core-vm/src/main/kotlin/com/eratw/port/core/proc/RuntimeCompatibilityProfile.kt) に集約して管理しています。3 つの差異項目はいずれも実行時に配線済みで、具体的な値は生成された `DIALECT` 設定から供給されます：
+Emuera のブランチによっては、少数の式評価や変数検索ルールで挙動が異なります。Kotera はこれらの差異を各呼び出し箇所で個別にエンジン系統を判定するのではなく、[`RuntimeCompatibilityProfile.kt`](core-vm/src/main/kotlin/com/kotera/port/core/proc/RuntimeCompatibilityProfile.kt) に集約して管理しています。3 つの差異項目はいずれも実行時に配線済みで、具体的な値は生成された `DIALECT` 設定から供給されます：
 
 | 実行時ファセット | `v24_1824` | `em_ee_1824_v22` | `snake_4981`（既定） |
 |---|---|---|---|
@@ -416,6 +416,8 @@ Emuera のブランチによっては、少数の式評価や変数検索ルー�
 4. 関連するエラーログや実行環境の情報。
 
 コードを送る前に、変更したモジュールの対象テスト（例：`./gradlew :core-vm:test --tests "*該当テストクラス*"`）と `./gradlew detekt`（今回の差分の行だけを判定する増分静的検査）を実行してもらえると嬉しいです。Emuera との対拍に関わる変更では、コミットメッセージに根拠となる仕様箇所を添えていただけると確認が早く済みます。
+
+セキュリティ上の問題の詳細は公開せず、[SECURITY.md](SECURITY.md) の手順で非公開にご報告ください。本リポジトリには自動トリアージ／レビューのボットはなく、Issue と PR はメンテナが手動で確認します（詳しくは [CONTRIBUTING.md](CONTRIBUTING.md) をご覧ください）。
 
 ## ゲームデータと著作権
 
