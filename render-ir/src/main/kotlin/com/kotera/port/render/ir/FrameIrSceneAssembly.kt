@@ -174,6 +174,7 @@ class FrameIrSceneAssembler(
     private val areaWidthPx: Float get() = geometry.area.width
     private val areaHeightPx: Float get() = geometry.area.height
     private val areaBottom: Float get() = geometry.area.bottom
+    private val areaRight: Float get() = areaLeft + areaWidthPx
 
     /**
      * 装配暂存：三类实例 + 一份全局画笔槽表。
@@ -573,6 +574,11 @@ class FrameIrSceneAssembler(
                     ),
                 )
                 is DivScenePlanner.Picture -> {
+                    // 屏外 div 子行图在取帧前就裁掉：divOverlayScan 为容错会多扫一屏 margin，
+                    // 若先把 margin 里的 <img> 全部走了 `placedImage(upload=true)`，它们会在
+                    // 本帧快照里各持一份像素并全部进帧上传（0.2.494 `ff814464` FrameIR 编码
+                    // OOM 的同型放大源）。裁剪盒与可见内容区无交 ⇒ 这图最终一个像素都不可见。
+                    if (!intersectsVisibleArea(item.clip)) continue
                     // 子行 <img>：与 Canvas `drawDivImage` 同式取帧 + 落位；缺帧才退 ALT 文本。
                     val placed = addDivPicture(sink, layer, item)
                     if (!placed) {
@@ -587,6 +593,12 @@ class FrameIrSceneAssembler(
                 }
             }
         }
+    }
+
+    /** 裁剪盒与可见内容区是否有交；未激活的裁剪盒不知道范围，保守视为可见。 */
+    private fun intersectsVisibleArea(clip: Clip): Boolean {
+        if (!clip.isActive) return true
+        return clip.x1 > areaLeft && clip.x0 < areaRight && clip.y1 > areaTop && clip.y0 < areaBottom
     }
 
     /**

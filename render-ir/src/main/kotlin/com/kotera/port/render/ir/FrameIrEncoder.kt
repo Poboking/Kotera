@@ -319,6 +319,8 @@ class FrameIrEncoder(
      */
     private fun collectSceneQuad(q: SceneQuad) {
         val image = q.image
+        val clip = q.clip.intersect(frameClip)
+        if (isClippedOut(q.dst, q.clip, frameClip, clip)) return
         if (uploadedTextures.add(image.textureId)) textureRequests.add(image)
         var u0 = image.srcX.toFloat() / image.texWidthPx
         var u1 = (image.srcX + image.srcWidthPx).toFloat() / image.texWidthPx
@@ -337,13 +339,26 @@ class FrameIrEncoder(
                         (q.colorArgb and 0x00FFFFFF)),
                     z = q.z,
                     flags = FrameIr.QUAD_FLAG_TEX_STANDALONE,
-                    clip = q.clip.intersect(frameClip),
+                    clip = clip,
                     colorMatrix = q.colorMatrix,
                 ),
                 seq++,
             ),
         )
         lastImageInstances++
+    }
+
+    /**
+     * 裁剪后完全落在可见范围之外的 quad 直接丢弃：既不进场景，也不触发首帧像素上传。
+     * 注意空交（两盒不相交）的 `intersect` 结果也满足 `x1 <= x0`，不能只靠 `Clip.isActive` 判。
+     */
+    private fun isClippedOut(dst: FloatRect, own: Clip, frame: Clip, effective: Clip): Boolean {
+        val clipped = own.isActive || frame.isActive
+        return clipped && (
+            effective.x1 <= effective.x0 || effective.y1 <= effective.y0 ||
+                dst.x >= effective.x1 || dst.x + dst.w <= effective.x0 ||
+                dst.y >= effective.y1 || dst.y + dst.h <= effective.y0
+        )
     }
 
     /** v4 / 脏生产关闭：按首次出现顺序写整幅上传或触摸（旧字节路径原样保留）。 */
