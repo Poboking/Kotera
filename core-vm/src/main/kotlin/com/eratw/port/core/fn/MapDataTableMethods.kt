@@ -1451,6 +1451,23 @@ private fun dtSelSkipSpace(s: String, i: Int): Int {
 }
 
 /**
+ * `DataTable.Select(filter[, sort])` 的表达式列名解析与 [DtTable.colIndex] 的
+ * `Columns.Contains` 口径不同：.NET `DataTable` 的表达式解析器走 `Columns[name]`
+ * 大小写不敏感索引器，`CaseSensitive=true` 也只作用于字符串值比较（dotnet 8 实测：
+ * 建表 `id` 小写列时 `Select("ID = 123")` 命中 1 行）。eraFL 新版 UPDATE.ERB 的
+ * `DT_SELECT("WEAPON_STOCK", @"ID = {…}")` 依赖这一行为；先精确命中，未命中再
+ * 忽略大小写回退，避免影响同表内其他精确列名路径。
+ */
+private fun dtSelectColIndex(t: DtTable, name: String): Int {
+    val exact = t.colIndex(name)
+    if (exact >= 0) return exact
+    for (i in t.columns.indices) {
+        if (t.columns[i].name.equals(name, ignoreCase = true)) return i
+    }
+    return -1
+}
+
+/**
  * 解析 filter 子集（见 [dtSelect] KDoc）。列类型与字面量类型不匹配在**解析期**就抛
  * （.NET Expression 建比较节点时报类型错，与行内容无关）。
  */
@@ -1504,7 +1521,7 @@ private fun parseDtSelectFilter(t: DtTable, raw: String): List<DtSelCond> {
             if (i == dStart) throw dtSelError("筛选", raw)
             intLit = raw.substring(litStart, i).toLongOrNull() ?: throw dtSelError("筛选", raw)
         }
-        val ci = t.colIndex(colName)
+        val ci = dtSelectColIndex(t, colName)
         if (ci < 0) throw CodeEE("函数 DT_SELECT 的筛选表达式找不到列 $colName：$raw")
         val col = t.columns[ci]
         if ((col.type == DtType.STRING) != (strLit != null)) throw dtSelError("筛选", raw)
@@ -1531,7 +1548,7 @@ private fun parseDtSelectSort(t: DtTable, raw: String): List<DtSelKey> =
         val sp = p.indexOfFirst { it.isWhitespace() }
         val colName = if (sp < 0) p else p.substring(0, sp)
         val dir = if (sp < 0) "" else p.substring(sp + 1).trim()
-        val ci = t.colIndex(colName)
+        val ci = dtSelectColIndex(t, colName)
         if (ci < 0) throw CodeEE("函数 DT_SELECT 的排序表达式找不到列 $colName：$raw")
         val desc = when {
             dir.isEmpty() || dir.equals("ASC", ignoreCase = true) -> false
