@@ -956,23 +956,20 @@ class MapDataTableMethodsTest {
     }
 
     /**
-     * RESIDUE-BX2 R4：成对形态的**空位**实参（尾随逗号）在原版解析期就被
-     * CheckArgumentTypeEx 拒绝——DT_ROW_ADD/DT_ROW_SET 的 ArgTypeList 无 OmitStart
-     * （缺省 -1，FunctionMethodCreator.cs:2140-2155 / :2168-2187；
-     * FunctionMethod.cs:198-205 ⇒ ArgCanNotBeNull，Lang.cs:3734，zhs 文案
-     * `{0}函数: 第{1}个参数不能省略`）⇒ :2215 的 `v == null → DBNull` 对成对形态不可达。
-     * 旧实现把空位静默写成 DBNull（DT_ROW_ADD 侧靠 Rows.Add 边界兜底、
-     * DT_ROW_SET 侧直接污染附加行的不可空列）——翻案为同文案 CodeEE。
-     * 数组形态走 string/long 重载（:2228-2248）无空位，不可达性同判。
+     * DT_ROW_ADD 的 Add 分支 ArgTypeList 带 `OmitStart = 1`
+     * （FunctionMethodCreator.cs:2142-2150），成对形态尾随逗号空位实参在 PC 合法：
+     * :2290-2294 原样传入 null，:2215 `v == null → row[name] = DBNull.Value` 可达。
+     * eraFL 新版 QUEST_77 的 `,"ENEMY_ACTIVE_SKILL", ` 正走在此路径。
      */
     @Test
-    fun `DT_ROW_ADD 成对形态空位实参按 ArgCanNotBeNull 拒绝`() {
+    fun `DT_ROW_ADD 成对形态空位实参写 DBNull 且允许入表`() {
         val c = mdCtx()
         mdInt(c, "DT_CREATE", mdS("T"))
         mdInt(c, "DT_COLUMN_ADD", mdS("T"), mdS("C"))
-        val err = assertFailsWith<CodeEE> { mdInt(c, "DT_ROW_ADD", mdS("T"), mdS("C"), null) }
-        assertEquals("DT_ROW_ADD函数: 第3个参数不能省略", err.message)
-        assertEquals(0L, mdInt(c, "DT_ROW_LENGTH", mdS("T")), "拒绝后行不落表")
+        val id = mdInt(c, "DT_ROW_ADD", mdS("T"), mdS("C"), null)
+        assertTrue(id > 0L)
+        assertEquals(1L, mdInt(c, "DT_ROW_LENGTH", mdS("T")))
+        assertEquals(1L, mdInt(c, "DT_CELL_ISNULL", mdS("T"), mdI(id), mdS("C"), mdI(1L)))
     }
 
     @Test

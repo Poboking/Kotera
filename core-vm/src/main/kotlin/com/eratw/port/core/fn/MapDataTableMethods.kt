@@ -1139,16 +1139,13 @@ private fun dtRowAdd(c: BuiltinContext, e: List<Expr?>): Value {
                 // 函数名 / 个数 / 组起点 / 组长）⇒ 与装载期 erbcc 那条同源同文（两侧一致）。
                 throw CodeEE.keyed(LangKey.ArgsNotFitExpr, "DT_ROW_ADD", e.size, 1, 2)
             }
-            // 空位实参（如 `DT_ROW_ADD "T", "C", ` 尾随逗号）在原版**解析期**就被
-            // CheckArgumentTypeEx 拒绝（本函数 ArgTypeList 无 OmitStart ⇒ 缺省 -1，
-            // FunctionMethodCreator.cs:2140-2155；FunctionMethod.cs:198-205
-            // `arguments[j] == null` 两条件皆不成立 ⇒ ArgCanNotBeNull，Lang.cs:3734，
-            // zhs 文案 `{0}函数: 第{1}个参数不能省略`），
-            // :2215 的 `v == null → DBNull` 分支对成对形态**不可达**。移植侧运行期
-            // 同文案拒绝（RESIDUE-BX2 R4）——旧实现把空位静默写成 DBNull，方向相反。
+            // DT_ROW_ADD 的 Add 分支 ArgTypeList 带 `OmitStart = 1`（FunctionMethodCreator.cs:2142-2150），
+            // 尾随逗号空位实参合法并保留为 null；:2290-2294 原样传给 SetValue，:2215 的
+            // `v == null → row[name] = DBNull.Value` 因此可达。eraFL 新版 QUEST_77 的
+            // `,"ENEMY_ACTIVE_SKILL", ` 依赖该行为。
             setCell(
                 c, t, row, e.strAt(c, i), "DT_ROW_ADD",
-                e[i + 1] ?: throw CodeEE("DT_ROW_ADD函数: 第${i + 2}个参数不能省略"),
+                e[i + 1],
             )
             i += 2
         }
