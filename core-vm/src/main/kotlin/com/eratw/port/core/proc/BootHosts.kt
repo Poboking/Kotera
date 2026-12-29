@@ -663,7 +663,29 @@ private fun resolvePath(base: Path, path: String): Path? {
     if (rel.isEmpty()) return null
     val p = runCatching { Path.of(rel) }.getOrNull() ?: return null
     val abs = if (p.isAbsolute) p.normalize() else base.resolve(p).normalize()
-    return if (abs.startsWith(base)) abs else null
+    if (!abs.startsWith(base)) return null
+    if (Files.exists(abs)) return abs
+    // Windows 下游戏语料按大小写不敏感访问文件（如 eraFL 的 ERB 写
+    // `GLOBAL_GOAL_schema.xml`，磁盘是 `global_goal_schema.xml`）；Android/Linux 是
+    // 大小写敏感的。精确路径落空后逐段在当前目录里找忽略大小写的同名项；仍找不到则
+    // 返回原路径（写路径照常按调用方给的名字创建，不改变新建语义）。
+    var cur = base
+    for (segment in base.relativize(abs)) {
+        val direct = cur.resolve(segment)
+        if (Files.exists(direct)) {
+            cur = direct
+            continue
+        }
+        if (!Files.isDirectory(cur)) return abs
+        val hit = runCatching {
+            Files.list(cur).use { stream ->
+                stream.filter { it.fileName.toString().equals(segment.toString(), ignoreCase = true) }
+                    .findFirst().orElse(null)
+            }
+        }.getOrNull() ?: return abs
+        cur = hit
+    }
+    return if (cur.normalize().startsWith(base)) cur else abs
 }
 
 /**
