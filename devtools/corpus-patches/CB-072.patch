@@ -1,0 +1,10 @@
+--- a/コマンド関連/COMF/日常系/COMF356 物陰に誘う.ERB
++++ b/コマンド関連/COMF/日常系/COMF356 物陰に誘う.ERB
+@@ -16,7 +16,6 @@
+ IF SHIRAHU(TARGET) && !TALENT:無知 && EXPOSURE_CHARA_IS_SHY(TARGET)
+ 	DRAWLINE
+ 	PRINTFORMW %CALLNAME:TARGET%似乎对在外面做的事情还很抵触
+-	TFLAG:193 = -1
+ 	TFLAG:102 = 0
+ 	TIME += 5
+ 	RETURN 0

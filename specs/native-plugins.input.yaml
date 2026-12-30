@@ -37,13 +37,31 @@ plugins:
     nativeMethods:
       - ModelSet
       - Chat
+      - LastStatus
+      - LastError
+      - RegexGet
+      - Replace
+      - JsonEncode
+      - JsonGet
+      - JsonCount
+      - HttpHeader
+      - HttpGet
+      - HttpStatus
+      - HttpError
+      - HttpPostDownload
+      - AiKeySeal
+      - AiKeyUnprotect
+      - AiKeySelfTest
+      - AiDefaultConfig
     transportId: openai-chat-completions
     erbPathPrefixes:
       - 'DLC/AI对话补丁/'
+    # 2026-12-24 语料换代 261220：上游把 模型API/模型Key/模型名称 由 #DIMS CONST 改为
+    # #DIMS GLOBAL SAVEDATA（AI返回参数.ERH:13-15），编译期常量覆盖已无目标，撤掉。
+    # 配置改由上游游戏内 [AI/TTS设置] 菜单写 global.sav（SAVEGLOBAL/LOADGLOBAL），
+    # 宿主不再持有 endpoint/apiKey/model 配置（configFields 仅保留描述符形状，不渲染输入面）。
+    # 空块式映射（不写 {}）：Rust erbcc 的账本解析器只认块式映射。
     constOverrides:
-      模型API: 'native:ai-chat'
-      模型Key: 'native:settings'
-      模型名称: 'native:settings'
     configFields:
       - id: endpoint
         secret: false

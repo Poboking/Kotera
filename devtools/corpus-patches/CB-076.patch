@@ -1,0 +1,10 @@
+--- a/コマンド関連/COMF/日常系/COMF414 食事を取る.ERB
++++ b/コマンド関連/COMF/日常系/COMF414 食事を取る.ERB
+@@ -101,7 +101,6 @@
+ 				TCVAR:TARGET:料理評価値 = 400
+ 			ENDIF
+ 		CASE -2
+-			TFLAG:193 = -2
+ 			RETURN
+ 		CASEELSE
+ 			TCVAR:TARGET:料理評価値 = 0

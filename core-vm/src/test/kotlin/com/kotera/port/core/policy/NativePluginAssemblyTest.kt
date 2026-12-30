@@ -55,18 +55,11 @@ class NativePluginAssemblyTest {
     }
 
     @Test
-    fun `启用档放出常量覆盖`() {
+    fun `启用档放出常量覆盖（261220 配置转 SAVEDATA 后为空）`() {
         val result = NativePluginAssembly.resolve(NativePluginData.PLUGINS, setOf("AI-CHAT"))
         assertTrue(result.ok)
         assertEquals(listOf("ai-chat"), result.activePlugins.map { it.id })
-        assertEquals(
-            mapOf(
-                "模型API" to "native:ai-chat",
-                "模型Key" to "native:settings",
-                "模型名称" to "native:settings",
-            ),
-            result.constOverrides,
-        )
+        assertEquals(emptyMap<String, String>(), result.constOverrides)
     }
 
     @Test

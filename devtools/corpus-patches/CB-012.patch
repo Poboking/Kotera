@@ -1,6 +1,23 @@
 --- a/キャラデータ/Chara_data_11_魔理沙.ERB
 +++ b/キャラデータ/Chara_data_11_魔理沙.ERB
-@@ -495,22 +495,24 @@
+@@ -478,40 +478,42 @@
+ 	;差し替え画像
+ 	IF FLAG:立绘种类
+ 		;颜绘
+ 		IF GROUPMATCH(CFLAG:11:差し替え適用, 1)
+ 			IF TEQUIP:CHARA:SWIMMING || EQUIP:CHARA:レオタード == 8
+ 				RESULTS = _水着
+ 			ELSEIF IS_BUNNY(CHARA)
+ 				RESULTS = バニー
+ 			ELSEIF CURRENT_CLOTHES_SET(CHARA) == 62
+ 				RESULTS = 変T
+ 			ELSEIF CURRENT_CLOTHES_SET(CHARA) == 74
+ 				RESULTS = セーラー
+ 			ELSEIF CHECK_CLO("bra_visible", CHARA)
+ 				IF DAY:0 % 2 && DAY:2 != 4
+ 					RESULTS = 日替わり下着
+ 				ELSE
+ 					RESULTS = 下着
  				ENDIF
  			ELSEIF CFLAG:CHARA:睡眠
  				RESULTS = 睡眠
@@ -9,7 +26,7 @@
  			ELSEIF DAY:2 == 4
  				RESULTS = 冬服
  			ELSEIF DAY:0 % 2 && DAY:2 != 4
- 				RESULTS = _日替わり
+ 				RESULTS = 日替わり
  			ENDIF
  		ENDIF
  	ELSE
@@ -25,7 +42,25 @@
  ENDIF
  
  ;IMAGE_I11_特殊吐息(CHARA)--------------------------------------------------------------------
-@@ -545,22 +545,24 @@
+ ;キャラクター特有の吐息エフェクト表示条件
+@@ -528,40 +530,42 @@
+ 	;差し替え画像
+ 	IF FLAG:立绘种类
+ 		;颜绘
+ 		IF GROUPMATCH(CFLAG:11:差し替え適用, 1)
+ 			IF TEQUIP:CHARA:SWIMMING || EQUIP:CHARA:レオタード == 8
+ 				RESULTS = _水着
+ 			ELSEIF IS_BUNNY(CHARA)
+ 				RESULTS = バニー
+ 			ELSEIF CURRENT_CLOTHES_SET(CHARA) == 62
+ 				RESULTS = 変T
+ 			ELSEIF CURRENT_CLOTHES_SET(CHARA) == 74
+ 				RESULTS = セーラー
+ 			ELSEIF CHECK_CLO("bra_visible", CHARA)
+ 				IF DAY:0 % 2 && DAY:2 != 4
+ 					RESULTS = 日替わり下着
+ 				ELSE
+ 					RESULTS = 下着
  				ENDIF
  			ELSEIF CFLAG:CHARA:睡眠
  				RESULTS = 睡眠
@@ -34,7 +69,7 @@
  			ELSEIF DAY:2 == 4
  				RESULTS = 冬服
  			ELSEIF DAY:0 % 2 && DAY:2 != 4
- 				RESULTS = _日替わり
+ 				RESULTS = 日替わり
  			ENDIF
  		ENDIF
  	ELSE
@@ -50,3 +85,4 @@
  ENDIF
  
  ;IMAGE_I11_特殊汗(CHARA)--------------------------------------------------------------------
+ ;キャラクター特有の汗エフェクト表示条件

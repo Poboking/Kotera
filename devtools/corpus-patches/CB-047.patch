@@ -1,0 +1,11 @@
+--- a/ビジュアル関連/_Design.erb
++++ b/ビジュアル関連/_Design.erb
+@@ -113,3 +113,8 @@
+ PRINTFORM Lv{LV_NEXT}
++;【CB-047】同 CB-046：条尾补级内进度数值。本函数与 魔改内容/PRINT系/UI_Components_&_Tables.ERB
++;的 @PRINTLEVELBAR 同名双定义、生效副本由装载序决定（后装载者胜出），两份同步修，
++;防止行为随装载序漂移。
++SIF MAX_VAL > 0
++	PRINTFORM ({VAL}/{MAX_VAL})
+ 
+ ;-------------------------------------------------

@@ -1,0 +1,12 @@
+--- a/DLC/GETINFODLC.ERB
++++ b/DLC/GETINFODLC.ERB
+@@ -51,7 +51,8 @@
+             IF TIME:5 == 13
+                 PRINTFORML 检测到冰雹，重置气力上限
+                 FOR LOCAL, 0, CHARANUM
+-                    MAXBASE:LOCAL:気力 -= 300
++                    ; 【CB-085】同 CB-083：关闭天气 DLC 时重置冰雹上限保底 1
++                    MAXBASE:LOCAL:気力 = MAX(MAXBASE:LOCAL:気力 - 300, 1)
+                     IF BASE:LOCAL:気力 >= MAXBASE:LOCAL:気力
+                         BASE:LOCAL:気力 = MAXBASE:LOCAL:気力
+                     ENDIF

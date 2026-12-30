@@ -1,0 +1,19 @@
+--- a/DLC/开锁系统.ERB
++++ b/DLC/开锁系统.ERB
+@@ -102,4 +102,4 @@
+ 	PRINTL
+-	HTML_PRINT @"<p align='center'><\@ LOCKPICK_SYSTEM == 2 ? nonbutton # button \@ title='尝试开锁' \@ LOCKPICK_SYSTEM == 2 ? # value='10'\@>［转动锁\@ LOCKPICK_SYSTEM == 2 ? (E) #\@］</\@ LOCKPICK_SYSTEM == 2 ? nonbutton # button \@></p>"
++	HTML_PRINT @"<p align='center'><button title='尝试开锁' value='10'>［转动锁］</button></p>"
+-	IF LOCKPICK_SYSTEM == 1
++	IF LOCKPICK_SYSTEM >= 1
+ 		{
+@@ -118,3 +118,3 @@
+ 	ENDIF
+-	HTML_PRINT @"\@ LOCKPICK_SYSTEM == 2 ? # <br>\@<p align='center'><\@ LOCKPICK_SYSTEM == 2 ? nonbutton # button \@ title='停止开锁' \@ LOCKPICK_SYSTEM == 2 ? # value='9'\@>　[EXIT\@ LOCKPICK_SYSTEM == 2 ? (Esc) #\@]　</\@ LOCKPICK_SYSTEM == 2 ? nonbutton # button \@></p>"
++	HTML_PRINT @"<p align='center'><button title='停止开锁' value='9'>　[EXIT]　</button></p>"
+ 	CUSTOMDRAWLINE ━
+@@ -131,3 +131,3 @@
+ 	ENDIF
+-	IF LOCKPICK_SYSTEM == 1
++	IF LOCKPICK_SYSTEM >= 1
+ 		INPUT

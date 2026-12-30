@@ -9,13 +9,26 @@ plugins:
     nativeMethods:
       - ModelSet
       - Chat
+      - LastStatus
+      - LastError
+      - RegexGet
+      - Replace
+      - JsonEncode
+      - JsonGet
+      - JsonCount
+      - HttpHeader
+      - HttpGet
+      - HttpStatus
+      - HttpError
+      - HttpPostDownload
+      - AiKeySeal
+      - AiKeyUnprotect
+      - AiKeySelfTest
+      - AiDefaultConfig
     transportId: 'openai-chat-completions'
     erbPathPrefixes:
       - 'DLC/AI对话补丁/'
-    constOverrides:
-      '模型API': 'native:ai-chat'
-      '模型Key': 'native:settings'
-      '模型名称': 'native:settings'
+    constOverrides: {}
     configFields:
       - id: endpoint
         secret: false

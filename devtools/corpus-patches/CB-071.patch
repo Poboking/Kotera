@@ -1,0 +1,10 @@
+--- a/コマンド関連/COMF/日常系/COMF336 膝枕する.ERB
++++ b/コマンド関連/COMF/日常系/COMF336 膝枕する.ERB
+@@ -47,7 +47,6 @@
+ 		TFLAG:193 = -1
+ 	;指令終了
+ 	CASE -2
+-		TFLAG:193 = -1
+ 		RETURN 0
+ ENDSELECT
+ SIF MAGIC_DLC_大成功相关

@@ -1,0 +1,10 @@
+--- a/コマンド関連/COMF/日常系/COMF332 お酒をふるまう.ERB
++++ b/コマンド関連/COMF/日常系/COMF332 お酒をふるまう.ERB
+@@ -56,7 +56,6 @@
+ 	IF RESULT == 0 || TARGET == 55 || TFLAG:192 == -1
+ 	;ひじりんは宗教的信条なので絶対飲まない。口上側で制御した場合もここ
+ 		PRINTFORML 因为%CALLNAME:TARGET%完全没有要喝酒的意思、所以放弃了…
+-		TFLAG:193 = -5
+ 		RETURN 0
+ 	ELSEIF RESULT == 1
+ 		IF (ABL:親密 * 200 + ABL:MASTER:話術技能 * 100 + MIN(3,CFLAG:不会喝酒) * 300) * BASE:情绪 / MAXBASE:情绪 >= 1500

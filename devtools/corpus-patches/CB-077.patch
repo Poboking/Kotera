@@ -1,0 +1,10 @@
+--- a/コマンド関連/COMF/日常系/COMF415 食事をふるまう.ERB
++++ b/コマンド関連/COMF/日常系/COMF415 食事をふるまう.ERB
+@@ -55,7 +55,6 @@
+ CASE -1
+ 	TCVAR:TARGET:料理評価値 = 400
+ CASE -2
+-	TFLAG:193 = -2
+ 	RETURN
+ CASEELSE
+ 	TCVAR:TARGET:料理評価値 = 0

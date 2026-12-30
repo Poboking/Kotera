@@ -1,0 +1,33 @@
+--- a/イベント関連/妊娠関連/出産経過.ERB
++++ b/イベント関連/妊娠関連/出産経過.ERB
+@@ -286,6 +286,30 @@
+ ;bug fix
+ @EVENTLOAD
+ #DIM DYNAMIC CHANGES
++
++; 【CB-052】0.2.490 回归自愈：CB-038 曾用 TCVAR 存里程碑旗标，而 TCVAR 被引擎在每次
++; BEGIN TRAIN 整段清 0（C# VariableEvaluator.cs:1711-1715；本移植 ProcessRuntime.kt:6363-6394），
++; 妊娠 >=30 日后里程碑每日重进、MAXBASE:体力/気力 被反复 -100/-200，存档里可能已是负数，
++; 角色列表 FREEBAR 守卫（TEMP_CHARA_LIST_BY_DT_FUNC.ERB:387-388）随即 THROW 中止回合。
++; 读档时只修结构性坏值（上限 <1 按 CSV 基础值复位、无 CSV 模板角色退回 1、当前值 <0 归零），
++; 非坏值一律不动，幂等可反复执行。
++; 刻意不抽成带形参的辅助函数：Emuera 的形参是「引用既有变量」（ArgCanOnlyAssignableVar，
++; 停点移植 LineParser.kt:852-853），@F(新名字, 新名字) 在原版语义下不合法；此处只借
++; FOR 的 LOCAL 当角色号，EXISTCSV 先判再取 CSVBASE（CSVBASE 对无 CSV 模板的角色抛 CodeEE）。
++FOR LOCAL, 0, CHARANUM
++	SIF MAXBASE:LOCAL:体力 < 1 && EXISTCSV(LOCAL)
++		MAXBASE:LOCAL:体力 = MAX(CSVBASE(LOCAL, BASE_体力), 1)
++	SIF MAXBASE:LOCAL:体力 < 1
++		MAXBASE:LOCAL:体力 = 1
++	SIF MAXBASE:LOCAL:気力 < 1 && EXISTCSV(LOCAL)
++		MAXBASE:LOCAL:気力 = MAX(CSVBASE(LOCAL, BASE_気力), 1)
++	SIF MAXBASE:LOCAL:気力 < 1
++		MAXBASE:LOCAL:気力 = 1
++	SIF BASE:LOCAL:体力 < 0
++		BASE:LOCAL:体力 = 0
++	SIF BASE:LOCAL:気力 < 0
++		BASE:LOCAL:気力 = 0
++NEXT
+ FOR LOCAL, 0, CHARANUM
+ 	IF CFLAG:LOCAL:子供人数 > 0
+ 		FOR COUNT, 1, MAXCHILD + 1

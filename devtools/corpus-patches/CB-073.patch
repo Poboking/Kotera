@@ -1,0 +1,10 @@
+--- a/コマンド関連/COMF/日常系/COMF358 他者変身.ERB
++++ b/コマンド関連/COMF/日常系/COMF358 他者変身.ERB
+@@ -78,7 +78,6 @@
+ 		TFLAG:102 = 0
+ 	ENDIF
+ CASEELSE
+-	TFLAG:193 = -1
+ 	TFLAG:102 = 0
+ ENDSELECT
+ 

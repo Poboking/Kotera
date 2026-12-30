@@ -260,6 +260,31 @@ class SaveRoundTripTest {
     )
 
     /**
+     * 261220 相对 261116 的全局原档侧新增漂移（叠加在 [SAVE_CORPUS_DRIFT] 之上）。
+     *
+     * 全部是「池按 261220 新注册面 / 扩容维度重写 4.980 时代样本」的预期行为，按族：
+     * - 角色/记忆/约会维度 200→300（`DIM.ERH` 角色上限扩容）：
+     *   `RANDOM_MENU_EXCLUDE` / `PANGCISTAUS` / `MEETTIME` / `PregnancyProgress` /
+     *   `SuccBASE` / `SuccABL` / `SuccEXP` / `TalentSet` / `STONE_COMBI_CHARA`；
+     * - 261220 新注册全局 `SAVEDATA` 数组从无到有（原档无此格，写侧按池面落格 ⇒ 数组变长）：
+     *   `TARGET` / `LEARNED_MENU` / `ShopButtonTargetList` / `Datees` / `DatesPrevLike` /
+     *   `WEDDING_GUESTS` / `MARRIAGE_WIFE_THE_DUST_CODES` / `BREWING_KNOWN_DRINKS` /
+     *   `BREWING_CONSUMED_DRINKS` / `SuccSetting`。
+     *
+     * 不改动 [SAVE_CORPUS_DRIFT] 的字面量（它是 detekt 冻结签名的一部分），
+     * 只在 261220 列按并集取用。
+     */
+    private val saveCorpusDrift261220: Set<String> = SAVE_CORPUS_DRIFT + setOf(
+        "差 TARGET", "差 LEARNED_MENU", "差 ShopButtonTargetList",
+        "差 Datees", "差 DatesPrevLike", "差 WEDDING_GUESTS",
+        "差 MARRIAGE_WIFE_THE_DUST_CODES",
+        "差 BREWING_KNOWN_DRINKS", "差 BREWING_CONSUMED_DRINKS", "差 SuccSetting",
+        "差 RANDOM_MENU_EXCLUDE", "差 PANGCISTAUS", "差 MEETTIME",
+        "差 PregnancyProgress", "差 SuccBASE", "差 SuccABL", "差 SuccEXP",
+        "差 TalentSet", "差 STONE_COMBI_CHARA",
+    )
+
+    /**
      * 4.981 池面里**不注册**、但由 L15（`RT2-UNCLAIMED-B1`，ADR-005 例外）**原样回写**的顶层键。
      *
      * 出处：4.980 语料 `魔改内容/qol/qol_skipmove.ERH:2/:4` 的 `#DIM SAVEDATA` 全局声明，
@@ -308,6 +333,24 @@ class SaveRoundTripTest {
     )
 
     /**
+     * 261220 新注册、写回 4.980 时代样本时允许多出的 13 个角色字段（在 [EXTRA_CHARA_FIELDS_981] 之上）：
+     * - `CHILD_ACTOR` DLC（`ERB/DLC/CHILD_ACTOR/CHILD_ACTOR.ERH:18` 等）：`CA_CHILD_UID` /
+     *   `CA_LINK_WORLD` / `CA_CHILD_TOKEN` / `CA_ENTITY_UID` / `CA_ENTITY_WORLD` /
+     *   `CA_ENTITY_TOKEN` / `CA_MOTHER_GROUP` / `CA_ACTOR_APPEARANCE`；
+     * - `CHILD_GROWTH_ACCELERATION` DLC（`CHILD_GROWTH_ACCELERATION.ERH:2` 等）：
+     *   `CHILD_GROWTH_BONUS` / `CHILD_GROWTH_ACCEL_DAY` / `CHILD_GROWTH_BIRTH_STAMP`；
+     * - 三妖精联动（`THREE_FAIRIES_LINK4_FAMILY.ERH:5` 等）：`TF4L_CHILD_PROGRESS` / `TF4L_CHILD_STAMP`。
+     *
+     * 全部为 261220 新增 `#DIM CHARADATA SAVEDATA`，与 4.981 列同机制（写侧按池面落格）。
+     */
+    private val extraCharaFields261220: Set<String> = EXTRA_CHARA_FIELDS_981 + setOf(
+        "CA_CHILD_UID", "CA_LINK_WORLD", "CA_CHILD_TOKEN", "CA_ENTITY_UID", "CA_ENTITY_WORLD",
+        "CA_ENTITY_TOKEN", "CA_MOTHER_GROUP", "CA_ACTOR_APPEARANCE",
+        "CHILD_GROWTH_BONUS", "CHILD_GROWTH_ACCEL_DAY", "CHILD_GROWTH_BIRTH_STAMP",
+        "TF4L_CHILD_PROGRESS", "TF4L_CHILD_STAMP",
+    )
+
+    /**
      * 「样本档（4.980 时代）经**本轮语料根**的变量池写回」这一动作的期望读数，按根一列。
      *
      * 为什么必须两列：样本字节不随语料根变（仓内备份 6 个 `.sav` 全部 git 跟踪），
@@ -336,14 +379,15 @@ class SaveRoundTripTest {
      * 两列读数。4.980 列 = savecorpus 波 2026-11-06 在 `KOTERA_GAMEDIR=…/kotera-画蛇添足版kotera4.980`
      * 下**实读**（写回 save00.sav：`back.variables.size`=540、`diffBlocks` 原档侧空、
      * 角色块差异空、额外角色字段空；写回 global.sav：25→25 无差异、`GLOBAL_BONUS` 12→12）；
-     * 4.981 列 = **787 = 785 + 2**（2026-11-17 在 261111 出货根重采；此前钉的 751 是 261017 读数），
-     * 两项依据如下：
+     * 4.981 列（现钉 261220）= **1111 = 1109 + 2**（2026-12-24 在 261220 出货根实测；
+     * 历次读数：261017=751 → 261111=787 → 261116=917 → 261220=1111），两项依据如下：
      *
-     * 1. `785`（save 族口径）= 540 − 3 + 248：样本档 540 条里
+     * 1. `1109`（save 族口径）= 540 − 3 + 572：样本档 540 条里
      *    3 条在 4.981 全局面**缺**（`P_AdjList`/`P_AdjListDone` 的声明随
      *    `魔改内容/qol/qol_skipmove.ERH` 整文件移除；`MP_GRADE` 改 `CHARADATA`），
-     *    另 248 条是 4.981 新注册的全局 `SAVEDATA` 面（写侧按池面落格 ⇒ 写出面「多」；
-     *    261111 比 261017 又多 36 条 —— QOL 卡片/钓鱼等 DLC 的系统全局变量）。
+     *    另 572 条是 4.981 起新注册的全局 `SAVEDATA` 面（写侧按池面落格 ⇒ 写出面「多」；
+     *    261220 比 261116 又多 194 条 —— 主体是 AI 对话补丁 22 个 `GLOBAL SAVEDATA`
+     *    与角色/记忆/约会维度 200→300 扩容、CHILD_ACTOR 等 DLC）。
      * 2. `+2` = L15 `RT2-UNCLAIMED-B1`（2026-11-14，ADR-005 例外，
      *    `specs/save-format.md` §7）：读侧把**未认领顶层键**捕获、段尾原样回写 ⇒
      *    `P_AdjList`/`P_AdjListDone` 由「缺」变「保留」；`MP_GRADE` 因名字仍注册
@@ -365,26 +409,54 @@ class SaveRoundTripTest {
             globalBonusTailZeros = 0,
             note = "4.980 池面 = 样本同代，写回应逐项全等（2026-11-06 实读）",
         )
-        // 4.981 列：池按新增 SAVEDATA 面重写样本 + L15 未认领键回写 ⇒ 下表逐条对账（917 = 915 + 2）。
+        // 4.981 列（现钉 261220）：池按新增 SAVEDATA 面重写样本 + L15 未认领键回写 ⇒ 下表逐条对账
+        // （1111 = 1109 + 2，2026-12-24 本机 261220 根实读）。
         CorpusProfile.V4_981 -> CorpusColumns(
-            writtenGlobalCount = 917,
+            writtenGlobalCount = 1111,
             // `SAVE_CORPUS_DRIFT` 冻结在 2026-11-06 的形态，仍列着两条已由 L15 回写覆盖的「缺」；
             // 这里把它们**扣掉**，使「回写回归 ⇒ 原档侧又出现缺」照旧落进下面的子集判定（红）。
-            globalOrigSideDrift = SAVE_CORPUS_DRIFT - unclaimedPassthroughKeys.map { "缺 $it" }.toSet(),
-            charaOrigSideDrift = CHARA_CORPUS_DRIFT,
-            extraCharaFields = EXTRA_CHARA_FIELDS_981,
+            globalOrigSideDrift =
+                saveCorpusDrift261220 - unclaimedPassthroughKeys.map { "缺 $it" }.toSet(),
+            // 261220 新增 `ERB/魔改内容/RelationSystem.ERH`（关系值数组 RELATION，边长 200，
+            // 见 :19-20 与 `DIM.ERH:214`），角色块 RELATION 由 4.980 时代样本按新池面重写 ⇒
+            // 与 BUFF 同类的预期数组变长漂移。
+            charaOrigSideDrift = CHARA_CORPUS_DRIFT + "差 RELATION",
+            extraCharaFields = extraCharaFields261220,
             globalSaveDiffLines = setOf(
                 "全局 差 GLOBAL_BONUS",
                 "全局 差 NEW_SAVE_MARK",
+                "全局 差 RANDOM_MENU_EXCLUDE",
+                // 261220 AI 对话补丁新注册的 22 个 GLOBAL SAVEDATA（模型三参 + 预设 + TTS）：
+                "全局 多 模型API",
+                "全局 多 模型Key",
+                "全局 多 模型名称",
+                "全局 多 AICHAT_PRESET_NAME",
+                "全局 多 AICHAT_PRESET_API",
+                "全局 多 AICHAT_PRESET_KEY",
+                "全局 多 AICHAT_PRESET_MODEL",
+                "全局 多 AICHAT_PRESET_H_SLOT",
+                "全局 多 AICHAT_PRESET_MAIN_SLOT",
+                "全局 多 AICHAT_HIDE_TAG",
+                "全局 多 AI_MEOW_GOD",
+                "全局 多 AITTS_ON",
+                "全局 多 AITTS_API",
+                "全局 多 AITTS_REF",
+                "全局 多 AITTS_REF_TEXT",
+                "全局 多 AITTS_LANG",
+                "全局 多 AITTS_PROMPT_LANG",
+                "全局 多 AITTS_TRANSLATE_JA",
+                "全局 多 AITTS_BIND_NO",
+                "全局 多 AITTS_BIND_REF",
+                "全局 多 AITTS_BIND_TEXT",
+                "全局 多 AITTS_BIND_LANG",
                 "全局 多 KOJO_PRESET",
                 "全局 多 KOJO_PRESET_NAME",
             ),
             globalBonusTailZeros = 4,
-            note = "4.981（261116）池面把 4.980 时代样本按新注册面重写，并回写未认领顶层键" +
-                "（917 = 915 + 2；378 条「多」全是 261116 新注册的全局 SAVEDATA，实测按族：" +
-                "武道大会 59 / 生活系统大修 57 / K13 口上 57 / 锻税 35 / 月虹市場 27 / 宴会 21 / " +
-                "设置·妄想族 19 / 触碰扩展 16 / 料理 16 / LMT+SKM 12 / 其它 59；" +
-                "原档侧差异仍逐条命中 SAVE_CORPUS_DRIFT，零新增；2026-12-01 取消整合露米娅 Moe茗 后重测同值）",
+            note = "4.981（261220）池面把 4.980 时代样本按新注册面重写，并回写未认领顶层键" +
+                "（1111 = 1109 + 2；较 261116 的 917 净增 194 条，主体是 261220 AI 对话补丁的" +
+                " 22 个 GLOBAL SAVEDATA 与角色/记忆维度 200→300 扩容；" +
+                "原档侧漂移逐条命中 saveCorpusDrift261220，零新增；2026-12-24 本机 261220 根实读）",
         )
     }
 

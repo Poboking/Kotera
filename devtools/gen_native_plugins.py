@@ -86,7 +86,12 @@ def validate(doc, path: Path) -> None:
         label = f"plugins[{i}]"
         if not isinstance(p, dict):
             bad(f"{label} 必须是映射")
-        missing = sorted(_PLUGIN_KEYS - set(p))
+        # constOverrides 自 2026-12-24 起可选（261220 上游把 AI 对话配置常量改 SAVEDATA 后无覆盖目标）。
+        # 空块式映射在 YAML 里解析成 None（Rust erbcc 只认块式，不认 {}），归一为空字典。
+        if p.get("constOverrides") is None:
+            p["constOverrides"] = {}
+        required = _PLUGIN_KEYS - {"constOverrides"}
+        missing = sorted(required - set(p))
         extra = sorted(set(p) - _PLUGIN_KEYS)
         if missing or extra:
             bad(f"{label} 键不匹配：缺 {missing}，多 {extra}")
@@ -122,8 +127,8 @@ def validate(doc, path: Path) -> None:
         if not isinstance(p["transportId"], str) or _TRANSPORT_ID.fullmatch(p["transportId"]) is None:
             bad(f"{label}.transportId 非法：{p['transportId']!r}")
         overrides = p["constOverrides"]
-        if not isinstance(overrides, dict) or not overrides:
-            bad(f"{label}.constOverrides 必须是非空映射")
+        if not isinstance(overrides, dict):
+            bad(f"{label}.constOverrides 必须是映射（可为空 {{}}）")
         for name, value in overrides.items():
             if not isinstance(name, str) or not name.strip():
                 bad(f"{label}.constOverrides 变量名非法：{name!r}")

@@ -1,0 +1,12 @@
+--- a/魔改内容/qol/qol_tachie.ERB
++++ b/魔改内容/qol/qol_tachie.ERB
+@@ -242,3 +242,3 @@
+         ; 新角色行，输出上一行
+         IF L_CHARA >= 0
+-            LOCALS = TOSTR(L_CHARA)
++            LOCALS '= TOSTR(L_CHARA)
+@@ -256,3 +256,3 @@
+ ; 输出最后一行
+ IF L_CHARA >= 0
+-    LOCALS = TOSTR(L_CHARA)
++    LOCALS '= TOSTR(L_CHARA)

@@ -250,9 +250,13 @@ targets:
 # 发行包里的 `resources.pak` 单文件包本移植侧不读（引擎只认磁盘树）。
 corpora:
   V4_981:
-    root_dir: eraTW4.981-261116-EAGLOV3
+    root_dir: eraTW4.981-261220-EAGLOV3
     marker_file: 'ERB/DLC/AI对话补丁/对话调用.erb'
     retired: false
+  V4_981_261116:
+    root_dir: eraTW4.981-261116-EAGLOV3
+    marker_file: 'ERB/DLC/AI对话补丁/对话调用.erb'
+    retired: true
   V4_981_261111:
     root_dir: eraTW4.981-261111-EAGLOV3
     marker_file: 'ERB/DLC/AI对话补丁/对话调用.erb'

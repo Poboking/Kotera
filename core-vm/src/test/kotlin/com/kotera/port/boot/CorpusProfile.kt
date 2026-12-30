@@ -135,9 +135,15 @@ enum class CorpusProfile(
         // als 25/20 = CSV 目录清点（与 261111 同集）；ITEM/ITEMNAME 尺寸 1200/1200；
         // 五处名字表锚与 emuera.config 族读数（103 行 / 未匹配 6 / 尾随空格 92 / MAXLOG 1500 /
         // 落条目 97）在 261116 上逐项实跑同值 —— EmueraConfigGoldenTest 2/0 + UserKeywordTablesTest 10/0。
-        nowVersion = 20261116L,
-        smokeFileCount = 4_517,
-        smokeSliceFloor = 122_200,
+        // 2026-12-24 语料换代 261116→261220（蛇版最新发行，NOW_VERSION 20261220）：
+        // 本列改钉 261220 实测值，261116 转退役留档。实测出处（2026-12-24 本机 261220 根）：
+        // NOW_VERSION=DIM.ERH:2；smoke = erbcc compileCorpus strict 读数（文件 4752 / 切片 130538，
+        // 含 73 条语料补丁；261220 新增 CHILD_ACTOR / CHILD_GROWTH_ACCELERATION DLC 与多套口上包）；
+        // 其余列（als 25/20、ITEM/ITEMNAME 1200/1200、五处名字表锚、emuera.config 103 行 /
+        // 未匹配 6 / 尾随空格 92 / MAXLOG 1500 / 落条目 97、ERD 快照 14 张）在 261220 上逐项复验同值。
+        nowVersion = 20261220L,
+        smokeFileCount = 4_752,
+        smokeSliceFloor = 130_538,
         alsPhysical = 25,
         alsLoadableSlots = 20,
         itemNameSize = 1_200,

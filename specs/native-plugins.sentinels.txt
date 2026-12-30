@@ -1,3 +1,0 @@
-ai-chat	模型API	native:ai-chat
-ai-chat	模型Key	native:settings
-ai-chat	模型名称	native:settings

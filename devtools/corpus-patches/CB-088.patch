@@ -1,0 +1,33 @@
+--- a/コマンド関連/COMF/日常系/COMF414 食事を取る.ERB
++++ b/コマンド関連/COMF/日常系/COMF414 食事を取る.ERB
+@@ -406,6 +406,17 @@
+ #DIM DYNAMIC MAXBASE_计算TSP
+ #DIM DYNAMIC MAXBASE_计算法力
+ 
++; 【CB-088】SQRT 入参必须非负（官方 Emuera 语义：负数抛 CodeEE 中止回合；引擎同口径）：
++; 语料多处对 MAXBASE:体力/气力 无下限削减（天气冰雹 -300、妊娠旧档回归、口上 -500/-1000 等），
++; 本函数直接拿上限做 SQRT ⇒ 负数必崩。这里先对本次进食角色做结构性下限修复（幂等，只动坏值），
++; 再把计算副本统一夹到 >=0；写入侧下限与读档自愈另见 CB-038/CB-052/CB-083..087。
++MAXBASE:ARG:体力 = MAX(MAXBASE:ARG:体力, 1)
++MAXBASE:ARG:气力 = MAX(MAXBASE:ARG:气力, 1)
++MAXBASE:ARG:精力 = MAX(MAXBASE:ARG:精力, 0)
++MAXBASE:ARG:酒气 = MAX(MAXBASE:ARG:酒气, 0)
++MAXBASE:ARG:TSP = MAX(MAXBASE:ARG:TSP, 0)
++MAXBASE:ARG:法力 = MAX(MAXBASE:ARG:法力, 0)
++
+ IF ARG == MASTER && M_FLAG:永恒回归_倍率
+ 	MAXBASE_计算体力 = M_CFLAG:MASTER:记录_体力
+ 	MAXBASE_计算气力 = M_CFLAG:MASTER:记录_气力
+@@ -421,6 +432,12 @@
+ 	MAXBASE_计算TSP = MAXBASE:ARG:TSP
+ 	MAXBASE_计算法力 = MAXBASE:ARG:法力
+ ENDIF
++MAXBASE_计算体力 = MAX(MAXBASE_计算体力, 0)
++MAXBASE_计算气力 = MAX(MAXBASE_计算气力, 0)
++MAXBASE_计算精力 = MAX(MAXBASE_计算精力, 0)
++MAXBASE_计算酒气 = MAX(MAXBASE_计算酒气, 0)
++MAXBASE_计算TSP = MAX(MAXBASE_计算TSP, 0)
++MAXBASE_计算法力 = MAX(MAXBASE_计算法力, 0)
+ ;提升值, 0为永久, 1为临时
+ 
+ ;TSP回復量 = 0

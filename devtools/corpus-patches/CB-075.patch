@@ -1,0 +1,10 @@
+--- a/コマンド関連/COMF/日常系/COMF406 日記を読む.ERB
++++ b/コマンド関連/COMF/日常系/COMF406 日記を読む.ERB
+@@ -41,7 +41,6 @@
+ 		TFLAG:193 = 1
+ 	;指令終了
+ 	CASE -2
+-		TFLAG:193 = -1
+ 		RETURN 0
+ ENDSELECT
+ 

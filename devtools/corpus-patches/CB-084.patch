@@ -1,0 +1,12 @@
+--- a/DLC/WEATHERCONTROL.ERB
++++ b/DLC/WEATHERCONTROL.ERB
+@@ -573,7 +573,8 @@
+             CASE 13
+                 IF RAND:5 < 4
+                     FOR LOCAL, 0, CHARANUM
+-                        MAXBASE:LOCAL:気力 -= 300
++                        ; 【CB-084】同 CB-083：冰雹结束扣上限保底 1
++                        MAXBASE:LOCAL:気力 = MAX(MAXBASE:LOCAL:気力 - 300, 1)
+                         IF BASE:LOCAL:気力 >= MAXBASE:LOCAL:気力
+                             BASE:LOCAL:気力 = MAXBASE:LOCAL:気力
+                         ENDIF

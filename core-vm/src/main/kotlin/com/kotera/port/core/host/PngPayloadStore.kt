@@ -369,7 +369,7 @@ class MappedPngPayloadStore(
             { runnable ->
                 Thread(runnable, LANE_THREAD_NAME).apply {
                     isDaemon = true
-                    // 比 UI / VM 低一档：写盘不该跟游戏循环抢 CPU（同 ChatExecutors 口径）。
+                    // 比 UI / VM 低一档：写盘不该跟游戏循环抢 CPU（同后台 IO 池口径）。
                     priority = Thread.NORM_PRIORITY - 1
                 }
             },

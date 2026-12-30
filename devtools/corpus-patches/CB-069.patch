@@ -1,0 +1,10 @@
+--- a/コマンド関連/COMF/日常系/COMF334 杯を交わす.ERB
++++ b/コマンド関連/COMF/日常系/COMF334 杯を交わす.ERB
+@@ -62,7 +62,6 @@
+ 		LOCAL:2 = 20
+ 	;指令終了
+ 	CASE -2
+-		TFLAG:193 = -1
+ 		RETURN 0
+ ENDSELECT
+ 

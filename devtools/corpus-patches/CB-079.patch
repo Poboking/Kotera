@@ -1,0 +1,10 @@
+--- a/コマンド関連/SCOMF/SCOMF60 耳かき.ERB
++++ b/コマンド関連/SCOMF/SCOMF60 耳かき.ERB
+@@ -42,7 +42,6 @@
+ 		TFLAG:信頼度管理 = -2
+ 	;指令終了
+ 	CASE -2
+-		TFLAG:193 = -1
+ 		RETURN 0
+ ENDSELECT
+ ;先制発生時は失敗しない

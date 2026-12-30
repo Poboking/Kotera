@@ -121,9 +121,17 @@ def check_real_sync() -> None:
           str(parsed))
     check("real input has exactly one ai-chat plugin",
           [x["id"] for x in doc["plugins"]] == ["ai-chat"])
+    # 261220 上游重写后 CALLSHARP 方法面 = 18 个（AI_CONFIG/AI_TTS/对话调用 49 处调用点）。
     check("ai-chat identity pinned",
-          p["nativeMethods"] == ["ModelSet", "Chat"]
+          p["nativeMethods"] == [
+              "ModelSet", "Chat", "LastStatus", "LastError", "RegexGet", "Replace",
+              "JsonEncode", "JsonGet", "JsonCount", "HttpHeader", "HttpGet", "HttpStatus",
+              "HttpError", "HttpPostDownload", "AiKeySeal", "AiKeyUnprotect",
+              "AiKeySelfTest", "AiDefaultConfig",
+          ]
           and p["transportId"] == "openai-chat-completions", str(p))
+    check("ai-chat constOverrides retired (261220 SAVEDATA config)",
+          p["constOverrides"] == {}, str(p))
     check("ledger fields pinned",
           p["enabled"] is True and p["erbPathPrefixes"] == ["DLC/AI对话补丁/"], str(p))
 

@@ -1,65 +1,90 @@
 --- a/イベント関連/妊娠関連/PREGNANCY.ERB
 +++ b/イベント関連/妊娠関連/PREGNANCY.ERB
-@@ -394,6 +394,7 @@
- ;無自覚への処理
- @PERCIEVE(ARG)
- #DIM DADDY
-+#DIM CONST CB_PREG_MILESTONE_FLAG = 985
- 
- DADDY = CFLAG:ARG:誰の子
- 
-@@ -402,7 +403,14 @@
+@@ -402,7 +402,17 @@
  	CFLAG:ARG:産休中 = 0
  ENDIF
  
 -IF CFLAG:ARG:妊娠経過日数 == 71
-+; 【CB-038】里程碑一次性旗标：TCVAR 单槽位位掩码（bit0=30日/bit1=40日/bit2=60日/bit3=71日；
-+; 20 日档直接用 TALENT:妊娠 本身当旗标——它在本函数 20 日块置 1，BIRTH.ERB:148 / COMMON.ERB:3532 复位）。
-+; 妊娠/孵化计数低于首个里程碑时清零 ⇒ 每次妊娠从干净状态开始；已越档的旧档（迁移 TIMES 3.7、
-+; 加速器跳日、旧版本遗留）靠下面「>=N 且未置位」补触发一次 —— 原版全是 ==N 全等判断，越档即永不命中。
++; 【CB-038】里程碑一次性旗标 = CFLAG 槽位 9990 的位掩码（bit0=30 / bit1=40 / bit2=60 / bit3=71 日；
++; 20 日档直接用 TALENT:妊娠 当旗标：本函数 20 档置 1，BIRTH.ERB:148 / COMMON.ERB:3532 复位）。
++; 妊娠计数 <20 且卵生未孵化时清零 ⇒ 每次妊娠从干净状态开始；已越档的旧档（迁移 TIMES 3.7、
++; 加速器跳日、旧版本遗留）靠「>=N 且未置位」补触发一次 —— 原版全是 ==N，越档即永不命中。
++; 【2026-12-13 订正】旗标必须放持久变量：TCVAR 被引擎在每次 BEGIN TRAIN 整段清 0
++; （C# VariableEvaluator.cs:1711-1715；本移植 ProcessRuntime.kt:6363-6394），放 TCVAR 等于
++; 「每天全忘」，妊娠 >=30 日后里程碑每日重进、MAXBASE:体力 每日再扣 100/200，已把上限扣成负数，
++; 致角色列表 FREEBAR 守卫（TEMP_CHARA_LIST_BY_DT_FUNC.ERB:387-388）THROW 中止回合。
 +SIF CFLAG:ARG:妊娠経過日数 < 20 && TALENT:ARG:NESTING < 60
-+	TCVAR:ARG:CB_PREG_MILESTONE_FLAG = 0
-+IF CFLAG:ARG:妊娠経過日数 >= 71 && !GETBIT(TCVAR:ARG:CB_PREG_MILESTONE_FLAG, 3)
-+	TCVAR:ARG:CB_PREG_MILESTONE_FLAG += 8
++	CFLAG:ARG:9990 = 0
++IF CFLAG:ARG:妊娠経過日数 >= 71 && !GETBIT(CFLAG:ARG:9990, 3)
  	DRAWLINE
  	PRINTFORMW %CALLNAME:ARG%即将临产了。
  	PRINTFORMW 最好请避免激烈的行为…
-@@ -414,7 +422,8 @@
+@@ -413,8 +423,9 @@
+ 			CFLAG:ARG:産休中 = 1
  		ENDIF
  	ENDIF
++	CFLAG:ARG:9990 += 8
  		;卵生孵化进度到 60 日
 -ELSEIF (CFLAG:ARG:妊娠経過日数 == 60 || TALENT:ARG:NESTING == 60) && (!CFLAG:ARG:出産経過日 || CFLAG:ARG:出産経過日 >= CHILD_離乳)
-+ELSEIF (CFLAG:ARG:妊娠経過日数 >= 60 || TALENT:ARG:NESTING >= 60) && (!CFLAG:ARG:出産経過日 || CFLAG:ARG:出産経過日 >= CHILD_離乳) && !GETBIT(TCVAR:ARG:CB_PREG_MILESTONE_FLAG, 2)
-+	TCVAR:ARG:CB_PREG_MILESTONE_FLAG += 4
++ELSEIF (CFLAG:ARG:妊娠経過日数 >= 60 || TALENT:ARG:NESTING >= 60) && !GETBIT(CFLAG:ARG:9990, 2) && (!CFLAG:ARG:出産経過日 || CFLAG:ARG:出産経過日 >= CHILD_離乳)
  	DRAWLINE
  	IF TALENT:ARG:胸围 < 2
  		TALENT:ARG:胸围 += 1
-@@ -444,7 +453,8 @@
+@@ -444,7 +455,8 @@
  	MAXBASE:ARG:体力 -= 200
  	BASE:ARG:気力 -= 200
  	MAXBASE:ARG:気力 -= 200
 -ELSEIF CFLAG:ARG:妊娠経過日数 == 40
-+ELSEIF CFLAG:ARG:妊娠経過日数 >= 40 && !GETBIT(TCVAR:ARG:CB_PREG_MILESTONE_FLAG, 1)
-+	TCVAR:ARG:CB_PREG_MILESTONE_FLAG += 2
++	CFLAG:ARG:9990 += 4
++ELSEIF CFLAG:ARG:妊娠経過日数 >= 40 && !GETBIT(CFLAG:ARG:9990, 1)
  	DRAWLINE
  	PRINTFORML %CALLNAME:ARG%腹部的隆起变得很明显了…
  	IF ARG != MASTER && !CFLAG:ARG:無自覚妊娠 && CFLAG:ARG:産休タイプ == 1
-@@ -469,7 +479,8 @@
+@@ -467,9 +479,10 @@
+ 	MAXBASE:ARG:体力 -= 200
+ 	BASE:ARG:気力 -= 200
  	MAXBASE:ARG:気力 -= 200
- 
- 
+-
+-
 -ELSEIF CFLAG:ARG:妊娠経過日数 == 30
-+ELSEIF CFLAG:ARG:妊娠経過日数 >= 30 && !GETBIT(TCVAR:ARG:CB_PREG_MILESTONE_FLAG, 0)
-+	TCVAR:ARG:CB_PREG_MILESTONE_FLAG += 1
++	CFLAG:ARG:9990 += 2
++
++
++ELSEIF CFLAG:ARG:妊娠経過日数 >= 30 && !GETBIT(CFLAG:ARG:9990, 0)
  	DRAWLINE
  	PRINTFORML %CALLNAME:ARG%腹部的隆起还不是很明显…
  	;PRINTFORMW %CALLNAME:ARG%的身体好象进入了安定期…
-@@ -491,7 +502,7 @@
+@@ -491,7 +504,8 @@
  	MAXBASE:ARG:体力 -= 100
  	BASE:ARG:気力 -= 100
  	MAXBASE:ARG:気力 -= 100
 -ELSEIF CFLAG:ARG:妊娠経過日数 == 20
++	CFLAG:ARG:9990 += 1
 +ELSEIF CFLAG:ARG:妊娠経過日数 >= 20 && !TALENT:ARG:妊娠
  	DRAWLINE
  	PRINTFORMW %CALLNAME:ARG%的样子看起来很奇怪…
  	PRINTFORML %CALLNAME:ARG%怀上了孩子的样子
+@@ -548,6 +562,23 @@
+ 		CALL KOJO_MESSAGE_SEND("EVENT",24,ARG,4,0)
+ 	ENDIF
+ ENDIF
++
++; 【CB-038】里程碑扣减后的下限：上限 <1 会让角色列表 FREEBAR（TEMP_CHARA_LIST_BY_DT_FUNC.ERB:387-388）THROW
++CALL CB_PREG_CLAMP(ARG)
++
++@CB_PREG_CLAMP(ARG)
++; 【CB-038】只碰结构性坏值：上限 <1 抬到 1、当前值 <0 归零，正常数值一律不动，幂等。
++; 刻度取 1（而不是 CSV 基础值）是刻意的：本处只负责「扣减后不越界」，把被扣残的角色
++; 拉回 CSV 上限属于读档自愈，由 CB-052 的 @CB_PREG_MAXBASE_FIX 负责。
++SIF MAXBASE:ARG:体力 < 1
++	MAXBASE:ARG:体力 = 1
++SIF MAXBASE:ARG:気力 < 1
++	MAXBASE:ARG:気力 = 1
++SIF BASE:ARG:体力 < 0
++	BASE:ARG:体力 = 0
++SIF BASE:ARG:気力 < 0
++	BASE:ARG:気力 = 0
++RETURN
+ 
+ @MasterPregnancy
+ #DIM C_ID

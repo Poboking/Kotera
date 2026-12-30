@@ -1,0 +1,11 @@
+--- a/口上・メッセージ関連/個人口上/126 Shion [紫苑]/铃紫苑/事件系.ERB
++++ b/口上・メッセージ関連/個人口上/126 Shion [紫苑]/铃紫苑/事件系.ERB
+@@ -4608,7 +4608,7 @@
+ 	CASE 1
+ 		PRINTFORML 「哼哼……」
+ 		PRINTFORML 紫苑轻轻甩了甩长发。
+-		PRINTFORMW 「区区**调用技能名**，简单」
++		PRINTFORMW 「区区这种程度的技能，简单」
+ ENDSELECT
+ RETURN 1
+ 

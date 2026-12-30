@@ -1,0 +1,17 @@
+--- a/MOVEMENTS/物件関連/PLACE_拠点別分岐.ERB
++++ b/MOVEMENTS/物件関連/PLACE_拠点別分岐.ERB
+@@ -424,9 +424,13 @@
+ 	;待客室と隙間はスルー,0もスルー
+ 	SIF GROUPMATCH(ARG, OMANEKIBEYA(), SUKIMA(), 0)
+ 		RETURNF 0
+ 	;MAIN_MAPを対象にしていた場合はエラーを吐く
++	;【CB-045】但房间网格外的主地图地点不在此列：它们由各图属性表登记
++	;（永遠亭奥ノ院480 / 白玉楼660 等），INROOM/OUTROOF/口上文字助手等
++	;通用查询走到这里是「正常」的，交给下面的表判定；网格内
++	;（MINROOM..MAXROOM）的主地图参数才是真·调用方错误，保留原判。
+-	SIF GET_MAPID(ARG) == MAIN_MAP
++	SIF GET_MAPID(ARG) == MAIN_MAP && INRANGE(ARG, MINROOM(), MAXROOM)
+ 		THROW 判定地点位于主地图上！当前判定地点{ARG}，主地图{MAIN_MAP}
+ ENDIF
+ ;文字典数を省いた場合もエラー
+ SIF ARGS == ""

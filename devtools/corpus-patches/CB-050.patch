@@ -1,0 +1,7 @@
+--- a/口上・メッセージ関連/個人口上/030 Eiki [映姫]/映姫様/M_KOJO_K30_依頼.ERB
++++ b/口上・メッセージ関連/個人口上/030 Eiki [映姫]/映姫様/M_KOJO_K30_依頼.ERB
+@@ -1482,3 +1482,3 @@
+ 		LOCALS:0 = "无"
+ 	ENDIF
+-	LOCALS:0 = DISHNAME_TR(LOCALS:0)
++	LOCALS:0 '= DISHNAME_TR(LOCALS:0)

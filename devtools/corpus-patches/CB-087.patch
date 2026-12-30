@@ -1,0 +1,28 @@
+--- a/イベント関連/妊娠関連/出産経過.ERB
++++ b/イベント関連/妊娠関連/出産経過.ERB
+@@ -310,6 +310,25 @@
+ 	SIF BASE:LOCAL:気力 < 0
+ 		BASE:LOCAL:気力 = 0
+ NEXT
++; 【CB-087】0.2.490 回归自愈（续）：旧版 CB-038 把 MAXBASE 扣成负数期间，永恒回归的记录槽
++; 可能已把负数抄进 M_CFLAG:MASTER:记录_体力/气力/精力/法力/TSP/酒气；CB-052 只修 MAXBASE，
++; 不修记录槽则 @吃飯（永恒回归倍率生效时取记录值）与 @永恒回归_复现 仍拿到负数 ⇒
++; SQRT / LOG10 负参数中止回合。只在「已记录」时把结构性坏值拉回当前上限（或下限 0/1），
++; 非坏值一律不动、幂等；不调 CSVBASE（同 CB-052，避免无模板角色抛 CodeEE）。
++IF M_FLAG:永恒回归_已记录
++	SIF M_CFLAG:MASTER:记录_体力 < 1
++		M_CFLAG:MASTER:记录_体力 = MAX(MAXBASE:MASTER:体力, 1)
++	SIF M_CFLAG:MASTER:记录_气力 < 1
++		M_CFLAG:MASTER:记录_气力 = MAX(MAXBASE:MASTER:气力, 1)
++	SIF M_CFLAG:MASTER:记录_精力 < 0
++		M_CFLAG:MASTER:记录_精力 = MAX(MAXBASE:MASTER:精力, 0)
++	SIF M_CFLAG:MASTER:记录_法力 < 0
++		M_CFLAG:MASTER:记录_法力 = MAX(MAXBASE:MASTER:法力, 0)
++	SIF M_CFLAG:MASTER:记录_TSP < 0
++		M_CFLAG:MASTER:记录_TSP = MAX(MAXBASE:MASTER:TSP, 0)
++	SIF M_CFLAG:MASTER:记录_酒气 < 0
++		M_CFLAG:MASTER:记录_酒气 = MAX(MAXBASE:MASTER:酒气, 0)
++ENDIF
+ FOR LOCAL, 0, CHARANUM
+ 	IF CFLAG:LOCAL:子供人数 > 0
+ 		FOR COUNT, 1, MAXCHILD + 1

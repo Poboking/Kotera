@@ -1,0 +1,11 @@
+--- a/魔改内容/PRINT系/UI_Components_&_Tables.ERB
++++ b/魔改内容/PRINT系/UI_Components_&_Tables.ERB
+@@ -1243,3 +1243,8 @@
+ PRINTFORM  Lv{LV_NEXT}
++;【CB-046】条尾补级内进度数值：条总宽固定 20 字符（约187px），而 lv3→4 升级区间 300 exp、
++;lv4→5 为 500、lv5→6 为 1000，每点经验在条内只占 0~3px，肉眼不可见（玩家反馈
++;「从3级开始就看不到增长多少了」）；数值化后每回合增量精确可读，阈值语义不变。
++SIF MAX_VAL > 0
++	PRINTFORM ({VAL}/{MAX_VAL})
+ 
+ ;原本用于 Layer 系统的矩形条组件，已弃用，但保留函数接口以兼容旧内容，内部重定向到新的 HTML_RECT_BAR 实现

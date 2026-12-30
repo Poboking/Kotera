@@ -1,0 +1,13 @@
+--- a/DLC/DLC FUNCTION.ERB
++++ b/DLC/DLC FUNCTION.ERB
+@@ -586,7 +586,9 @@
+ CASE 13
+ 	IF RAND:5 < 4
+ 		FOR LOCAL, 0, CHARANUM
+-	 		MAXBASE:LOCAL:気力 -= 300
++	 		; 【CB-083】冰雹结束扣上限不得压到 1 以下（永恒回归封印后气力上限可低至 1/10/100，
++	 		; 无下限 -=300 会直接写成负数，随后 @吃飯 的 SQRT 负参数中止回合）
++	 		MAXBASE:LOCAL:気力 = MAX(MAXBASE:LOCAL:気力 - 300, 1)
+ 	 		IF BASE:LOCAL:気力 >= MAXBASE:LOCAL:気力
+ 	 		 	BASE:LOCAL:気力 = MAXBASE:LOCAL:気力
+ 	 		ENDIF

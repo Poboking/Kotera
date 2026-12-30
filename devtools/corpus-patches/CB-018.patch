@@ -1,9 +1,10 @@
 --- a/魔改内容/QOL_IMAGE.ERB
 +++ b/魔改内容/QOL_IMAGE.ERB
-@@ -27,6 +27,20 @@
+@@ -26,6 +26,18 @@
+ ;应用层
  ;=========================================================
  
- ;-------------------------------------------------
++;-------------------------------------------------
 +; [CB-018] 安卓无鼠标悬停：引擎的 srcb 实时代换（参考 Emuera ConsoleImagePart.cs
 +; DrawTo：鼠标压在 img 上时绘制 srcb 悬停帧）在触屏设备上永不触发，动态立绘
 +; （悬停帧 / 脸红效果层）对玩家永久不可见。本补丁以「当页停留时间」替代：
@@ -15,25 +16,23 @@
 +; 声明在同目录 QOL_IMAGE.ERH（补丁 CB-019）：ERB 函数外的 #DIM 原版按
 +; InvalidSharp 丢弃（ErbLoader.cs:413-423），全局用户变量只从 ERH 装载
 +; （Process.cs:309/:313），故声明不得落在本文件。
-+;-------------------------------------------------
-+
-+;-------------------------------------------------
- ; 主函数：打印立绘交互UI
  ;-------------------------------------------------
- @QOL_PRINT_TARGET_IMAGE(TARGET_LIST)
-@@ -44,6 +58,8 @@
- #DIM  DYNAMIC SYS_FLAGS
- #DIM  DYNAMIC W_100
- #DIM  DYNAMIC H_100
-+#DIM  DYNAMIC L_DYN_NOW
-+#DIM  DYNAMIC L_DYN_KEY
- 
- SIF !(TARGET_LIST || (自机立绘显示 && 自机立绘开关)) || !FLAG:画像表示
- 	RETURN RESULT
-@@ -51,6 +67,23 @@
- CALL CALC_IMAGE_PAGINATION(TARGET_LIST, PRINT_LIST, PRINT_COUNT)
- SIF PRINT_COUNT == 0
- 	RETURN RESULT
+ ; 主函数：打印立绘交互UI（旧风格输出层）
+ ; 概  述：构建目标立绘整块的 HTML 并逐行打印（题注行／立绘行／断面行／设置区），旧风格输出通道
+@@ -96,6 +108,8 @@
+ #DIM DYNAMIC SYS_FLAGS
+ #DIM DYNAMIC W_100
+ #DIM DYNAMIC H_100
++#DIM DYNAMIC L_DYN_NOW
++#DIM DYNAMIC L_DYN_KEY
+ #DIM DYNAMIC L_BUDGET
+ #DIM DYNAMIC L_COL_LIMIT
+ #DIM DYNAMIC L_COL
+@@ -121,6 +135,23 @@
+ CALL CALC_IMAGE_PAGINATION(P_TARGET_LIST, PRINT_LIST, PRINT_COUNT)
+ IF PRINT_COUNT == 0
+ 	RETURN
++ENDIF
 +
 +; [CB-018] 停留判定（全局变量声明见 QOL_IMAGE.ERH / CB-019）：新页按上一页停留时间决定——
 +; 上一页停留 >3s ⇒ 立即选定本页悬停角色；<3s ⇒ 留待未定，
@@ -50,11 +49,10 @@
 +	QOL_DYN_PAGE_START_MS = L_DYN_NOW
 +ELSEIF QOL_DYN_PAGE_DEC == -1 && L_DYN_NOW - QOL_DYN_PAGE_START_MS > 3000
 +	CALL QOL_DYN_PICK_HOVER(PRINT_LIST, PRINT_COUNT)
-+ENDIF
+ ENDIF
  
  SYS_FLAGS = GET_DEFAULT_IMAGE_FLAGS()
- 
-@@ -424,7 +457,7 @@
+@@ -548,7 +579,7 @@
  
  ;DEBUGPRINTFORML 【QOL_PrintOnanismImage】最终BASE_IMG=%BASE_IMG% SPRITECREATED={SPRITECREATED(BASE_IMG)} EFF_CNT={EFF_CNT}
  IMG_H_PX = GET_DEFAULT_IMAGE_HEIGHT(BASE_IMG)
@@ -63,7 +61,7 @@
  CALL HTML_PRINTL_PX, HTML_STR, IMG_H_PX
  
  FLAG:立绘种类 = PREV_FACE_TYPE
-@@ -729,7 +762,7 @@
+@@ -862,7 +893,7 @@
  	HTML_BLOCK '= @"<nonbutton title='%IMAGE_TITLE%'>"
  ENDIF
  
@@ -72,7 +70,7 @@
  HTML_BLOCK += GETBIT(IMG_FLAGS, 6) ? "</button>" # "</nonbutton>"
  
  ; 6. 拼接 Xray 模块（恢复基线侧边模块化拓扑；&3==1 时纵向（侧栏）独占显示；叠层方案冻结）
-@@ -877,7 +910,7 @@
+@@ -1010,7 +1041,7 @@
  	HTML_BLOCK '= @"<nonbutton title='モブ子'>"
  ENDIF
  
@@ -81,10 +79,11 @@
  HTML_BLOCK += GETBIT(IMG_FLAGS, 6) ? "</button>" # "</nonbutton>"
  
  RESULTS '= HTML_BLOCK
-@@ -919,6 +952,72 @@
+@@ -1052,6 +1083,72 @@
  RETURNF EFFECT_BUILDER_STRING
  
  ;-------------------------------------------------
++;-------------------------------------------------
 +; [CB-018] 当页悬停角色选定：结果写全局 QOL_DYN_PAGE_DEC
 +; （-1 未定 / 0 本页无角色换帧 / >0 = 选中角色 CID，声明见 CB-019）。
 +; 单角色页 50% 掷币；多角色页按好感度（CFLAG:角色ID:好感度）降序插入排序，
@@ -150,11 +149,10 @@
 +RETURN RESULT
 +
 +
-+;-------------------------------------------------
  ; 内部工具：ASSEMBLE_HTML_IMAGE_LAYERS
  ; 概  述：将一张底图和多个图层（特效/边框/蒙版）按顺序拼合成重叠的 HTML 字符串。
  ; 参  数：BASE_IMG = 底图, HOVER_IMG = 悬停图
-@@ -926,9 +1025,10 @@
+@@ -1059,9 +1156,10 @@
  ;         EFF_CNT  = 附加图层数量
  ;         MAX_H_PX = 容器最大高度 (用于计算下沉对齐的 YPOS)
  ;         SCALE    = 缩放比例
@@ -166,7 +164,7 @@
  #LOCALSIZE 1
  #LOCALSSIZE 1
  #FUNCTIONS
-@@ -939,6 +1039,7 @@
+@@ -1072,6 +1170,7 @@
  #DIM           EFF_CNT
  #DIM           MAX_H_PX
  #DIM           SCALE
@@ -174,7 +172,7 @@
  #DIMS DYNAMIC  HTML_STR
  #DIM  DYNAMIC  IMG_W_PX
  #DIM  DYNAMIC  IMG_H_PX
-@@ -960,7 +1061,13 @@
+@@ -1093,7 +1192,13 @@
  IMG_H_PX = GET_DEFAULT_IMAGE_HEIGHT(BASE_IMG, SCALE)
  Y_OFF = MAX_H_PX - IMG_H_PX
  
@@ -189,7 +187,7 @@
  FOR LOCAL, 0, EFF_CNT
  	;DEBUGPRINTFORML 【DBG】ASSEMBLE eff{LOCAL}=[%EFF_IMGS:LOCAL%] created={SPRITECREATED(EFF_IMGS:LOCAL)} hover=[%HOVER_EFF_IMGS:LOCAL%] base=[%BASE_IMG%]
  	SIF EFF_IMGS:LOCAL == "" || !SPRITECREATED(EFF_IMGS:LOCAL)
-@@ -968,7 +1075,11 @@
+@@ -1101,7 +1206,11 @@
  		
  	HTML_STR += @"<shape type='space' param='-{IMG_W_PX}px'>"
  	IF HOVER_EFF_IMGS:LOCAL != "" && SPRITECREATED(HOVER_EFF_IMGS:LOCAL)
@@ -197,7 +195,7 @@
 +		IF QOL_DYN_PAGE_DEC > 0 && QOL_DYN_PAGE_DEC == DYN_CID
 +			HTML_STR += @"<img src='%HOVER_EFF_IMGS:LOCAL%' width='{IMG_W_PX}px' height='{IMG_H_PX}px' ypos='{Y_OFF}px'>"
 +		ELSE
-+			HTML_STR += @"<img src='%EFF_IMGS:LOCAL%' srcb='%HOVER_EFF_IMGS:LOCAL%' width='{IMG_W_PX}px' height='{IMG_H_PX}px' ypos='{Y_OFF}px'>"
++					HTML_STR += @"<img src='%EFF_IMGS:LOCAL%' srcb='%HOVER_EFF_IMGS:LOCAL%' width='{IMG_W_PX}px' height='{IMG_H_PX}px' ypos='{Y_OFF}px'>"
 +		ENDIF
  	ELSE
  		HTML_STR += @"<img src='%EFF_IMGS:LOCAL%' width='{IMG_W_PX}px' height='{IMG_H_PX}px' ypos='{Y_OFF}px'>"
