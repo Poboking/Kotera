@@ -1,0 +1,11 @@
+--- a/fromEN/PREGNANCY/Add_PregnancyTypes.ERB
++++ b/fromEN/PREGNANCY/Add_PregnancyTypes.ERB
+@@ -105,7 +105,7 @@
+ 		LOCAL:1 = RESULT
+ 		SIF LOCAL:1 == 999
+ 			GOTO TOP
+-		IF INRANGE(LOCAL:1,1,CHARANUM)
++		IF INRANGE(LOCAL:1,1,CHARANUM-1)
+ 			MANUAL_CHARA_RESULT = LOCAL:1
+ 			LOCAL:1 = 1
+ 		ENDIF

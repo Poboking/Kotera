@@ -1,0 +1,11 @@
+--- a/コマンド関連/COMF/外出系/COMF697 部屋を訪ねる.ERB
++++ b/コマンド関連/COMF/外出系/COMF697 部屋を訪ねる.ERB
+@@ -53,6 +53,8 @@
+ PRINTL [999] 放弃
+ INPUT
+ SIF RESULT == 999
++	RETURN -1
++SIF RESULT < 0 || RESULT >= CHARANUM
+ 	RETURN -1
+ SIF CFLAG:RESULT:自宅位置 != CFLAG:MASTER:現在位置
+ 	RETURN -1

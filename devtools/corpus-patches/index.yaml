@@ -1481,3 +1481,373 @@ patches:
     status: 已修（补丁 CB-088，2026-12-23 玩家截图收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
     summary: CB-088 COMF414 @吃飯 入口对 MAXBASE:ARG:* 夹结构性下限 + MAXBASE_计算* 统一 MAX(…, 0) 再进 SQRT —— 直接消除「函数 SQRT：第 1 个参数 -579 为负数（吃饭 行571）」中止回合
     evidence: docs/UPSTREAM-BUG-PR.md §A A45；specs/corpus-bugs.md §1 CB-088 行；语料锚 コマンド関連/COMF/日常系/COMF414 食事を取る.ERB:384-440（@吃飯，#DIM 块 :402-407、倍率分支 :410-426、SQRT :571）；链锚 CB-076（bad == CB-076 fixed a9278852…）；C# 锚 FunctionMethodCreator.cs:4193-4212（SQRT 负参抛 CodeEE）；移植锚 PureMethods.kt:1408-1410；玩家截图 2026-12-23 0.2.490 build 34「函数 SQRT：第 1 个参数 -579 为负数（吃饭 行571）」
+  # ── CB-089..CB-124：A46 同族全语料扫描（角色下标值域守卫）。2026-12-30 自 fixcore 克隆 7ee7fa400 回收，
+  # 按 261220 发行字节重锚：bad/fixed sha 与 hunk 行号均以 261220 为准；注释/evidence 中「261116 pristine 行号」
+  # 为原始立项锚点保留。CB-094（SHOP.ERB 两处）在 261220 已被上游重写修复，撤回不入本表（见 specs/corpus-bugs.md）。
+  - id: CB-089
+    target: コマンド関連/COMF/日常系/COMF481 スカウター.ERB
+    patch: CB-089.patch
+    bad-sha256: a37dd35059f7f935b68ab08c1008496e3d6ead93577b59db4c3404591134f930
+    fixed-sha256: acb84286589c2faa361bdbe8fac95daf4c6f03fb603c58fe6e039c523c7c8dcc
+    # 病灶：261116 出包原字节（sha 7c26fd63… 与 261111 同文一致）。菜单只列同位置角色
+    # （0..CHARANUM-1）+ 999 放弃，@COM481 :16 INPUT 后只排 RESULT == 999，其余任意整数
+    # 直送 @EVALUATE_GIRLPOWER(RESULT)，函数首帧即取 %CALLNAME:ARG%（:61）抛角色位越界中止。
+    # 引擎语义：官方 INPUT 的 InputType.IntValue 只做 long.TryParse，成功即 process.InputInteger
+    # （EmueraConsole.cs:1161-1172），完全不查按钮列表/世代（世代判据只属 IntButton :1175-1196）。
+    # 481 来源机制（4.981 正证）：①输入栏/键盘手输 481（build 34 已含 12e343025 跨屏按钮世代根修，
+    # 排除 §F 那类旧屏按钮串值）；②宏/序列回放写死或早先捕获的 481（逐段提交给当前 INPUT）；
+    # ③DELCHARA 动态缩容（CharacterList.RemoveAt）使 CHARANUM 缩减后沿用旧编号。三者同源同效。
+    # 修法：999 判定后补两条 ELSEIF ——① RESULT < 0 || RESULT >= CHARANUM（标量比较不依赖短路）；
+    # ② CFLAG:RESULT:現在位置 != CFLAG:MASTER:現在位置（到达时已保证 RESULT 在域内）。命中即
+    # PRINTFORML + RETURN -1，与既有 [999] 放弃支同口径（不执行、不耗 TIME）。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-089，2026-12-25 玩家截图收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-089 @COM481 补 INPUT 值域守卫（RESULT < 0 / >= CHARANUM / 非 MASTER 同位置角色 → 提示 + RETURN -1）——域外值直送 CALLNAME:ARG 会以「角色登记编号越界」中止回合
+    evidence: docs/UPSTREAM-BUG-PR.md §A A46 / §G 同族归档；specs/corpus-bugs.md §1 CB-089 行；语料锚 コマンド関連/COMF/日常系/COMF481 スカウター.ERB:5-23（@COM481）、:51/:61（@EVALUATE_GIRLPOWER 首帧 %CALLNAME:ARG%，261116 pristine 行号）；C# 锚 EmueraConsole.cs:1161-1172（IntValue 只 TryParse 不查按钮世代，对照 IntButton :1175-1196）、VariableToken.cs:306-309（角色位越界抛 OoRCharaVarArg）、VariableToken.cs:1462（CHARANUM=CharacterList.Count）；套用双证 sha 3d59fbde…；真机 A/B 未跑已如实标注
+  - id: CB-090
+    target: fromEN/Addition/Add_Misc.ERB
+    patch: CB-090.patch
+    bad-sha256: 073890314de594b882bb75499be25ceda65770ae01e91cdb96934186281debdf
+    fixed-sha256: e494aff5360ac4c4a894d3e70bc0ca6b2c4f813f37a121c52f8b53dd5bc8c2d9
+    # 闭区间/差一上界把 RESULT == CHARANUM 判进合法支直读角色变量；合法域严格为 0 <= idx < CHARANUM（CHARANUM-1）。
+    # 2026-12-30 重锚 261220：原 3 处 hunk 的第 3 处（@Add_Ban_Dialogue）在 261220 已被上游重写为 L_INPUT 校验，仅保留前 2 处。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-090，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-090 Add_Misc 2 处角色下标 IF 把上界写成 RESULT <= CHARANUM（闭区间含 CHARANUM） → 上界改 CHARANUM-1（261116 版第 3 处 Add_Ban_Dialogue 在 261220 已由上游重写为 L_INPUT 守卫，重锚时撤出补丁）
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-090 行；语料锚（261220 hunk 行号 :850、:895；261116 版第 3 处 :970 Add_Ban_Dialogue 上游已修故不入补丁）；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-091
+    target: SHOP関連/OPTION.ERB
+    patch: CB-091.patch
+    bad-sha256: ae85b52d56165f26cd8ab145a687a3b3fff5174b3f87d29177d5b5c89232c6f6
+    fixed-sha256: 67e7a0890092d083508a38487f63187a3c1b38bcccd0f7aae472bb4f78f22b37
+    # 闭区间/差一上界把 RESULT == CHARANUM 判进合法支直读角色变量；合法域严格为 0 <= idx < CHARANUM（CHARANUM-1）。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-091，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-091 OPTION 出禁设定菜单 :748 IF RESULT <= CHARANUM 差一越界 → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-091 行；语料锚（pristine 261116 行号）SHOP関連/OPTION.ERB:748；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-092
+    target: コマンド関連/カレンダー.ERB
+    patch: CB-092.patch
+    bad-sha256: 4286fa40e8278dd6d4ba8ff75d69d047c7abc0205fb6ef5cb79f74f56895f2d4
+    fixed-sha256: b1a0c4d70d0c68238e3b1b1efacb41637fd5bb30655107e4fa8ec8801392e8e1
+    # 闭区间/差一上界把 RESULT == CHARANUM 判进合法支直读角色变量；合法域严格为 0 <= idx < CHARANUM（CHARANUM-1）。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-092，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-092 カレンダー角色查询菜单 :129 IF RESULT <= CHARANUM 差一后直读 CALLNAME:RESULT → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-092 行；语料锚（pristine 261116 行号）コマンド関連/カレンダー.ERB:129；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-093
+    target: コマンド関連/COMF/日常系/COMF421 願掛け.ERB
+    patch: CB-093.patch
+    bad-sha256: 2ae683d97ac93ae8cb079fae0bdcd43b36b060ebc1e0615ef52a4d1be8825c2e
+    fixed-sha256: 5ebdca703ba78e71c197c5b0663cdd1293420ca1c193f91c00fba94c3c32435e
+    # INPUT/派生 RESULT 未完整校验 [0, CHARANUM) 值域（或 IN RANGE 闭区间差一）即索引角色数组；补标量下界/上界守卫，短路或顺序保证不先碰角色数组。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-093，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-093 願掛け 1 处 !INRANGE 闭区间 + 2 处 RESULT <= CHARANUM 差一守卫 → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-093 行；语料锚（pristine 261116 行号）コマンド関連/COMF/日常系/COMF421 願掛け.ERB:55,126,142；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-095
+    target: DLC/DEBUG.ERB
+    patch: CB-095.patch
+    bad-sha256: 8d53c0eb39ce7e5a212669d92eb41c5f5ffc42c34c98f2b9da98969cbf0a53f0
+    fixed-sha256: 0576a1b2c75e28b7a81e91442934bd604e03938f31684067b854d1d24591ffe3
+    # INPUT/派生 RESULT 未完整校验 [0, CHARANUM) 值域（或 IN RANGE 闭区间差一）即索引角色数组；补标量下界/上界守卫，短路或顺序保证不先碰角色数组。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-095，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-095 DEBUG.ERB 2 处 INRANGE 上界 CHARANUM 闭区间差一（含 !INRANGE 后接 NAME:RESULT） → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-095 行；语料锚（pristine 261116 行号）DLC/DEBUG.ERB:42,88；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-096
+    target: DLC/自机喜好补丁.ERB
+    patch: CB-096.patch
+    bad-sha256: fafacb48e5172c921df000254a353192d200f53347693125d11c13173f6a0cca
+    fixed-sha256: 24fbb9a5ff8ee0d4805f9ee32247aa0c3d8d1eb68832eee02a436b13f6e73f75
+    # INPUT/派生 RESULT 未完整校验 [0, CHARANUM) 值域（或 IN RANGE 闭区间差一）即索引角色数组；补标量下界/上界守卫，短路或顺序保证不先碰角色数组。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-096，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-096 自机喜好补丁 :130 !INRANGE(RESULT,1,CHARANUM)||!TALENT:RESULT 差一放 CHARANUM 进 TALENT → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-096 行；语料锚（pristine 261116 行号）DLC/自机喜好补丁.ERB:130；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-097
+    target: DLC/魔法DLC/使用符咒.ERB
+    patch: CB-097.patch
+    bad-sha256: bcd4addbd45d57fe4470f25ee6c5a7d690beea3835fa79e1b1de3f4ad8ac3df0
+    fixed-sha256: 643afa22e6bc832f08d145554a49848e99c461f726389af144b570573b1d4867
+    # INPUT/派生 RESULT 未完整校验 [0, CHARANUM) 值域（或 IN RANGE 闭区间差一）即索引角色数组；补标量下界/上界守卫，短路或顺序保证不先碰角色数组。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-097，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-097 使用符咒 :31 INRANGE(TMP_ID,1,CHARANUM) 差一后读 CFLAG/CALLNAME:TMP_ID → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-097 行；语料锚（pristine 261116 行号）DLC/魔法DLC/使用符咒.ERB:31；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-098
+    target: fromEN/QOL/QoL_Roster-Stalker.ERB
+    patch: CB-098.patch
+    bad-sha256: b7214d854c288a035a81368b27858bc2ee1e5fd23cfa77394460142179cfcd59
+    fixed-sha256: e8cf809b39eaac02f96e22246b2c0b758018fd897c71c6b128425c5e5b1d100d
+    # INPUT/派生 RESULT 未完整校验 [0, CHARANUM) 值域（或 IN RANGE 闭区间差一）即索引角色数组；补标量下界/上界守卫，短路或顺序保证不先碰角色数组。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-098，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-098 QoL_Roster-Stalker :131 INRANGE(RESULT,1,CHARANUM) 差一后写 STALKED/读 TALENT → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-098 行；语料锚（pristine 261116 行号）fromEN/QOL/QoL_Roster-Stalker.ERB:131；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-099
+    target: イベント関連/デイリーイベント/DAIRY_EV5 OPPAI.ERB
+    patch: CB-099.patch
+    bad-sha256: a8b170394cf78f098a732ff8821d92cead992acf72632bd3d2ce612f1b147e2e
+    fixed-sha256: 87d80ecc145766e6ac21e8119f2e5cb7d3ba00a8342436a7b72c61da3d5430a0
+    # INPUT/派生 RESULT 未完整校验 [0, CHARANUM) 值域（或 IN RANGE 闭区间差一）即索引角色数组；补标量下界/上界守卫，短路或顺序保证不先碰角色数组。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-099，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-099 DAIRY_EV5 OPPAI 2 处 INRANGE(RESULT,0/1,CHARANUM) 闭区间差一后读 TALENT/CALLNAME → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-099 行；语料锚（pristine 261116 行号）イベント関連/デイリーイベント/DAIRY_EV5 OPPAI.ERB:130,148；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-100
+    target: イベント関連/贈り物関連/贈り物.ERB
+    patch: CB-100.patch
+    bad-sha256: 121c979c09d39724eb3d0f3215f38ebd49e78a7cc7a2ad4305db92668d57a6be
+    fixed-sha256: b03e52f3013f5c73cf3c2abc8e90b972d20b41c6259c6eeb163cf05d5f5ba92f
+    # INPUT/派生 RESULT 未完整校验 [0, CHARANUM) 值域（或 IN RANGE 闭区间差一）即索引角色数组；补标量下界/上界守卫，短路或顺序保证不先碰角色数组。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-100，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-100 贈り物 GIFT_DATE_EVENT 入参与菜单 RESULT 2 处 INRANGE 闭区间差一 → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-100 行；语料锚（pristine 261116 行号）イベント関連/贈り物関連/贈り物.ERB:738,863；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-101
+    target: コマンド関連/COMF/日常系/COMF358 他者変身.ERB
+    patch: CB-101.patch
+    bad-sha256: 7cc309b92b7816574f78ab6276b630c13de010e5f4a129c964372082723c7cfd
+    fixed-sha256: 6d7f8814aad3d9d84a8f1912945ef609165ba9dc1c839872ef502026dc76b690
+    # 链尾于 CB-073（bad-sha256 == CB-073 的 fixed-sha256）
+    # INPUT/派生 RESULT 未完整校验 [0, CHARANUM) 值域（或 IN RANGE 闭区间差一）即索引角色数组；补标量下界/上界守卫，短路或顺序保证不先碰角色数组。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-101，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-101 他者変身 :61 LOCAL=RESULT 的 !INRANGE(LOCAL,1,CHARANUM) 差一放 CHARANUM 进変化先 → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-101 行；语料锚（pristine 261116 行号）コマンド関連/COMF/日常系/COMF358 他者変身.ERB:61；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-102
+    target: コマンド関連/COMF/日常系/COMF408 邀请入住.ERB
+    patch: CB-102.patch
+    bad-sha256: 04b078136938f8667553a5e6333773212458a4e0ca35ca46ec9fb60f76c882db
+    fixed-sha256: e0b495dacfa1d7e5deb1d4f594cc212f54a342b91b285d4d139ed5f5f67dbada
+    # INPUT/派生 RESULT 未完整校验 [0, CHARANUM) 值域（或 IN RANGE 闭区间差一）即索引角色数组；补标量下界/上界守卫，短路或顺序保证不先碰角色数组。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-102，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-102 邀请入住 :44 !INRANGE(RESULT,1,CHARANUM) 差一放 CHARANUM 进 C_ID/HOME_DATA → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-102 行；语料锚（pristine 261116 行号）コマンド関連/COMF/日常系/COMF408 邀请入住.ERB:44；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-103
+    target: コマンド関連/COMF/日常系/COMF483 ムシバトル.ERB
+    patch: CB-103.patch
+    bad-sha256: 52e6f89f5ea53022146834847a78b97436fed766d752259ca6186adde4c532ec
+    fixed-sha256: de788e3d8ae391f57c3e5d4341f27c8f79c6dcfe29f77289f8df6bbc783a4f81
+    # INPUT/派生 RESULT 未完整校验 [0, CHARANUM) 值域（或 IN RANGE 闭区间差一）即索引角色数组；补标量下界/上界守卫，短路或顺序保证不先碰角色数组。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-103，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-103 ムシバトル 2 处 INRANGE(RESULT,1,CHARANUM) 差一后读 TCVAR:RESULT → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-103 行；语料锚（pristine 261116 行号）コマンド関連/COMF/日常系/COMF483 ムシバトル.ERB:295,314；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-104
+    target: コマンド関連/COMF/日常系/COMF484 スイカ割り.ERB
+    patch: CB-104.patch
+    bad-sha256: 0fab40895a29cfa2a587bbca7c081295abca522b6d8f5445cc05a1b0f84a39c3
+    fixed-sha256: 3a55ea2985ce982eeaea2fc4d898c5fef389696598035947dfd789acfc219b49
+    # INPUT/派生 RESULT 未完整校验 [0, CHARANUM) 值域（或 IN RANGE 闭区间差一）即索引角色数组；补标量下界/上界守卫，短路或顺序保证不先碰角色数组。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-104，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-104 スイカ割り :278 INRANGE(RESULT,1,CHARANUM) 差一后读 TCVAR:RESULT → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-104 行；语料锚（pristine 261116 行号）コマンド関連/COMF/日常系/COMF484 スイカ割り.ERB:278；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-105
+    target: コマンド関連/COMF/日常系/COMF490 アイテム.ERB
+    patch: CB-105.patch
+    bad-sha256: 4c26ad4f42c1f23b9351b1d018fe390590407d44edc8eb8cf0c516d486433669
+    fixed-sha256: 40944ed63a54de900a4424ff0c2ab9da5662ca450ab7cc8715c5da524a8190f7
+    # INPUT/派生 RESULT 未完整校验 [0, CHARANUM) 值域（或 IN RANGE 闭区间差一）即索引角色数组；补标量下界/上界守卫，短路或顺序保证不先碰角色数组。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-105，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-105 COMF490 体目当て解除支 RESULT 零上/下界守卫直读 CFLAG:RESULT + SET_MIRADA 闭区间差一 → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-105 行；语料锚（pristine 261116 行号）コマンド関連/COMF/日常系/COMF490 アイテム.ERB:636,844；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-106
+    target: fromEN/PREGNANCY/Add_PregnancyTypes.ERB
+    patch: CB-106.patch
+    bad-sha256: 3d417e2f97a9356f66de74c5bd9b84b6da899edefaab48c1d85a398566edf98d
+    fixed-sha256: b1f79b8b42aa3855cbdc262c1f191f33a606fc1d66d5ad160f04839e6cf2f3e8
+    # INPUT/派生 RESULT 未完整校验 [0, CHARANUM) 值域（或 IN RANGE 闭区间差一）即索引角色数组；补标量下界/上界守卫，短路或顺序保证不先碰角色数组。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-106，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-106 Add_PregnancyTypes :108 INRANGE(LOCAL:1,1,CHARANUM) 差一后索引角色变量 → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-106 行；语料锚（pristine 261116 行号）fromEN/PREGNANCY/Add_PregnancyTypes.ERB:108；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-107
+    target: 口上・メッセージ関連/EVENT_MESSAGE_COM400.ERB
+    patch: CB-107.patch
+    bad-sha256: 6ac7285e4eb55188fa224bab7ba9137ba5dce39b2abc48980472fc4cbe062459
+    fixed-sha256: 7854e11b230a985c4366fe6c53517099790b6c66855368bef0ea643c971df1fe
+    # INPUT/派生 RESULT 未完整校验 [0, CHARANUM) 值域（或 IN RANGE 闭区间差一）即索引角色数组；补标量下界/上界守卫，短路或顺序保证不先碰角色数组。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-107，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-107 EVENT_MESSAGE_COM400 :798 FLAG:祈愿内容 的 INRANGE 上界 CHARANUM 差一直接索引 CFLAG/CALLNAME → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-107 行；语料锚（pristine 261116 行号）口上・メッセージ関連/EVENT_MESSAGE_COM400.ERB:798；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-108
+    target: コマンド関連/COMF/日常系/COMF451 オナニー.ERB
+    patch: CB-108.patch
+    bad-sha256: cf0b18ee3fd0e59e3e7eec030976c4f141c2612edadd10420e3677aa72cc54ed
+    fixed-sha256: ac2549db082552ab07e408c114fffff105dd53db469f4d9d99084d43ee3bc17e
+    # CASE x TO CHARANUM 为闭区间（CaseExpression.cs:50）含 CHARANUM；INRANGE 同为闭区间（Creator.Method.cs:5542），上界改 CHARANUM - 1。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-108，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-108 オナニー CASE 1 TO CHARANUM 闭区间 + 3 处 INRANGE(C_ID,1,CHARANUM) 差一后读 CALLNAME:C_ID → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-108 行；语料锚（pristine 261116 行号）コマンド関連/COMF/日常系/COMF451 オナニー.ERB:33,71,78,126；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-109
+    target: fromEN/DEBUG/DEBUG_MENU.ERB
+    patch: CB-109.patch
+    bad-sha256: 966c55fc10590c59e9733a22c3127a409a22e1ccac67d635cc5d08e5b8b208a5
+    fixed-sha256: 40457c4377ea56b39604b4b02bc27d3dd12981f2ff53c757e03cc97947413a0b
+    # CASE x TO CHARANUM 为闭区间（CaseExpression.cs:50）含 CHARANUM；INRANGE 同为闭区间（Creator.Method.cs:5542），上界改 CHARANUM - 1。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-109，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-109 DEBUG_MENU :1275 CASE 0 TO CHARANUM 闭区间把 RESULT==CHARANUM 写进 DEBUG_TARGET → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-109 行；语料锚（pristine 261116 行号）fromEN/DEBUG/DEBUG_MENU.ERB:1275；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-110
+    target: DLC/MOVINGHOME_WISH/搬家愿望.ERB
+    patch: CB-110.patch
+    bad-sha256: 579d55240c2e1d4289433aa37a59c0e6d0fda4ace0277e40d4866bd253ddbfeb
+    fixed-sha256: bf3d2e06c3dee1f77815df561278069274d8caf0d910eaff984f9f192b881fc2
+    # CASE x TO CHARANUM 为闭区间（CaseExpression.cs:50）含 CHARANUM；INRANGE 同为闭区间（Creator.Method.cs:5542），上界改 CHARANUM - 1。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-110，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-110 搬家愿望 CASE 0 TO CHARANUM 差一 + MHW_WishList 定长 300 防越界（INPUT_INT < 300 短路） → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-110 行；语料锚（pristine 261116 行号）DLC/MOVINGHOME_WISH/搬家愿望.ERB:59,60；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-111
+    target: VERSION_UP.ERB
+    patch: CB-111.patch
+    bad-sha256: e8e1034fe077229f5b09cc821075837be27821e7c498c586eb78bc0a68544781
+    fixed-sha256: 1ba34b8558475a045b21be6b03031fdb3e4426b0063dc5bde96e3ea6616df4b4
+    # 链尾于 CB-015（bad-sha256 == CB-015 的 fixed-sha256）
+    # INPUT/派生 RESULT 未完整校验 [0, CHARANUM) 值域（或 IN RANGE 闭区间差一）即索引角色数组；补标量下界/上界守卫，短路或顺序保证不先碰角色数组。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-111，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-111 VERSION_UP @BUGFIX_KOIBITO INPUT 后未守下界/上界直读 TALENT:RESULT:恋人 → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-111 行；语料锚（pristine 261116 行号）VERSION_UP.ERB:331；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-112
+    target: fromEN/NEW_UPDATE/UPDATE_VERSIONBASED/VERSION_UP.ERB
+    patch: CB-112.patch
+    bad-sha256: 8bdb6c243a286a71e27fbaed27b151e865a7cb31e42b1c243db66c510540a3aa
+    fixed-sha256: 12aa95b78f9b81e93ebf518001d7293dcd0ed4b6036bf6205973f686079ee44b
+    # INPUT/派生 RESULT 未完整校验 [0, CHARANUM) 值域（或 IN RANGE 闭区间差一）即索引角色数组；补标量下界/上界守卫，短路或顺序保证不先碰角色数组。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-112，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-112 NEW_UPDATE VERSION_UP 同名 BUGFIX_KOIBITO INPUT 后未守卫直读 TALENT:RESULT → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-112 行；语料锚（pristine 261116 行号）fromEN/NEW_UPDATE/UPDATE_VERSIONBASED/VERSION_UP.ERB:64；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-113
+    target: DLC/GETINFODLC.ERB
+    patch: CB-113.patch
+    bad-sha256: 63646b37b31b8b1d77653c1cbe509e7b408b7dfbd9a80a0ccc50ef12045cfa29
+    fixed-sha256: fdff42f6577bfc16bef9a27a80f9690bf92744d96f7e47bde310ee460a5a391f
+    # 链尾于 CB-085（bad-sha256 == CB-085 的 fixed-sha256）
+    # INPUT/派生 RESULT 未完整校验 [0, CHARANUM) 值域（或 IN RANGE 闭区间差一）即索引角色数组；补标量下界/上界守卫，短路或顺序保证不先碰角色数组。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-113，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-113 GETINFODLC 角色重置 INPUT 只守 RESULT >= CHARANUM 漏负数，负下标直读 TALENT:RESULT → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-113 行；语料锚（pristine 261116 行号）DLC/GETINFODLC.ERB:122；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-114
+    target: MOVEMENTS/物件関連/MAP_MANAGE.ERB
+    patch: CB-114.patch
+    bad-sha256: ec5af710f28b79a3f224419c3a917fa5e81e2d1777b0384bde761718911bf7bb
+    fixed-sha256: 9511599d3bfd4d6c4e1bf04bc6a48b9309b04039f7c061514dd241434d4e5bec
+    # INPUT/派生 RESULT 未完整校验 [0, CHARANUM) 值域（或 IN RANGE 闭区间差一）即索引角色数组；补标量下界/上界守卫，短路或顺序保证不先碰角色数组。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-114，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-114 MAP_MANAGE 引越菜单 ELSEIF RESULT < CHARANUM 漏负数守卫直读 CFLAG:RESULT → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-114 行；语料锚（pristine 261116 行号）MOVEMENTS/物件関連/MAP_MANAGE.ERB:395；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-115
+    target: fromEN/NEW_UPDATE/UPDATE_MAIN.ERB
+    patch: CB-115.patch
+    bad-sha256: 21eeb8560de8b26ed74a0237c852d64899a6939b2460d6741dba0d74df9baa99
+    fixed-sha256: d50d18aa47d1dd32468fae7164189081c66a11ed813ae40fca7bc6760cc0de14
+    # INPUT/派生 RESULT 未完整校验 [0, CHARANUM) 值域（或 IN RANGE 闭区间差一）即索引角色数组；补标量下界/上界守卫，短路或顺序保证不先碰角色数组。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-115，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-115 UPDATE_MAIN 两处 INPUT 消费（重置菜单固定长 200 数组 + 口上选择 CFLAG:RESULT）与打印循环 %CALLNAME:LOOP_INDEX% 缺完整值域守卫 → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-115 行；语料锚（pristine 261116 行号）fromEN/NEW_UPDATE/UPDATE_MAIN.ERB:882,890,1566；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-116
+    target: コマンド関連/COMF/外出系/COMF697 部屋を訪ねる.ERB
+    patch: CB-116.patch
+    bad-sha256: cc02c51d3d95427993b3f227679d5601d15dc7fb8c8b7cef9a6c1a0c5aede1f5
+    fixed-sha256: e8b2ad79fef03071215365579ca6b11e9a13310d6f271a74721f518876800b4a
+    # INPUT/派生 RESULT 未完整校验 [0, CHARANUM) 值域（或 IN RANGE 闭区间差一）即索引角色数组；补标量下界/上界守卫，短路或顺序保证不先碰角色数组。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-116，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-116 COM697 部屋を訪ねる INPUT 只排 999，域外 RESULT 直读 CFLAG:RESULT:自宅位置 → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-116 行；语料锚（pristine 261116 行号）コマンド関連/COMF/外出系/COMF697 部屋を訪ねる.ERB:57；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-117
+    target: SHOP関連/SHOP_住環境設定.ERB
+    patch: CB-117.patch
+    bad-sha256: 5a20b5a5d6874b5b075cc27afb2d00a0001589d22ef635c076f72104a054fd43
+    fixed-sha256: a519f5f98ef91ba23072a23ce27284cc5fbb07cd77fc57e5750d27fc293f8b76
+    # INPUT/派生 RESULT 未完整校验 [0, CHARANUM) 值域（或 IN RANGE 闭区间差一）即索引角色数组；补标量下界/上界守卫，短路或顺序保证不先碰角色数组。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-117，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-117 住環境設定 自動縁結び闭区间差一 + 恋慕ルーム INPUT 域外值在首个索引分支前越界读 CFLAG:RESULT → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-117 行；语料锚（pristine 261116 行号）SHOP関連/SHOP_住環境設定.ERB:138,353；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-118
+    target: NEWGAME/NEWGAME_UTILS.ERB
+    patch: CB-118.patch
+    bad-sha256: 26db826b59b15646a8f832107da3ce6a145944f37655e963c89d16649902c7c6
+    fixed-sha256: c9ab4140dde1cc9e44c845d56f57c07597d0e08e4a6c64799059c827fc4b9fcb
+    # 链尾于 CB-011（bad-sha256 == CB-011 的 fixed-sha256）
+    # #FUNCTION IS_NAMED 体内直接读 TALENT:ARG/CFLAG:ARG；在函数入口一处加 ARG < 0 || ARG >= CHARANUM 根修覆盖全部调用点。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-118，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-118 @IS_NAMED 首参零值域守卫（本体直接读 TALENT:ARG/CFLAG:ARG），一处根修覆盖 ASK_CALLNAME、NEWGAME_MAKE、強くて特典、NEWGAME_VIRGINITY 全部调用方 → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-118 行；语料锚（pristine 261116 行号）NEWGAME/NEWGAME_UTILS.ERB:31；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-119
+    target: 口上・メッセージ関連/個人口上/038 Koishi [こいし]/古明地恋_试制口上v0.053/一般/M_KOJO_K38_514_初期处理.ERB
+    patch: CB-119.patch
+    bad-sha256: bf32b041b2d46e4267d5b772fed8931b9e42330eba7f286e5647bcd3677b4c8d
+    fixed-sha256: 9531b4b15c50fb6d366654dcac270cd8e3ca366671d5897e5ac2b7df952561a7
+    # INPUT/派生 RESULT 未完整校验 [0, CHARANUM) 值域（或 IN RANGE 闭区间差一）即索引角色数组；补标量下界/上界守卫，短路或顺序保证不先碰角色数组。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-119，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-119 K38 初期处理角色改造选择 INPUT 后 ELSEIF !TALENT:RESULT:恋慕 缺值域守卫 → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-119 行；语料锚（pristine 261116 行号）口上・メッセージ関連/個人口上/038 Koishi [こいし]/古明地恋_试制口上v0.053/一般/M_KOJO_K38_514_初期处理.ERB:196；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-120
+    target: 口上・メッセージ関連/個人口上/049 Satori [さとり]/古明地觉_试制口上v0.053/一般/M_KOJO_K49_310_初期处理.ERB
+    patch: CB-120.patch
+    bad-sha256: c7c2fc3cc5132ad1e333b11617e98f2853296b864206d5b5f5b5f9d5fd6a8c41
+    fixed-sha256: 15b5e3c8beb3545db9178f150edba3f69a1a07ea59c4eb0191989714c1fb0522
+    # INPUT/派生 RESULT 未完整校验 [0, CHARANUM) 值域（或 IN RANGE 闭区间差一）即索引角色数组；补标量下界/上界守卫，短路或顺序保证不先碰角色数组。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-120，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-120 K49 初期处理角色改造选择 INPUT 后 ELSEIF !TALENT:RESULT:恋慕 缺值域守卫 → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-120 行；语料锚（pristine 261116 行号）口上・メッセージ関連/個人口上/049 Satori [さとり]/古明地觉_试制口上v0.053/一般/M_KOJO_K49_310_初期处理.ERB:183；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-121
+    target: ステータス表示関連/能力表示.ERB
+    patch: CB-121.patch
+    bad-sha256: a72150bbff21686aca0ead6d8365d430cd719d90ab64b501d65f7a0ca59dec4c
+    fixed-sha256: bfb8777d4ac9d16b2fcbd172c76a0739abcbd70a4fe8d44ba7654dfc7d069c6d
+    # INPUT/派生 RESULT 未完整校验 [0, CHARANUM) 值域（或 IN RANGE 闭区间差一）即索引角色数组；补标量下界/上界守卫，短路或顺序保证不先碰角色数组。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-121，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-121 SINGLE_CHARA_STATE 菜单 RESULT-=10000（可达 1000）直读 NO:RESULT，补 RESULT < CHARANUM 与姊妹段 :1395 对齐 → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-121 行；语料锚（pristine 261116 行号）ステータス表示関連/能力表示.ERB:1214；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-122
+    target: イベント関連/APPEND_SYS.ERB
+    patch: CB-122.patch
+    bad-sha256: 787b2110730362db2ea745e9a7482521999a49658163f145abe85a6f1ba487fe
+    fixed-sha256: 911150091d9215c6fab904cc2b3362b38147fd3d6d8c28762d20bfb3ea3486a5
+    # INPUT/派生 RESULT 未完整校验 [0, CHARANUM) 值域（或 IN RANGE 闭区间差一）即索引角色数组；补标量下界/上界守卫，短路或顺序保证不先碰角色数组。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-122，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-122 APPEND_SYS :145 ELSEIF RESULT >= CHARANUM 漏负数守卫，负 RESULT 后读 LOCAL:RESULT/CALLNAME:RESULT → 补完整 [0, CHARANUM) 值域守卫 / 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-122 行；语料锚（pristine 261116 行号）イベント関連/APPEND_SYS.ERB:145；C# 锚 VariableToken.cs:306-309（角色数组位越界抛 OoRCharaVarArg）、Creator.Method.cs:5538-5543（INRANGE 闭区间）、CaseExpression.cs:48-51（CASE TO 闭区间）；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-123
+    target: 魔改内容/PRINT系/Toolkits.ERB
+    patch: CB-123.patch
+    bad-sha256: 83f0b4821dc7144c9e773b0aea8447e2ac1f70e42e0d7390561aeb02bfcff37a
+    fixed-sha256: cbbab822d8ae164ced3a67aa65a81d219578b293e148336da2b118a688d15f41
+    # 闭区间 INRANGE 上界 CHARANUM 含 CHARANUM，角色合法下标上界为 CHARANUM-1。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-123，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-123 Toolkits 口上色 CID 判断差一（被调 SET_KOJO_COLOR 内无入口守卫，姊妹函数 GET_KOJO_COLOR:78 写的就是 CHARANUM - 1） → 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-123 行；语料锚（pristine 261116 行号）魔改内容/PRINT系/Toolkits.ERB:386；C# 锚 Creator.Method.cs:5538-5543（INRANGE 闭区间）、VariableToken.cs:306-309；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-124
+    target: DLC/MY宴会.ERB
+    patch: CB-124.patch
+    bad-sha256: 0dcf25823ad600c12bf62600e9d30e565db9ed61eaf4c1c7075edc7fe0c9b227
+    fixed-sha256: 3a0cda775f94645c2366deaa0423297f3473bc2315a01256924af10b097790f5
+    # 闭区间 INRANGE 上界 CHARANUM 含 CHARANUM，角色合法下标上界为 CHARANUM-1。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-124，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
+    summary: CB-124 MY宴会 :381 INRANGE(RESULT,1,CHARANUM) 闭区间差一直写 CFLAG:RESULT:宴会参加 与 %CALLNAME:RESULT%（上游虽注释 INPUT，但全局 RESULT 残留值可达 CHARANUM） → 上界改 CHARANUM-1
+    evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-124 行；语料锚（pristine 261116 行号）DLC/MY宴会.ERB:381；C# 锚 Creator.Method.cs:5538-5543（INRANGE 闭区间）、VariableToken.cs:306-309；sim_apply 与 git apply 双证 sha 一致
+  # CB-094 撤回：SHOP関連/SHOP.ERB 两处病灶（:641 子供リスト / :832 固有料理）在 261220 已被上游重写
+  # 修复（FINDELEMENT 列表枚举 / INRANGE(RESULT, 1, CHARANUM - 1)），无补丁可发；不占 id。

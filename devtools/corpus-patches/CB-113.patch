@@ -1,0 +1,11 @@
+--- a/DLC/GETINFODLC.ERB
++++ b/DLC/GETINFODLC.ERB
+@@ -120,7 +120,7 @@
+     ELSEIF RESULT == 0
+         CALL REBUILTOUJINJIN(MASTER, LOCAL)
+     ELSE
+-        IF RESULT >= CHARANUM
++        IF RESULT < 1 || RESULT >= CHARANUM
+             PRINTFORML 检测到输入值超出角色上限
+             PRINTFORML 操作已取消，未做任何改动
+         ELSEIF TALENT:RESULT:性別 == 2

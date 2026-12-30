@@ -1,0 +1,11 @@
+--- a/コマンド関連/COMF/日常系/COMF408 邀请入住.ERB
++++ b/コマンド関連/COMF/日常系/COMF408 邀请入住.ERB
+@@ -41,7 +41,7 @@
+ 		PRINTFORML 是大卧室的床不够软吗?居然要睡大厅!!!
+ ENDIF
+ 
+-IF !INRANGE(RESULT,1,CHARANUM)
++IF !INRANGE(RESULT,1,CHARANUM-1)
+ 	RESETCOLOR
+ 	RETURN -1
+ ELSE

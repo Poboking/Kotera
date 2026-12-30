@@ -1,0 +1,20 @@
+--- a/fromEN/Addition/Add_Misc.ERB
++++ b/fromEN/Addition/Add_Misc.ERB
+@@ -847,7 +847,7 @@
+ 		DRAWLINE
+ 		PRINTL [999] - Never mind
+ 		INPUT
+-		IF RESULT >= 1 && RESULT <= CHARANUM && TALENT:RESULT:恋人
++		IF RESULT >= 1 && RESULT < CHARANUM && TALENT:RESULT:恋人
+ 			LOCAL = RESULT
+ 			LOCAL:9 = LINECOUNT
+ 			$INPUT_LOOP2
+@@ -892,7 +892,7 @@
+ 		DRAWLINE
+ 		PRINTL [999] - Never mind
+ 		INPUT
+-		IF RESULT >= 1 && RESULT <= CHARANUM && CFLAG:RESULT:弱み握り
++		IF RESULT >= 1 && RESULT < CHARANUM && CFLAG:RESULT:弱み握り
+ 			CALL IKENIE(RESULT, 14)
+ 		ELSE
+ 			RETURN -1

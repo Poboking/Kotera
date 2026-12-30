@@ -1,0 +1,19 @@
+--- a/コマンド関連/COMF/日常系/COMF481 スカウター.ERB
++++ b/コマンド関連/COMF/日常系/COMF481 スカウター.ERB
+@@ -13,6 +13,16 @@
+ PRINTFORML [999] - 放弃
+ INPUT
+ IF RESULT == 999
++	RETURN -1
++ELSEIF RESULT < 0 || RESULT >= CHARANUM
++	; 【CB-089】INPUT 只等一个整数，玩家手输 / 宏回放 / 残留值都可能落在本列表域外；
++	; 越界值直送 CALLNAME:ARG ⇒「角色数组变量"CALLNAME"…超出角色登记编号的最大范围」中止回合。
++	; 按本列表自身取值域（同位置的 0..CHARANUM-1 ∪ 999）收口，与 GETINFODLC.ERB 同口径；
++	; 非法值只放弃、不消耗时间（CHARANUM 随路人增删漂移，捕获值必须按当前登记数复核）。
++	PRINTFORML 无效的选择。
++	RETURN -1
++ELSEIF CFLAG:RESULT:現在位置 != CFLAG:MASTER:現在位置
++	PRINTFORML 那名角色现在不在这里。
+ 	RETURN -1
+ ELSE
+ 	CALL EVALUATE_GIRLPOWER(RESULT)

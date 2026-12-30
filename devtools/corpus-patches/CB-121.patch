@@ -1,0 +1,11 @@
+--- a/ステータス表示関連/能力表示.ERB
++++ b/ステータス表示関連/能力表示.ERB
+@@ -1211,7 +1211,7 @@
+ 		;switch to a mother's page when clicked
+ 		IF INRANGE(RESULT, 10000, 11000)
+ 			RESULT -= 10000
+-			IF EXISTCSV(NO:RESULT)
++			IF RESULT < CHARANUM && EXISTCSV(NO:RESULT)
+ 				PAGE = 0
+ 				C_ID = RESULT
+ 			ENDIF

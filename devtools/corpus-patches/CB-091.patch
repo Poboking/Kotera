@@ -1,0 +1,11 @@
+--- a/SHOP関連/OPTION.ERB
++++ b/SHOP関連/OPTION.ERB
+@@ -765,7 +765,7 @@
+ PRINTFORML [999] 设定结束　出禁人物：{FLAG:出禁人数}人　　[997]无剧本角色批量禁用　[998]重置
+ $LOOP
+ INPUT
+-IF RESULT >= 1 && RESULT <= CHARANUM
++IF RESULT >= 1 && RESULT < CHARANUM
+ 	IF CFLAG:RESULT:出禁 && FLAG:扮演 != RESULT
+ 		CFLAG:RESULT:出禁 = 0
+ 		SIF CFLAG:RESULT:現在位置 == CFLAG:RESULT:初期位置 && CFLAG:RESULT:睡眠

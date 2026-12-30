@@ -1,0 +1,11 @@
+--- a/口上・メッセージ関連/個人口上/049 Satori [さとり]/古明地觉_试制口上v0.053/一般/M_KOJO_K49_310_初期处理.ERB
++++ b/口上・メッセージ関連/個人口上/049 Satori [さとり]/古明地觉_试制口上v0.053/一般/M_KOJO_K49_310_初期处理.ERB
+@@ -180,7 +180,7 @@
+ IF RESULT==0
+ 	PRINTFORML 嗯哼，已经满意了吗？
+ 	PRINTFORMW 那就，返回UPDATE界面吧～
+-ELSEIF !TALENT:RESULT:恋慕
++ELSEIF RESULT < 0 || RESULT >= CHARANUM || !TALENT:RESULT:恋慕
+ 	PRINTFORML 调皮了哦，%CALLNAME:MASTER%；
+ 	PRINTFORMW 擅自做这样的事情是会变得不幸的！
+ 	PRINTFORML 嘛，再给你一次机会吧；

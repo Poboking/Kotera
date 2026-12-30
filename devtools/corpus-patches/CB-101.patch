@@ -1,0 +1,11 @@
+--- a/コマンド関連/COMF/日常系/COMF358 他者変身.ERB
++++ b/コマンド関連/COMF/日常系/COMF358 他者変身.ERB
+@@ -58,7 +58,7 @@
+ 		CFLAG:TARGET:変化先 = 0
+ 		PRINTFORML %CALLNAME%恢复了原本的样貌
+ 	;キャンセル
+-	ELSEIF !INRANGE(LOCAL,1,CHARANUM)
++	ELSEIF !INRANGE(LOCAL,1,CHARANUM-1)
+ 		$CANCEL
+ 		PRINTL 取消了
+ 		RETURN -1

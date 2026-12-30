@@ -1,0 +1,37 @@
+--- a/コマンド関連/COMF/日常系/COMF451 オナニー.ERB
++++ b/コマンド関連/COMF/日常系/COMF451 オナニー.ERB
+@@ -30,7 +30,7 @@
+ INPUT
+ C_ID = RESULT
+ SELECTCASE C_ID
+-	CASE 1 TO CHARANUM
++	CASE 1 TO CHARANUM - 1
+ 		IF 自机立绘开关
+ 			CALL PRINT_FACE_PLAYER, MASTER, "発情", "服", "", ""
+ 			PRINTFORMDW 「%TEXTR("既然如此/这样的话/果然")%...」
+@@ -68,14 +68,14 @@
+ ENDIF
+ 
+ ;魔法飞机杯
+-IF GETBIT(J飞机杯Mods, 2) && INRANGE(C_ID,1,CHARANUM)
++IF GETBIT(J飞机杯Mods, 2) && INRANGE(C_ID,1,CHARANUM-1)
+ 	PRINTL 用魔改过的飞机杯勤奋地自宅发电……
+ 	PRINTFORMW 魔法飞机杯渐渐地变化成了%CALLNAME:MASTER%想象出的%CALLNAME:C_ID%的小穴那样了！
+ 	AMT *= 4
+ ENDIF
+ 
+ ;奇迹飞机杯
+-IF GETBIT(J飞机杯Mods, 3) && INRANGE(C_ID,1,CHARANUM)
++IF GETBIT(J飞机杯Mods, 3) && INRANGE(C_ID,1,CHARANUM-1)
+ 	PRINTL 用呼唤奇迹的飞机杯勤奋地自宅发电……
+ 	PRINTFORMW 奇迹飞机杯与%CALLNAME:MASTER%想象的%CALLNAME:C_ID%的膣内连接起来了！
+ 	CALL PRINT_FACE, C_ID, "発情", "裸", ""
+@@ -123,7 +123,7 @@
+ 	ENDIF
+ 
+ 	;奇迹飞机杯
+-	IF GETBIT(J飞机杯Mods, 3) && INRANGE(C_ID,1,CHARANUM) && TFLAG:700 > 0
++	IF GETBIT(J飞机杯Mods, 3) && INRANGE(C_ID,1,CHARANUM-1) && TFLAG:700 > 0
+ 		PRINTFORML %CALLNAME:MASTER%射出的精液从飞机杯内被转移到了%CALLNAME:C_ID%的小穴里！
+ 		EX:C_ID:14 += AMT
+ 		PRINTFORMW %CALLNAME:C_ID%的小穴被灌注了{EX:C_ID:14}份量的精液……

@@ -1,0 +1,20 @@
+--- a/コマンド関連/COMF/日常系/COMF490 アイテム.ERB
++++ b/コマンド関連/COMF/日常系/COMF490 アイテム.ERB
+@@ -637,6 +637,8 @@
+ 					INPUT
+ 					IF RESULT == 999
+ 						GOTO EKISYA
++					ELSEIF RESULT < 0 || RESULT >= CHARANUM
++						GOTO EKISYA
+ 					ELSEIF CFLAG:RESULT:体目当て
+ 						PRINTFORML 「我觉得还是不要用这种道具比较好」
+ 						PRINTFORMW 易者进行了某些复杂的仪式、奇迹之石的逐渐失去了光芒、化为了飞灰
+@@ -845,7 +847,7 @@
+ DRAWLINE
+ PRINTFORML [999] 放弃
+ INPUT
+-SIF !INRANGE(RESULT,1,CHARANUM)
++SIF !INRANGE(RESULT,1,CHARANUM-1)
+ 	RETURN -1
+ SIF CFLAG:RESULT:体目当て
+ 	RETURN -1

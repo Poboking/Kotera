@@ -1,0 +1,11 @@
+--- a/NEWGAME/NEWGAME_UTILS.ERB
++++ b/NEWGAME/NEWGAME_UTILS.ERB
+@@ -28,6 +28,8 @@
+ ;-----------------------------------------------------------
+ @IS_NAMED(ARG)
+ #FUNCTION
++	SIF ARG < 0 || ARG >= CHARANUM
++		RETURNF 0
+ 	IF ARG == MASTER || TALENT:ARG:路人 || CFLAG:ARG:出禁
+ 		RETURNF 0
+ 	ENDIF

@@ -1,0 +1,11 @@
+--- a/口上・メッセージ関連/EVENT_MESSAGE_COM400.ERB
++++ b/口上・メッセージ関連/EVENT_MESSAGE_COM400.ERB
+@@ -795,7 +795,7 @@
+ RETURN 0
+ IF !TFLAG:193
+ 	PRINTFORML %CALLNAME:PLAYER%投入香火许愿能得到内裤
+-	IF INRANGE(FLAG:祈愿内容, 1, CHARANUM)
++	IF INRANGE(FLAG:祈愿内容, 1, CHARANUM - 1)
+ 		IF CFLAG:(FLAG:祈愿内容):神社在住
+ 			PRINTFORML 感觉和%CALLNAME:(FLAG:祈愿内容)%的关系加深了…
+ 		ELSE

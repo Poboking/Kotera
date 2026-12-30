@@ -1,0 +1,11 @@
+--- a/魔改内容/PRINT系/Toolkits.ERB
++++ b/魔改内容/PRINT系/Toolkits.ERB
+@@ -383,7 +383,7 @@
+ ;PRINTFORM 0=PRINT,1=PRINTL,2=PRINTW,3=PRINTPLAIN +FORM
+ #DIMS Form;默认L
+ ;\n空格换行，等效大括号多行转行；对话规范使用标点符号通常无需空格
+-IF INRANGE(CID,1,CHARANUM)
++IF INRANGE(CID,1,CHARANUM-1)
+ 	IF FLAG:口上色
+ 		CALL SET_KOJO_COLOR(CID)
+ 		Color=GETCOLOR();获取口上色

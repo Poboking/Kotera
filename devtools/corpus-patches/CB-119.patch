@@ -1,0 +1,11 @@
+--- a/口上・メッセージ関連/個人口上/038 Koishi [こいし]/古明地恋_试制口上v0.053/一般/M_KOJO_K38_514_初期处理.ERB
++++ b/口上・メッセージ関連/個人口上/038 Koishi [こいし]/古明地恋_试制口上v0.053/一般/M_KOJO_K38_514_初期处理.ERB
+@@ -193,7 +193,7 @@
+ 	PRINTFORMW 那，就这样好啦~
+ 	RESETCOLOR
+ 	RETURN 1
+-ELSEIF !TALENT:RESULT:恋慕
++ELSEIF RESULT < 0 || RESULT >= CHARANUM || !TALENT:RESULT:恋慕
+ 	PRINTFORMW 没有恋慕可是NG的哦~
+ 	GOTO SETCHARA
+ ELSE
