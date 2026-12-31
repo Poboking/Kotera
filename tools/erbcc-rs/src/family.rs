@@ -872,6 +872,25 @@ fn literal_rhs(rhs: &str) -> Option<Expr> {
     if let Some(hex) = rhs.strip_prefix("0x").or_else(|| rhs.strip_prefix("0X")) {
         return i64::from_str_radix(hex.trim(), 16).ok().map(|v| Expr::IntLiteral(v, -1, -1));
     }
+    if let Some(bin) = rhs.strip_prefix("0b").or_else(|| rhs.strip_prefix("0B")) {
+        return i64::from_str_radix(bin.trim(), 2).ok().map(|v| Expr::IntLiteral(v, -1, -1));
+    }
+    // Emuera 整数字面量支持 `1pN` 二进制指数（`1p1`=2，`1p0`=1）；DIM.ERH 的
+    // `合意_hello` / `污渍_*` 等 `#DIM CONST` 全用这种写法，漏认会导致引用点退化成
+    // 未定义变量并在运行期报 `str variable index out of range`。
+    if let Some(pos) = rhs.find(['p', 'P']) {
+        let base_text = &rhs[..pos];
+        let exp_text = &rhs[pos + 1..];
+        if !base_text.is_empty() && !base_text.contains(['.', 'e', 'E']) {
+            if let (Ok(base), Ok(exp)) = (base_text.parse::<i64>(), exp_text.parse::<i32>()) {
+                let d = base as f64 * 2f64.powi(exp);
+                if d.is_finite() && d <= 9.223372036854776e18 && d >= -9.223372036854776e18 {
+                    return Some(Expr::IntLiteral(d as i64, -1, -1));
+                }
+            }
+        }
+        return None;
+    }
     if rhs.contains('.') || rhs.contains('e') || rhs.contains('E') {
         return None;
     }

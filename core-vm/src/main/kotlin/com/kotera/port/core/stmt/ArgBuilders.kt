@@ -343,7 +343,50 @@ object ArgBuilders {
             arg.constStr = ""
             return arg
         }
-        return ExpressionArgument(list[0])
+        val term = list[0]!!
+        // PRINTFORMS 的字符串实参若在编译期已确定为字面量，可把二段 FORM 解析前移到这里：
+        // 原版运行期 CheckEscape + AnalyseFormattedString，字面量求值后是同一串，提前解析
+        // 得到 FormStringTerm/常量串，语义等价且让 Rust 内核无需运行期源码解析器也能正确
+        // 展开 `%expr%` / `{expr}`（如 INFO.ERB 的 "去%DATENAME_PLACE()%..."）。
+        if (term is StrLiteral && PrintSpec.parse(ctx.code)?.isForms == true) {
+            val escaped = checkEscapeForRuntimeForm(term.value)
+            val form = analyseFormToEol(
+                ctx.lexer, CharStream(escaped), ctx.line, trim = false,
+                ignoreTripleSymbol = ctx.lexerConfig.systemIgnoreTripleSymbol,
+            )
+            if (form.subWords.isEmpty()) {
+                val literal = StrLiteral(form.strs.joinToString(""))
+                val arg = ExpressionArgument(literal)
+                arg.isConst = true
+                arg.constStr = literal.value
+                return arg
+            }
+            return ExpressionArgument(FormStringTerm.fromLexerStrForm(form, ctx.resolver, ctx.config, ctx.line, 0))
+        }
+        return ExpressionArgument(term)
+    }
+
+    /** 与 ProcessRuntime.checkEscape 同口径：PRINTFORMS 二段 FORM 解析前的转义复原。 */
+    private fun checkEscapeForRuntimeForm(str: String): String = buildString {
+        var i = 0
+        while (i < str.length) {
+            val c = str[i]
+            if (c != '\\') {
+                append(c)
+                i++
+                continue
+            }
+            if (i + 1 >= str.length) {
+                append(c)
+                break
+            }
+            when (val n = str[i + 1]) {
+                '\\' -> append("\\\\")
+                '%', '@', '{', '}' -> append('\\').append(n)
+                else -> append("\\\\").append(n)
+            }
+            i += 2
+        }
     }
 
     /** spec: ArgumentParser.cs:1356-1387 EXPRESSION(_NULLABLE) —— 类型数组为 typeof(void)，即不做类型检查 */

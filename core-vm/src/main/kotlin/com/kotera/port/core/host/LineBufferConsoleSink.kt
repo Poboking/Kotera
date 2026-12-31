@@ -656,11 +656,27 @@ class LineBufferConsoleSink(
      * [clientWidth]、[publishedLines]、[publishedOptions] 与 [revision]，并触发 [onFramePublished]。
      * 外部内核已完成折行、段切分与按钮区间落列，本方法不再做二次排版。
      */
-    fun applyExternalFrame(newLines: List<DisplayLine>, newClientWidth: Int = clientWidth) {
+    fun applyExternalFrame(
+        newLines: List<DisplayLine>,
+        newClientWidth: Int = clientWidth,
+        generation: Long? = null,
+    ) {
         publishGateOpen = true
         gateDirty = false
         val effectiveWidth = if (newClientWidth > 0) newClientWidth else clientWidth
-        if (newLines == publishedLines && effectiveWidth == clientWidth) {
+        // 内核权威可点世代（lastButtonGeneration）：即使本页没印新按钮（如开局设定页只有
+        // INPUT 文本），它也已前移；必须用它覆盖本地值，不能让屏上保留的旧页按钮
+        // （旧世代）经 maxGen 把 lastButtonGeneration 拉回去而“复活”。
+        var generationChanged = false
+        if (generation != null) {
+            synchronized(displayLines) {
+                if (lastButtonGeneration != generation) {
+                    lastButtonGeneration = generation
+                    generationChanged = true
+                }
+            }
+        }
+        if (newLines == publishedLines && effectiveWidth == clientWidth && !generationChanged) {
             // 内容与列宽均未变（如 Rust 时间片停在冻结段内反复回读同一已发布快照帧）：
             // 不 bump revision、不触发整表折行重排与重绘，只保持 displayLines 与之一致。
             synchronized(displayLines) {
@@ -673,9 +689,11 @@ class LineBufferConsoleSink(
         }
         // 零临时分配求最大世代：旧实现 latMap 每帧新建整页按钮列表并 maxOfOrNull，纯浪费。
         var maxGen: Long? = null
-        for (line in newLines) {
-            for (b in line.buttons) {
-                if (maxGen == null || b.generation > maxGen) maxGen = b.generation
+        if (generation == null) {
+            for (line in newLines) {
+                for (b in line.buttons) {
+                    if (maxGen == null || b.generation > maxGen) maxGen = b.generation
+                }
             }
         }
         synchronized(displayLines) {
@@ -683,7 +701,11 @@ class LineBufferConsoleSink(
             displayLines.clear()
             displayLines.addAll(newLines)
             // 外部整页替换：世代随本页按钮直接更新（允许回退到更小世代，防旧世代滞留导致选项为空）。
-            if (maxGen != null) lastButtonGeneration = maxGen
+            if (generation != null) {
+                lastButtonGeneration = generation
+            } else if (maxGen != null) {
+                lastButtonGeneration = maxGen
+            }
         }
         optionsDirty = true
         publishedLines = newLines.toList()

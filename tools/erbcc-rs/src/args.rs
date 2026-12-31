@@ -143,7 +143,7 @@ fn build_inner(
             // 的空参数会被判失败而让整函数不可覆盖。
             Some(PrintKind::FormStrNullable) => form_str(code_name, arg_text, line, true, loose, cfg),
             Some(PrintKind::PrintV) => print_v(arg_text, line, loose, cfg),
-            Some(PrintKind::StrExpr) => str_expr(arg_text, line, loose, false, cfg),
+            Some(PrintKind::StrExpr) => str_expr(code_name, arg_text, line, loose, false, cfg),
             Some(PrintKind::StrNullable) => ArgBuild::Ok(BuiltArg {
                 class: "ExpressionArgument",
                 shape: "EXPRESSION",
@@ -196,7 +196,7 @@ fn build_inner(
         return print_v(arg_text, line, loose, cfg);
     }
     if matches!(arg_type, "STR_EXPRESSION" | "STR_EXPRESSION_NULLABLE") {
-        return str_expr(arg_text, line, loose, arg_type == "STR_EXPRESSION_NULLABLE", cfg);
+        return str_expr(code_name, arg_text, line, loose, arg_type == "STR_EXPRESSION_NULLABLE", cfg);
     }
     // FORM 串族（`PRINTFORM` 与 `PUTFORM`/`DATAFORM` 一类）：常量形态本批直接折 `StrLiteral`。
     if matches!(arg_type, "FORM_STR" | "FORM_STR_NULLABLE") {
@@ -1074,7 +1074,14 @@ fn print_v(text: &str, line: i32, loose: &LooseTables, cfg: &LexerConfig) -> Arg
 }
 
 /// `PRINTS` / `PRINTFORMS` 族：字符串表达式（`ArgBuilders.kt:strExpression`）。
-fn str_expr(text: &str, line: i32, loose: &LooseTables, nullable: bool, cfg: &LexerConfig) -> ArgBuild {
+fn str_expr(
+    code_name: &str,
+    text: &str,
+    line: i32,
+    loose: &LooseTables,
+    nullable: bool,
+    cfg: &LexerConfig,
+) -> ArgBuild {
     let terms = match pop_terms(text, line, loose, cfg) {
         PopTerms::Terms(v) => v,
         PopTerms::Fail => return ArgBuild::Fail,
@@ -1099,6 +1106,19 @@ fn str_expr(text: &str, line: i32, loose: &LooseTables, nullable: bool, cfg: &Le
         return ArgBuild::Fail;
     }
     let term = terms.into_iter().next().flatten();
+    // PRINTFORMS 的字符串实参若在编译期已确定为字面量，把运行期二段 FORM 解析
+    // （CheckEscape + AnalyseFormattedString）前移到编译期：求字面量是恒等变换，
+    // 结果等价且消除内核缺少运行期源码解析器的缺口（如 INFO.ERB 的
+    // "去%DATENAME_PLACE()%..." / " <桧木浴室Lv{ITEM:桧木浴室}>"）。
+    if print_kind(code_name) == Some(PrintKind::StrExpr) && code_name.contains("FORMS") {
+        if let Some(Expr::StrLiteral(value, ..)) = &term {
+            let escaped = check_escape_for_runtime_form(value);
+            let built = form_str(code_name, &escaped, line, false, loose, cfg);
+            if !matches!(built, ArgBuild::Fail) {
+                return built;
+            }
+        }
+    }
     match &term {
         Some(t) if t.operand_type() == OperandType::Str => ArgBuild::Ok(BuiltArg {
             class: "ExpressionArgument",
@@ -1111,6 +1131,34 @@ fn str_expr(text: &str, line: i32, loose: &LooseTables, nullable: bool, cfg: &Le
         }),
         _ => ArgBuild::Fail,
     }
+}
+
+/// `ProcessRuntime.checkEscape` 同口径：PRINTFORMS 运行期二段 FORM 解析前的转义复原。
+fn check_escape_for_runtime_form(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match it.next() {
+            None => {
+                out.push(c);
+                break;
+            }
+            Some('\\') => out.push_str("\\\\"),
+            Some(n @ ('%' | '@' | '{' | '}')) => {
+                out.push('\\');
+                out.push(n);
+            }
+            Some(n) => {
+                out.push_str("\\\\");
+                out.push(n);
+            }
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
