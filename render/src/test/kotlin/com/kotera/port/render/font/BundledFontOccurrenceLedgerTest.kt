@@ -24,9 +24,13 @@ class BundledFontOccurrenceLedgerTest {
      * 历史族的分母来自 261017 快照；新增族可登记自己的 [BundledFontFamily.occurrenceTotal]。
      * 2026-11-05 在 4.981 出货语料（`KOTERA_GAMEDIR/ERB`）上用 `load_corpus_freq` 重扫得
      * 108,464,789 次 / 7,953 种，与旧 manifest 逐字一致。261111 快照换代后为
-     * 109,702,765 次，小赖字体等宽使用新分母；自洽判式逐族取其登记分母，余量 1e-4。
+     * 109,702,765 次（小赖字体等宽用）；261220 语料重测为 121,312,899 次（Sarasa / Unifont 用）。
+     * 自洽判式逐族取其登记分母，余量 1e-4。
      */
     private val legacyCorpusTotal: Long = 108_464_789L
+
+    /** 261220 语料重测分母（`tools/fontsubset/build_font_pack.py` 的 `load_corpus_freq`）。 */
+    private val corpusTotal261220: Long = 121_312_899L
 
     @Test
     fun `字数覆盖不满的族缺字数读数不得为 0`() {
@@ -67,7 +71,7 @@ class BundledFontOccurrenceLedgerTest {
             assertTrue(
                 kotlin.math.abs(family.occurrenceCoverage - family.coverage) > 1e-3,
                 "${family.family} 的字数覆盖（${family.occurrenceCoverage}）与种类覆盖" +
-                    "（${family.coverage}）几乎相同 —— 这是把 4977/7956 这类种类比抄进 " +
+                    "（${family.coverage}）几乎相同 —— 这是把 4977/7963 这类种类比抄进 " +
                     "occurrenceCoverage 的形态，两个口径必须分别实测",
             )
         }
@@ -75,7 +79,9 @@ class BundledFontOccurrenceLedgerTest {
 
     @Test
     fun `历史族与新族各自使用实测语料分母`() {
-        assertEquals(legacyCorpusTotal, BundledFontFamilies.SARASA.occurrenceTotal)
+        assertEquals(corpusTotal261220, BundledFontFamilies.SARASA.occurrenceTotal)
+        assertEquals(corpusTotal261220, BundledFontFamilies.UNIFONT.occurrenceTotal)
+        assertEquals(legacyCorpusTotal, BundledFontFamilies.LXGW_WENKAI.occurrenceTotal)
         assertEquals(109_702_765L, BundledFontFamilies.XIAOLAI_MONO.occurrenceTotal)
         assertEquals(6_554, BundledFontFamilies.XIAOLAI_MONO.occurrenceMissing)
     }
@@ -84,8 +90,8 @@ class BundledFontOccurrenceLedgerTest {
     @Test
     fun `美咲的字数账面是实测值而不是种类比`() {
         val misaki = BundledFontFamilies.MISAKI
-        assertEquals(4977, misaki.coverageHit, "种类覆盖实测 4977/7956（4.981 语料闭包）")
-        assertEquals(0.6255656, misaki.coverage, 1e-6, "种类覆盖 = 62.56%，它不是字数覆盖")
+        assertEquals(4977, misaki.coverageHit, "种类覆盖实测 4977/7963（4.981 语料闭包 + 7 个运行时码点）")
+        assertEquals(0.6250157, misaki.coverage, 1e-6, "种类覆盖 = 62.50%，它不是字数覆盖")
         assertEquals(0.9503072, misaki.occurrenceCoverage, 1e-7, "字数覆盖实测 95.031%")
         assertEquals(5_389_921, misaki.occurrenceMissing, "缺字次数实测 5,389,921 / 108,464,789 次")
         // 排序事实：美咲的字数覆盖低于同为观感档的 Saitamaar（95.300%），

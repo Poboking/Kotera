@@ -40,6 +40,21 @@ CP932 分支的实现差异需要如实记录：Python 的 `cp932` 与 .NET 的 
 在 NEC 行表外字（U+00A5/U+2014/U+2236 等）上的映射不完全一致，本脚本用
 `errors = "strict"`，一旦真有文件落到该分支就**直接失败报错**而不是猜（见 decode_file）。
 
+## 运行时生成的字符（UNICODE 内建）
+
+ERB 里 `UNICODE(0x2584)` 这类调用在**写文件时不是文本字符**，字面扫描看不到它，但它
+渲染时确实需要一个字形。原版 `UNICODE` 是数值→字符的唯一内建
+（`reference/emuera-cs/.../FunctionMethodCreator.cs:9138`；`specs/builtin-functions.yaml:545`），
+实参为常量（`0x..` 或十进制）时结果等价于字面字符，必须并入闭包，否则子集里没有这个码点，
+渲染端回退链全落空只能画 `.notdef` 方框（判例：PALAM 的 快V/快C/快M 数值条用
+`PRINT_COLORBAR ..., UNICODE(0x2584), ...`，▄ U+2584 不在闭包 ⇒ 进度条全变空心小方框）。
+
+* 只对 `.erb` / `.erh`（会执行表达式的脚本）匹配；CSV/ERD/ALS 是数据表，不求值。
+* 实参只认常量字面量；`UNICODE(ARGS)` 这类动态实参没有静态解，不猜（出现次数不进闭包）。
+* 折出来的码点同样过 `is_non_renderable`（如 `UNICODE(0xA)` 是换行控制符，剔除）。
+* 出现次数单独记在报告「运行时生成码点」段，并标出 `runtime-only`（正文完全没出现过、
+  只靠本扫描才进闭包的那批）—— 这些就是历史漏检、最容易变成方框的码点。
+
 ## 行尾与不可渲染字符
 
 `File.ReadAllLines` 会吃掉行终止符（.NET 认 6 种：CR LF、CR、LF、U+0085、U+2028、U+2029），
@@ -60,8 +75,19 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from collections import Counter
+
+# 运行时生成字符：ERB 里的 `UNICODE(0x2584)` / `UNICODE(964)` 这类字面量实参在写文件时
+# **并不是文本里的字符**，只扫字面文本会把它们漏出闭包 —— 进度条（PALAM 的 快V/快C/快M 等，
+# `INFO.ERB` 的 `PRINT_COLORBAR ..., UNICODE(0x2584), ...`）用的 ▄ U+2584 就是这类。
+# 依据：UNICODE 是原版数值→字符的唯一内建（`reference/emuera-cs/.../FunctionMethodCreator.cs:9138`
+# 注册 `UnicodeMethod`；`specs/builtin-functions.yaml:545` name: UNICODE），实参为常量时
+# 得到的码点与字面字符等价，必须进闭包；动态实参无静态解，不猜。
+UNICODE_CALL_RE = re.compile(r"UNICODE\s*\(\s*(0x[0-9A-Fa-f]+|\d+)\s*\)", re.IGNORECASE)
+# 只有 ERB/ERH 是脚本（会执行 UNICODE 内建）；CSV/ERD/ALS 是数据/定义表，不做表达式求值。
+RUNTIME_EXTS = {".erb", ".erh"}
 
 DEFAULT_GAMEDIR = r"/nonexistent/work-root/kotera-画蛇添足版kotera4.980"
 
@@ -162,6 +188,7 @@ def assert_outside_game_dir(gamedir: str, outdir: str) -> None:
 def scan(gamedir: str):
     cps: Counter[int] = Counter()
     excluded: Counter[int] = Counter()
+    runtime_cps: Counter[int] = Counter()
     manifest: list[tuple[str, int, str, int]] = []
     enc_counts: Counter[str] = Counter()
     chkfont_lines = 0
@@ -178,9 +205,23 @@ def scan(gamedir: str):
             local[cp] += 1
             if is_non_renderable(cp):
                 excluded[cp] += 1
+        # UNICODE(常量) 是运行时生成的字符，正文里没有这个字形：把常量实参折成码点并入闭包。
+        # 只对 .erb/.erh 做；动态实参无静态解，不猜。控制符（如 UNICODE(0xA)）按既有口径剔除。
+        if os.path.splitext(rel)[1].lower() in RUNTIME_EXTS:
+            for mt in UNICODE_CALL_RE.finditer(text):
+                cp = int(mt.group(1), 0)
+                if cp < 0 or cp > 0x10FFFF:
+                    continue
+                if is_non_renderable(cp):
+                    excluded[cp] += 1
+                    continue
+                runtime_cps[cp] += 1
         cps.update(local)
         manifest.append((rel, len(text.encode("utf-8")), enc, len(local)))
-    return nfiles, cps, excluded, enc_counts, manifest, chkfont_lines
+    # 运行时生成码点计入闭包；其出现次数并入 cps 便于 codepoints-observed 对账
+    literal_cps = set(cps)
+    cps.update(runtime_cps)
+    return nfiles, cps, excluded, enc_counts, manifest, chkfont_lines, runtime_cps, literal_cps
 
 
 def grid_cell(cp: int) -> int:
@@ -218,8 +259,9 @@ def main(argv=None) -> int:
     assert_outside_game_dir(gamedir, outdir)
     os.makedirs(outdir, exist_ok=True)
 
-    nfiles, cps, excluded, enc_counts, manifest, chkfont_lines = scan(gamedir)
+    nfiles, cps, excluded, enc_counts, manifest, chkfont_lines, runtime_cps, literal_cps = scan(gamedir)
     required = sorted(cp for cp in cps if not is_non_renderable(cp))
+    runtime_only = sorted(cp for cp in runtime_cps if cp not in literal_cps)
 
     cp_lines = [fmt_cp(cp) for cp in required]
     write_lines(os.path.join(outdir, "required-codepoints.txt"), cp_lines)
@@ -235,6 +277,15 @@ def main(argv=None) -> int:
     report.append("codepoints-observed   : %d" % len(cps))
     report.append("codepoints-required   : %d" % len(required))
     report.append("codepoints-excluded   : %d" % len(excluded))
+    report.append("")
+    report.append("## 运行时生成码点（ERB 的 UNICODE(常量) 实参，只出现在字面量里，正文没有该字形）")
+    report.append("  依据：UNICODE 是原版数值→字符内建（FunctionMethodCreator.cs:9138；builtin-functions.yaml:545）；")
+    report.append("  只扫 .erb/.erh 且实参为常量（0x.. 或十进制）；动态实参无法静态求值，不猜。")
+    report.append("  运行时码点数=%d  其中正文完全未出现（runtime-only，必须靠本扫描补进闭包）=%d"
+                  % (len(runtime_cps), len(runtime_only)))
+    for cp in sorted(runtime_cps):
+        tag = "runtime-only" if cp in runtime_only else "also-in-text"
+        report.append("  %s  UNICODE-calls=%d  (%s)" % (fmt_cp(cp), runtime_cps[cp], tag))
     report.append("")
     report.append("## 剔除的非渲染码点（出现次数为全语料累计）")
     for cp in sorted(excluded):

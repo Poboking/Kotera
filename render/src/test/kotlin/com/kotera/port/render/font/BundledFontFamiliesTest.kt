@@ -222,16 +222,17 @@ class BundledFontFamiliesTest {
         // 与 render/src/main/resources/fonts/font-pack-manifest.txt 的 coverage /
         // occurrence-coverage 行同值。改字体子集后三处（manifest / 本表 / 这里）一起改，
         // 否则设置页显示的覆盖率会骗人。
-        // 2026-11-05，4.981 语料重扫（闭包 7956 码点，分母 108,464,789 次）
+        // 2026-11-05，4.981 语料重扫（闭包 7956 码点，分母 108,464,789 次）；
+        // 后补 7 个 UNICODE 运行时码点，闭包 7963；Sarasa/Unifont 按 261220 语料重测（分母 121,312,899 次）
         val expected = mapOf(
-            "sarasa" to (7880 to 1056),
+            "sarasa" to (7887 to 1313),
             "umeplus" to (5781 to 3531387),
             "lxgw" to (7651 to 42354),
             "maple" to (7213 to 887528),
             "xiaolai" to (7637 to 6554),
             "fusion" to (7136 to 89992),
             "ark" to (7146 to 526038),
-            "unifont" to (7909 to 495),
+            "unifont" to (7916 to 527),
             "saitamaar" to (5169 to 5098238),
             "misaki" to (4977 to 5389921),
         )

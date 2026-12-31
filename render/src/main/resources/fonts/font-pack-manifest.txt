@@ -1,20 +1,20 @@
 # 随包像素字体包 —— 复现凭据（build_font_pack.py 生成，勿手改）
 # fonttools 4.67.0
-# required-codepoints.txt sha256 7d3783e55ad804fe8519e192bdf54f1a1bd2787cda6e22f744062ba25dbd3bc1
+# required-codepoints.txt sha256 98d2bea1ac48f5b1e4d8047b7942e8971e4f3900f528d9fdef4d35a1a2d534f0
 
 [sarasa]
 family = Sarasa Mono SC
 source = npm @be5invis/sarasa-gothic-sc 0.36.0 → package/sarasa-mono-sc-regular.ttf（OFL-1.1）
 source-sha256 = 00c49d6963436952332c69fee313495851f3579f2346769b049947220dba36d7
 unitsPerEm = 1000
-coverage = 7880/7956 (99.04%), miss 76
+coverage = 7887/7963 (99.05%), miss 76
 subset = sarasa-mono-sc-subset.ttf
-subset-sha256 = 445e30d81cd8611e33bada8d541807041910e2261d763809e2ad6f04784c0ffe
-subset-bytes = 4229868
+subset-sha256 = c458d70ecf1ca9f6379ecfeae1c9c9e920ec692a9a8c13bb3f11367d85e8df40
+subset-bytes = 4230704
 sidecar = sarasa-mono-sc-advance.txt
-sidecar-sha256 = 761ba7899bd1ffd3dcba4e97c6aefa8394e3d3605d0fb90153c39872aaa572ec
-occurrence-coverage = 99.999% (108463733/108464789 次), miss 1056
-advance-top = [(1000, 7163), (500, 631), (0, 91)]
+sidecar-sha256 = 33c27a9819ecebfb8d22a306808b1302727b7bbb0c93fc757247942c3c4ccdd0
+occurrence-coverage = 99.999% (121311586/121312899 次), miss 1313
+advance-top = [(1000, 7164), (500, 637), (0, 91)]
 
 [lxgw]
 family = Kotera WenKai Mono
@@ -91,11 +91,11 @@ family = Unifont
 source = npm @fontpkg/unifont 15.0.1 → package/unifont-15.0.01.ttf（OFL-1.1 / GPLv2+FE）
 source-sha256 = 299459bc34e915b1c18dd38677739f41d0b2a6d79b93f480cd157ef24da675ab
 unitsPerEm = 1024
-coverage = 7909/7956 (99.41%), miss 47
+coverage = 7916/7963 (99.41%), miss 47
 subset = unifont-subset.ttf
-subset-sha256 = 8fe7d8c602ccd93386319c0e9c0bb204df3a90758d0f48b988221f2fc61b5633
-subset-bytes = 1835464
+subset-sha256 = cc6d68f3c4ed75931d9e13a0906f4d6fef6966e9881acd59babade001f31004d
+subset-bytes = 1836244
 sidecar = unifont-advance.txt
-sidecar-sha256 = c9588c235d9f9b05e67b6dc4dea5bcbfc91b401e101469834ebdc208c1018e9a
-occurrence-coverage = 100.000% (108464294/108464789 次), miss 495
-advance-top = [(1024, 7131), (512, 694), (0, 91)]
+sidecar-sha256 = 9a9fd3661ea66cd5b3c9133f42eeb9145cc1c72cbf3d583510cb0855972e082e
+occurrence-coverage = 100.000% (121312372/121312899 次), miss 527
+advance-top = [(1024, 7132), (512, 700), (0, 91)]

@@ -13,9 +13,9 @@ package com.kotera.port.render.font
  * @property designPx 源字体的设计点阵尺寸（12 = 12px 点阵；16 = 16px 点阵）。
  *   轮廓族（Sarasa / 霞鹜文楷 / Maple）没有点阵档，登记 18 = 原版正文的实际像素字号
  *   （`ConfigData.cs:66`）。只作溯源信息，渲染字号仍由 [com.kotera.port.render.glyph.CellMetrics] 决定。
- * @property coverageHit 该子集对 `tools/fontsubset/required-codepoints.txt`（7956 码点，由
- *   4.981 出货语料重扫）的命中数
- * @property coverageTotal 闭包总码点数（= 7956）
+ * @property coverageHit 该子集对 `tools/fontsubset/required-codepoints.txt`（7963 码点，由
+ *   4.981 出货语料重扫 + 7 个 UNICODE 运行时码点）的命中数
+ * @property coverageTotal 闭包总码点数（= 7963）
  * @property occurrenceCoverage 按**语料实际出现次数**加权的覆盖率（0..1）。
  *   这是「读起来卡不卡」的真读数 —— 种类覆盖会骗人（见类文档），**两者是两个数**：
  *   本值必须是 `tools/fontsubset/build_font_pack.py` 的 `load_corpus_freq` × 该族 cmap
@@ -82,24 +82,25 @@ data class BundledFontFamily(
  * 判据是**三条**：语料码点闭包的**种类**覆盖、按语料**实际出现次数**加权的覆盖
  * （后者才是「读起来卡不卡」）、以及 **advance 是否严格 1:2**（布局侧 `Grid` 的格数口径，
  * PC 基准 199 列 = `EmueraConsole.cs:3255` 的 `GetByteCount`）。逐字体实测
- * （2026-11-05，4.981 出货语料，闭包 7956 码点 / 总出现 108,464,789 次）：
+ * （2026-11-05，4.981 出货语料；闭包随后补入 7 个 `UNICODE()` 运行时码点，7956 -> 7963，
+ * 种类覆盖按新分母 7963 重算；字数覆盖仍按各族登记的快照分母）：
  *
  * | 字体 | 许可 | upem | 种类覆盖 | 字数覆盖 | advance 主体 | 结论 |
  * |---|---|---|---|---|---|---|
- * | **Sarasa Mono SC** | OFL-1.1 | 1000 | 7880/7956 = 99.04% | **99.999%** | 500 : 1000 | **默认**（原版黑体替身） |
- * | **霞鹜文楷等宽** | OFL-1.1（RFN，子集已改名） | 1000 | 7651/7956 = 96.17% | 99.961% | 500 : 1000 | 备选（楷体观感） |
- * | **Maple Mono CN** | OFL-1.1 | 1000 | 7213/7956 = 90.66% | 99.182% | 600 : 1200 | 备选（圆润等宽） |
- * | **小赖字体等宽** | OFL-1.1（RFN，子集已改名） | 1000 | 7637/7956 = 95.99% | 99.994% | 500 : 1000 | 备选（手写圆润） |
- * | **Unifont 15.0.01** | OFL-1.1 / GPLv2+FE | 1024 | 7909/7956 = 99.41% | **100.000%** | 512 : 1024 | **兜底族**（只差 47 个码点） |
- * | **Fusion Pixel 12px** | OFL-1.1 | 1200 | 7136/7956 = 89.69% | 99.917% | 600 : 1200 | 备选（像素） |
- * | Ark Pixel 12px | OFL-1.1 | 1200 | 7146/7956 = 89.82% | 99.515% | 600 : 1200 | 备选（像素，点字更全） |
- * | **Saitamaar** | 公有领域 | 1280 | 5169/7956 = 64.97% | 95.300% | 比例 | 字符画族（`SETFONT "Saitamaar"`） |
- * | **MisakiGothic** | 自由使用（門真なむ） | 2048 | 4977/7956 = 62.56% | 95.031% | 严格 1:2 | 观感档 |
- * | **UmePlus Gothic** | 梅フォント / M+ 许可（可再配布） | 4096 | 5781/7956 = 72.66% | 96.550%※ | 2048 : 4096 | `ＭＳ ゴシック` 同格宽替身（eratk 默认） |
+ * | **Sarasa Mono SC** | OFL-1.1 | 1000 | 7887/7963 = 99.05% | **99.999%** | 500 : 1000 | **默认**（原版黑体替身） |
+ * | **霞鹜文楷等宽** | OFL-1.1（RFN，子集已改名） | 1000 | 7651/7963 = 96.08% | 99.961% | 500 : 1000 | 备选（楷体观感） |
+ * | **Maple Mono CN** | OFL-1.1 | 1000 | 7213/7963 = 90.58% | 99.182% | 600 : 1200 | 备选（圆润等宽） |
+ * | **小赖字体等宽** | OFL-1.1（RFN，子集已改名） | 1000 | 7637/7963 = 95.91% | 99.994% | 500 : 1000 | 备选（手写圆润） |
+ * | **Unifont 15.0.01** | OFL-1.1 / GPLv2+FE | 1024 | 7916/7963 = 99.41% | **100.000%** | 512 : 1024 | **兜底族**（只差 47 个码点） |
+ * | **Fusion Pixel 12px** | OFL-1.1 | 1200 | 7136/7963 = 89.61% | 99.917% | 600 : 1200 | 备选（像素） |
+ * | Ark Pixel 12px | OFL-1.1 | 1200 | 7146/7963 = 89.74% | 99.515% | 600 : 1200 | 备选（像素，点字更全） |
+ * | **Saitamaar** | 公有领域 | 1280 | 5169/7963 = 64.91% | 95.300% | 比例 | 字符画族（`SETFONT "Saitamaar"`） |
+ * | **MisakiGothic** | 自由使用（門真なむ） | 2048 | 4977/7963 = 62.50% | 95.031% | 严格 1:2 | 观感档 |
+ * | **UmePlus Gothic** | 梅フォント / M+ 许可（可再配布） | 4096 | 5781/7963 = 72.56% | 96.550%※ | 2048 : 4096 | `ＭＳ ゴシック` 同格宽替身（eratk 默认） |
  *
  * ※ UmePlus Gothic 的字段数覆盖是在本机 4.981-261017 语料树（`KOTERA_GAMEDIR/ERB`，
  * 102,356,589 次 / 7,929 种）实测的，按 `BundledFontFamily.occurrenceTotal` 逐族登记新分母
- * （其余九族仍是 261017 快照旧扫描口径的 108,464,789 次），不混算。
+ * （Sarasa 与 Unifont 按 261220 语料重测，分母 121,312,899；其余族仍按各自登记的快照分母），不混算。
  *
  * ## 每游戏的默认族（SHELL-PROFILE `defaultFont`）
  *
@@ -124,8 +125,10 @@ data class BundledFontFamily(
  * ```
  *
  * 判据是 `Paint.hasGlyph`（API 23+；minSdk 21 时整链退化为选中族 + 系统回退）。
- * 整链只含随包族 ⇒ 同一份 APK 在任何机器上缺字表现一致；Unifont 覆盖 7909/7956，
+ * 整链只含随包族 ⇒ 同一份 APK 在任何机器上缺字表现一致；Unifont 覆盖 7916/7963，
  * 链尾只剩 47 个码点（9 个私用区 + 38 个增补平面 emoji/音乐符号），屏上是最后一个方框。
+ * 补入 7 个 `UNICODE()` 运行时码点后（▄ U+2584 等，见 `tools/fontsubset/scan_codepoints.py`），
+ * 回退链前两档 Sarasa / Unifont 已按新闭包重出子集；其余族子集未重出，缺的 7 个码点由这两档兜。
  *
  * ## 名称解析
  *
@@ -147,11 +150,11 @@ object BundledFontFamilies {
     /** 字符画族（`SETFONT "Saitamaar"` 的落点，语料里 14 处）。 */
     const val ASCII_ART_FAMILY: String = "Saitamaar"
 
-    /** 兜底族：缺字链的最后一档（覆盖 7909/7956，剩下的才是真方框）。 */
+    /** 兜底族：缺字链的最后一档（覆盖 7916/7963，剩下的才是真方框）。 */
     const val FALLBACK_FAMILY: String = "Unifont"
 
-    /** 闭包总码点数（`tools/fontsubset/required-codepoints.txt` 的行数，4.981 语料重扫）。 */
-    const val REQUIRED_CODEPOINTS: Int = 7956
+    /** 闭包总码点数（`tools/fontsubset/required-codepoints.txt` 的行数，4.981 语料重扫 + 7 个运行时码点）。 */
+    const val REQUIRED_CODEPOINTS: Int = 7963
 
     /**
      * Sarasa Mono SC（**默认正文族**）：原版黑体（SimHei）的合法替身。
@@ -160,8 +163,9 @@ object BundledFontFamilies {
      * （OFL-1.1，无 Reserved Font Name）。字形同源思源黑体（Source Han Sans），
      * 半角 500 / 全角 1000（upem 1000），严格 1:2，与布局侧 `Grid` 的格数口径一致。
      *
-     * 读数：种类覆盖 7880/7956 = 99.04%，按出现次数加权 99.999%（108,463,733 / 108,464,789 次），
-     * 只缺 1056 次 —— 九族里字数覆盖最高、缺字最少的一档，且缺的码点由 [UNIFONT] 兜。
+     * 读数：种类覆盖 7887/7963 = 99.05%，按出现次数加权 99.999%（121,311,586 / 121,312,899 次），
+     * 只缺 1313 次 —— 字数覆盖最高、缺字最少的一档，且缺的码点由 [UNIFONT] 兜。
+     * 本次字数覆盖按 261220 语料重测（分母 121,312,899），故 [occurrenceTotal] 单独登记。
      * 原版 18px 正文在这里按 [designPx] 登记为 18（轮廓族无点阵档）。
      */
     val SARASA: BundledFontFamily = BundledFontFamily(
@@ -169,13 +173,14 @@ object BundledFontFamilies {
         family = DEFAULT_FAMILY,
         asset = "fonts/sarasa-mono-sc-subset.ttf",
         designPx = 18,
-        coverageHit = 7880,
+        coverageHit = 7887,
         coverageTotal = REQUIRED_CODEPOINTS,
-        occurrenceCoverage = 0.9999903,
-        occurrenceMissing = 1056,
+        occurrenceCoverage = 0.9999892,
+        occurrenceMissing = 1313,
         selectable = true,
         note = "思源黑体同源 · OFL-1.1 · 原版黑体替身 · 严格 1:2",
         displayName = "更纱黑体等宽（Sarasa Mono SC）",
+        occurrenceTotal = 121_312_899L,
     )
 
     /**
@@ -186,7 +191,7 @@ object BundledFontFamilies {
      * `name` 表改名成 `Kotera WenKai Mono` 后再分发（OFL-1.1 §3 要求）；
      * [family] 就是改名后的机器键，展示名仍是原名（[displayName]）。
      *
-     * 读数：种类覆盖 7651/7956 = 96.17%，字数覆盖 99.961%（缺 42,354 次）。
+     * 读数：种类覆盖 7651/7963 = 96.08%，字数覆盖 99.961%（缺 42,354 次）。
      */
     val LXGW_WENKAI: BundledFontFamily = BundledFontFamily(
         id = "lxgw",
@@ -208,7 +213,7 @@ object BundledFontFamilies {
      * 来源：npm `maple-mono-cn` 7.0.0 的 `MapleMono-CN-Regular.ttf`（OFL-1.1，无 RFN）。
      * 半角 600 / 全角 1200（upem 1000），严格 1:2。
      *
-     * 读数：种类覆盖 7213/7956 = 90.66%，字数覆盖 99.182%（缺 887,528 次 ——
+     * 读数：种类覆盖 7213/7963 = 90.58%，字数覆盖 99.182%（缺 887,528 次 ——
      * 缺的是若干高频简体字，因此只作观感档，不作默认）。
      */
     val MAPLE_MONO: BundledFontFamily = BundledFontFamily(
@@ -232,7 +237,7 @@ object BundledFontFamilies {
      * 源字体声明 Reserved Font Name，子集在 `build_font_pack.py` 里改名为
      * `Kotera Xiaolai Mono` 后分发；半角 500 / 全角 1000（upem 1000），严格 1:2。
      *
-     * 读数：种类覆盖 7637/7956 = 95.99%，字数覆盖 99.994%（缺 6,554 次）。
+     * 读数：种类覆盖 7637/7963 = 95.91%，字数覆盖 99.994%（缺 6,554 次）。
      * 本次测量使用 261111 快照（109,702,765 次），因此 [BundledFontFamily.occurrenceTotal]
      * 单独登记为新分母，不冒充历史族的 261017 测量口径。
      */
@@ -256,7 +261,7 @@ object BundledFontFamilies {
      *
      * 它是**比例字体**（upem 1280：空格 400 / 数字 640 / 拉丁 800 / CJK 1280），
      * 1:2 网格对它不严格成立；布局侧仍按 `Grid` 的格数排、单字横向缩放进格内。
-     * 种类覆盖 5169/7956 = 64.97%，字数覆盖 95.300%（缺 5,098,238 次）——
+     * 种类覆盖 5169/7963 = 64.91%，字数覆盖 95.300%（缺 5,098,238 次）——
      * 2026-10-25 至 2026-11-05 曾是默认正文族，现回归字符画本职，正文默认让位 [SARASA]。
      */
     val SAITAMAAR: BundledFontFamily = BundledFontFamily(
@@ -279,7 +284,7 @@ object BundledFontFamilies {
      * 自由使用）；advance 严格 1:2（upem 2048：半角 1024 / 全角 2048），正好符合布局侧的
      * `Grid` 格数口径。
      *
-     * 读数（2026-11-05，4.981 语料实测）：种类覆盖 **4977/7956 = 62.56%**，
+     * 读数（2026-11-05，4.981 语料实测）：种类覆盖 **4977/7963 = 62.50%**，
      * 按出现次数加权是 **95.031%**（缺 5,389,921 次 / 108,464,789 次）——
      * 两个数必须分开写：种类覆盖低是因为缺的多数是冷僻字，正文读起来只缺约 5% 的出现次数。
      * 缺字走**随包回落链**（Sarasa → Unifont），不再依赖系统字体。
@@ -330,20 +335,22 @@ object BundledFontFamilies {
     /**
      * GNU Unifont 16px：**兜底族**（[FALLBACK_FAMILY]），也是「零方框」档。
      *
-     * 种类覆盖 7909/7956 = 99.41%，字数覆盖 100.000%（只缺 495 次），
+     * 种类覆盖 7916/7963 = 99.41%，字数覆盖 100.000%（只缺 527 次），
      * 剩下的 47 个码点（9 个私用区 + 38 个增补平面 emoji/音乐符号）才是真方框。
+     * 本次字数覆盖按 261220 语料重测（分母 121,312,899），故 [occurrenceTotal] 单独登记。
      */
     val UNIFONT: BundledFontFamily = BundledFontFamily(
         id = "unifont",
         family = FALLBACK_FAMILY,
         asset = "fonts/unifont-subset.ttf",
         designPx = 16,
-        coverageHit = 7909,
+        coverageHit = 7916,
         coverageTotal = REQUIRED_CODEPOINTS,
-        occurrenceCoverage = 0.9999954,
-        occurrenceMissing = 495,
+        occurrenceCoverage = 0.9999957,
+        occurrenceMissing = 527,
         selectable = true,
         note = "GNU Unifont 16px · OFL-1.1 · 兜底族（只差 emoji/私用区）",
+        occurrenceTotal = 121_312_899L,
     )
 
     /**
@@ -358,7 +365,7 @@ object BundledFontFamilies {
      * 所以 eratk 的 `profile.json` 把 `defaultFont` 配到本族：语料 `emuera.config` 里的
      * `フォント名:ＭＳ ゴシック` 经 [DEFAULT_ALIASES] 折到本游戏的默认族 = 本族。
      *
-     * 读数：种类覆盖 5781/7956 = 72.66%（日文字体缺大量简体字，缺字走随包回落链
+     * 读数：种类覆盖 5781/7963 = 72.56%（日文字体缺大量简体字，缺字走随包回落链
      * `UmePlus Gothic → Sarasa → Unifont`），字数覆盖 96.550%（缺 3,531,387 次 / 102,356,589 次，
      * 实测语料树 = 本机 4.981-261017；[occurrenceTotal] 按族单独登记，不冒充历史族的旧分母）。
      */
