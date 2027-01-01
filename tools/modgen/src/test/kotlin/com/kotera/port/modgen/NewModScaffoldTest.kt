@@ -298,7 +298,7 @@ class NewModScaffoldValidationTest {
      */
     @Test
     fun packageIdAtStringsKeyBudgetBoundaryKeepsDerivedKeysLegal() {
-        val atLimit = "kotera." + "a".repeat(49)
+        val atLimit = "kotera." + "a".repeat(48)
         assertEquals(55, atLimit.length, "边界包身份应恰为 64 − 9 = 55 字符")
 
         val cli = run("new-mod", "--package", atLimit, "--name", "My", "--out", moduleDir().toString(), "--check")
