@@ -405,14 +405,19 @@ plugins:
         assert!(parse(t).is_err());
     }
 
-    /// 真账本必须可解析，且投影 = 基线 manifest 的 `native-plugins 1 ai-chat` + 3 条覆盖。
+    /// 真账本必须可解析：261220 语料把 `模型API`/`模型Key`/`模型名称` 由 `#DIMS CONST`
+    /// 改为 `#DIMS GLOBAL SAVEDATA`（`AI返回参数.ERH:13-15`），编译期常量覆盖已无目标并撤空；
+    /// 与 `devtools/test_native_plugins.py` 的「ai-chat constOverrides retired」同口径。
+    /// 启用账本仍只有 `ai-chat` 一个插件。
     #[test]
     fn repo_ledger_matches_baseline_extras() {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let l = load(&repo).expect("仓库账本应可解析");
         assert_eq!(l.enabled_ids, vec!["ai-chat".to_string()]);
-        assert_eq!(l.const_overrides.len(), 3);
-        assert_eq!(l.const_overrides[0].0, "模型API");
-        assert_eq!(l.const_overrides[0].1, "native:ai-chat");
+        assert!(
+            l.const_overrides.is_empty(),
+            "261220 已撤空 constOverrides，实际: {:?}",
+            l.const_overrides
+        );
     }
 }
