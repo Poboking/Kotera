@@ -3407,7 +3407,7 @@ class SpritePool {
         }
 
     /** `AppContents.GetSprite`（AppContents.cs:39-51，:45 查表前 `ToUpper(InvariantCulture)`）：未命中返回 null。 */
-    fun find(name: String): Sprite? = synchronized(this) { sprites[name.uppercase()] }
+    fun find(name: String): Sprite? = synchronized(this) { sprites[fastUpperResourceName(name)] }
 
     /**
      * 登记/覆盖一个 Sprite（`AppContents.CreateSpriteG` / `CreateSpriteAnime`）。
@@ -3421,11 +3421,11 @@ class SpritePool {
      * [Sprite.name] 字段保持原样（调用方的告警/日志还要用原文名）。
      */
     fun put(sprite: Sprite) {
-        synchronized(this) { sprites[sprite.name.uppercase()] = sprite }
+        synchronized(this) { sprites[fastUpperResourceName(sprite.name)] = sprite }
     }
 
     /** `AppContents.SpriteDispose`（AppContents.cs:53-64，:57 移除前同样归一）：命中则移除并返回 true。 */
-    fun dispose(name: String): Boolean = synchronized(this) { sprites.remove(name.uppercase()) != null }
+    fun dispose(name: String): Boolean = synchronized(this) { sprites.remove(fastUpperResourceName(name)) != null }
 
     /**
      * `AppContents.SpriteDisposeAll`（AppContents.cs:66-78）。
@@ -3457,9 +3457,23 @@ class SpritePool {
      * `uppercase()`，本层再归一一次是把这条纪律收进表本身）。
      */
     fun putResource(sprite: Sprite) {
+        val key = fastUpperResourceName(sprite.name)
         synchronized(this) {
-            resourceSprites[sprite.name.uppercase()] = sprite
-            sprites[sprite.name.uppercase()] = sprite
+            resourceSprites[key] = sprite
+            sprites[key] = sprite
+        }
+    }
+
+    /** 批量登记 CSV 资源（单次加锁；供缓存恢复与解析合并收尾）。 */
+    fun putResourcesBatch(list: List<Sprite>) {
+        if (list.isEmpty()) return
+        synchronized(this) {
+            for (i in list.indices) {
+                val sprite = list[i]
+                val key = fastUpperResourceName(sprite.name)
+                resourceSprites[key] = sprite
+                sprites[key] = sprite
+            }
         }
     }
 

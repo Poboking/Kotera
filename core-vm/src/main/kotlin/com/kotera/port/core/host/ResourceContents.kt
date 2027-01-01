@@ -3,6 +3,17 @@ package com.kotera.port.core.host
 import com.kotera.port.core.data.text.DetectedTextDecoder
 import com.kotera.port.core.image.PngImage
 import com.kotera.port.core.mod.EraA3AssetOverlay
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.util.IdentityHashMap
 
 /**
  * CSV 资源表的数据面：宿主只负责扫盘、读字节、读图片头、解码，语义全在 [ResourceContents]。
@@ -66,6 +77,22 @@ interface ResourceFileHost {
      * 假宿主若要在单测里验「映射生效」，须显式放行并注明无盘可判。
      */
     fun isOverrideAssetSafe(packageId: String, modName: String): Boolean = false
+
+    /**
+     * 宿主实现是否线程安全、允许 [ResourceContents.load] 多线程并行解析各 CSV 文件。
+     * 生产宿主返回 true；纯 JVM 测试假宿主默认 false 保持原有串行读取顺序与调用计数。
+     */
+    val supportsParallelLoad: Boolean get() = false
+
+    /**
+     * CSV 资源表解析结果缓存的资格键（版本/文件戳）；null = 宿主不支持缓存。
+     * 缓存只在无资产覆盖表时使用，键变化即判失效重新解析。
+     */
+    fun resourceCacheKey(): String? = null
+
+    fun readResourceCache(): ByteArray? = null
+
+    fun writeResourceCache(bytes: ByteArray) {}
 }
 
 /**
@@ -76,12 +103,77 @@ interface ResourceFileHost {
  * 路径会忽略 gameRoot，`..` 段可逃出资源根，必须在进文件系统前拦下。合法资源名
  * （如 `a.b.webp`、`As06MARK-IV/9_com.webp`）按 `/`、`\` 切段后是普通段，不受影响。
  */
-fun isSafeResourceRelativePath(path: String): Boolean =
-    path.isNotEmpty() &&
-        !path.startsWith('/') &&
-        !path.startsWith('\\') &&
-        !path.contains(':') &&
-        path.split('/', '\\').none { it == "." || it == ".." }
+fun isSafeResourceRelativePath(path: String): Boolean {
+    if (path.isEmpty()) return false
+    if (path[0] == '/' || path[0] == '\\') return false
+    if (path.indexOf(':') >= 0) return false
+    var segStart = 0
+    val len = path.length
+    var i = 0
+    while (i <= len) {
+        val c = if (i < len) path[i] else '/'
+        if (c == '/' || c == '\\') {
+            val segLen = i - segStart
+            if (segLen == 1 && path[segStart] == '.') return false
+            if (segLen == 2 && path[segStart] == '.' && path[segStart + 1] == '.') return false
+            segStart = i + 1
+        }
+        i++
+    }
+    return true
+}
+
+/**
+ * `String.uppercase()` 的热路径替代：CSV sprite 名、表键查找与运行时 `SPRITE*` 查名
+ * 绝大多数是 ASCII/日文汉字假名，逐字符走 Android ICU 的 CaseMapper 是头号热点。
+ * 只对确定恒等的 CJK/全角字符与 ASCII 做快速映射；遇到其它可能受 Unicode
+ * 大小写规则影响的字符一律回落原 `uppercase()`，保持逐字符等价。
+ */
+fun fastUpperResourceName(s: String): String {
+    val len = s.length
+    if (len == 0) return s
+    var hasAsciiLower = false
+    var i = 0
+    while (i < len) {
+        val c = s[i]
+        if (c in 'a'..'z') {
+            hasAsciiLower = true
+            break
+        }
+        val code = c.code
+        if (code >= 128 && !isCaseIdentityCommonCode(code)) {
+            return s.uppercase()
+        }
+        i++
+    }
+    if (!hasAsciiLower && i >= len) return s
+    val chars = CharArray(len)
+    var j = 0
+    while (j < len) {
+        val c = s[j]
+        val code = c.code
+        chars[j] = when {
+            c in 'a'..'z' -> (code - 32).toChar()
+            code < 128 -> c
+            code in 0xFF41..0xFF5A -> (code - 32).toChar()
+            isCaseIdentityCommonCode(code) -> c
+            else -> return s.uppercase()
+        }
+        j++
+    }
+    return String(chars)
+}
+
+private fun isCaseIdentityCommonCode(code: Int): Boolean =
+    code in 0x3000..0x303F ||
+        code in 0x3040..0x30FF ||
+        code in 0x4E00..0x9FFF ||
+        code in 0xFF01..0xFF20 ||
+        code in 0xFF21..0xFF3A ||
+        code in 0xFF3B..0xFF40 ||
+        code in 0xFF5B..0xFF65 ||
+        code in 0xFF66..0xFF9F ||
+        code in 0x20000..0x2FA1F
 
 /**
  * `AppContents.LoadContents` 的语义移植（`AppContents.cs:107-178` + `CreateFromCsv` `:232-370`）。
@@ -186,13 +278,229 @@ object ResourceContents {
      * 加一条 WARN；侧车坏档时上层聚合给的是空表 ⇒ 全链回落、逐字不变（不静默吞错、不崩）。
      */
     fun load(pool: SpritePool, host: ResourceFileHost, assetOverlay: EraA3AssetOverlay.AssetMap): Report {
+        val csvFiles = host.listCsvFiles().sorted()
+        val cacheKey = if (assetOverlay.hasNoSpriteOverrides()) host.resourceCacheKey() else null
+        if (cacheKey != null) {
+            val tCache = System.nanoTime()
+            val cached = loadResourceCache(pool, host, cacheKey)
+            if (cached != null) {
+                println("StartupPerf resourceCache hit=${(System.nanoTime() - tCache) / 1_000_000}ms")
+                return cached
+            }
+        }
+        val outcome = if (!host.supportsParallelLoad) {
+            loadSequential(pool, host, assetOverlay, csvFiles)
+        } else {
+            val csvOnly = csvFiles.filter { it.endsWith(".csv", ignoreCase = true) }
+            if (csvOnly.size < 2) loadSequential(pool, host, assetOverlay, csvFiles)
+            else loadParallel(pool, host, assetOverlay, csvOnly)
+        }
+        if (cacheKey != null) {
+            val tSave = System.nanoTime()
+            saveResourceCache(host, cacheKey, outcome)
+            println("StartupPerf resourceCache write=${(System.nanoTime() - tSave) / 1_000_000}ms")
+        }
+        return outcome.report
+    }
+
+    private class LineEvent(
+        val warnings: List<String>,
+        val sprite: SpritePool.Sprite?,
+        val isAnime: Boolean,
+        val lineNo: Int,
+    )
+
+    private class FileParseResult(
+        val fileCount: Int,
+        val failureWarning: String?,
+        val events: List<LineEvent>,
+    )
+
+    private class LoadOutcome(
+        val report: Report,
+        val sprites: List<SpritePool.Sprite>,
+    )
+
+    private fun loadParallel(
+        pool: SpritePool,
+        host: ResourceFileHost,
+        assetOverlay: EraA3AssetOverlay.AssetMap,
+        csvFiles: List<String>,
+    ): LoadOutcome {
         val warnings = ArrayList<String>()
-        val registered = HashMap<String, SpritePool.Sprite>()
-        val buffers = HashMap<String, GraphicsBuffer>()
+        val registered = LinkedHashMap<String, SpritePool.Sprite>()
+        val buffers = ConcurrentHashMap<String, GraphicsBuffer>()
+        val bufferLock = Any()
+        val nextBufferId = AtomicInteger(0)
+        val threads = minOf(
+            4,
+            maxOf(1, Runtime.getRuntime().availableProcessors() - 1),
+            csvFiles.size,
+        )
+        val executor = Executors.newFixedThreadPool(threads) { runnable ->
+            Thread(runnable, "eratw-csv-parse").apply { isDaemon = true }
+        }
+        try {
+            val parseBegan = System.nanoTime()
+            val futures = ArrayList<Future<FileParseResult>>(csvFiles.size)
+            for (csv in csvFiles) {
+                futures += executor.submit(
+                    Callable {
+                        parseCsvFile(csv, host, assetOverlay, buffers, bufferLock, nextBufferId)
+                    },
+                )
+            }
+            val results = ArrayList<FileParseResult>(csvFiles.size)
+            for (future in futures) {
+                results += try {
+                    future.get()
+                } catch (e: ExecutionException) {
+                    futures.forEach { it.cancel(true) }
+                    throw e.cause ?: e
+                }
+            }
+            val parsedAt = System.nanoTime()
+            var fileCount = 0
+            var animeCount = 0
+            for ((index, result) in results.withIndex()) {
+                val csv = csvFiles[index]
+                if (result.failureWarning != null) {
+                    warnings += result.failureWarning
+                    continue
+                }
+                fileCount += result.fileCount
+                for (event in result.events) {
+                    if (event.warnings.isNotEmpty()) warnings += event.warnings
+                    val sprite = event.sprite ?: continue
+                    if (registered.containsKey(sprite.name)) {
+                        warnings += "$csv:${event.lineNo}: sprite 名 ${sprite.name} 已存在，后一个被丢弃"
+                        continue
+                    }
+                    registered[sprite.name] = sprite
+                    if (event.isAnime) animeCount++
+                }
+            }
+            val accepted = ArrayList(registered.values)
+            pool.putResourcesBatch(accepted)
+            println(
+                "StartupPerf csvParallel threads=$threads files=${csvFiles.size} " +
+                    "parse=${(parsedAt - parseBegan) / 1_000_000}ms merge=${(System.nanoTime() - parsedAt) / 1_000_000}ms",
+            )
+            return LoadOutcome(Report(fileCount, accepted.size, animeCount, warnings), accepted)
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    private fun parseCsvFile(
+        csv: String,
+        host: ResourceFileHost,
+        assetOverlay: EraA3AssetOverlay.AssetMap,
+        buffers: ConcurrentHashMap<String, GraphicsBuffer>,
+        bufferLock: Any,
+        nextBufferId: AtomicInteger,
+    ): FileParseResult {
+        val raw = host.readBytes(csv)
+        if (raw == null) {
+            return FileParseResult(0, "$csv: 打开失败，已跳过", emptyList())
+        }
+        val text = DetectedTextDecoder.decode(raw)
+        if (text == null) {
+            return FileParseResult(0, "$csv: 无法识别编码（BOM / 严格 UTF-8 / CP932 均失败），已跳过", emptyList())
+        }
+        val events = ArrayList<LineEvent>()
+        val dir = if (csv.indexOf('/') >= 0) csv.substringBeforeLast('/', "") else ""
+        var currentAnime: SpritePool.Sprite? = null
+        val lineWarnings = ArrayList<String>()
+        val tokens = Array(11) { "" }
+        val n = text.length
+        val hasCR = text.indexOf('\r') >= 0
+        var pos = 0
+        var lineNo = 0
+        while (pos < n) {
+            val rawEnd: Int
+            val next: Int
+            if (!hasCR) {
+                val nl = text.indexOf('\n', pos)
+                if (nl < 0) {
+                    rawEnd = n
+                    next = n
+                } else {
+                    rawEnd = nl
+                    next = nl + 1
+                }
+            } else {
+                val nl = text.indexOf('\n', pos)
+                val cr = text.indexOf('\r', pos)
+                if (nl < 0 && cr < 0) {
+                    rawEnd = n
+                    next = n
+                } else if (cr >= 0 && (nl < 0 || cr < nl)) {
+                    rawEnd = cr
+                    next = if (cr + 1 < n && text[cr + 1] == '\n') cr + 2 else cr + 1
+                } else {
+                    rawEnd = nl
+                    next = nl + 1
+                }
+            }
+            lineNo++
+            if (rawEnd > pos) {
+                val line = trimRange(text, pos, rawEnd)
+                if (line.isNotEmpty() && line[0] != ';') {
+                    val tokenCount = splitColumnsInto(line, tokens)
+                    lineWarnings.clear()
+                    val row = parseRow(
+                        tokens, tokenCount, dir, csv, lineNo,
+                        currentAnime, host, buffers, bufferLock, nextBufferId,
+                        lineWarnings, assetOverlay,
+                    )
+                    var sprite: SpritePool.Sprite? = null
+                    var isAnime = false
+                    when (row) {
+                        null -> Unit
+                        is Row.Frame -> {
+                            if (row.animeName == currentAnime?.name) currentAnime?.frames?.add(row.frame)
+                        }
+                        is Row.Anime -> {
+                            currentAnime = row.sprite
+                            sprite = row.sprite
+                            isAnime = true
+                        }
+                        is Row.Static -> {
+                            currentAnime = null
+                            sprite = row.sprite
+                        }
+                    }
+                    if (lineWarnings.isNotEmpty() || sprite != null) {
+                        events += LineEvent(
+                            warnings = if (lineWarnings.isEmpty()) emptyList() else ArrayList(lineWarnings),
+                            sprite = sprite,
+                            isAnime = isAnime,
+                            lineNo = lineNo,
+                        )
+                    }
+                }
+            }
+            pos = next
+        }
+        return FileParseResult(1, null, events)
+    }
+
+    private fun loadSequential(
+        pool: SpritePool,
+        host: ResourceFileHost,
+        assetOverlay: EraA3AssetOverlay.AssetMap,
+        csvFiles: List<String>,
+    ): LoadOutcome {
+        val warnings = ArrayList<String>()
+        val registered = LinkedHashMap<String, SpritePool.Sprite>()
+        val buffers = ConcurrentHashMap<String, GraphicsBuffer>()
+        val bufferLock = Any()
+        val nextBufferId = AtomicInteger(0)
         var animeCount = 0
         var fileCount = 0
 
-        for (csv in host.listCsvFiles().sorted()) {
+        for (csv in csvFiles) {
             if (!csv.endsWith(".csv", ignoreCase = true)) continue
             val raw = host.readBytes(csv)
             if (raw == null) {
@@ -208,87 +516,141 @@ object ResourceContents {
             val dir = csv.substringBeforeLast('/', "")
             // 每个文件的 currentAnime 从 null 起：同名概率由文件内局部名决定（AppContents.cs:138）。
             var currentAnime: SpritePool.Sprite? = null
-
+            val tokens = Array(11) { "" }
             splitLines(text).forEachIndexed { index, physical ->
                 if (physical.isEmpty()) return@forEachIndexed
                 val line = physical.trim()
                 if (line.isEmpty() || line.startsWith(';')) return@forEachIndexed
-                val where = "$csv:${index + 1}"
-                val tokens = splitColumns(line)
-                when (val row = parseRow(tokens, dir, where, currentAnime, host, buffers, warnings, assetOverlay)) {
+                val tokenCount = splitColumnsInto(line, tokens)
+                when (val row = parseRow(
+                    tokens, tokenCount, dir, csv, index + 1,
+                    currentAnime, host, buffers, bufferLock, nextBufferId,
+                    warnings, assetOverlay,
+                )) {
                     null -> Unit
                     is Row.Frame -> {
                         if (row.animeName == currentAnime?.name) currentAnime?.frames?.add(row.frame)
                     }
                     is Row.Anime -> {
                         currentAnime = row.sprite
-                        if (register(pool, registered, row.sprite, where, warnings)) animeCount++
+                        if (register(registered, row.sprite, csv, index + 1, warnings)) animeCount++
                     }
                     is Row.Static -> {
                         currentAnime = null
-                        register(pool, registered, row.sprite, where, warnings)
+                        register(registered, row.sprite, csv, index + 1, warnings)
                     }
                 }
             }
         }
-        return Report(fileCount, registered.size, animeCount, warnings)
+        val accepted = ArrayList(registered.values)
+        pool.putResourcesBatch(accepted)
+        return LoadOutcome(Report(fileCount, accepted.size, animeCount, warnings), accepted)
     }
 
     /** 同名后到者丢弃（`resourceImageDictionary.TryAdd` 失败告警，`AppContents.cs:157-165`）。 */
     private fun register(
-        pool: SpritePool,
         registered: MutableMap<String, SpritePool.Sprite>,
         sprite: SpritePool.Sprite,
-        where: String,
+        csv: String,
+        lineNo: Int,
         warnings: MutableList<String>,
     ): Boolean {
         if (registered.containsKey(sprite.name)) {
-            warnings += "$where: sprite 名 ${sprite.name} 已存在，后一个被丢弃"
+            warnings += "$csv:$lineNo: sprite 名 ${sprite.name} 已存在，后一个被丢弃"
             return false
         }
         registered[sprite.name] = sprite
-        pool.putResource(sprite)
         return true
     }
 
+    private fun fastUpper(s: String): String = fastUpperResourceName(s)
+
+    /** Unicode 中大小写映射恒为自身的常用字符区（CJK 汉字/假名/全角标点数字大写字母）。 */
+    private fun isCaseIdentityCommon(code: Int): Boolean = isCaseIdentityCommonCode(code)
+
+    private fun obtainBuffer(
+        path: String,
+        fileName: String,
+        csv: String,
+        lineNo: Int,
+        host: ResourceFileHost,
+        buffers: ConcurrentHashMap<String, GraphicsBuffer>,
+        bufferLock: Any,
+        nextBufferId: AtomicInteger,
+        useOverride: Boolean,
+        overrideSize: IntArray?,
+        warnings: MutableList<String>,
+    ): GraphicsBuffer? {
+        buffers[path]?.let { return it }
+        val size = if (useOverride) overrideSize else host.imageSize(path, null)
+        if (size == null || size.size < 2) {
+            warnings += "$csv:$lineNo: 打开或解码 $fileName 失败"
+            return null
+        }
+        buffers[path]?.let { return it }
+        synchronized(bufferLock) {
+            buffers[path]?.let { return it }
+            // id 必须每张父图唯一：`SpriteBitmapSource.bufferCache` 以 `buffer.id` 为键。
+            val created = GraphicsBuffer(-nextBufferId.incrementAndGet())
+            if (!created.createDeferredFromFile(
+                    size[0], size[1], path,
+                    load = { host.readBytes(path)?.let { host.decode(path, it)?.pixels } },
+                    region = { x, y, w, h ->
+                        host.decodeRegion(path, x, y, w, h)?.let { img ->
+                            if (img.width == w && img.height == h) img.pixels else null
+                        }
+                    },
+                )) {
+                warnings += "$csv:$lineNo: $fileName 尺寸非法（${size[0]}x${size[1]}）"
+                return null
+            }
+            buffers[path] = created
+            return created
+        }
+    }
+
     private fun parseRow(
-        tokens: List<String>,
+        tokens: Array<String>,
+        tokenCount: Int,
         dir: String,
-        where: String,
+        csv: String,
+        lineNo: Int,
         currentAnime: SpritePool.Sprite?,
         host: ResourceFileHost,
-        buffers: MutableMap<String, GraphicsBuffer>,
+        buffers: ConcurrentHashMap<String, GraphicsBuffer>,
+        bufferLock: Any,
+        nextBufferId: AtomicInteger,
         warnings: MutableList<String>,
         assetOverlay: EraA3AssetOverlay.AssetMap,
     ): Row? {
-        if (tokens.size < 2) return null
-        val name = tokens[0].trim().uppercase()
+        if (tokenCount < 2) return null
+        val name = fastUpper(trimString(tokens[0]))
         val second = tokens[1]
         if (name.isEmpty() || second.isEmpty()) return null
 
-        if (second.equals("ANIME", ignoreCase = true)) {
-            if (tokens.size < 4) {
-                warnings += "$where: 动画 $name 未声明尺寸"
+        if (second.length == 5 && second.equals("ANIME", ignoreCase = true)) {
+            if (tokenCount < 4) {
+                warnings += "$csv:$lineNo: 动画 $name 未声明尺寸"
                 return null
             }
             val w = tokens[2].toIntOrNull()
             val h = tokens[3].toIntOrNull()
             if (w == null || h == null || w <= 0 || h <= 0 || w > GraphicsBuffer.MAX_IMAGE_SIZE || h > GraphicsBuffer.MAX_IMAGE_SIZE) {
-                warnings += "$where: 动画 $name 尺寸非法"
+                warnings += "$csv:$lineNo: 动画 $name 尺寸非法"
                 return null
             }
             return Row.Anime(SpritePool.Sprite(name, w, h, frames = ArrayList()))
         }
-        if (!second.contains('.')) {
-            warnings += "$where: 第二列 $second 缺少扩展名"
+        if (second.indexOf('.') < 0) {
+            warnings += "$csv:$lineNo: 第二列 $second 缺少扩展名"
             return null
         }
 
-        val fileName = second.replace('\\', '/')
+        val fileName = if (second.indexOf('\\') >= 0) second.replace('\\', '/') else second
         // F-J-01：CSV 第二列是玩家可写的不可信输入，`../`、绝对路径、盘符不得拼进资源根。
         // 形态非法直接 WARN 并跳过本行（不读盘、不登记 sprite），与平台快通道同一判据。
         if (!isSafeResourceRelativePath(fileName)) {
-            warnings += "$where: 图片路径形态非法（拒绝绝对路径/盘符/.. 穿越）：$second"
+            warnings += "$csv:$lineNo: 图片路径形态非法（拒绝绝对路径/盘符/.. 穿越）：$second"
             return null
         }
         val officialPath = if (dir.isEmpty()) fileName else "$dir/$fileName"
@@ -303,52 +665,19 @@ object ResourceContents {
             ?.takeIf { host.isOverrideAssetSafe(it.packageId, it.modName) }
             ?.resourcePath
         if (override != null && overridePath == null) {
-            warnings += "$where: 覆盖资源未过安全闸，回落官方图：" + override.resourcePath
+            warnings += "$csv:$lineNo: 覆盖资源未过安全闸，回落官方图：" + override.resourcePath
         }
         val overrideSize = overridePath?.let { host.imageSize(it, null) }
         if (overridePath != null && (overrideSize == null || overrideSize.size < 2)) {
-            warnings += "$where: 覆盖资源打不开，回落官方图：$overridePath"
+            warnings += "$csv:$lineNo: 覆盖资源打不开，回落官方图：$overridePath"
         }
         val useOverride = overridePath != null && overrideSize != null && overrideSize.size >= 2
         val path = if (useOverride) overridePath!! else officialPath
 
-        val buffer = buffers[path] ?: run {
-            // 覆盖图源的文件头已在上面探过（useOverride 分支），复用读数、不重复读盘；
-            // 否则走原路探官方文件头。登记期**只读文件头**，绝对不能在这里 `readBytes`。
-            // 2026-11-03 真机现场（vivo V2199A / 512 MiB）：4.981 的 266 个 CSV 引用 2,795 张图、
-            // 共 570.6 MB，旧写法把每张图的整份压缩字节读进堆并让下面的延迟 lambda 捕获钉住
-            // （`evictDeferred` 换代时还会把同一个 lambda 带进新代），装载没跑完堆就到 510 MiB。
-            // 字节只在真正要像素时读（下面 lambda 内），解完即弃。
-            val size = if (useOverride) overrideSize else host.imageSize(path, null)
-            if (size == null || size.size < 2) {
-                // 头部读不出尺寸 = 文件打不开或格式不认，宿主侧无法再区分这两者（旧文案两分，
-                // 但两分的前提是先把整份字节读进来 —— 那正是要拆掉的东西）。
-                warnings += "$where: 打开或解码 $fileName 失败"
-                return null
-            }
-            // id 必须每张父图唯一：`SpriteBitmapSource.bufferCache` 以 `buffer.id` 为键
-            // （platform/SpriteBitmapSource.kt:278），共用 -1 会让不同包图错拿同一张位图。
-            // 图形池的 gid 恒 >= 0，负数段是 CSV 父图专用。
-            val created = GraphicsBuffer(-(buffers.size + 1))
-            // 带文件源（见 `GraphicsBuffer.fileSource`）：渲染侧可以按路径直接解位图，
-            // 不把整张工作表（本语料单张最大 8000x4000 = 122 MiB ARGB）解进 Dalvik 堆。
-            // 区域源（PIXREG）：合成只用到 sprite 子矩形时就只解那块 —— 4.981 的
-            // `汎用モブ子dairi版.webp`（6962x6189 = 164.4 MiB）整张必被像素预算拒。
-            if (!created.createDeferredFromFile(
-                    size[0], size[1], path,
-                    load = { host.readBytes(path)?.let { host.decode(path, it)?.pixels } },
-                    region = { x, y, w, h ->
-                        host.decodeRegion(path, x, y, w, h)?.let { img ->
-                            if (img.width == w && img.height == h) img.pixels else null
-                        }
-                    },
-                )) {
-                warnings += "$where: $fileName 尺寸非法（${size[0]}x${size[1]}）"
-                return null
-            }
-            buffers[path] = created
-            created
-        }
+        val buffer = obtainBuffer(
+            path, fileName, csv, lineNo, host, buffers, bufferLock, nextBufferId,
+            useOverride, overrideSize, warnings,
+        ) ?: return null
 
         var rx = 0
         var ry = 0
@@ -360,20 +689,20 @@ object ResourceContents {
         var destW = rw
         var destH = rh
 
-        if (tokens.size >= 6) {
+        if (tokenCount >= 6) {
             val x = tokens[2].toIntOrNull()
             val y = tokens[3].toIntOrNull()
             val w = tokens[4].toIntOrNull()
             val h = tokens[5].toIntOrNull()
             if (x != null && y != null && w != null && h != null) {
                 if (w <= 0 || h <= 0) {
-                    warnings += "$where: sprite $name 宽高非正"
+                    warnings += "$csv:$lineNo: sprite $name 宽高非正"
                     return null
                 }
                 // Rectangle.IntersectsWith（`:321`）：只要求有交集，不要求完全落在父图内。
                 val overlap = x < buffer.width && x + w > 0 && y < buffer.height && y + h > 0
                 if (!overlap) {
-                    warnings += "$where: sprite $name 超出父图"
+                    warnings += "$csv:$lineNo: sprite $name 超出父图"
                     return null
                 }
                 rx = x
@@ -383,24 +712,24 @@ object ResourceContents {
                 destW = w
                 destH = h
             }
-            if (tokens.size >= 8) {
+            if (tokenCount >= 8) {
                 val px = tokens[6].toIntOrNull()
                 val py = tokens[7].toIntOrNull()
                 if (px != null && py != null) {
                     posX = px
                     posY = py
                 }
-                if (tokens.size >= 9) {
+                if (tokenCount >= 9) {
                     val d = tokens[8].toIntOrNull()
                     if (d != null && d <= 0) {
-                        warnings += "$where: 动画 $name 帧间隔非正"
+                        warnings += "$csv:$lineNo: 动画 $name 帧间隔非正"
                         return null
                     }
                     // C# `int.TryParse(tokens[8], out result)` 解析失败会把 result **置 0**
                     // （不是保持初值 1000），随后 AddFrame 把 <= 0 夹到 1ms
                     // （AppContents.cs:340 / SpriteAnime.cs:72-76）。空列要照抄成 1ms。
                     delay = d ?: 0
-                    if (tokens.size >= 11) {
+                    if (tokenCount >= 11) {
                         val dw = tokens[9].toIntOrNull()
                         val dh = tokens[10].toIntOrNull()
                         if (dw != null && dh != null) {
@@ -419,6 +748,22 @@ object ResourceContents {
             )
         }
         return Row.Static(SpritePool.Sprite(name, destW, destH, buffer, rx, ry, rw, rh, posX, posY))
+    }
+
+    private fun trimString(s: String): String {
+        var start = 0
+        var end = s.length
+        while (start < end && s[start].isWhitespace()) start++
+        while (end > start && s[end - 1].isWhitespace()) end--
+        return if (start == 0 && end == s.length) s else s.substring(start, end)
+    }
+
+    private fun trimRange(text: String, startIn: Int, endIn: Int): String {
+        var start = startIn
+        var end = endIn
+        while (start < end && text[start].isWhitespace()) start++
+        while (end > start && text[end - 1].isWhitespace()) end--
+        return text.substring(start, end)
     }
 
     /**
@@ -448,17 +793,20 @@ object ResourceContents {
      * Kotlin 的 `split(',')` 会吞掉结尾空串，列数一变，`tokens.size >= 9` 这类门就跟着变；
      * 而空列在原版里有语义：`int.TryParse("")` 失败会把帧间隔折成 1ms（AppContents.cs:340）。
      */
-    private fun splitColumns(line: String): List<String> {
-        val out = ArrayList<String>()
+    /** C# `string.Split(',')`：保留结尾空列；只取前 11 列（parseRow 只消费到第 11 列）。 */
+    private fun splitColumnsInto(line: String, out: Array<String>): Int {
+        var count = 0
         var start = 0
-        for (i in line.indices) {
-            if (line[i] == ',') {
-                out += line.substring(start, i)
-                start = i + 1
+        while (count < 11) {
+            val comma = line.indexOf(',', start)
+            if (comma < 0) {
+                out[count++] = line.substring(start)
+                break
             }
+            out[count++] = line.substring(start, comma)
+            start = comma + 1
         }
-        out += line.substring(start)
-        return out
+        return count
     }
 
     /** C# `File.ReadAllLines`：`\r\n` / `\r` / `\n` 都是换行，末尾换行不产生空行。 */
@@ -477,5 +825,200 @@ object ResourceContents {
         }
         if (start < text.length) out += text.substring(start)
         return out
+    }
+
+    private const val RESOURCE_CACHE_MAGIC = 0x45525443
+    private const val RESOURCE_CACHE_VERSION = 1
+
+    /** 紧凑字节读写器：绕开 DataInputStream.readUTF/writeUTF 的逐串解码器开销。 */
+    private class CacheReader(private val b: ByteArray) {
+        private var pos = 0
+        fun readInt(): Int {
+            if (pos + 4 > b.size) throw IllegalStateException("eof")
+            val v = ((b[pos].toInt() and 0xFF) shl 24) or
+                ((b[pos + 1].toInt() and 0xFF) shl 16) or
+                ((b[pos + 2].toInt() and 0xFF) shl 8) or
+                (b[pos + 3].toInt() and 0xFF)
+            pos += 4
+            return v
+        }
+        fun readByte(): Byte {
+            if (pos >= b.size) throw IllegalStateException("eof")
+            return b[pos++]
+        }
+        fun readUTF(): String {
+            val n = readInt()
+            if (n < 0 || pos + n > b.size) throw IllegalStateException("eof")
+            val s = String(b, pos, n, Charsets.UTF_8)
+            pos += n
+            return s
+        }
+    }
+
+    private class CacheWriter(private val out: ByteArrayOutputStream) {
+        fun writeInt(v: Int) {
+            out.write(v ushr 24)
+            out.write(v ushr 16)
+            out.write(v ushr 8)
+            out.write(v)
+        }
+        fun writeByte(v: Int) { out.write(v) }
+        fun writeUTF(s: String) {
+            val bytes = s.toByteArray(Charsets.UTF_8)
+            writeInt(bytes.size)
+            out.write(bytes)
+        }
+        fun flush() {}
+    }
+
+    /** 恢复上次解析好的资源表（仅无覆盖表、宿主键一致时）；任何损坏回落完整解析。 */
+    private fun loadResourceCache(
+        pool: SpritePool,
+        host: ResourceFileHost,
+        key: String,
+    ): Report? {
+        val raw = host.readResourceCache() ?: return null
+        return try {
+            val din = CacheReader(raw)
+            if (din.readInt() != RESOURCE_CACHE_MAGIC) return null
+            if (din.readInt() != RESOURCE_CACHE_VERSION) return null
+            if (din.readUTF() != key) return null
+            val fileCount = din.readInt()
+            val animeCount = din.readInt()
+            val warningCount = din.readInt()
+            if (fileCount < 0 || warningCount < 0 || warningCount > 1_000_000) return null
+            val warnings = ArrayList<String>(warningCount)
+            for (i in 0 until warningCount) warnings += din.readUTF()
+            val bufferCount = din.readInt()
+            if (bufferCount < 0 || bufferCount > 1_000_000) return null
+            val buffers = ArrayList<GraphicsBuffer>(bufferCount)
+            for (i in 0 until bufferCount) {
+                val id = din.readInt()
+                val w = din.readInt()
+                val h = din.readInt()
+                val path = din.readUTF()
+                val created = GraphicsBuffer(id)
+                if (!created.createDeferredFromFile(
+                        w, h, path,
+                        load = { host.readBytes(path)?.let { host.decode(path, it)?.pixels } },
+                        region = { x, y, rw, rh ->
+                            host.decodeRegion(path, x, y, rw, rh)?.let { img ->
+                                if (img.width == rw && img.height == rh) img.pixels else null
+                            }
+                        },
+                    )
+                ) return null
+                buffers += created
+            }
+            val spriteCount = din.readInt()
+            if (spriteCount < 0 || spriteCount > 2_000_000) return null
+            val sprites = ArrayList<SpritePool.Sprite>(spriteCount)
+            for (i in 0 until spriteCount) {
+                val name = din.readUTF()
+                val width = din.readInt()
+                val height = din.readInt()
+                val type = din.readByte().toInt()
+                if (type == 0) {
+                    val buf = buffers.getOrNull(din.readInt()) ?: return null
+                    val sx = din.readInt()
+                    val sy = din.readInt()
+                    val sw = din.readInt()
+                    val sh = din.readInt()
+                    val px = din.readInt()
+                    val py = din.readInt()
+                    sprites += SpritePool.Sprite(name, width, height, buf, sx, sy, sw, sh, px, py)
+                } else if (type == 1) {
+                    val frameCount = din.readInt()
+                    if (frameCount < 0 || frameCount > 1_000_000) return null
+                    val frames = ArrayList<SpritePool.Frame>(frameCount)
+                    for (f in 0 until frameCount) {
+                        val buf = buffers.getOrNull(din.readInt()) ?: return null
+                        frames += SpritePool.Frame(
+                            buf,
+                            din.readInt(), din.readInt(), din.readInt(), din.readInt(),
+                            din.readInt(), din.readInt(), din.readInt(),
+                        )
+                    }
+                    sprites += SpritePool.Sprite(name, width, height, frames = frames)
+                } else {
+                    return null
+                }
+            }
+            pool.putResourcesBatch(sprites)
+            Report(fileCount, sprites.size, animeCount, warnings)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun saveResourceCache(host: ResourceFileHost, key: String, outcome: LoadOutcome) {
+        runCatching {
+            val buffers = ArrayList<GraphicsBuffer>()
+            val bufferIndex = IdentityHashMap<GraphicsBuffer, Int>()
+            fun indexOf(buffer: GraphicsBuffer): Int {
+                bufferIndex[buffer]?.let { return it }
+                val idx = buffers.size
+                buffers += buffer
+                bufferIndex[buffer] = idx
+                return idx
+            }
+            for (sprite in outcome.sprites) {
+                val frames = sprite.frames
+                if (frames != null) {
+                    for (f in frames) indexOf(f.buffer)
+                } else {
+                    sprite.buffer?.let { indexOf(it) }
+                }
+            }
+            val bos = ByteArrayOutputStream(256 * 1024)
+            val out = CacheWriter(bos)
+            out.writeInt(RESOURCE_CACHE_MAGIC)
+            out.writeInt(RESOURCE_CACHE_VERSION)
+            out.writeUTF(key)
+            val report = outcome.report
+            out.writeInt(report.fileCount)
+            out.writeInt(report.animeCount)
+            out.writeInt(report.warnings.size)
+            for (w in report.warnings) out.writeUTF(w)
+            out.writeInt(buffers.size)
+            for (buf in buffers) {
+                out.writeInt(buf.id)
+                out.writeInt(buf.width)
+                out.writeInt(buf.height)
+                out.writeUTF(buf.fileSource ?: "")
+            }
+            out.writeInt(outcome.sprites.size)
+            for (sprite in outcome.sprites) {
+                out.writeUTF(sprite.name)
+                out.writeInt(sprite.width)
+                out.writeInt(sprite.height)
+                val frames = sprite.frames
+                if (frames == null) {
+                    out.writeByte(0)
+                    out.writeInt((sprite.buffer?.let { bufferIndex[it] } ?: -1))
+                    out.writeInt(sprite.srcX)
+                    out.writeInt(sprite.srcY)
+                    out.writeInt(sprite.srcW)
+                    out.writeInt(sprite.srcH)
+                    out.writeInt(sprite.posX)
+                    out.writeInt(sprite.posY)
+                } else {
+                    out.writeByte(1)
+                    out.writeInt(frames.size)
+                    for (f in frames) {
+                        out.writeInt(bufferIndex[f.buffer] ?: -1)
+                        out.writeInt(f.srcX)
+                        out.writeInt(f.srcY)
+                        out.writeInt(f.srcW)
+                        out.writeInt(f.srcH)
+                        out.writeInt(f.offsetX)
+                        out.writeInt(f.offsetY)
+                        out.writeInt(f.delayMs)
+                    }
+                }
+            }
+            out.flush()
+            host.writeResourceCache(bos.toByteArray())
+        }
     }
 }

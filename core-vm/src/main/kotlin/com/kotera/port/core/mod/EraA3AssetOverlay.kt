@@ -1,5 +1,7 @@
 package com.kotera.port.core.mod
 
+import com.kotera.port.core.host.fastUpperResourceName
+
 /**
  * 覆盖优先级的**语义冻结 + 聚合读面**（ERA-A3 方案 B / 二期 A+B）。
  *
@@ -88,7 +90,11 @@ object EraA3AssetOverlay {
          * CSV 资源名 → 覆盖目标；名字先按 `ResourceContents.parseRow` 的口径大写再查
          * （`tokens[0].trim().uppercase()`，见 `ResourceContents.kt:215`）。
          */
-        fun sprite(officialName: String): Target? = sprites[officialName.uppercase()]
+        fun sprite(officialName: String): Target? =
+            if (sprites.isEmpty()) null else sprites[fastUpperResourceName(officialName)]
+
+        /** 无任何 sprite 覆盖（CSV 资源表缓存可用判据）。 */
+        fun hasNoSpriteOverrides(): Boolean = sprites.isEmpty()
 
         /**
          * BGM 相对名 → 覆盖目标。先精确命中，再按大小写不敏感回落 —— 与
