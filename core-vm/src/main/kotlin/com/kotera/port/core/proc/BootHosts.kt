@@ -67,7 +67,7 @@ class RootedFileOps(
     private val base: String = files.normalize(root)
 
     override fun exists(path: String): Boolean =
-        files.resolve(base, path)?.let { files.exists(it) } ?: false
+        resolveWithCaseFold(files, base, path)?.let { files.exists(it) } ?: false
 
     /**
      * `Directory.Exists(path)`（`FunctionMethodCreator.cs:355`）。**与 [exists] 分开**：
@@ -75,7 +75,7 @@ class RootedFileOps(
      * `ENUMFILES("plain.txt")` 同时错（F3 / F4）。
      */
     override fun isDirectory(path: String): Boolean =
-        files.resolve(base, path)?.let { files.isDirectory(it) } ?: false
+        resolveWithCaseFold(files, base, path)?.let { files.isDirectory(it) } ?: false
 
     /**
      * 读文本 —— 原版 `File.ReadAllText(path, EncodingHandler.DetectEncoding(path))`（:8082）。
@@ -86,7 +86,7 @@ class RootedFileOps(
      * 把 `ReadAllText` 整个包在 try/catch 里给 ""，:8084-8087）。
      */
     override fun readText(path: String): String? {
-        val f = files.resolve(base, path) ?: return null
+        val f = resolveWithCaseFold(files, base, path) ?: return null
         if (!files.isFile(f)) return null
         val bytes = runCatching { files.readBytes(f) }.getOrNull() ?: return null
         if (bytes.isEmpty()) return ""
@@ -102,7 +102,7 @@ class RootedFileOps(
      * 这样「带 BOM / 不带 BOM」是各调用点自己的口径，宿主不替所有调用方决定。
      */
     override fun writeText(path: String, text: String, append: Boolean): Boolean = runCatching {
-        val f = files.resolve(base, path) ?: return false
+        val f = resolveWithCaseFold(files, base, path) ?: return false
         files.parent(f)?.let { files.createDirectories(it) }
         val bytes = text.encodeToByteArray()
         if (append) {
@@ -114,7 +114,7 @@ class RootedFileOps(
     }.getOrDefault(false)
 
     override fun list(dir: String, pattern: String, recursive: Boolean): List<String> {
-        val d = files.resolve(base, dir) ?: return emptyList()
+        val d = resolveWithCaseFold(files, base, dir) ?: return emptyList()
         if (!files.isDirectory(d)) return emptyList()
         val regex = globToRegex(pattern)
         val absolute = if (recursive) files.walkFiles(d) else files.listFiles(d)
@@ -140,7 +140,7 @@ class RootedFileOps(
      *   一律 false，与读路径同一边界，不逃逸。
      */
     override fun writeBytes(path: String, bytes: ByteArray): Boolean = runCatching {
-        val f = files.resolve(base, path) ?: return false
+        val f = resolveWithCaseFold(files, base, path) ?: return false
         files.parent(f)?.let { files.createDirectories(it) }
         files.writeBytes(f, bytes, atomic = false)
         true
@@ -156,7 +156,7 @@ class RootedFileOps(
      * （2026-11-04 装置红「SQL_IMPORT_MAP_XML：找不到文件 plugins/tw_csv_chs.xml」的判读代价）。
      */
     override fun describeReadAttempt(path: String): FileReadAttempt = runCatching {
-        val abs = files.resolve(base, path)
+        val abs = resolveWithCaseFold(files, base, path)
         // resolve 给 null 的来源里，「出根被拒」的判据 = 路径本身合法且非空（isValidPath）。
         val parsable = files.isValidPath(path)
         FileReadAttempt(
@@ -628,12 +628,12 @@ class RootedBuiltinHost(
 
     /** 存档槽探测按 [saveBase] 解析（与 SAVEDATA 的 RootedSaveFileIo 同根；普通 [fileOps] 仍按语料根）。 */
     override fun saveSlotExists(path: String): Boolean {
-        val p = ports.files.resolve(saveBase, path)
+        val p = resolveWithCaseFold(ports.files, saveBase, path)
         return p != null && ports.files.isFile(p)
     }
 
     override fun readSaveSlotBytes(path: String): ByteArray? {
-        val p = ports.files.resolve(saveBase, path)?.takeIf { ports.files.isFile(it) } ?: return null
+        val p = resolveWithCaseFold(ports.files, saveBase, path)?.takeIf { ports.files.isFile(it) } ?: return null
         return runCatching { ports.files.readBytes(p) }.getOrNull()
     }
 
@@ -653,7 +653,7 @@ class RootedBuiltinHost(
         if (overrideFile != null) {
             logger.warning("覆盖素材读取失败，回落基础源：$path -> $overrideFile")
         }
-        val baseFile = ports.files.resolve(base, path)
+        val baseFile = resolveWithCaseFold(ports.files, base, path)
         return baseFile?.takeIf { ports.files.isFile(it) }?.let {
             runCatching { ports.files.readBytes(it) }.getOrNull()
         }
@@ -691,6 +691,32 @@ private fun relativizeUnderBase(base: String, abs: String): String {
     val b = base.replace('\\', '/').trimEnd('/')
     val a = abs.replace('\\', '/')
     return if (a.startsWith(b)) a.removePrefix(b).trimStart('/') else a
+}
+
+/**
+ * 根内解析 + 大小写无关回落（Windows 口径）：精确路径命中优先；落空时逐段在当前目录里找
+ * 忽略大小写的同名项（Android/Linux 大小写敏感，游戏语料里存在 `GLOBAL_GOAL_schema.xml`
+ * 对 `global_goal_schema.xml` 这类写法）；仍找不到返回原解析结果 —— 写路径照常按调用方
+ * 给的名字创建，不改变新建语义。
+ */
+private fun resolveWithCaseFold(files: FileSystemPort, base: String, path: String): String? {
+    val abs = files.resolve(base, path) ?: return null
+    if (files.exists(abs)) return abs
+    val rel = relativizeUnderBase(base, abs)
+    if (rel.startsWith("/") || rel.startsWith("\\")) return abs
+    var cur = base
+    for (segment in rel.split('/')) {
+        if (segment.isEmpty()) continue
+        val direct = files.resolve(cur, segment)
+        if (direct != null && files.exists(direct)) {
+            cur = direct
+            continue
+        }
+        if (!files.isDirectory(cur)) return abs
+        val hit = files.list(cur).firstOrNull { it.equals(segment, ignoreCase = true) } ?: return abs
+        cur = files.resolve(cur, hit) ?: return abs
+    }
+    return cur
 }
 
 /**

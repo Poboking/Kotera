@@ -22,6 +22,11 @@ data class FrameSnapshot(
      * 截断）。空数组 = 老路径（测试/桌面直连编码器的构造回调）。
      */
     val rowTops: FloatArray = FloatArray(0),
+    /**
+     * CAP-53：本帧正文背后是否已知为不透明纯底色（无背景图/CBG/立绘/div/图层/内联色块/
+     * 按下叠色/TEXT_BGC 等覆盖）。由发布方按当帧场景计算，泵线程原样交给编码器。
+     */
+    val lcdPlainBackground: Boolean = false,
 )
 
 /** 编码结果的消费者（S1 = JNI 上传给 Rust 核心；测试 = 记数/阻塞）。 */

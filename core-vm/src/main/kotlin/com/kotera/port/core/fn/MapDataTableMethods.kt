@@ -1139,16 +1139,13 @@ private fun dtRowAdd(c: BuiltinContext, e: List<Expr?>): Value {
                 // 函数名 / 个数 / 组起点 / 组长）⇒ 与装载期 erbcc 那条同源同文（两侧一致）。
                 throw CodeEE.keyed(LangKey.ArgsNotFitExpr, "DT_ROW_ADD", e.size, 1, 2)
             }
-            // 空位实参（如 `DT_ROW_ADD "T", "C", ` 尾随逗号）在原版**解析期**就被
-            // CheckArgumentTypeEx 拒绝（本函数 ArgTypeList 无 OmitStart ⇒ 缺省 -1，
-            // FunctionMethodCreator.cs:2140-2155；FunctionMethod.cs:198-205
-            // `arguments[j] == null` 两条件皆不成立 ⇒ ArgCanNotBeNull，Lang.cs:3734，
-            // zhs 文案 `{0}函数: 第{1}个参数不能省略`），
-            // :2215 的 `v == null → DBNull` 分支对成对形态**不可达**。移植侧运行期
-            // 同文案拒绝（RESIDUE-BX2 R4）——旧实现把空位静默写成 DBNull，方向相反。
+            // DT_ROW_ADD 的 Add 分支 ArgTypeList 带 `OmitStart = 1`（FunctionMethodCreator.cs:2142-2150），
+            // 尾随逗号空位实参合法并保留为 null；:2290-2294 原样传给 SetValue，:2215 的
+            // `v == null → row[name] = DBNull.Value` 因此可达。eraFL 新版 QUEST_77 的
+            // `,"ENEMY_ACTIVE_SKILL", ` 依赖该行为。
             setCell(
                 c, t, row, e.strAt(c, i), "DT_ROW_ADD",
-                e[i + 1] ?: throw CodeEE("DT_ROW_ADD函数: 第${i + 2}个参数不能省略"),
+                e[i + 1],
             )
             i += 2
         }
@@ -1451,6 +1448,23 @@ private fun dtSelSkipSpace(s: String, i: Int): Int {
 }
 
 /**
+ * `DataTable.Select(filter[, sort])` 的表达式列名解析与 [DtTable.colIndex] 的
+ * `Columns.Contains` 口径不同：.NET `DataTable` 的表达式解析器走 `Columns[name]`
+ * 大小写不敏感索引器，`CaseSensitive=true` 也只作用于字符串值比较（dotnet 8 实测：
+ * 建表 `id` 小写列时 `Select("ID = 123")` 命中 1 行）。eraFL 新版 UPDATE.ERB 的
+ * `DT_SELECT("WEAPON_STOCK", @"ID = {…}")` 依赖这一行为；先精确命中，未命中再
+ * 忽略大小写回退，避免影响同表内其他精确列名路径。
+ */
+private fun dtSelectColIndex(t: DtTable, name: String): Int {
+    val exact = t.colIndex(name)
+    if (exact >= 0) return exact
+    for (i in t.columns.indices) {
+        if (t.columns[i].name.equals(name, ignoreCase = true)) return i
+    }
+    return -1
+}
+
+/**
  * 解析 filter 子集（见 [dtSelect] KDoc）。列类型与字面量类型不匹配在**解析期**就抛
  * （.NET Expression 建比较节点时报类型错，与行内容无关）。
  */
@@ -1504,7 +1518,7 @@ private fun parseDtSelectFilter(t: DtTable, raw: String): List<DtSelCond> {
             if (i == dStart) throw dtSelError("筛选", raw)
             intLit = raw.substring(litStart, i).toLongOrNull() ?: throw dtSelError("筛选", raw)
         }
-        val ci = t.colIndex(colName)
+        val ci = dtSelectColIndex(t, colName)
         if (ci < 0) throw CodeEE("函数 DT_SELECT 的筛选表达式找不到列 $colName：$raw")
         val col = t.columns[ci]
         if ((col.type == DtType.STRING) != (strLit != null)) throw dtSelError("筛选", raw)
@@ -1531,7 +1545,7 @@ private fun parseDtSelectSort(t: DtTable, raw: String): List<DtSelKey> =
         val sp = p.indexOfFirst { it.isWhitespace() }
         val colName = if (sp < 0) p else p.substring(0, sp)
         val dir = if (sp < 0) "" else p.substring(sp + 1).trim()
-        val ci = t.colIndex(colName)
+        val ci = dtSelectColIndex(t, colName)
         if (ci < 0) throw CodeEE("函数 DT_SELECT 的排序表达式找不到列 $colName：$raw")
         val desc = when {
             dir.isEmpty() || dir.equals("ASC", ignoreCase = true) -> false

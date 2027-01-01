@@ -90,6 +90,29 @@ class DtSelectExprTest {
     }
 
     @Test
+    fun `筛选与排序列名解析忽略大小写（DataTable 表达式口径）`() {
+        val c = selCtx()
+        selInt(c, "DT_CREATE", aS("T"))
+        selInt(c, "DT_COLUMN_ADD", aS("T"), aS("n"), aI(4))
+        val id1 = addInt(c, "T", "n", 5L)
+        val id2 = addInt(c, "T", "n", 9L)
+        // DT_CREATE 的隐式主键列为小写 `id`；eraFL 新版 UPDATE.ERB 的
+        // `DT_SELECT("WEAPON_STOCK", @"ID = {…}")` 用大写 ID，.NET 实测可命中。
+        assertEquals(1L, selInt(c, "DT_SELECT", aS("T"), aS("ID = $id1")))
+        assertEquals(1L, selInt(c, "DT_SELECT", aS("T"), aS("Id = $id2")))
+        assertEquals(2L, selInt(c, "DT_SELECT", aS("T"), aS("N >= 5")))
+        assertEquals(2L, selectIntoResult(c, "T", "", "ID DESC"))
+        assertEquals(id2, c.store.readInt("RESULT", longArrayOf(0L)))
+        assertEquals(id1, c.store.readInt("RESULT", longArrayOf(1L)))
+        // 字符串值比较仍跟随 CaseSensitive=true，不受列名折叠影响。
+        selInt(c, "DT_COLUMN_ADD", aS("T"), aS("s"))
+        val row = addStr(c, "T", "s", "abc")
+        assertEquals(1L, selInt(c, "DT_SELECT", aS("T"), aS("S = 'abc'")))
+        assertEquals(0L, selInt(c, "DT_SELECT", aS("T"), aS("s = 'ABC'")))
+        assertTrue(row > 0)
+    }
+
+    @Test
     fun `整数列六个比较符逐个对钉`() {
         val c = selCtx()
         selInt(c, "DT_CREATE", aS("T"))

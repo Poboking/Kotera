@@ -57,6 +57,7 @@ class FrameIrBridge(
                     shapeShiftPx = snapshot.shapeShiftPx,
                     frameClip = snapshot.frameClip,
                     rowTops = snapshot.rowTops,
+                    lcdPlainBackground = snapshot.lcdPlainBackground,
                 )
             } finally {
                 commandPool.release(snapshot.commands)
@@ -73,6 +74,8 @@ class FrameIrBridge(
      * 发布一帧（非阻塞）。返回是否丢弃了尚未编码的上一帧。
      *
      * @param images 本帧已解析的场景图（落点 + z 由视图侧定；缺省空 = 只画字形与色块）
+     * @param lcdPlainBackground CAP-53：本帧正文背后是否为已知不透明纯底色（不含任何覆盖物）；
+     *   缺省 false 保持灰度 AA，发布方只在场景确为纯底色时置 true。
      */
     fun publish(
         commands: List<DrawCmd>,
@@ -84,6 +87,8 @@ class FrameIrBridge(
         frameClip: Clip = Clip.NONE,
         /** 本帧行顶快照（UI 线程当帧取，桥内**拷一份**后才交给泵线程，见 CAP-11）。 */
         rowTops: FloatArray = FloatArray(0),
+        /** CAP-53：本帧正文背景纯底判据，随快照交泵线程交给编码器。 */
+        lcdPlainBackground: Boolean = false,
     ): Boolean {
         // 拷进池内复用缓冲（禁止 alias 调用方的 commands）；FrameSnapshot 每帧一个包装对象，
         // 命令容器本身稳态不分配。
@@ -98,6 +103,7 @@ class FrameIrBridge(
             frameClip = frameClip,
             // 行顶数组必须脱离调用方（下一帧会覆盖同一只缓冲），DOUBLE-CHECK：空 = 不拷。
             rowTops = if (rowTops.isEmpty()) FloatArray(0) else rowTops.copyOf(),
+            lcdPlainBackground = lcdPlainBackground,
         )
         val dropped = pump.publish(snapshot)
         commandPool.published(buffer, dropped)

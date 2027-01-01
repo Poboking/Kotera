@@ -70,6 +70,26 @@ class BootHostsTest {
     }
 
     @Test
+    fun `文本与二进制读路径按 Windows 口径忽略大小写回落`() {
+        val root = tempRoot()
+        try {
+            Files.createDirectories(root.resolve("xml"))
+            Files.createDirectories(root.resolve("Resources"))
+            Files.writeString(root.resolve("xml/global_goal_schema.xml"), "<schema/>")
+            Files.writeString(root.resolve("Resources/Title.txt"), "title")
+            val ops = RootedFileOps(root.toString())
+            assertEquals("<schema/>", ops.readText("XML/GLOBAL_GOAL_schema.xml"))
+            assertTrue(ops.exists("xml/GLOBAL_GOAL_SCHEMA.XML"))
+            assertTrue(ops.isDirectory("XML"))
+            assertEquals("title", String(assertNotNull(RootedBuiltinHost(root.toString()).readFileBytes("resources/title.TXT")), Charsets.UTF_8))
+            // 精确命中大小写优先于某条忽略大小写候选；不存在的名字仍返回 null。
+            assertNull(ops.readText("XML/missing.xml"))
+        } finally {
+            deleteTree(root)
+        }
+    }
+
+    @Test
     fun `RootedBuiltinHost 提供时钟 文件与无存档时的 CHKDATA 结果`() {
         val root = tempRoot()
         try {

@@ -589,4 +589,61 @@ class WgpuRegressionTest {
             "非不透明底色帧不得启用 LCD 亚像素",
         )
     }
+
+    /**
+     * CAP-53 生产编码链路：`FrameIrBridge.publish` 必须把纯底色判定随 [FrameSnapshot]
+     * 交给泵线程，再透传给 `FrameIrEncoder.encode`；桥的缺省/回退帧保持灰度 AA。
+     */
+    @Test
+    fun cap53_bridge_publish_forwards_lcd_plain_background_to_encoder() {
+        val lcdMask = FrameIr.TEXT_STYLE_EXTRA_LCD_SUBPIXEL.toLong()
+        val received = ConcurrentHashMap<Long, ByteArray>()
+        val bridge = FrameIrBridge(
+            widthPx = 200,
+            heightPx = 100,
+            metrics = metrics,
+            rowTopPx = { 10 },
+            entryOf = { _, _ -> entry() },
+            sink = FrameIrSink { bytes, snapshot -> received[snapshot.generation] = bytes },
+        )
+        bridge.start()
+        try {
+            bridge.publish(
+                commands = listOf(textCmd(row = 0)),
+                generation = 1L,
+                backgroundColor = 0xFF000000.toInt(),
+                rowTops = floatArrayOf(10f),
+                lcdPlainBackground = true,
+            )
+            awaitBridgeFrame(received, 1L)
+
+            bridge.publish(
+                commands = listOf(textCmd(row = 0)),
+                generation = 2L,
+                backgroundColor = 0xFF000000.toInt(),
+                rowTops = floatArrayOf(10f),
+                lcdPlainBackground = false,
+            )
+            awaitBridgeFrame(received, 2L)
+        } finally {
+            bridge.stop()
+        }
+
+        val plain = FrameIrReader.decode(assertNotNull(received[1L]))
+        assertTrue(
+            (plain.text.styles.single().extra and lcdMask) != 0L,
+            "纯底帧经 Bridge.publish → FrameSnapshot → encode 必须启用 LCD 亚像素",
+        )
+        val covered = FrameIrReader.decode(assertNotNull(received[2L]))
+        assertEquals(
+            0L,
+            covered.text.styles.single().extra and lcdMask,
+            "存在覆盖物的帧经 Bridge.publish 必须回退灰度 AA",
+        )
+    }
+
+    private fun awaitBridgeFrame(received: ConcurrentHashMap<Long, ByteArray>, generation: Long) {
+        val deadline = System.nanoTime() + 8_000_000_000L
+        while (!received.containsKey(generation) && System.nanoTime() < deadline) Thread.sleep(5)
+    }
 }
