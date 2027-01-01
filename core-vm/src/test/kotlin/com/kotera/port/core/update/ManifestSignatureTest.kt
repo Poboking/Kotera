@@ -38,7 +38,7 @@ class ManifestSignatureTest {
             "generated 2026-11-05T00:00:00Z",
             "apk-version-code 17",
             "apk-version-name 0.2.40",
-            "apk-file kotera-0.2.40.apk",
+            "apk-file eratw-0.2.40.apk",
             "apk-size 12345",
             "apk-sha256 ${"a".repeat(64)}",
             "min-supported-version 15",
