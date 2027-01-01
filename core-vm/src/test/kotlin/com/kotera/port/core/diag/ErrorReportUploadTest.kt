@@ -30,6 +30,7 @@ class ErrorReportUploadTest {
     @Test
     fun 报告名形状与方案一产出一致() {
         assertTrue(ErrorReportUpload.isReportFileName("kotera-report-20261027-123456.txt"))
+        assertTrue(ErrorReportUpload.isReportFileName("eratw-report-20261027-123456.txt"))
         assertFalse(ErrorReportUpload.isReportFileName(".uploaded"))
         assertFalse(ErrorReportUpload.isReportFileName("kotera-report-20261027-123456"))
         assertFalse(ErrorReportUpload.isReportFileName("notes.txt"))

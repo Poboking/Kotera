@@ -53,9 +53,11 @@ object ErrorReportUpload {
         return trimmed.startsWith("https://") && trimmed.none { it.isWhitespace() }
     }
 
+    private val REPORT_PREFIXES = listOf("kotera-report-", "eratw-report-")
+
     /** 是否报告文件名（与方案① [ErrorReport.fileNameAt] 的产出同形状；索引文件不在此列）。 */
     fun isReportFileName(name: String): Boolean =
-        name.startsWith("kotera-report-") && name.endsWith(".txt")
+        name.endsWith(".txt") && REPORT_PREFIXES.any { name.startsWith(it) }
 
     /**
      * 待上报名单：报告文件里减去已上报索引，按名字升序（时间序）返回。
