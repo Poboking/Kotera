@@ -1,0 +1,52 @@
+--- a/口上・メッセージ関連/個人口上/068 Yuuka [幽香]/幽香南风天/M_KOJO_K68_2_日常系指令.ERB
++++ b/口上・メッセージ関連/個人口上/068 Yuuka [幽香]/幽香南风天/M_KOJO_K68_2_日常系指令.ERB
+@@ -3516,7 +3516,7 @@
+ 			CASE 0
+ 				PRINTFORML 「%CALLNAME:MASTER%还真是爱干净」
+ 			CASE 1
+-				IF CFLAG:194>=2
++				IF TFLAG:194>=2
+ 					PRINTFORML 「还是好脏……」
+ 					PRINTFORML 「不过比起打扫前可干净不少」
+ 				ELSE
+@@ -3524,7 +3524,7 @@
+ 					PRINTFORMDL 幽香对打扫后的结果表示认可
+ 				ENDIF	
+ 			CASE 2
+-				IF CFLAG:194>=2 && CFLAG:MASTER:300 == CFLAG:MASTER:初期位置
++				IF TFLAG:194>=2 && CFLAG:MASTER:300 == CFLAG:MASTER:初期位置
+ 					PRINTFORML 「明明在外以喜欢打扫卫生出名，自己的房间却如此邋遢…」
+ 					PRINTFORML 「莫非是因为在外面打扫有人看见？」
+ 				ELSE
+@@ -3540,7 +3540,7 @@
+ 					PRINTFORML 「下次和我一起打扫如何？」
+ 				ENDIF
+ 			CASE 1
+-				IF CFLAG:194>=2 && CFLAG:MASTER:300 == CFLAG:MASTER:初期位置
++				IF TFLAG:194>=2 && CFLAG:MASTER:300 == CFLAG:MASTER:初期位置
+ 					PRINTFORML 「明明在外以喜欢打扫卫生出名，自己的房间却如此邋遢…」
+ 					PRINTFORML 「这样可不行，我们再继续打扫吧」
+ 				ELSE
+@@ -3548,7 +3548,7 @@
+ 					PRINTFORML 「要是花田的妖精们有你这么干净就好了」
+ 				ENDIF
+ 			CASE 2
+-				IF CFLAG:194>=2
++				IF TFLAG:194>=2
+ 					PRINTFORML 「还是好脏」
+ 					PRINTFORML 「任务艰巨尚需努力啊」
+ 					PRINTFORML 「不过是和%CALLNAME:MASTER%一起的话到也不是很累」
+@@ -3854,11 +3854,11 @@
+ 		ENDSELECT
+ 	ENDIF
+ 	;评价环节
+-	IF CFLAG:194==3
++	IF TFLAG:194==3
+ 		PRINTFORML 「制作了甜点，顺带也准备些茶水一起配着吃吧」
+ 		PRINTFORML 「下次茶会的时候就再做一些给幻月她们吃吧」
+ 		PRINTFORML 「噢对还有那些妖精，这么看预计的份量可不少」
+-	ELSEIF CFLAG:194==2
++	ELSEIF TFLAG:194==2
+ 		PRINTFORML 「这次制作了正经的饭菜呢，可以好好饱餐一顿了」
+ 	ELSE
+ 		PRINTFORML 「随便做的饭菜……不知味道如何」

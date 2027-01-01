@@ -1,0 +1,12 @@
+--- a/イベント関連/デート終了タイムアップ処理.ERB
++++ b/イベント関連/デート終了タイムアップ処理.ERB
+@@ -132,6 +132,9 @@
+ 			CONTINUE
+ 
+ 		IF LOCAL && CFLAG:LOCAL:衰弱
++		;衰弱离场者不再属于隙间待客室：清掉 MAGIC_DLC 初期记录，避免 GAP_TRAVEL/GAP_TO_HOME 按残留标记拉回
++		SIF MAGIC_DLC
++			M_CFLAG:LOCAL:初期记录 = 0
+ 			IF !CFLAG:LOCAL:神社在住
+ 				CFLAG:LOCAL:初期位置 = SUKIMA()
+ 				CFLAG:LOCAL:現在位置 = SUKIMA()

@@ -1849,5 +1849,45 @@ patches:
     status: 已修（补丁 CB-124，2026-12-25 A46 同族全语料扫描收口）——编译期应用，玩家获得修复 = 重新出包；2026-12-30 语料换代 261220：按新发行字节重锚（补丁资产原样复用）
     summary: CB-124 MY宴会 :381 INRANGE(RESULT,1,CHARANUM) 闭区间差一直写 CFLAG:RESULT:宴会参加 与 %CALLNAME:RESULT%（上游虽注释 INPUT，但全局 RESULT 残留值可达 CHARANUM） → 上界改 CHARANUM-1
     evidence: docs/UPSTREAM-BUG-PR.md §A A47 与 §G 同族扫描归档；specs/corpus-bugs.md §1 CB-124 行；语料锚（pristine 261116 行号）DLC/MY宴会.ERB:381；C# 锚 Creator.Method.cs:5538-5543（INRANGE 闭区间）、VariableToken.cs:306-309；sim_apply 与 git apply 双证 sha 一致
+  - id: CB-125
+    target: MOVEMENTS/物件関連/00神社/MOVEMENT_CAN_MOVE_00.ERB
+    patch: CB-125.patch
+    bad-sha256: 4c20f302397528410ccbe136c0dd7a6a7db28bdc8825832a1a2ffbc7dda29eda
+    fixed-sha256: 5bfe0a698f962dd1e9339979b0cf3622154e1f60395cca71c989c1d7118a76a8
+    # 取消 P20 本殿内部 CASE 注释（仅补出边、不引入入边），常量名归一到 261220 PLACE_ERH.ERH 简体表。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-125，2027-01-02 玩家截图「[移动处理 警告] 未找到从20到2的寻路，请汇报错误」）——编译期应用，玩家获得修复 = 重新出包
+    summary: P20本殿内部连通分支被注释但 Str.csv:20 仍有地点名（寻路图把 20 当有效节点却零条 GRAPH_EDGE），引力点/出口指向 2 时 MOVEMENT_NEXT_LOCATIONS(20,2) 恒 -1、角色卡死并刷警告 → 恢复 :84-88 五条单向出边（20→2=3, 20→6/7/11/16=1），常量名归一为 P6库房/P7土间/P11庭院/P16破旧小屋，不新增任何指向 20 的入边
+    evidence: docs/UPSTREAM-BUG-PR.md §A A48；specs/corpus-bugs.md §1 CB-125 行；语料锚 MOVEMENT_CAN_MOVE_00.ERB:84-88（注释块）、ROOMSETTING_0.ERB:133-135、CSV/Str.csv:20、MOVEMENTS/物件関連/PLACE_ERH.ERH:26,30,31,35,40,44、魔改内容/qol/qol_graph_init.ERB:118-131,181-231、魔改内容/qol/qol_graph_query.ERB:93-106、MOVEMENT_キャラ移動処理.ERB:193-197；真 Kotlin applyUnifiedDiff 与 git apply --check 双证 sha 一致
+  - id: CB-126
+    target: 口上・メッセージ関連/個人口上/068 Yuuka [幽香]/幽香南风天/M_KOJO_K68_2_日常系指令.ERB
+    patch: CB-126.patch
+    bad-sha256: 95551b5cb9b9cdddb5e5d912f6cb8e5840b6ac9bdc7ec4e774892c3da3ca60c7
+    fixed-sha256: f52974c7a995a61f27df0fc35b6cf59bd38be2c6635007690e6b96db51cf492e
+    # 幽香南风天清扫/料理评价分支把 TFLAG:194 误写成 CFLAG:194（全语料无赋值点，恒 0）。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-126，2027-01-02 玩家反馈「幽香的个人料理有bug」）——编译期应用，玩家获得修复 = 重新出包
+    summary: 文件头 :3785/:3906 明载 TFLAG:194 为料理类别（100 禁断菜单/3 甜点/2 主食/1 轻食）且 COMF413 :709-715 与 COMF410 :30-36 均只写 TFLAG:194；但 :3519/:3527/:3543/:3551（清扫评价）与 :3857/:3861（料理评价）误读 CFLAG:194（全语料唯一写点就是这 6 行自身，恒 0）⇒ 料理评价恒落 ELSE「随便做的饭菜」、甜点/主食分支永不触发，清扫脏乱评价同样永不触发 → 6 处归一为 TFLAG:194
+    evidence: docs/UPSTREAM-BUG-PR.md §A A49；specs/corpus-bugs.md §1 CB-126 行；语料锚 M_KOJO_K68_2_日常系指令.ERB:3785,3519,3527,3543,3551,3857,3861,3906、コマンド関連/COMF/日常系/COMF413 料理を作る.ERB:709-715、COMF410 掃除.ERB:30-36、CSV/CFLAG.csv（无 194 项）、CSV/TFLAG.csv:105、Headers/AutoConst_TFLAG.ERH:164；真 Kotlin applyUnifiedDiff 与 git apply --check 双证 sha 一致
+  - id: CB-127
+    target: コマンド関連/COMF/外出系/COMF699外に出る.ERB
+    patch: CB-127.patch
+    bad-sha256: fd2eddc9562cee284f6f3ba170b69dfe2e3b7683de8a9592ae958a5955890959
+    fixed-sha256: 872db75ebb4fed9bcabfbb5727493faed8a3e565d0e6c73178aaf8c3d3d22810
+    # 离场前先锁定待客室位置；GMF 大地图下 OMANEKIBEYA() 依赖 MASTER 当前位置。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-127，2027-01-02 玩家反馈「隙间体力不支后残留上一个人」）——编译期应用，玩家获得修复 = 重新出包
+    summary: @COM699 :52 先把 CFLAG:MASTER:現在位置 设为 出口，:57/:93/:94 才求 OMANEKIBEYA()；GMF 大地图开启且出口跨图时 OMANEKIBEYA()（PLACE_拠点共通.ERB:63-64）已随 MASTER 变成目的地图的待客室 ⇒ 源地图待客室里的客人全部漏清（現在位置/初期位置/M_CFLAG:初期记录 残留）且污垢写到错误房间 → 在移动 MASTER 前锁定 退室前待客室 = OMANEKIBEYA()，清理循环与 YOGORE 保存统一改用该快照
+    evidence: docs/UPSTREAM-BUG-PR.md §A A50；specs/corpus-bugs.md §1 CB-127 行；语料锚 COMF699外に出る.ERB:4-5,46-52,53-77,93-98、MOVEMENTS/物件関連/PLACE_拠点共通.ERB:56-67、DLC/魔法DLC/魔法相关函数.ERB:1368-1384,1672-1685,2092-2103；真 Kotlin applyUnifiedDiff 与 git apply --check 双证 sha 一致
+  - id: CB-128
+    target: イベント関連/デート終了タイムアップ処理.ERB
+    patch: CB-128.patch
+    bad-sha256: 0e9b3806c0c230e71147d2b9704b7528e72a1380c64b2c6754f9caaf2a7ec6fb
+    fixed-sha256: 1d547ffbc20b72143f2f59b4264283a60b62ff271275894c614bc84b08a8abb2
+    # 衰弱离场时同步清掉 MAGIC_DLC 隙间客人标记，避免按残留标记把已消失角色拉回待客室。
+    corpus: eraTW4.981-261220-EAGLOV3
+    status: 已修（补丁 CB-128，2027-01-02 玩家反馈「隙间体力不支后残留上一个人」）——编译期应用，玩家获得修复 = 重新出包
+    summary: :134-153 对 CFLAG:LOCAL:衰弱 角色写 CFLAG:LOCAL:初期位置/現在位置 = SUKIMA()（或送回神社在住房间）使其「人不见」，但未清 M_CFLAG:LOCAL:初期记录；而 GAP_TRAVEL :2099 / GAP_TO_HOME :1680 仅凭该标记非零即把角色放回 OMANEKIBEYA()，GAP_ABLE/IS_GAP_GUEST_CHECK 亦以其为准 ⇒ 次日带他人进隙间或进别人房间时上一个已消失角色重现 → 在衰弱离场分支开头按 SIF MAGIC_DLC 清零 M_CFLAG:LOCAL:初期记录
+    evidence: docs/UPSTREAM-BUG-PR.md §A A50；specs/corpus-bugs.md §1 CB-128 行；语料锚 デート終了タイムアップ処理.ERB:134-153、DLC/魔法DLC/魔法相关函数.ERB:1368-1384,1678-1684,2097-2103、イベント関連/EVENTCOMEND.ERB:354-420、MOVEMENTS/SLEEP.ERB:412-420、DLC/魔法DLC/魔法相关参数.ERH:20；真 Kotlin applyUnifiedDiff 与 git apply --check 双证 sha 一致
   # CB-094 撤回：SHOP関連/SHOP.ERB 两处病灶（:641 子供リスト / :832 固有料理）在 261220 已被上游重写
   # 修复（FINDELEMENT 列表枚举 / INRANGE(RESULT, 1, CHARANUM - 1)），无补丁可发；不占 id。

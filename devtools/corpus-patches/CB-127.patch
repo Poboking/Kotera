@@ -1,0 +1,39 @@
+--- a/コマンド関連/COMF/外出系/COMF699外に出る.ERB
++++ b/コマンド関連/COMF/外出系/COMF699外に出る.ERB
+@@ -3,6 +3,7 @@
+ ;-------------------------------------------------
+ @COM699
+ #DIM 出口
++#DIM DYNAMIC 退室前待客室
+ ;PRINTFORMW %STR:(((CFLAG:TARGET:自宅位置) / 10) + 6000)%に出る
+ FLAG:自室施錠 = 0
+ IF IS_GAP_GUEST(MASTER)
+@@ -46,6 +47,8 @@
+ ENDIF
+ 
+ 
++;GMF 大地图下 OMANEKIBEYA() 依赖 MASTER 当前位置；必须在移动 MASTER 前锁定实际离场的待客室
++退室前待客室 = OMANEKIBEYA()
+ ;自宅位置の三桁目を参照
+ CFLAG:MASTER:约会中 = 出口 / 100
+ ;自宅位置に移動
+@@ -54,7 +57,7 @@
+ 	DEBUGPRINTL 离开隙间中
+ 	FOR LOCAL, 1, CHARANUM
+         ; 检查角色是否处于在隙间内
+-		SIF CFLAG:LOCAL:現在位置 != OMANEKIBEYA()
++		SIF CFLAG:LOCAL:現在位置 != 退室前待客室
+ 			CONTINUE
+ 		; 重置角色的初期位置与记录
+ 		CFLAG:LOCAL:初期位置 = M_CFLAG:LOCAL:初期记录
+@@ -90,8 +93,8 @@
+ ;遭遇フラグを自宅位置に設定（連動してると他の角色が駆けつけてくるのは仕様）
+ CFLAG:(CFLAG:MASTER:招待):遭遇位置 = 出口
+ ;部屋的污垢を保存しておく
+-IF YOGORE:(OMANEKIBEYA()) > 0
+-	TCVAR:(CFLAG:MASTER:招待):待客室的污垢 = YOGORE:(OMANEKIBEYA())
++IF YOGORE:(退室前待客室) > 0
++	TCVAR:(CFLAG:MASTER:招待):待客室的污垢 = YOGORE:(退室前待客室)
+ ELSE
+ 	;０以下にした場合は識別するために１残す
+ 	TCVAR:(CFLAG:MASTER:招待):待客室的污垢 = 1
