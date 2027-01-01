@@ -11,26 +11,26 @@ com.kotera.port.modapi.ActionCandidate | fun component1(): java.lang.String
 com.kotera.port.modapi.ActionCandidate | fun component10(): java.lang.Integer
 com.kotera.port.modapi.ActionCandidate | fun component11(): java.util.List<com.kotera.port.modapi.ReservationKey>
 com.kotera.port.modapi.ActionCandidate | fun component12(): java.lang.String
-com.kotera.port.modapi.ActionCandidate | fun component13-NgPTAis(): com.kotera.port.modapi.EntityId
+com.kotera.port.modapi.ActionCandidate | fun component13-WaDrQiM(): com.kotera.port.modapi.EntityId
 com.kotera.port.modapi.ActionCandidate | fun component2(): java.lang.String
-com.kotera.port.modapi.ActionCandidate | fun component3-vmlZJTY(): long
+com.kotera.port.modapi.ActionCandidate | fun component3-zu1--qc(): long
 com.kotera.port.modapi.ActionCandidate | fun component4(): int
 com.kotera.port.modapi.ActionCandidate | fun component5(): int
 com.kotera.port.modapi.ActionCandidate | fun component6(): java.util.List<java.lang.String>
 com.kotera.port.modapi.ActionCandidate | fun component7(): java.lang.String
 com.kotera.port.modapi.ActionCandidate | fun component8(): java.lang.Integer
 com.kotera.port.modapi.ActionCandidate | fun component9(): java.lang.Integer
-com.kotera.port.modapi.ActionCandidate | fun copy-7ATCeEs(java.lang.String, java.lang.String, long, int, int, java.util.List<java.lang.String>, java.lang.String, java.lang.Integer, java.lang.Integer, java.lang.Integer, java.util.List<com.kotera.port.modapi.ReservationKey>, java.lang.String, com.kotera.port.modapi.EntityId): com.kotera.port.modapi.ActionCandidate
+com.kotera.port.modapi.ActionCandidate | fun copy-RhPUglU(java.lang.String, java.lang.String, long, int, int, java.util.List<java.lang.String>, java.lang.String, java.lang.Integer, java.lang.Integer, java.lang.Integer, java.util.List<com.kotera.port.modapi.ReservationKey>, java.lang.String, com.kotera.port.modapi.EntityId): com.kotera.port.modapi.ActionCandidate
 com.kotera.port.modapi.ActionCandidate | fun equals(java.lang.Object): boolean
 com.kotera.port.modapi.ActionCandidate | fun hashCode(): int
 com.kotera.port.modapi.ActionCandidate | fun toString(): java.lang.String
-com.kotera.port.modapi.ActionCandidate | val actor-vmlZJTY: long
+com.kotera.port.modapi.ActionCandidate | val actor-zu1--qc: long
 com.kotera.port.modapi.ActionCandidate | val candidateKey: java.lang.String
 com.kotera.port.modapi.ActionCandidate | val constraints: java.util.List<java.lang.String>
 com.kotera.port.modapi.ActionCandidate | val cooldownDays: java.lang.Integer
 com.kotera.port.modapi.ActionCandidate | val cooldownKey: java.lang.String
 com.kotera.port.modapi.ActionCandidate | val handlerKey: java.lang.String
-com.kotera.port.modapi.ActionCandidate | val payloadRef-NgPTAis: com.kotera.port.modapi.EntityId
+com.kotera.port.modapi.ActionCandidate | val payloadRef-WaDrQiM: com.kotera.port.modapi.EntityId
 com.kotera.port.modapi.ActionCandidate | val perActorPerDay: java.lang.Integer
 com.kotera.port.modapi.ActionCandidate | val perDay: java.lang.Integer
 com.kotera.port.modapi.ActionCandidate | val priority: int
@@ -55,13 +55,13 @@ com.kotera.port.modapi.ActionProvider | fun provide(com.kotera.port.modapi.Actio
 com.kotera.port.modapi.ActionSelectionContext | class
 com.kotera.port.modapi.ActionSelectionContext | fun component1(): java.lang.String
 com.kotera.port.modapi.ActionSelectionContext | fun component2(): com.kotera.port.modapi.GameTime
-com.kotera.port.modapi.ActionSelectionContext | fun component3-NgPTAis(): com.kotera.port.modapi.EntityId
+com.kotera.port.modapi.ActionSelectionContext | fun component3-WaDrQiM(): com.kotera.port.modapi.EntityId
 com.kotera.port.modapi.ActionSelectionContext | fun component4(): java.util.Map<java.lang.String, java.lang.String>
-com.kotera.port.modapi.ActionSelectionContext | fun copy-DT8waKs(java.lang.String, com.kotera.port.modapi.GameTime, com.kotera.port.modapi.EntityId, java.util.Map<java.lang.String, java.lang.String>): com.kotera.port.modapi.ActionSelectionContext
+com.kotera.port.modapi.ActionSelectionContext | fun copy-_YfaLwY(java.lang.String, com.kotera.port.modapi.GameTime, com.kotera.port.modapi.EntityId, java.util.Map<java.lang.String, java.lang.String>): com.kotera.port.modapi.ActionSelectionContext
 com.kotera.port.modapi.ActionSelectionContext | fun equals(java.lang.Object): boolean
 com.kotera.port.modapi.ActionSelectionContext | fun hashCode(): int
 com.kotera.port.modapi.ActionSelectionContext | fun toString(): java.lang.String
-com.kotera.port.modapi.ActionSelectionContext | val actor-NgPTAis: com.kotera.port.modapi.EntityId
+com.kotera.port.modapi.ActionSelectionContext | val actor-WaDrQiM: com.kotera.port.modapi.EntityId
 com.kotera.port.modapi.ActionSelectionContext | val domain: java.lang.String
 com.kotera.port.modapi.ActionSelectionContext | val metadata: java.util.Map<java.lang.String, java.lang.String>
 com.kotera.port.modapi.ActionSelectionContext | val time: com.kotera.port.modapi.GameTime
@@ -289,18 +289,18 @@ com.kotera.port.modapi.DurableStoryNode.Say | fun toString(): java.lang.String
 com.kotera.port.modapi.DurableStoryNode.Say | val id: int
 com.kotera.port.modapi.DurableStoryNode.Say | val textKey: java.lang.String
 com.kotera.port.modapi.EntityApi | interface
-com.kotera.port.modapi.EntityApi | fun create-wN9MBu4(java.lang.String): long
-com.kotera.port.modapi.EntityApi | fun destroy-RlEdmUU(long): boolean
-com.kotera.port.modapi.EntityApi | fun exists-RlEdmUU(long): boolean
-com.kotera.port.modapi.EntityApi | fun getInt-Dlhx8ck(long, java.lang.String): long
-com.kotera.port.modapi.EntityApi | fun getRef-_JPOuso(long, java.lang.String): long
-com.kotera.port.modapi.EntityApi | fun getStr-Dlhx8ck(long, java.lang.String): java.lang.String
+com.kotera.port.modapi.EntityApi | fun create-KIbi80I(java.lang.String): long
+com.kotera.port.modapi.EntityApi | fun destroy-203op0g(long): boolean
+com.kotera.port.modapi.EntityApi | fun exists-203op0g(long): boolean
+com.kotera.port.modapi.EntityApi | fun getInt-gk1iRA0(long, java.lang.String): long
+com.kotera.port.modapi.EntityApi | fun getRef-ZciYqhE(long, java.lang.String): long
+com.kotera.port.modapi.EntityApi | fun getStr-gk1iRA0(long, java.lang.String): java.lang.String
 com.kotera.port.modapi.EntityApi | fun query(java.lang.String, com.kotera.port.modapi.EntityState): java.util.List<com.kotera.port.modapi.EntityId>
-com.kotera.port.modapi.EntityApi | fun setInt-htsbJaw(long, java.lang.String, long): boolean
-com.kotera.port.modapi.EntityApi | fun setRef-HnAcLk0(long, java.lang.String, long): boolean
-com.kotera.port.modapi.EntityApi | fun setState-Dlhx8ck(long, com.kotera.port.modapi.EntityState): boolean
-com.kotera.port.modapi.EntityApi | fun setStr-htsbJaw(long, java.lang.String, java.lang.String): boolean
-com.kotera.port.modapi.EntityApi | fun stateOf-RlEdmUU(long): com.kotera.port.modapi.EntityState
+com.kotera.port.modapi.EntityApi | fun setInt-37IUjOo(long, java.lang.String, long): boolean
+com.kotera.port.modapi.EntityApi | fun setRef-UaLpSao(long, java.lang.String, long): boolean
+com.kotera.port.modapi.EntityApi | fun setState-gk1iRA0(long, com.kotera.port.modapi.EntityState): boolean
+com.kotera.port.modapi.EntityApi | fun setStr-37IUjOo(long, java.lang.String, java.lang.String): boolean
+com.kotera.port.modapi.EntityApi | fun stateOf-203op0g(long): com.kotera.port.modapi.EntityState
 com.kotera.port.modapi.EntityId | class
 com.kotera.port.modapi.EntityId | static fun constructor-impl(long): long
 com.kotera.port.modapi.EntityId | fun equals(java.lang.Object): boolean
@@ -313,16 +313,16 @@ com.kotera.port.modapi.EntityId | fun toString(): java.lang.String
 com.kotera.port.modapi.EntityId | static fun toString-impl(long): java.lang.String
 com.kotera.port.modapi.EntityId | val raw: long
 com.kotera.port.modapi.EntityId.Companion | class
-com.kotera.port.modapi.EntityId.Companion | val NULL-vmlZJTY: long
+com.kotera.port.modapi.EntityId.Companion | val NULL-zu1--qc: long
 com.kotera.port.modapi.EntityKeyOpsKt | class
 com.kotera.port.modapi.EntityKeyOpsKt | static fun create(com.kotera.port.modapi.EntityApi, com.kotera.port.modapi.ArchetypeKey): long
-com.kotera.port.modapi.EntityKeyOpsKt | static fun getInt-_sV9MbQ(com.kotera.port.modapi.EntityApi, long, com.kotera.port.modapi.FieldKey<java.lang.Long>): long
-com.kotera.port.modapi.EntityKeyOpsKt | static fun getRef-_sV9MbQ(com.kotera.port.modapi.EntityApi, long, com.kotera.port.modapi.FieldKey<com.kotera.port.modapi.EntityId>): long
-com.kotera.port.modapi.EntityKeyOpsKt | static fun getStr-_sV9MbQ(com.kotera.port.modapi.EntityApi, long, com.kotera.port.modapi.FieldKey<java.lang.String>): java.lang.String
+com.kotera.port.modapi.EntityKeyOpsKt | static fun getInt-TsHmd70(com.kotera.port.modapi.EntityApi, long, com.kotera.port.modapi.FieldKey<java.lang.Long>): long
+com.kotera.port.modapi.EntityKeyOpsKt | static fun getRef-TsHmd70(com.kotera.port.modapi.EntityApi, long, com.kotera.port.modapi.FieldKey<com.kotera.port.modapi.EntityId>): long
+com.kotera.port.modapi.EntityKeyOpsKt | static fun getStr-TsHmd70(com.kotera.port.modapi.EntityApi, long, com.kotera.port.modapi.FieldKey<java.lang.String>): java.lang.String
 com.kotera.port.modapi.EntityKeyOpsKt | static fun query(com.kotera.port.modapi.EntityApi, com.kotera.port.modapi.ArchetypeKey, com.kotera.port.modapi.EntityState): java.util.List<com.kotera.port.modapi.EntityId>
-com.kotera.port.modapi.EntityKeyOpsKt | static fun setInt-M4wgtgg(com.kotera.port.modapi.EntityApi, long, com.kotera.port.modapi.FieldKey<java.lang.Long>, long): boolean
-com.kotera.port.modapi.EntityKeyOpsKt | static fun setRef-LpUfgrI(com.kotera.port.modapi.EntityApi, long, com.kotera.port.modapi.FieldKey<com.kotera.port.modapi.EntityId>, long): boolean
-com.kotera.port.modapi.EntityKeyOpsKt | static fun setStr-M4wgtgg(com.kotera.port.modapi.EntityApi, long, com.kotera.port.modapi.FieldKey<java.lang.String>, java.lang.String): boolean
+com.kotera.port.modapi.EntityKeyOpsKt | static fun setInt-Ma-mrKA(com.kotera.port.modapi.EntityApi, long, com.kotera.port.modapi.FieldKey<java.lang.Long>, long): boolean
+com.kotera.port.modapi.EntityKeyOpsKt | static fun setRef-6UHgNvI(com.kotera.port.modapi.EntityApi, long, com.kotera.port.modapi.FieldKey<com.kotera.port.modapi.EntityId>, long): boolean
+com.kotera.port.modapi.EntityKeyOpsKt | static fun setStr-Ma-mrKA(com.kotera.port.modapi.EntityApi, long, com.kotera.port.modapi.FieldKey<java.lang.String>, java.lang.String): boolean
 com.kotera.port.modapi.EntityRefCompareOp | enum
 com.kotera.port.modapi.EntityRefCompareOp | static fun valueOf(java.lang.String): com.kotera.port.modapi.EntityRefCompareOp
 com.kotera.port.modapi.EntityRefCompareOp | static fun values(): com.kotera.port.modapi.EntityRefCompareOp[]
@@ -332,16 +332,16 @@ com.kotera.port.modapi.EntityRefCompareOp | static field NE: com.kotera.port.mod
 com.kotera.port.modapi.EntityRefFieldCmp | class
 com.kotera.port.modapi.EntityRefFieldCmp | fun component1(): java.lang.String
 com.kotera.port.modapi.EntityRefFieldCmp | fun component2(): com.kotera.port.modapi.EntityRefCompareOp
-com.kotera.port.modapi.EntityRefFieldCmp | fun component3-vmlZJTY(): long
+com.kotera.port.modapi.EntityRefFieldCmp | fun component3-zu1--qc(): long
 com.kotera.port.modapi.EntityRefFieldCmp | fun component4(): boolean
-com.kotera.port.modapi.EntityRefFieldCmp | fun copy-mNxp5Dk(java.lang.String, com.kotera.port.modapi.EntityRefCompareOp, long, boolean): com.kotera.port.modapi.EntityRefFieldCmp
+com.kotera.port.modapi.EntityRefFieldCmp | fun copy-hGFUvH8(java.lang.String, com.kotera.port.modapi.EntityRefCompareOp, long, boolean): com.kotera.port.modapi.EntityRefFieldCmp
 com.kotera.port.modapi.EntityRefFieldCmp | fun equals(java.lang.Object): boolean
 com.kotera.port.modapi.EntityRefFieldCmp | fun hashCode(): int
 com.kotera.port.modapi.EntityRefFieldCmp | fun toString(): java.lang.String
 com.kotera.port.modapi.EntityRefFieldCmp | val aliveOnly: boolean
 com.kotera.port.modapi.EntityRefFieldCmp | val field: java.lang.String
 com.kotera.port.modapi.EntityRefFieldCmp | val op: com.kotera.port.modapi.EntityRefCompareOp
-com.kotera.port.modapi.EntityRefFieldCmp | val other-vmlZJTY: long
+com.kotera.port.modapi.EntityRefFieldCmp | val other-zu1--qc: long
 com.kotera.port.modapi.EntityState | enum
 com.kotera.port.modapi.EntityState | static fun valueOf(java.lang.String): com.kotera.port.modapi.EntityState
 com.kotera.port.modapi.EntityState | static fun values(): com.kotera.port.modapi.EntityState[]
@@ -467,13 +467,13 @@ com.kotera.port.modapi.GlobalKey | class
 com.kotera.port.modapi.HasRelation | class
 com.kotera.port.modapi.HasRelation | fun component1(): java.lang.String
 com.kotera.port.modapi.HasRelation | fun component2(): boolean
-com.kotera.port.modapi.HasRelation | fun component3-NgPTAis(): com.kotera.port.modapi.EntityId
-com.kotera.port.modapi.HasRelation | fun copy-W0LOBBY(java.lang.String, boolean, com.kotera.port.modapi.EntityId): com.kotera.port.modapi.HasRelation
+com.kotera.port.modapi.HasRelation | fun component3-WaDrQiM(): com.kotera.port.modapi.EntityId
+com.kotera.port.modapi.HasRelation | fun copy-IdMgk34(java.lang.String, boolean, com.kotera.port.modapi.EntityId): com.kotera.port.modapi.HasRelation
 com.kotera.port.modapi.HasRelation | fun equals(java.lang.Object): boolean
 com.kotera.port.modapi.HasRelation | fun hashCode(): int
 com.kotera.port.modapi.HasRelation | fun toString(): java.lang.String
 com.kotera.port.modapi.HasRelation | val kind: java.lang.String
-com.kotera.port.modapi.HasRelation | val other-NgPTAis: com.kotera.port.modapi.EntityId
+com.kotera.port.modapi.HasRelation | val other-WaDrQiM: com.kotera.port.modapi.EntityId
 com.kotera.port.modapi.HasRelation | val outgoing: boolean
 com.kotera.port.modapi.HimeraFramework | object
 com.kotera.port.modapi.HimeraFramework | val VERSION: int
@@ -621,18 +621,18 @@ com.kotera.port.modapi.InteractionApi | fun run(com.kotera.port.modapi.Interacti
 com.kotera.port.modapi.InteractionApi | fun runDurable(com.kotera.port.modapi.InteractionContext, com.kotera.port.modapi.DurableStory): com.kotera.port.modapi.InteractionRunResult
 com.kotera.port.modapi.InteractionContext | class
 com.kotera.port.modapi.InteractionContext | fun component1(): java.lang.String
-com.kotera.port.modapi.InteractionContext | fun component2-vmlZJTY(): long
+com.kotera.port.modapi.InteractionContext | fun component2-zu1--qc(): long
 com.kotera.port.modapi.InteractionContext | fun component3(): java.util.List<com.kotera.port.modapi.EntityId>
-com.kotera.port.modapi.InteractionContext | fun component4-NgPTAis(): com.kotera.port.modapi.EntityId
+com.kotera.port.modapi.InteractionContext | fun component4-WaDrQiM(): com.kotera.port.modapi.EntityId
 com.kotera.port.modapi.InteractionContext | fun component5(): java.util.Map<java.lang.String, java.lang.String>
-com.kotera.port.modapi.InteractionContext | fun copy-lHS5A3k(java.lang.String, long, java.util.List<com.kotera.port.modapi.EntityId>, com.kotera.port.modapi.EntityId, java.util.Map<java.lang.String, java.lang.String>): com.kotera.port.modapi.InteractionContext
+com.kotera.port.modapi.InteractionContext | fun copy-fLguHSA(java.lang.String, long, java.util.List<com.kotera.port.modapi.EntityId>, com.kotera.port.modapi.EntityId, java.util.Map<java.lang.String, java.lang.String>): com.kotera.port.modapi.InteractionContext
 com.kotera.port.modapi.InteractionContext | fun equals(java.lang.Object): boolean
 com.kotera.port.modapi.InteractionContext | fun hashCode(): int
 com.kotera.port.modapi.InteractionContext | fun toString(): java.lang.String
-com.kotera.port.modapi.InteractionContext | val actor-vmlZJTY: long
+com.kotera.port.modapi.InteractionContext | val actor-zu1--qc: long
 com.kotera.port.modapi.InteractionContext | val interactionId: java.lang.String
 com.kotera.port.modapi.InteractionContext | val metadata: java.util.Map<java.lang.String, java.lang.String>
-com.kotera.port.modapi.InteractionContext | val primaryTarget-NgPTAis: com.kotera.port.modapi.EntityId
+com.kotera.port.modapi.InteractionContext | val primaryTarget-WaDrQiM: com.kotera.port.modapi.EntityId
 com.kotera.port.modapi.InteractionContext | val targets: java.util.List<com.kotera.port.modapi.EntityId>
 com.kotera.port.modapi.InteractionHandler | interface
 com.kotera.port.modapi.InteractionHandler | fun onInteraction(com.kotera.port.modapi.InteractionHookContext): com.kotera.port.modapi.InteractionResult
@@ -677,7 +677,7 @@ com.kotera.port.modapi.JobApi | fun bind(java.lang.String, com.kotera.port.modap
 com.kotera.port.modapi.JobApi | fun bindTemplate(java.lang.String, com.kotera.port.modapi.JobHandler): com.kotera.port.modapi.Registration
 com.kotera.port.modapi.JobApi | fun cancel(java.lang.String): boolean
 com.kotera.port.modapi.JobApi | fun reschedule(java.lang.String, long): boolean
-com.kotera.port.modapi.JobApi | fun scheduleOnce-W0LOBBY(java.lang.String, long, com.kotera.port.modapi.EntityId): java.lang.String
+com.kotera.port.modapi.JobApi | fun scheduleOnce-IdMgk34(java.lang.String, long, com.kotera.port.modapi.EntityId): java.lang.String
 com.kotera.port.modapi.JobCatchUp | enum
 com.kotera.port.modapi.JobCatchUp | static fun valueOf(java.lang.String): com.kotera.port.modapi.JobCatchUp
 com.kotera.port.modapi.JobCatchUp | static fun values(): com.kotera.port.modapi.JobCatchUp[]
@@ -689,7 +689,7 @@ com.kotera.port.modapi.JobContext | class
 com.kotera.port.modapi.JobContext | val instanceKey: java.lang.String
 com.kotera.port.modapi.JobContext | val jobId: java.lang.String
 com.kotera.port.modapi.JobContext | val packageId: java.lang.String
-com.kotera.port.modapi.JobContext | val payloadRef-NgPTAis: com.kotera.port.modapi.EntityId
+com.kotera.port.modapi.JobContext | val payloadRef-WaDrQiM: com.kotera.port.modapi.EntityId
 com.kotera.port.modapi.JobContext | val templateKey: java.lang.String
 com.kotera.port.modapi.JobContext | val time: com.kotera.port.modapi.GameTime
 com.kotera.port.modapi.JobDecl | class
@@ -792,7 +792,7 @@ com.kotera.port.modapi.MilestoneApi.Companion | fun failClosed(java.lang.String)
 com.kotera.port.modapi.MilestoneContext | class
 com.kotera.port.modapi.MilestoneContext | val charaNo: int
 com.kotera.port.modapi.MilestoneContext | val day: long
-com.kotera.port.modapi.MilestoneContext | val entity-vmlZJTY: long
+com.kotera.port.modapi.MilestoneContext | val entity-zu1--qc: long
 com.kotera.port.modapi.MilestoneHandler | interface
 com.kotera.port.modapi.MilestoneHandler | fun onDaily(com.kotera.port.modapi.MilestoneContext): void
 com.kotera.port.modapi.ModApi | object
@@ -1120,20 +1120,20 @@ com.kotera.port.modapi.Registration | interface
 com.kotera.port.modapi.Registration | fun unregister(): void
 com.kotera.port.modapi.RelationKey | class
 com.kotera.port.modapi.RelationKeyOpsKt | class
-com.kotera.port.modapi.RelationKeyOpsKt | static fun add-LpUfgrI(com.kotera.port.modapi.RelationshipApi, long, com.kotera.port.modapi.RelationKey, long): boolean
-com.kotera.port.modapi.RelationKeyOpsKt | static fun has-LpUfgrI(com.kotera.port.modapi.RelationshipApi, long, com.kotera.port.modapi.RelationKey, long): boolean
-com.kotera.port.modapi.RelationKeyOpsKt | static fun neighbors-M4wgtgg(com.kotera.port.modapi.RelationshipApi, long, com.kotera.port.modapi.RelationKey, boolean): java.util.List<com.kotera.port.modapi.EntityId>
-com.kotera.port.modapi.RelationKeyOpsKt | static fun remove-LpUfgrI(com.kotera.port.modapi.RelationshipApi, long, com.kotera.port.modapi.RelationKey, long): boolean
-com.kotera.port.modapi.RelationKeyOpsKt | static fun setValue-SmiNpuI(com.kotera.port.modapi.RelationshipApi, long, com.kotera.port.modapi.RelationKey, long, long): boolean
-com.kotera.port.modapi.RelationKeyOpsKt | static fun valueOf-LpUfgrI(com.kotera.port.modapi.RelationshipApi, long, com.kotera.port.modapi.RelationKey, long): long
+com.kotera.port.modapi.RelationKeyOpsKt | static fun add-6UHgNvI(com.kotera.port.modapi.RelationshipApi, long, com.kotera.port.modapi.RelationKey, long): boolean
+com.kotera.port.modapi.RelationKeyOpsKt | static fun has-6UHgNvI(com.kotera.port.modapi.RelationshipApi, long, com.kotera.port.modapi.RelationKey, long): boolean
+com.kotera.port.modapi.RelationKeyOpsKt | static fun neighbors-Ma-mrKA(com.kotera.port.modapi.RelationshipApi, long, com.kotera.port.modapi.RelationKey, boolean): java.util.List<com.kotera.port.modapi.EntityId>
+com.kotera.port.modapi.RelationKeyOpsKt | static fun remove-6UHgNvI(com.kotera.port.modapi.RelationshipApi, long, com.kotera.port.modapi.RelationKey, long): boolean
+com.kotera.port.modapi.RelationKeyOpsKt | static fun setValue-NlGmfb8(com.kotera.port.modapi.RelationshipApi, long, com.kotera.port.modapi.RelationKey, long, long): boolean
+com.kotera.port.modapi.RelationKeyOpsKt | static fun valueOf-6UHgNvI(com.kotera.port.modapi.RelationshipApi, long, com.kotera.port.modapi.RelationKey, long): long
 com.kotera.port.modapi.RelationshipApi | interface
-com.kotera.port.modapi.RelationshipApi | fun add-HnAcLk0(long, java.lang.String, long): boolean
-com.kotera.port.modapi.RelationshipApi | fun has-HnAcLk0(long, java.lang.String, long): boolean
+com.kotera.port.modapi.RelationshipApi | fun add-UaLpSao(long, java.lang.String, long): boolean
+com.kotera.port.modapi.RelationshipApi | fun has-UaLpSao(long, java.lang.String, long): boolean
 com.kotera.port.modapi.RelationshipApi | fun hasKind(java.lang.String): boolean
-com.kotera.port.modapi.RelationshipApi | fun neighbors-htsbJaw(long, java.lang.String, boolean): java.util.List<com.kotera.port.modapi.EntityId>
-com.kotera.port.modapi.RelationshipApi | fun remove-HnAcLk0(long, java.lang.String, long): boolean
-com.kotera.port.modapi.RelationshipApi | fun setValue-57VGvCM(long, java.lang.String, long, long): boolean
-com.kotera.port.modapi.RelationshipApi | fun valueOf-HnAcLk0(long, java.lang.String, long): long
+com.kotera.port.modapi.RelationshipApi | fun neighbors-37IUjOo(long, java.lang.String, boolean): java.util.List<com.kotera.port.modapi.EntityId>
+com.kotera.port.modapi.RelationshipApi | fun remove-UaLpSao(long, java.lang.String, long): boolean
+com.kotera.port.modapi.RelationshipApi | fun setValue-a199LeE(long, java.lang.String, long, long): boolean
+com.kotera.port.modapi.RelationshipApi | fun valueOf-UaLpSao(long, java.lang.String, long): long
 com.kotera.port.modapi.RelationshipDecl | class
 com.kotera.port.modapi.RelationshipDecl | fun component1(): java.lang.String
 com.kotera.port.modapi.RelationshipDecl | fun component2(): boolean
@@ -1163,11 +1163,11 @@ com.kotera.port.modapi.ReservationKey | val kind: java.lang.String
 com.kotera.port.modapi.ReservationKey | static field KIND_CHARA: java.lang.String = "chara"
 com.kotera.port.modapi.ReservationKey.Companion | class
 com.kotera.port.modapi.ReservationKey.Companion | fun custom(java.lang.String, java.lang.String): com.kotera.port.modapi.ReservationKey
-com.kotera.port.modapi.ReservationKey.Companion | fun forChara-RlEdmUU(long): com.kotera.port.modapi.ReservationKey
+com.kotera.port.modapi.ReservationKey.Companion | fun forChara-203op0g(long): com.kotera.port.modapi.ReservationKey
 com.kotera.port.modapi.RosterProjectionApi | interface
-com.kotera.port.modapi.RosterProjectionApi | fun charIndexOfChecked-Dlhx8ck(long, long): int
-com.kotera.port.modapi.RosterProjectionApi | fun project-RlEdmUU(long): int
-com.kotera.port.modapi.RosterProjectionApi | fun unproject-RlEdmUU(long): boolean
+com.kotera.port.modapi.RosterProjectionApi | fun charIndexOfChecked-gk1iRA0(long, long): int
+com.kotera.port.modapi.RosterProjectionApi | fun project-203op0g(long): int
+com.kotera.port.modapi.RosterProjectionApi | fun unproject-203op0g(long): boolean
 com.kotera.port.modapi.RosterProjectionApi | val rosterGeneration: long
 com.kotera.port.modapi.RuntimeScheduler | interface
 com.kotera.port.modapi.RuntimeScheduler | fun submit(kotlin.jvm.functions.Function0<kotlin.Unit>): void
@@ -1257,10 +1257,10 @@ com.kotera.port.modapi.StringsSpec | static field MAX_KEY_LENGTH: int = 64
 com.kotera.port.modapi.StringsSpec | static field MAX_TEXT_LENGTH: int = 512
 com.kotera.port.modapi.SuccessionBridge | interface
 com.kotera.port.modapi.SuccessionBridge | fun candidates(): java.util.List<com.kotera.port.modapi.EntityId>
-com.kotera.port.modapi.SuccessionBridge | fun chooseSuccessor-RlEdmUU(long): boolean
+com.kotera.port.modapi.SuccessionBridge | fun chooseSuccessor-203op0g(long): boolean
 com.kotera.port.modapi.SuccessionBridge | fun clearSuccessor(): boolean
 com.kotera.port.modapi.SuccessionBridge | fun displayNames(java.util.Collection<com.kotera.port.modapi.EntityId>): java.util.Map<com.kotera.port.modapi.EntityId, java.lang.String>
-com.kotera.port.modapi.SuccessionBridge | fun pendingSuccessor-NgPTAis(): com.kotera.port.modapi.EntityId
+com.kotera.port.modapi.SuccessionBridge | fun pendingSuccessor-WaDrQiM(): com.kotera.port.modapi.EntityId
 com.kotera.port.modapi.SuccessionBridge | fun successionMode(): java.lang.String
 com.kotera.port.modapi.SuccessionBridge | val isManualSuccession: boolean
 com.kotera.port.modapi.SuccessionCapable | interface
