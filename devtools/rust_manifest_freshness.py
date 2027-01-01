@@ -13,10 +13,10 @@
      与 ``rustcc_entry.patch_assets_digest`` 同一算法现算（复用入口，不复制实现）；
   4. ``corpus-patch <id> <target> <bad> <fixed>`` 留痕 —— 每条都必须能在
      ``devtools/corpus-patches/index.yaml`` 找到同 id/target/bad/fixed；非 foreign 档
-     留痕集合必须与索引在册条目集合一致（缺条 / 多条都指名 id）。例外：补丁目标在
-     corpus-root（或 game root，= corpus-root.parent）下**不存在**时，staging 本就判其
-     不适用（no-op）而不写留痕，闸同样不要求留痕，并逐条列为「absent」保持可审计；
-     目标**存在**却缺留痕照旧判红；
+     留痕集合必须与索引在册条目集合一致（缺条 / 多条都指名 id）。例外：staging 判为
+     no-op 而不写留痕的条目（目标在 corpus-root/game root 下不存在、整链已是修后版、
+     命中链头 skip-sha256、或续套点之前上游已修），闸同样不要求留痕，并逐条列为
+     「absent」保持可审计；目标**存在**、既非已修/跳过又缺留痕照旧判红；
   5. ``artifact <rel> <size> <sha256>`` 行 —— program.erbc / program.meta /
      program.stmt.idx 与 erbc-dir 磁盘字节逐项自证。
 
@@ -116,8 +116,9 @@ def run_gate(
 ) -> tuple[bool, list[str], list[str], list[str]]:
     """返回 (ok, errors, notes, absent)。errors 每条都已指名字段/文件。
 
-    absent = index.yaml 中目标在语料根下不存在（不适用、豁免留痕）的条目说明（形如
-    ``CB-005(game:CSV/_Rename.csv)``）；foreign 档恒为空。
+    absent = index.yaml 中 staging no-op（目标缺席 / 已是修后版 / 命中 skip-sha /
+    留痕后缀前上游已修）而豁免留痕的条目说明（形如 ``CB-005(game:CSV/_Rename.csv,已是修后版)``）；
+    foreign 档恒为空。
     """
     errors: list[str] = []
     notes: list[str] = []
@@ -254,17 +255,58 @@ def run_gate(
             notes.append(f"corpus-patches-digest={declared_digest[:12]}…（{live_files} 个资产文件，帧摘要一致）")
 
         # ---- 4. corpus-patch 留痕 ↔ index.yaml 逐条对账 --------------------
-        # 目标缺席豁免：staging（rustcc_entry.stage_corpus_patches）对不存在的目标
-        # 判「不适用（no-op）」且不写留痕；闸以同一判据现算缺席集合：root: corpus
-        # 落在 corpus-root 下，root: game 落在 game root（= corpus-root.parent）下。
-        # 语料根不可用时不推导缺席集合（fail-closed：缺留痕照旧判红）。
+        # 不写留痕的合法 no-op 与 staging（rustcc_entry.stage_corpus_patches）同判据：
+        #   a) 目标缺席（root: corpus → corpus-root，root: game → game_root）；
+        #   b) 整链已是修后版（当前 sha == 链尾 fixed）且 staging marker 未记任何一条命中；
+        #   c) 命中链头 skip-sha256；
+        #   d) 部分已生效：留痕必须是链的后缀，后缀之前（上游已带）的条目免留痕；
+        #      若 marker 记录该条曾被套用，则不得豁免（防删留痕式 fail-open）。
+        # 语料根不可用时不推导豁免集合（fail-closed：缺留痕照旧判红）。
+        trace_id_set = {p[0] for p in patch_traces}
         if corpus_root is not None and corpus_root.is_dir():
             game_root = corpus_root.parent
-            for e in index_entries:
-                base_dir = corpus_root if e["root"] == "corpus" else game_root
-                if not (base_dir / e["target"]).is_file():
+            marker_ids: set[str] | None = None
+            marker_path = game_root / entry.CORPUS_PATCHES_MARKER_NAME
+            if marker_path.is_file():
+                marker_ids = set()
+                for mline in marker_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                    mtoks = mline.strip().split()
+                    if len(mtoks) >= 4 and mtoks[0] == "corpus-patch":
+                        marker_ids.add(mtoks[1])
+            try:
+                chains = entry.build_patch_chains(index_entries)
+            except SystemExit as e:
+                errors.append(f"index.yaml 补丁链解析失败：{e}")
+                chains = []
+            for chain in chains:
+                head = chain[0]
+                ids = [e["id"] for e in chain]
+                base_dir = corpus_root if head["root"] == "corpus" else game_root
+                target_path = base_dir / head["target"]
+                exempt: list[dict] = []
+                why = ""
+                if not target_path.is_file():
+                    exempt, why = chain, "目标缺席"
+                else:
+                    _, disk_sha = sha256_file(target_path)
+                    traced = [cid for cid in ids if cid in trace_id_set]
+                    if traced:
+                        first = min(ids.index(cid) for cid in traced)
+                        if all(cid in trace_id_set for cid in ids[first:]):
+                            exempt, why = chain[:first], "上游已修"
+                    elif disk_sha in head["skip"]:
+                        exempt, why = chain, "命中skip-sha"
+                    elif (
+                        disk_sha == chain[-1]["fixed"]
+                        and marker_ids is not None
+                        and not any(cid in marker_ids for cid in ids)
+                    ):
+                        exempt, why = chain, "已是修后版"
+                for e in exempt:
+                    if marker_ids is not None and e["id"] in marker_ids:
+                        continue
                     absent_ids.add(e["id"])
-                    absent.append(f"{e['id']}({e['root']}:{e['target']})")
+                    absent.append(f"{e['id']}({e['root']}:{e['target']},{why})")
         index_by_id: dict[str, dict] = {e["id"]: e for e in index_entries}
         trace_ids: set[str] = set()
         for patch_id, target, bad, fixed in patch_traces:
@@ -295,7 +337,7 @@ def run_gate(
             errors.append(f"manifest 多出 index.yaml 未登记的 corpus-patch 留痕：`{pid}`")
         if not missing and not extra and index_entries:
             absent_note = (
-                f"；其中 {len(absent)} 条目标缺席（不适用，豁免留痕）：" + ", ".join(absent)
+                f"；其中 {len(absent)} 条 no-op（目标缺席/上游已修/命中skip，豁免留痕）：" + ", ".join(absent)
                 if absent else ""
             )
             notes.append(
@@ -387,7 +429,7 @@ def main(argv: list[str] | None = None) -> int:
     for e in errors:
         print(f"  - {e}")
     if absent:
-        print(f"  （目标缺席豁免 {len(absent)} 条，不要求留痕：{', '.join(absent)}）")
+        print(f"  （no-op 豁免 {len(absent)} 条，不要求留痕：{', '.join(absent)}）")
     print(f"  共 {len(errors)} 条不符；按上面指名的字段/文件重编（devtools/rustcc_entry.py 默认链）或恢复被扰动的字节。")
     return 2
 
