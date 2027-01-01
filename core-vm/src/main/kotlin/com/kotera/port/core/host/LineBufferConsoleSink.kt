@@ -708,7 +708,9 @@ class LineBufferConsoleSink(
             }
         }
         optionsDirty = true
-        publishedLines = newLines.toList()
+        // `newLines` 由映射器每帧新建且此后只读，直接持有引用即可（旧实现 toList() 每帧整表
+        // 再拷贝一份引用，纯属冗余分配）；displayLines 在锁内另做可变副本。
+        publishedLines = newLines
         publishOptionsIfDirty()
         revision++
         fireFramePublished()
