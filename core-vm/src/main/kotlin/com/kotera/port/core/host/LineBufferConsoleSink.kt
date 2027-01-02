@@ -1032,6 +1032,24 @@ class LineBufferConsoleSink(
     fun currentOptions(): List<ConsoleOption> = optionSnapshot
 
     /**
+     * 非等待窗口（刚离开等待、脚本继续打印）的右栏选项读数。
+     *
+     * 不能直接回落 [publishedOptions]：`isAwaiting` 在 WAIT 页之间会短暂变假，而帧快照里
+     * 仍留着上一页菜单按钮（WAIT 不动 `lastButtonGeneration`），右栏就会在「空」与「旧菜单」
+     * 之间来回跳（点击指令打印口上时右侧按钮持续闪烁）。进入非取值等待后锁住兜底，直到
+     * 新一页按钮打印（[stampButtonGeneration]）或进入新的取值等待才放开；QoL 的 AWAIT 轮询屏
+     * 会在轮询前重印自己的按钮，因此仍能正常回落到帧快照。
+     */
+    fun idleOptions(): List<ConsoleOption> =
+        if (idleOptionsHeld) emptyList() else publishedOptions()
+
+    /**
+     * WAIT 系页面的稳定等待态：离开等待继续打印到下一个等待之间仍保持 true，
+     * 避免「继续」脚钮/提示在连续口上页之间每帧闪一下。新的按钮页或取值等待会解除。
+     */
+    fun awaitingAnyKeyPage(awaitingNow: Boolean): Boolean = awaitingNow || anyKeyPageHeld
+
+    /**
      * 最近一次等待请求（[noteInputWait] 的入参原样保留）。null = 本会话还没进入过等待。
      *
      * 供语义拦截装置装配页面（HYB-1）：等待形态决定这一页收不收值、超时推不推进，
@@ -1068,11 +1086,15 @@ class LineBufferConsoleSink(
             request.form == InputRequest.RequestForm.ANY_VALUE
         if (!valueWait) {
             // NeedValue == false：原版 newGeneration 直接返回，世代原样保留。
+            anyKeyPageHeld = true
+            idleOptionsHeld = true
             optionSnapshot = emptyList()
             publishOptionsIfDirty()
             fireFramePublished()
             return
         }
+        anyKeyPageHeld = false
+        idleOptionsHeld = false
         newGeneration(request)
         optionSnapshot = collectClickableOptions(request)
         // 上面这次 flush 可能刚落下一批按钮，而它发生在 publishFrame 之后（见
@@ -1136,6 +1158,9 @@ class LineBufferConsoleSink(
      * 返回本次创建应盖的世代，并把 `lastButtonGeneration` 对齐到它、置脏。
      */
     private fun stampButtonGeneration(): Long {
+        // 新一页按钮已打印：解除非取值等待对右栏兜底与「继续」脚钮的锁定。
+        anyKeyPageHeld = false
+        idleOptionsHeld = false
         val generation = newButtonGeneration
         moveLastButtonGeneration(generation)
         updatedGeneration = true
@@ -4405,6 +4430,13 @@ class LineBufferConsoleSink(
      */
     @Volatile
     private var waitRequest: InputRequest? = null
+
+    /** 非取值等待页的稳定锁定（见 [idleOptions] / [awaitingAnyKeyPage]）。VM 写、UI 读。 */
+    @Volatile
+    private var anyKeyPageHeld = false
+
+    @Volatile
+    private var idleOptionsHeld = false
 
     private var foreColor: Int? = null
     private var backColor: Int? = null
