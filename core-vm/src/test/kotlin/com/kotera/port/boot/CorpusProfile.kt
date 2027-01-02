@@ -141,9 +141,14 @@ enum class CorpusProfile(
         // 含 73 条语料补丁；261220 新增 CHILD_ACTOR / CHILD_GROWTH_ACCELERATION DLC 与多套口上包）；
         // 其余列（als 25/20、ITEM/ITEMNAME 1200/1200、五处名字表锚、emuera.config 103 行 /
         // 未匹配 6 / 尾随空格 92 / MAXLOG 1500 / 落条目 97、ERD 快照 14 张）在 261220 上逐项复验同值。
-        nowVersion = 20261220L,
-        smokeFileCount = 4_752,
-        smokeSliceFloor = 130_538,
+        // 2027-01-02 语料换代 261220→261230（蛇版最新发行，NOW_VERSION 20261230）：
+        // 本列改钉 261230 实测值，261220 转退役留档。实测出处（本机 D:\Game\最新蛇版 根）：
+        // NOW_VERSION=DIM.ERH:2；smoke = 261230 全量（文件 4800 / 切片 131566，含 AI对话补丁/QOL_INFO 等新内容）；
+        // 其余列（als 25/20、ITEM/ITEMNAME 1200/1200、五处名字表锚、emuera.config 103 行 /
+        // 未匹配 6 / 尾随空格 92 / MAXLOG 1500 / 落条目 97、ERD 快照 14 张）在 261230 上逐项复验同值。
+        nowVersion = 20261230L,
+        smokeFileCount = 4_800,
+        smokeSliceFloor = 131_566,
         alsPhysical = 25,
         alsLoadableSlots = 20,
         itemNameSize = 1_200,

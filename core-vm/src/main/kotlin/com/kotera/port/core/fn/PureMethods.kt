@@ -1722,6 +1722,43 @@ internal fun registerPure(r: BuiltinRegistry) {
             Value.IntV(rounded.toLong())
         }
     })
+    // 蛇版 4.981 数学扩展（Creator.cs:91-100；Creator.Method.cs:4256-4572）：
+    // 三角与端数处理单参方法，声明 ReturnType=Integer + CanReturnFloat=true，按 HasFloatArg 分流。
+    fun registerMathExt(
+        name: String,
+        checkNanInf: Boolean = false,
+        precheck: (String, Double) -> Unit = { _, _ -> },
+        compute: (Double) -> Double,
+    ) {
+        r.register(BuiltinMethod(name, I, 1, 1) { _, a ->
+            val d = dv(requiredValueArg(a, 0, name))
+            precheck(name, d)
+            val out = compute(d)
+            if (checkNanInf) {
+                if (out.isNaN()) throw codeEE(name, "结果为 NaN")
+                if (out.isInfinite()) throw codeEE(name, "结果为无穷大")
+            }
+            if (a[0] is Value.FloatV) {
+                Value.FloatV(out)
+            } else {
+                if (out >= 9.223372036854776E18 || out <= -9.223372036854776E18)
+                    throw codeEE(name, "结果 $out 超出 Int64 范围")
+                Value.IntV(out.toLong())
+            }
+        })
+    }
+    registerMathExt("SIN", checkNanInf = true) { kotlin.math.sin(it) }
+    registerMathExt("COS", checkNanInf = true) { kotlin.math.cos(it) }
+    registerMathExt("TAN", checkNanInf = true) { kotlin.math.tan(it) }
+    registerMathExt("ASIN", checkNanInf = true, precheck = { n, ret ->
+        if (ret < -1.0 || ret > 1.0) throw codeEE(n, "第 1 个参数($ret)在从-1到1的范围外")
+    }) { kotlin.math.asin(it) }
+    registerMathExt("ACOS", checkNanInf = true, precheck = { n, ret ->
+        if (ret < -1.0 || ret > 1.0) throw codeEE(n, "第 1 个参数($ret)在从-1到1的范围外")
+    }) { kotlin.math.acos(it) }
+    registerMathExt("ATAN", checkNanInf = true) { kotlin.math.atan(it) }
+    registerMathExt("FLOOR") { kotlin.math.floor(it) }
+    registerMathExt("CEIL") { kotlin.math.ceil(it) }
     // spec: FunctionMethodCreator.cs:4193-4212 SqrtMethod
     int("SQRT", 1, 1) { a ->
         val v = requiredIntArg(a, 0, "SQRT")

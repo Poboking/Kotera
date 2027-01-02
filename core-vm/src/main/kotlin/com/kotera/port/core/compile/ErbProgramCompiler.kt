@@ -3017,7 +3017,15 @@ class ErbProgramCompiler(
             // （specs/isa.yaml CALLSHARP：spec: FunctionIdentifier.cs:1169-1235）
             is SpCallSharpArgument -> {
                 val rs = lowerExprList(a.rowArgs)
-                if (rs === a.rowArgs) a else SpCallSharpArgument(a.funcNameTerm, a.subNames, rs)
+                if (rs === a.rowArgs) {
+                    a
+                } else {
+                    val na = SpCallSharpArgument(a.funcNameTerm, a.subNames, rs)
+                    na.isConst = a.isConst
+                    na.constStr = a.constStr
+                    na.constInt = a.constInt
+                    na
+                }
             }
             // 其余形态无可降表达式（VOID / 具名变量 / 名字表 / 常量列表 / REF / PRINTDATA…）
             else -> a

@@ -225,10 +225,13 @@ class HostExpressionFunctionsTest {
     fun `STRFORM 运行时表单解析能调用宿主函数`() {
         val c = ctx()
         reg(c).register("TR_NAME", OperandType.STR, 0, 0) { Value.StrV("Alice") }
-        // 字符串表达式用 % %（FormStringTerm.kt:239-243）；{ } 只接受整数/浮点表达式（:235-237）。
+        // Skiav21 起 % % 与 { } 均接受任意标量，按值类型渲染。
         assertEquals(
             "你好 Alice",
             sv(c.callFunction("STRFORM", listOf(Value.StrV("你好 %TR_NAME()%"))))) // 走 storeResolver 解析
+        assertEquals(
+            "Alice",
+            sv(c.callFunction("STRFORM", listOf(Value.StrV("{TR_NAME()}")))))
     }
 
     // ------------------------------------------------------------------

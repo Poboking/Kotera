@@ -1,0 +1,16 @@
+--- a/イベント関連/日記関連/CHARA_DIARY.ERB
++++ b/イベント関連/日記関連/CHARA_DIARY.ERB
+@@ -205,8 +205,11 @@
+ #DIMS 内容,2
+ #DIM PAGE
+ #DIM READPAGE
+-
+-SPLIT SAVESTR:1,"//",表示内容
++;【CB-137】函数内 #DIM 默认 STATIC（跨调用保留，specs/variables.yaml private_static；C# VariableData.cs:3327-3343）；PAGE/表示内容/内容 均为静态私有工作变量，原码不重置 ⇒ 每次调用 PAGE 累加并最终 >100，RAND:PAGE 返回 ≥100 的 READPAGE 越界读 表示内容:READPAGE（玩家实报 114）。照同文件 @MASTER_DIARY_INPUT :99 `VARSET 内容行` 的入口重置惯例，每调用清零后再统计。
++VARSET 表示内容
++VARSET 内容
++PAGE = 0
++SPLIT SAVESTR:1,"//",表示内容
+ FOR LOCAL,0,100
+ 	SIF 表示内容:LOCAL != ""
+ 		PAGE ++

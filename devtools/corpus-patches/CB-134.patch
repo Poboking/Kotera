@@ -1,0 +1,32 @@
+--- a/魔改内容/PRINT系/Print_&_Input.ERB
++++ b/魔改内容/PRINT系/Print_&_Input.ERB
+@@ -96,14 +96,21 @@
+ #DIMS DYNAMIC STAMP_STR
+ #DIM  DYNAMIC STAMP_COLOR
+ #DIMS DYNAMIC RES_STR
+-; ARG=0 (默认) 是右对齐，先补空格
+-IF !ARG
+-	; 使用全角空格 "　" 来对齐全角符号
+-	RES_STR += "　" * MAX(MAX_NUM - STAMP_NUM, 0)
+-ENDIF
+-IF STAMP_NUM > 0
+-	RES_STR += @"<font color='%HEX_TO_HTML_COLOR(STAMP_COLOR)%'>%STAMP_STR * STAMP_NUM%</font>"
+-ENDIF
++;【CB-134】显示层计数钳位：MAX_NUM>0 时满格即 MAX_NUM（与下方空格补位同口径），MAX_NUM<=0 为不限格调用（COMF449/483/497 传 0）；并统一封在引擎字符串乘 10000 上限内（C# OperatorMethodManager.cs:103 / Lang.cs:1322），防存档/修改器放大的 STAMP_NUM 触发 CodeEE。
++IF MAX_NUM > 0
++	STAMP_NUM = MIN(MAX(STAMP_NUM, 0), MAX_NUM)
++ELSE
++	STAMP_NUM = MAX(STAMP_NUM, 0)
++ENDIF
++STAMP_NUM = MIN(STAMP_NUM, 9999)
++; ARG=0 (默认) 是右对齐，先补空格
++IF !ARG
++	; 使用全角空格 "　" 来对齐全角符号
++	RES_STR += "　" * MIN(MAX(MAX_NUM - STAMP_NUM, 0), 9999)
++ENDIF
++IF STAMP_NUM > 0
++	RES_STR += @"<font color='%HEX_TO_HTML_COLOR(STAMP_COLOR)%'>%STAMP_STR * STAMP_NUM%</font>"
++ENDIF
+ RETURNF RES_STR
+ 
+ 

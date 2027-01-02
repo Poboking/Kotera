@@ -1,0 +1,19 @@
+--- a/衣服/CLOTHES.ERB
++++ b/衣服/CLOTHES.ERB
+@@ -2079,10 +2079,15 @@
+ #DIM REF 部位选择屏蔽
+ SIF PAGE < 0
+ 	PAGE = 0
+-;套装列表（23）按套装范围翻页，其余部位列表仍按 0..OBJ_ID_LAST
++;套装列表（23）按套装范围翻页，自设套装列表（24）按自设套装首维（101）翻页，其余部位列表仍按 0..OBJ_ID_LAST
+ IF 换装选择 == 23
+ 	IF PAGE > 套装范围 / 20 - 1
+ 		PAGE = 套装范围 / 20 - 1
+ 	ENDIF
++ELSEIF 换装选择 == 24
++	; 【CB-131】自设套装 #DIM 101（合法下标 0..100，列表显示 1..100）⇒ 末页 PAGE=4，FOR 20*4+1..100 不越界
++	IF PAGE > VARSIZE("自设套装") / 20 - 1
++		PAGE = VARSIZE("自设套装") / 20 - 1
++	ENDIF
+ ELSE
+ 	IF PAGE > 7

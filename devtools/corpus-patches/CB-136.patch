@@ -1,0 +1,22 @@
+--- a/イベント関連/妊娠関連/OGAMITAOSHI.ERB
++++ b/イベント関連/妊娠関連/OGAMITAOSHI.ERB
+@@ -416,7 +416,8 @@
+ 
+ PRINTFORM %"理性之壁", 20, LEFT%:
+ SETCOLOR 255,255,0
+-LOCAL = MAX(理性判定値 / UNIT,1)
++;【CB-136】显示层钳位：理性判定値可被信赖/傲娇/容姿等倍率推到数万～百万（玩家实报 88197），★ 数量封在引擎字符串乘上限 9999（与 :443 同口径）；不改 @CHK_HININ_REASON 的玩法数值。
++LOCAL = MIN(MAX(理性判定値 / UNIT,1), 9999)
+ PRINTFORM %"★" * LOCAL%
+ RESETCOLOR
+ SIF 理性判定値 % UNIT > (UNIT / 2)
+@@ -437,7 +437,8 @@
+ ;LOCALS:1 = %GETFONT()%
+ ;SETFONT "Times New Roman"
+ LOCAL = GETCOLOR()
+-PRINTFORM %"❤" * MAX((好意表示 / 10000 -1),0)%
++;【CB-136】同根：整段心数（好意表示/10000）同样无上界（好感/爱情经验无硬帽），封在 9999；:443 的 9999 与 :445 的 %10000 本就有界。
++PRINTFORM %"❤" * MIN(MAX((好意表示 / 10000 -1),0), 9999)%
+ RESETCOLOR
+ SETCOLOR 255,51,153
+ SIF 好意表示 >=10000

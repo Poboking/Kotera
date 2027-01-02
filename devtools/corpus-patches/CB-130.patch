@@ -1,0 +1,62 @@
+--- a/コマンド関連/COMF/日常系/COMF429 着せ替え.ERB
++++ b/コマンド関連/COMF/日常系/COMF429 着せ替え.ERB
+@@ -519,6 +519,9 @@
+ 		REDRAW REDRAW_RECORD
+ 		RETURN
+ 	CASEELSE
++		; 【CB-130】主菜单无此选项：非法输入重绘主菜单，不落进编辑界面（TEMP_CLOTHES 只在 2/3/4 分支装载）
++		REUSELASTLINE 无效输入
++		CONTINUE
+ 	ENDSELECT
+ 	IF GROUPMATCH(换装选择, 2, 3, 4) && C_ID != MASTER
+ 		FOR LOCAL, 1, 25
+@@ -612,11 +615,16 @@
+ 				ELSE
+ 					VARSET TEMP_CLOTHES
+ 				ENDIF
+-			CASE IS > 200
++			; 【CB-130】部位按钮值域：GETNUM(EQUIP, 表示部位)+200 ∈ 201..222，另 23→223(预设套装)、24→224(自设套装)
++			CASE 201 TO 224
+ 				部位选择 = RESULT - 200
+ 				PAGE = 0
+ 				SIF 换装选择 == 1
+ 					部位选择 = 6
++			CASE IS > 224
++				; 【CB-130】225..1000 不是任何部位按钮：重绘重输，不做 RESULT-200 越界赋值
++				REUSELASTLINE 无效输入
++				CONTINUE
+ 			CASE IS > 0
+ 				IF 部位选择 == 23
+ 					IF STRLENS(GETMETH_STR(C_ID, "衣装セット", RESULT, OBJKEY_名前))
+@@ -625,7 +633,8 @@
+ 						NEXT
+ 					ENDIF
+ 				ELSEIF 部位选择 == 24
+-					IF 自设套装:RESULT:0
++					; 【CB-130】自设套装首维 101（合法下标 0..100），列表可选 1..100；1..200 里越界值不得直读 自设套装:RESULT
++					IF INRANGE(RESULT, 1, VARSIZE("自设套装") - 1) && 自设套装:RESULT:0
+ 						FOR LOCAL:2, 1, 23
+ 							TEMP_CLOTHES:C_ID:(LOCAL:2) = 自设套装:RESULT:(LOCAL:2)
+ 						NEXT
+@@ -661,6 +670,10 @@
+ 								ELSEIF 自设套装栏位选择 == 1002
+ 									PAGE ++
+ 								ENDIF
++							CASE IS > 100
++								; 【CB-130】自设套装首维 101（合法 0..100），101..1000 不是栏位：重绘重输
++								REUSELASTLINE 无效输入
++								CONTINUE
+ 							CASE IS > 0
+ 								IF 自设套装:自设套装栏位选择:0
+ 									PRINTFORML 此栏位已存在套装，要替换吗？
+@@ -719,6 +732,10 @@
+ 								ELSEIF 自设套装栏位选择 == 1002
+ 									PAGE ++
+ 								ENDIF
++							CASE IS > 100
++								; 【CB-130】自设套装首维 101（合法 0..100），101..1000 不是栏位：重绘重输
++								REUSELASTLINE 无效输入
++								CONTINUE
+ 							CASE IS > 0
+ 								IF 自设套装:自设套装栏位选择:0
+ 									PRINTFORML 确认删除此栏位的套装吗？

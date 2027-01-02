@@ -1,0 +1,15 @@
+--- a/fromEN/QOL/QoL_ALCOHOLMENU.ERB
++++ b/fromEN/QOL/QoL_ALCOHOLMENU.ERB
+@@ -83,6 +83,11 @@
+ 				CONTINUE
+ 			nPage = PAGE_HANDLE(RESULT, 888, nPage, 0, nPageLength)
+ 			CONTINUE
++		CASEELSE
++			; 【CB-132】同 酒関連.ERB 酒一覧表示 口径收口输入值域：合法酒品 ID（0..VARSIZE("ITEM")-1、IS_ALC、库存>=ARG）才返回，否则重绘重输
++			IF INRANGE(RESULT, 0, VARSIZE("ITEM") - 1) && IS_ALC(RESULT) && ITEM:RESULT >= ARG
++				RETURN RESULT
++			ENDIF
++			CONTINUE
+ 	ENDSELECT
+-	RETURN RESULT
+ LOOP 1

@@ -224,9 +224,12 @@ object BuiltinSymbols {
      */
     val functions: Map<String, OperandType> = mapOf(
         "ABS" to OperandType.INT,
+        "ACOS" to OperandType.INT,
         "ALLSAMES" to OperandType.INT,
         "ARRAYMSORT" to OperandType.INT,
         "ARRAYMSORTEX" to OperandType.INT,
+        "ASIN" to OperandType.INT,
+        "ATAN" to OperandType.INT,
         "BARSTR" to OperandType.STR,
         "BGMCONTROL" to OperandType.INT,
         "BITMAP_CACHE_ENABLE" to OperandType.INT,
@@ -240,6 +243,7 @@ object BuiltinSymbols {
         "CBGSETCIMG" to OperandType.INT,
         "CBGSETSPRITE" to OperandType.INT,
         "CBRT" to OperandType.INT,
+        "CEIL" to OperandType.INT,
         "CHARATU" to OperandType.STR,
         "CHKCHARADATA" to OperandType.INT,
         "CHKDATA" to OperandType.INT,
@@ -251,6 +255,7 @@ object BuiltinSymbols {
         "COLOR_FROMNAME" to OperandType.INT,
         "COLOR_FROMRGB" to OperandType.INT,
         "CONVERT" to OperandType.STR,
+        "COS" to OperandType.INT,
         "CSVABL" to OperandType.INT,
         "CSVBASE" to OperandType.INT,
         "CSVCALLNAME" to OperandType.STR,
@@ -315,6 +320,7 @@ object BuiltinSymbols {
         "FIND_CHARADATA" to OperandType.INT,
         "FLOWINPUT" to OperandType.INT,
         "FLOWINPUTS" to OperandType.INT,
+        "FLOOR" to OperandType.INT,
         "GCLEAR" to OperandType.INT,
         "GCREATE" to OperandType.INT,
         "GCREATED" to OperandType.INT,
@@ -476,6 +482,7 @@ object BuiltinSymbols {
         "SETTEXTBOX" to OperandType.INT,
         "SETVAR" to OperandType.INT,
         "SIGN" to OperandType.INT,
+        "SIN" to OperandType.INT,
         "SOUNDCONTROL" to OperandType.INT,
         "SPRITEANIMEADDFRAME" to OperandType.INT,
         "SPRITEANIMECREATE" to OperandType.INT,
@@ -504,6 +511,7 @@ object BuiltinSymbols {
         "SUBSTRINGU" to OperandType.STR,
         "SUMARRAY" to OperandType.INT,
         "SUMCARRAY" to OperandType.INT,
+        "TAN" to OperandType.INT,
         "TOFLOAT" to OperandType.FLOAT,
         "TOFULL" to OperandType.STR,
         "TOHALF" to OperandType.STR,
@@ -574,9 +582,12 @@ object BuiltinSymbols {
      */
     val methods: Set<String> = setOf(
         "ABS",
+        "ACOS",
         "ALLSAMES",
         "ARRAYMSORT",
         "ARRAYMSORTEX",
+        "ASIN",
+        "ATAN",
         "BARSTR",
         "BGMCONTROL",
         "BITMAP_CACHE_ENABLE",
@@ -590,6 +601,7 @@ object BuiltinSymbols {
         "CBGSETCIMG",
         "CBGSETSPRITE",
         "CBRT",
+        "CEIL",
         "CHARATU",
         "CHKCHARADATA",
         "CHKDATA",
@@ -601,6 +613,7 @@ object BuiltinSymbols {
         "COLOR_FROMNAME",
         "COLOR_FROMRGB",
         "CONVERT",
+        "COS",
         "CSVABL",
         "CSVBASE",
         "CSVCALLNAME",
@@ -665,6 +678,7 @@ object BuiltinSymbols {
         "FIND_CHARADATA",
         "FLOWINPUT",
         "FLOWINPUTS",
+        "FLOOR",
         "GCLEAR",
         "GCREATE",
         "GCREATED",
@@ -824,6 +838,7 @@ object BuiltinSymbols {
         "SETTEXTBOX",
         "SETVAR",
         "SIGN",
+        "SIN",
         "SOUNDCONTROL",
         "SPRITEANIMEADDFRAME",
         "SPRITEANIMECREATE",
@@ -852,6 +867,7 @@ object BuiltinSymbols {
         "SUBSTRINGU",
         "SUMARRAY",
         "SUMCARRAY",
+        "TAN",
         "TOFLOAT",
         "TOFULL",
         "TOHALF",
@@ -919,13 +935,15 @@ object BuiltinSymbols {
      *
      * 判据与用法：`FunctionMethodTerm.GetEraType()`（spec: FunctionMethodTerm.cs:44-56）——
      * 在 `CanReturnFloat` 为真的方法上，**任一实参 `EraType.Float` 即整体返回 Float**。
-     * 本表现有两名：
+     * 本表由 `POWER` 与蛇版 4.981 数学扩展组成：
      * - `POWER`：`PowerMethod` 声明 `ReturnType = EraType.Integer` +
      *   `CanReturnFloat = true`，两个实参都是 `ArgType.Any`（spec: FunctionMethodCreator.cs:5418-5436），
      *   求值按 `HasFloatArg`（spec: :13434-13444）分流（spec: :5470-5477）。
      * - `ROUND`：`RoundMethod` 同型（蛇版 4.981 数学扩展；Creator.Method.cs:4544-4577，
      *   单参 `ArgType.Any`、`CanReturnFloat = true`，求值按 `HasFloatArg` 分流）；
      *   语料 261111 的 DLC/小游戏/锻税.ERB 四处实算使用。
+     * - `SIN`/`COS`/`TAN`/`ASIN`/`ACOS`/`ATAN`/`FLOOR`/`CEIL`：同型单参 `ArgType.Any` +
+     *   `CanReturnFloat = true`（Creator.Method.cs:4256-4542），`CEIL` 用于 261230 的 `RelationSystem.ERB`。
      *
      * 名单只收**运行期真能返回 `Value.FloatV`** 的方法（[com.kotera.port.core.fn.PureMethods]
      * 里已按实参类型分流的那几个）；漏收会让 `POWER(0.95, X)` 被钉成 INT 后在
@@ -934,7 +952,9 @@ object BuiltinSymbols {
      */
     fun canReturnFloat(name: String): Boolean = name.uppercase() in CAN_RETURN_FLOAT
 
-    private val CAN_RETURN_FLOAT: Set<String> = setOf("POWER", "ROUND")
+    private val CAN_RETURN_FLOAT: Set<String> = setOf(
+        "POWER", "ROUND", "SIN", "COS", "TAN", "ASIN", "ACOS", "ATAN", "FLOOR", "CEIL",
+    )
 
     /**
      * 原版 `nameDic` 的 `SystemVariable` 类全集（CORE-06 的 `#DIM` 保留名判据）。

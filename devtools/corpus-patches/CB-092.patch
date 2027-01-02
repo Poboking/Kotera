@@ -1,8 +1,8 @@
 --- a/コマンド関連/カレンダー.ERB
 +++ b/コマンド関連/カレンダー.ERB
-@@ -128,7 +128,7 @@
+@@ -130,7 +130,7 @@
  ;時間を戻すためにリセット用の予定表を呼ぶ
- CALL 予定表(SCHEDULE_DATES:8, SCHEDULE_DAYS:8, CROSS_MONTH_FLAGS:8, 8)
+ CALL 予定表(SCHEDULE_DATES:8, SCHEDULE_DAYS:8, CROSS_MONTH_FLAGS:8, 8, 0, 元季節)
  INPUT
 -IF RESULT >= 1 && RESULT <= CHARANUM
 +IF RESULT >= 1 && RESULT < CHARANUM

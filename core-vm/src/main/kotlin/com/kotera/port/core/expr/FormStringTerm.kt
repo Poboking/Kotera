@@ -31,17 +31,16 @@ sealed interface FormPart {
  */
 sealed interface FormConversion {
     /**
-     * {expr} —— expr 必须是数值**或浮点**型（解析期检查，spec: fork StrForm.cs:140-144；
-     * 1.824 的 StrForm.cs:310-315 只判 `typeof(long)`，4.981 升版加了 `EraType.Float` 一支）。
-     * 数值→string 的隐式转换发生点：整型走 `long.ToString()`、浮点走 `double.ToString()`
-     * （spec: fork StrForm.cs:236-239，见 [FormStringTerm.formatCurlyBrace]）。
+     * {expr} —— Skiav21 起接受任意标量（不再要求数值型），按值类型渲染：
+     * INT 走 `long.ToString()`、FLOAT 走 `double.ToString()`（[FormStringTerm.formatNumeric]），
+     * STR 走码页宽度补偿（[FormStringTerm.formatString]）。
      * width != null 时补齐到宽度；alignLeft=true（写作 LEFT）→ PadRight（左对齐），
      * false（RIGHT 或省略）→ PadLeft（右对齐）。spec: StrForm.cs:50-58
      */
     data class Curly(val width: Expr? = null, val alignLeft: Boolean = false) : FormConversion
 
     /**
-     * %expr% —— expr 必须是字符串型（解析期检查，spec: StrForm.cs:330-335）。
+     * %expr% —— Skiav21 起接受任意标量（不再要求字符串型），渲染规则同 [Curly]。
      * 宽度先按**界面语言码页的字节数**调整（strlenLang - length），再补齐。spec: StrForm.cs:62-83
      */
     data class Percent(val width: Expr? = null, val alignLeft: Boolean = false) : FormConversion
@@ -86,10 +85,23 @@ data class FormStringTerm(
         return sb.toString()
     }
 
-    private fun renderEmbedded(p: FormPart.Embedded, ctx: EvalContext): String = when (val c = p.conversion) {
-        is FormConversion.Curly -> formatCurlyBrace(p.ast, c, ctx)
-        is FormConversion.Percent -> formatPercent(p.ast, c, ctx)
-        is FormConversion.YenAt -> formatYenAt(p.ast, c, ctx)
+    /**
+     * Skiav21：`{}` 与 `%%` 等价，转换按操作数类型分派（`%FLAG:0%`→7、`{STR:0}`→abc，宽度规则同旧 Percent）。
+     * 数值走 [formatNumeric]（浮点 [DotNetDoubleFormat] / 整数 `toString`，负宽报错），
+     * 字符串走 [formatString]（码页字节宽度补偿，负宽原样）。
+     */
+    private fun renderEmbedded(p: FormPart.Embedded, ctx: EvalContext): String {
+        val width: Expr?
+        val alignLeft: Boolean
+        when (val c = p.conversion) {
+            is FormConversion.Curly -> { width = c.width; alignLeft = c.alignLeft }
+            is FormConversion.Percent -> { width = c.width; alignLeft = c.alignLeft }
+            is FormConversion.YenAt -> return formatYenAt(p.ast, c, ctx)
+        }
+        return if (p.ast.operandType == OperandType.STR)
+            formatString(p.ast, width, alignLeft, ctx)
+        else
+            formatNumeric(p.ast, width, alignLeft, ctx)
     }
 
     /**
@@ -104,33 +116,33 @@ data class FormStringTerm(
      * `1e-5` → `"1E-05"`。与 `fn/XmlMethods.kt`、`proc/ProcessRuntime.kt`、
      * `sql/SqlMethods.kt` 的浮点出口共用同一口径。
      */
-    private fun formatCurlyBrace(expr: Expr, c: FormConversion.Curly, ctx: EvalContext): String {
+    private fun formatNumeric(expr: Expr, widthExpr: Expr?, alignLeft: Boolean, ctx: EvalContext): String {
         val text = if (expr.operandType == OperandType.FLOAT)
-            DotNetDoubleFormat.format(expr.getFloatValue(ctx))   // spec: fork StrForm.cs:236-237 —— GetFloatValue().ToString()
+            DotNetDoubleFormat.format(expr.getFloatValue(ctx))   // Skiav21 实测：% 与 {} 同走 .NET 浮点格式
         else
-            expr.getIntValue(ctx).toString()     // spec: StrForm.cs:49 / fork :239 —— int→string（Long.ToString 与 C# long.ToString 的 "G" 输出一致）
-        val w = c.width ?: return text               // spec: StrForm.cs:50-53
+            expr.getIntValue(ctx).toString()     // 同旧 Curly 整数支
+        val w = widthExpr ?: return text               // spec: StrForm.cs:50-53
         val width = w.getIntValue(ctx).toInt()       // spec: StrForm.cs:56,58 —— (int) 截断与 C# unchecked 转换一致
         if (width < 0) {
             // .NET PadLeft/PadRight 对负 totalWidth 抛 ArgumentOutOfRangeException（原版即异常路径）
             throw ExprEvalException("宽度($width)不能为负数")
         }
-        return if (c.alignLeft) text.padEnd(width, ' ') else text.padStart(width, ' ')
+        return if (alignLeft) text.padEnd(width, ' ') else text.padStart(width, ' ')
     }
 
     /**
-     * spec: StrForm.cs:62-84 FormatPercent —— 宽度补偿用的是**界面语言码页的字节数**
+     * 字符串转换 —— 宽度补偿用的是**界面语言码页的字节数**
      * （StrForm.cs:72 的 LangManager.GetStrlenLang），故这里必须走 [langCodecOf]，
      * 与 `STRLENS`/`SUBSTRING` 同一份实现；**不是**显示宽度（那条在 core 层的 CellWidth，不归本路）。
      */
-    private fun formatPercent(expr: Expr, c: FormConversion.Percent, ctx: EvalContext): String {
+    private fun formatString(expr: Expr, widthExpr: Expr?, alignLeft: Boolean, ctx: EvalContext): String {
         val strValue = expr.getStrValue(ctx)
-        val w = c.width ?: return strValue           // spec: StrForm.cs:67-70
+        val w = widthExpr ?: return strValue           // spec: StrForm.cs:67-70
         var num = w.getIntValue(ctx).toInt()
         // 全角字符按码页字节数折算。spec: StrForm.cs:72-73（LangManager.GetStrlenLang）
         num -= langCodecOf(ctx).strlen(strValue) - strValue.length
         if (num < strValue.length) return strValue   // spec: StrForm.cs:74-77
-        return if (c.alignLeft) strValue.padEnd(num, ' ') else strValue.padStart(num, ' ')  // spec: StrForm.cs:78-83
+        return if (alignLeft) strValue.padEnd(num, ' ') else strValue.padStart(num, ' ')  // spec: StrForm.cs:78-83
     }
 
     /** spec: StrForm.cs:86-96 FormatYenAt */
@@ -227,19 +239,11 @@ data class FormStringTerm(
                     }
                 }
             }
+            // Skiav21 起 `{}` / `%%` 不再按括号种类卡操作数类型：任意标量均可，
+            // 转换方式由求值期操作数类型决定（`%FLAG:0%` 与 `{FLAG:0}`、`{STR:0}` 与 `%STR:0%` 等价）。
             return if (isCurly) {
-                // 判据是「既不是整型也不是浮点型」才拒（spec: fork StrForm.cs:140-144
-                // `operand.GetEraType() != EraType.Integer && operand.GetEraType() != EraType.Float`）。
-                // 1.824 的 StrForm.cs:310-315 只判 `!= typeof(long)` ⇒ 浮点被拒；4.981 升版放行浮点，
-                // 渲染走 FormatCurlyBrace 的 float 支（同文件 :236-237）。路次 g5 按 fork 对齐。
-                if (main.operandType != OperandType.INT && main.operandType != OperandType.FLOAT) {
-                    throw ExprParseException(line, col, "{ } 内的表达式不是数值型")  // spec: StrForm.cs:310-315
-                }
                 FormPart.Embedded(main, FormConversion.Curly(width, alignLeft))
             } else {
-                if (main.operandType != OperandType.STR) {
-                    throw ExprParseException(line, col, "% % 内的表达式不是字符串型")  // spec: StrForm.cs:330-335
-                }
                 FormPart.Embedded(main, FormConversion.Percent(width, alignLeft))
             }
         }
@@ -331,7 +335,7 @@ internal const val LANG_CODEC_AUX_KEY = "lang.codec"
  * - `STRFIND` 走 [uftIndex] + [strlen]（:5386-5432，:5418/:5427）；`STRFINDU` 不碰码页。
  * - `TOINT` / `ISNUMERIC` 用 `Length < GetStrlenLang(...)` 当「含全角」判据（:5516、:5777）。
  * - **FORM 串的 `%…%宽度` 排版**走 [strlen]（StrForm.cs:62-84 的 FormatPercent，:72 一处），
- *   所以 `%POS` 一类的补齐宽度跟的是**界面语言码页**，本文件 [formatPercent] 即其移植。
+ *   所以 `%POS` 一类的补齐宽度跟的是**界面语言码页**，本文件 [formatString] 即其移植。
  *
  * ## 码页从哪来（配置驱动，不是写死）
  *

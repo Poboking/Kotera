@@ -15,14 +15,14 @@ notes:
 #   画蛇又添足版自改emuera相关说明.txt:236-239，无 C# 源、无 fork-src，故 source 不带宽前缀）；
 # 原 271 条口径只含 reference/emuera-cs 内可对质的函数，fork 新增条目单列在表末，source 一律带 fork-src 前缀。
 summary:
-  total: 334
+  total: 342
   by_category:
     character: 19
     debug: 6
     entity: 24
     input: 13
     load: 3
-    math: 32
+    math: 40
     other: 45
     save: 7
     string: 34
@@ -229,6 +229,70 @@ functions:
   side_effects: ''
   semantics: 四舍五入到整数（.5 远离零，MidpointRounding.AwayFromZero）；任一实参为浮点则返回浮点（CanReturnFloat），整型路结果超出 Int64 范围抛错。1.824 无此函数，蛇版 4.981 数学扩展新增（Creator.cs:100）；语料 261111 的 DLC/小游戏/锻税.ERB 四处实算使用。
   source: 'emuera-skia-4.981 Creator.Method.cs:4544-4577'
+  confidence: high
+- name: SIN
+  category: math
+  args: value
+  returns: int
+  side_effects: ''
+  semantics: 正弦（弧度）；任一实参为浮点则返回浮点（CanReturnFloat），NaN/无穷大或整型路超出 Int64 范围抛错。蛇版 4.981 数学扩展新增（Creator.cs:92）。
+  source: 'emuera-skia-4.981 Creator.Method.cs:4256-4294'
+  confidence: high
+- name: COS
+  category: math
+  args: value
+  returns: int
+  side_effects: ''
+  semantics: 余弦（弧度）；任一实参为浮点则返回浮点（CanReturnFloat），NaN/无穷大或整型路超出 Int64 范围抛错。蛇版 4.981 数学扩展新增（Creator.cs:93）。
+  source: 'emuera-skia-4.981 Creator.Method.cs:4295-4333'
+  confidence: high
+- name: TAN
+  category: math
+  args: value
+  returns: int
+  side_effects: ''
+  semantics: 正切（弧度）；任一实参为浮点则返回浮点（CanReturnFloat），NaN/无穷大或整型路超出 Int64 范围抛错。蛇版 4.981 数学扩展新增（Creator.cs:94）。
+  source: 'emuera-skia-4.981 Creator.Method.cs:4334-4372'
+  confidence: high
+- name: ASIN
+  category: math
+  args: value
+  returns: int
+  side_effects: ''
+  semantics: 反正弦（弧度），参数超出 [-1,1] 抛错；任一实参为浮点则返回浮点（CanReturnFloat），NaN 抛错。蛇版 4.981 数学扩展新增（Creator.cs:95）。
+  source: 'emuera-skia-4.981 Creator.Method.cs:4373-4411'
+  confidence: high
+- name: ACOS
+  category: math
+  args: value
+  returns: int
+  side_effects: ''
+  semantics: 反余弦（弧度），参数超出 [-1,1] 抛错；任一实参为浮点则返回浮点（CanReturnFloat），NaN 抛错。蛇版 4.981 数学扩展新增（Creator.cs:96）。
+  source: 'emuera-skia-4.981 Creator.Method.cs:4412-4450'
+  confidence: high
+- name: ATAN
+  category: math
+  args: value
+  returns: int
+  side_effects: ''
+  semantics: 反正切（弧度）；任一实参为浮点则返回浮点（CanReturnFloat），NaN 抛错。蛇版 4.981 数学扩展新增（Creator.cs:97）。
+  source: 'emuera-skia-4.981 Creator.Method.cs:4451-4483'
+  confidence: high
+- name: FLOOR
+  category: math
+  args: value
+  returns: int
+  side_effects: ''
+  semantics: 向下取整；任一实参为浮点则返回浮点（CanReturnFloat），整型路结果超出 Int64 范围抛错。蛇版 4.981 数学扩展新增（Creator.cs:98）。
+  source: 'emuera-skia-4.981 Creator.Method.cs:4484-4513'
+  confidence: high
+- name: CEIL
+  category: math
+  args: value
+  returns: int
+  side_effects: ''
+  semantics: 向上取整；任一实参为浮点则返回浮点（CanReturnFloat），整型路结果超出 Int64 范围抛错。蛇版 4.981 数学扩展新增（Creator.cs:99）；语料 261230 的 魔改内容/RelationSystem.ERB 实算使用。
+  source: 'emuera-skia-4.981 Creator.Method.cs:4514-4542'
   confidence: high
 - name: SQRT
   category: math
