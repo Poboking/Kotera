@@ -1,21 +1,45 @@
 {
   "schema": "r9-a-load-order-manifest-v1",
-  "generatedAt": "2026-12-05T06:06:32.302616300Z",
+  "generatedAt": "2026-12-27T13:57:03.953Z",
   "corpusRoot": "/nonexistent/work-root/kotera-android\\tools\\erbcc\\build\\corpus-staging\\42ae9e79a9b1340e\\ERB",
   "kotlinReference": {
     "class": "com.kotera.port.core.frontend.LabelTable$Companion",
-    "methods": ["loadOrder(Path,SymbolConfig)", "erhOrder(Path,SymbolConfig)"],
-    "symbolConfigDefaults": {"ignoreCase": true, "sortFilenames": true, "debugMode": false, "collator": "JA_JP"},
+    "methods": [
+      "loadOrder(Path,SymbolConfig)",
+      "erhOrder(Path,SymbolConfig)"
+    ],
+    "symbolConfigDefaults": {
+      "ignoreCase": true,
+      "sortFilenames": true,
+      "debugMode": false,
+      "collator": "JA_JP"
+    },
     "erbCount": 4300,
     "erhCount": 217,
     "erbPlusErhTotal": 4517,
     "hashDirsContainingHash": 0,
     "erbOrderSha256": "a816236b275fe3bd06b44b70b4cfbd4569bae86ccea828053a24ad7d3e7fda84",
     "erhOrderSha256": "3319d9c44ce6c1a2a1a3acf6b89e0c1d77b0f824d21fda7f0bbb9d1649ad8550",
-    "erbFirst3": ["ANOTHER_TALK.ERB", "BATTLE.ERB", "CHARA_LIST.ERB"],
-    "erbLast3": ["魔改内容/TRANSLATION/OBJ及其他.ERB", "魔改内容/TRANSLATION/SYNONYMS_CN.ERB", "魔改内容/示例函数/PLAY_GOMOKU.ERB"],
-    "erhFirst3": ["DIM_als.ERH", "DIM.ERH", "EJAC_EVENT.ERH"],
-    "erhLast3": ["魔改内容/qol/qol_PHARMACY.ERH", "魔改内容/qol/QOL_USERCOM.ERH", "魔改内容/qol/qol_指令相关.ERH"]
+    "erbFirst3": [
+      "ANOTHER_TALK.ERB",
+      "BATTLE.ERB",
+      "CHARA_LIST.ERB"
+    ],
+    "erbLast3": [
+      "魔改内容/TRANSLATION/OBJ及其他.ERB",
+      "魔改内容/TRANSLATION/SYNONYMS_CN.ERB",
+      "魔改内容/示例函数/PLAY_GOMOKU.ERB"
+    ],
+    "erhFirst3": [
+      "DIM_als.ERH",
+      "DIM.ERH",
+      "EJAC_EVENT.ERH"
+    ],
+    "erhLast3": [
+      "魔改内容/qol/qol_PHARMACY.ERH",
+      "魔改内容/qol/QOL_USERCOM.ERH",
+      "魔改内容/qol/qol_指令相关.ERH"
+    ]
   },
   "collator": {
     "locale": "ja_JP",
@@ -40,7 +64,33 @@
   "artifactHashes": {
     "load-order-erb.txt": "a816236b275fe3bd06b44b70b4cfbd4569bae86ccea828053a24ad7d3e7fda84",
     "load-order-erh.txt": "3319d9c44ce6c1a2a1a3acf6b89e0c1d77b0f824d21fda7f0bbb9d1649ad8550",
-    "ja-jp-collation-keys.tsv": "789c950069954883bb098b5f88c9434a50da445c1f1a78f2e1ef8800eeaa0856"
+    "ja-jp-collation-keys.tsv": "9752c7071373804e1b94e3654c571c6a5e33a04dcdc95a3826011f5d42157ee9"
+  },
+  "keyTableUnion": {
+    "mode": "union（读现有表 + 只为表外名字算键 + 追加写回；老条目逐字节保留）",
+    "generator": "gen/CollationKeyMerge.java + gen/merge-collation-keys.ps1（只依赖 JDK，不依赖 Kotlin jar）",
+    "base": 5211,
+    "added": 378,
+    "total": 5589,
+    "contributions": [
+      {
+        "corpus": "eratw-画蛇添足版eratw4.980/ERB",
+        "added": 53,
+        "note": "4.980（canonical 编译基准）的全部表外名字：文件 + 目录（git 历史里的 4.981 快照是 base）"
+      },
+      {
+        "corpus": "D:/Game/eratw蛇版最新资源/ERB",
+        "added": 313,
+        "note": "最新蛇版 20261220 / eraTW 4.981 的全部表外文件与目录名；由官方 CollationKeyMerge.java 在 JDK17 ja-JP TERTIARY 下追加，旧 5211 条逐字节保留"
+      },
+      {
+        "corpus": "D:/Game/最新蛇版/ERB",
+        "added": 65,
+        "note": "最新蛇版 20261230 新增的 65 个表外文件与目录名；由 gen/merge-collation-keys.ps1 在 JDK17 ja-JP TERTIARY 下追加，旧 5524 条逐字节保留"
+      }
+    ],
+    "keysTsvSha256": "9752c7071373804e1b94e3654c571c6a5e33a04dcdc95a3826011f5d42157ee9",
+    "preservedExactly": true
   },
   "generator": {
     "javaSource": "gen/LoadOrderDump.java",

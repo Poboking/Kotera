@@ -2442,24 +2442,17 @@ fn brace_or_percent(
             }
         }
     }
-    if is_curly {
-        // spec `StrForm.cs:310-315`（fork 口径）：既不是 INT 也不是 FLOAT 才拒。
-        if main.operand_type() != OperandType::Int && main.operand_type() != OperandType::Float {
-            return Err(ExprError::parse(line, col, "{ } 内的表达式不是数值型"));
-        }
-        Ok(FormPart::Embedded {
-            expr: Box::new(main),
-            conv: FormConv::Curly { width, align_left },
-        })
+    // Skiav21 起 `{}` / `%%` 不再按括号种类卡操作数类型：任意标量（INT/FLOAT/STR）
+    // 均可，转换方式由求值期值类型决定（实测 Skiav21：`%FLAG:0%`→7、`{STR:0}`→abc）。
+    let conv = if is_curly {
+        FormConv::Curly { width, align_left }
     } else {
-        if main.operand_type() != OperandType::Str {
-            return Err(ExprError::parse(line, col, "% % 内的表达式不是字符串型"));
-        }
-        Ok(FormPart::Embedded {
-            expr: Box::new(main),
-            conv: FormConv::Percent { width, align_left },
-        })
-    }
+        FormConv::Percent { width, align_left }
+    };
+    Ok(FormPart::Embedded {
+        expr: Box::new(main),
+        conv,
+    })
 }
 
 /// 三连记号 → `NAME`/`CALLNAME` 系统变量（`FormStringTerm.kt:253-264`，spec `StrForm.cs:129-237`）：
@@ -2641,7 +2634,7 @@ mod tests {
         assert!(d.starts_with("VNOT_A_DECLARED_THING/I"), "{d}");
     }
 
-    // FORM 子词 %F%：F 是 #FUNCTIONS 时整条 FORM 才建得起来（FormStringTerm.kt:240-243）。
+    // FORM 子词 %F%：Skiav21 起类型闸已放宽（%INT% 合法），登记签名仍影响解析出的调用形态。
     #[test]
     fn form_percent_declared_str_func_parses() {
         let lexer = crate::lexer::ErbLexer::new(crate::lexer::LexerConfig::default());
@@ -2649,8 +2642,8 @@ mod tests {
         let form = lexer
             .analyse_formatted_string(&mut st, crate::lexer::FormEnd::EoL, false, 1)
             .expect("FORM 词法");
-        let err = form_string_term(&form, &tables(), 1, 0).unwrap_err();
-        assert_eq!(err.message, "% % 内的表达式不是字符串型");
+        let loose = form_string_term(&form, &tables(), 1, 0).expect("V21 任意标量应建得起");
+        assert!(loose.describe().contains("COND_STR"), "{}", loose.describe());
         let t = tables().with_user_funcs(&[("COND_STR".to_string(), OperandType::Str)]);
         let e = form_string_term(&form, &t, 1, 0).expect("登记后应建得起");
         assert!(e.describe().contains("CCOND_STR/S()"), "{}", e.describe());

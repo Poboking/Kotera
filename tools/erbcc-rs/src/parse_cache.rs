@@ -31,7 +31,9 @@ use crate::family::{ParseFailure, Unit};
 /// parse-v5（W3）：条目随 units 一并持久化该文件的 `failures` 与 `stub_units`。
 /// v4 只存 units，命中时把两者清空 ⇒ 严格档丢 19,070 条解析失败并把毒化切片当正常体发射，
 /// 在 `fail_closed_on_uncovered` 上报 16,403 条「未支持语句」。命中必须与全量重解析逐项等价。
-const FORMAT: &str = "parse-v5";
+/// parse-v6：Skiav21 FORM `{}`/`%%` 放行任意标量（%INT% / {STR}），旧缓存里既有单位是
+/// 带类型闸的失败结果，不能复用。
+const FORMAT: &str = "parse-v6";
 /// 分片数：与 8–16 线程的机器对齐（每片 100–150 个文件 / ≈20 MB）。
 pub const CHUNKS: usize = 32;
 

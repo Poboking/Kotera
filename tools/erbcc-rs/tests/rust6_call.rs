@@ -1,8 +1,8 @@
 //! R-3d（lane l05-call）—— CALL/CALLSHARP 实参面回归用例。
 //!
 //! 覆盖两条在本 lane 修的语义：
-//! 1. CALL 实参里的 `%USERFUNC(...)%` 必须按语料级 `#FUNCTION*` 签名判型（此前用裸
-//!    `LooseTables`，未知名折 INT，`% %` 的 Str 闸把整条语句拒成空体）；
+//! 1. CALL 实参里的 `%USERFUNC(...)%` 必须按语料级 `#FUNCTION*` 签名判型（Str 函数据此
+//!    以降级 AST 形态保留）；
 //! 2. CALLSHARP 走 marker + `SpCallSharpArgument`（ArgTag21）记录。
 use erbcc_rs::args;
 use erbcc_rs::expr::{LooseTables, OperandType};
@@ -27,22 +27,17 @@ const DCLASS: &[(&str, &str)] = &[
     ("BUFF_BASE:816", r#"COLORMESSAGE(@"%CALLNAME:ARG%的%BASE_TR(BASENAME:強化能力)%暂时\@ 変動値 > 0? 上升了# 下降了\@{ABS(変動値)}",C_YELLOW,1)"#),
 ];
 
-/// 装了签名表之后，五条 D 类 CALL 必须解析成「3 实参的 COLORMESSAGE」；
-/// 不装签名表时必须仍报「% % 内的表达式不是字符串型」（反向证明：证明本修法确实是
-/// 签名表在起作用，而不是把闸拆了）。
+/// 装了签名表之后，五条 D 类 CALL 必须解析成「3 实参的 COLORMESSAGE」；Skiav21 起
+/// `%…%` 接受任意标量，所以不装签名表也能过解析（类型仅影响降级形态）。
 #[test]
 fn dclass_call_args_need_corpus_func_sigs() {
     let t = tables();
     let cfg = LexerConfig::default();
-    // 反向：裸 LooseTables（无签名表）⇒ 报 Str 闸。
     for (tag, text) in DCLASS {
-        match args::call_args_ast(text, 1, &t, &cfg) {
-            Ok(_) => panic!("{tag}: 无签名表时不应解析成功（闸被拆了？）"),
-            Err(e) => assert!(
-                e.contains("不是字符串型"),
-                "{tag}: 期望 Str 闸错误，实际 {e}"
-            ),
-        }
+        let (name, argv) = args::call_args_ast(text, 1, &t, &cfg)
+            .unwrap_or_else(|e| panic!("{tag}: 无签名表解析失败: {e}"));
+        assert_eq!(name, "COLORMESSAGE", "{tag}: 函数名");
+        assert_eq!(argv.len(), 3, "{tag}: 实参数");
     }
     // 正向：装 BASE_TR=Str 签名（= 语料 `#FUNCTIONS` 声明）后全部成功。
     let mut sigs = FuncSigs::default();
