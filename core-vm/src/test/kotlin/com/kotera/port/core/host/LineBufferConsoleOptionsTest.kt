@@ -2,6 +2,7 @@ package com.kotera.port.core.host
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -411,6 +412,35 @@ class LineBufferConsoleOptionsTest {
         assertEquals(2000L, opt.value)
         assertEquals(null, opt.ordinal)
         assertEquals("[2000] 能力编辑", opt.label, "大数值没有徽标，前缀是屏上唯一编号")
+    }
+
+    @Test
+    fun `WAIT 页间执行间隙保持空右栏_新按钮打印后恢复`() {
+        val s = sink()
+        s.printLine("[0] 是    [1] 否")
+        note(s)
+        s.publishFrame()
+        assertEquals(listOf<Any>(0L, 1L), s.idleOptions().map { it.value })
+        assertFalse(s.awaitingAnyKeyPage(false))
+
+        note(s, form = InputRequest.RequestForm.ENTER_KEY)
+        assertTrue(s.awaitingAnyKeyPage(false), "WAIT 页进入后应锁住")
+        assertTrue(s.idleOptions().isEmpty(), "WAIT 期间右栏应空")
+
+        s.printLine("下一行口上")
+        s.publishFrame()
+        assertTrue(s.idleOptions().isEmpty(), "执行间隙不得回落上一页菜单")
+        assertTrue(s.awaitingAnyKeyPage(false), "执行间隙继续态应保持稳定")
+
+        s.printLine("[2] 新选项")
+        s.publishFrame()
+        assertEquals(listOf<Any>(2L), s.idleOptions().map { it.value }, "新按钮打印后右栏应恢复")
+        assertFalse(s.awaitingAnyKeyPage(false), "新按钮页应解除等待锁定")
+
+        note(s, form = InputRequest.RequestForm.ENTER_KEY)
+        note(s, form = InputRequest.RequestForm.VALUE)
+        assertFalse(s.awaitingAnyKeyPage(false), "取值等待应解除锁定")
+        assertFalse(s.idleOptions().isEmpty(), "取值等待右栏应恢复")
     }
 
     /**

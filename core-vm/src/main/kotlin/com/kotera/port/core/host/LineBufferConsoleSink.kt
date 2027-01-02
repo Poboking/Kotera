@@ -1041,13 +1041,13 @@ class LineBufferConsoleSink(
      * 会在轮询前重印自己的按钮，因此仍能正常回落到帧快照。
      */
     fun idleOptions(): List<ConsoleOption> =
-        if (idleOptionsHeld) emptyList() else publishedOptions()
+        if (nonValueWaitHeld) emptyList() else publishedOptions()
 
     /**
      * WAIT 系页面的稳定等待态：离开等待继续打印到下一个等待之间仍保持 true，
      * 避免「继续」脚钮/提示在连续口上页之间每帧闪一下。新的按钮页或取值等待会解除。
      */
-    fun awaitingAnyKeyPage(awaitingNow: Boolean): Boolean = awaitingNow || anyKeyPageHeld
+    fun awaitingAnyKeyPage(awaitingNow: Boolean): Boolean = awaitingNow || nonValueWaitHeld
 
     /**
      * 最近一次等待请求（[noteInputWait] 的入参原样保留）。null = 本会话还没进入过等待。
@@ -1086,15 +1086,14 @@ class LineBufferConsoleSink(
             request.form == InputRequest.RequestForm.ANY_VALUE
         if (!valueWait) {
             // NeedValue == false：原版 newGeneration 直接返回，世代原样保留。
-            anyKeyPageHeld = true
-            idleOptionsHeld = true
+            // 页间执行间隙同样锁住：不再回落读上一页菜单按钮，也不撤掉「继续」脚钮。
+            nonValueWaitHeld = true
             optionSnapshot = emptyList()
             publishOptionsIfDirty()
             fireFramePublished()
             return
         }
-        anyKeyPageHeld = false
-        idleOptionsHeld = false
+        nonValueWaitHeld = false
         newGeneration(request)
         optionSnapshot = collectClickableOptions(request)
         // 上面这次 flush 可能刚落下一批按钮，而它发生在 publishFrame 之后（见
@@ -1159,8 +1158,7 @@ class LineBufferConsoleSink(
      */
     private fun stampButtonGeneration(): Long {
         // 新一页按钮已打印：解除非取值等待对右栏兜底与「继续」脚钮的锁定。
-        anyKeyPageHeld = false
-        idleOptionsHeld = false
+        nonValueWaitHeld = false
         val generation = newButtonGeneration
         moveLastButtonGeneration(generation)
         updatedGeneration = true
@@ -4433,10 +4431,7 @@ class LineBufferConsoleSink(
 
     /** 非取值等待页的稳定锁定（见 [idleOptions] / [awaitingAnyKeyPage]）。VM 写、UI 读。 */
     @Volatile
-    private var anyKeyPageHeld = false
-
-    @Volatile
-    private var idleOptionsHeld = false
+    private var nonValueWaitHeld = false
 
     private var foreColor: Int? = null
     private var backColor: Int? = null
