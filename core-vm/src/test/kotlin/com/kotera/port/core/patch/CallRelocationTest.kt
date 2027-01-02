@@ -82,6 +82,33 @@ class CallRelocationTest {
     }
 
     @Test
+    fun mixedResolvedUnresolvedImportsResolveByOriginalSlot() {
+        val mixed = ExternalImportTable.resolve(
+            listOf(ModuleDescriptor(packageId = "modA", externalCalls = listOf("NOPE", "BAR", "EVENT", "FOO"))),
+            catalog,
+        ).importsOf("modA")!!
+        assertEquals(
+            CallRelocation.Outcome.MissingByName("NOPE"),
+            CallRelocation.resolve(CallSentinels.external(0), 1, 0, mixed, catalog),
+        )
+        assertEquals(
+            CallRelocation.Outcome.External(2),
+            CallRelocation.resolve(CallSentinels.external(1), 1, 0, mixed, catalog),
+        )
+        assertEquals(
+            CallRelocation.Outcome.MissingByName("EVENT"),
+            CallRelocation.resolve(CallSentinels.external(2), 1, 0, mixed, catalog),
+        )
+        assertEquals(
+            CallRelocation.Outcome.External(1),
+            CallRelocation.resolve(CallSentinels.external(3), 1, 0, mixed, catalog),
+        )
+        assertFailsWith<RelocationException> {
+            CallRelocation.resolve(CallSentinels.external(4), 1, 0, mixed, catalog)
+        }
+    }
+
+    @Test
     fun callSuperResolvesToPreviousImplementation() {
         val out = CallRelocation.resolve(
             a = CallSentinels.CALL_SUPER_SENTINEL,

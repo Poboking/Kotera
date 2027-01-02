@@ -337,6 +337,44 @@ class ModuleLinkerTest {
         assertTrue(diags.any { it.contains("GHOST") && it.contains("无法解析") }, diags.toString())
     }
 
+    /** 混合导入模块：GHOST_A(缺) / BASEFN(解析) / GHOST_B(缺) / ENTRY(解析)，调用点按槽位序各调一次。 */
+    private fun moduleMixed(): LinkableModule {
+        val b = CodeBuilder()
+        b.declareFunction("MIXED", b.here(), arity = 0, slotCount = 1)
+        for (i in 0 until 4) {
+            b.emit(Opcode._CALL, CallSentinels.external(i), 0, SlotAddr.NONE, i)
+        }
+        b.emit(Opcode._RET, SlotAddr.NONE, 0, 0, 4)
+        return TestModule(
+            descriptor = ModuleDescriptor(
+                packageId = "mod.mixed",
+                externalCalls = listOf("GHOST_A", "BASEFN", "GHOST_B", "ENTRY"),
+            ),
+            program = b.build(0),
+            functions = listOf(FuncMeta(index = 0, key = "MIXED")),
+        )
+    }
+
+    @Test
+    fun `S9改判_混合解析未解析导入按原始槽位重定位`() {
+        val diags = mutableListOf<String>()
+        val linked = ModuleLinker.link(
+            LinkInputs(
+                compileBase(), baseMetas, listOf(moduleMixed()),
+                ResolverPolicy.MODERN, diagnostics = { diags += it },
+            ),
+        )
+        val p = linked.program
+        // base 2 函数 + MIXED 1 + 两个残桩（GHOST_A、GHOST_B 按名排序）= 5。
+        assertEquals(5, p.functions.size)
+        assertEquals(listOf(3, 1, 4, 0), (2..5).map { p.a(it) })
+        assertEquals(listOf(Opcode._CALL, Opcode._CALL, Opcode._CALL, Opcode._CALL), (2..5).map { p.op(it) })
+        assertEquals("GHOST_A", p.functions[3].name)
+        assertEquals("GHOST_B", p.functions[4].name)
+        assertTrue(diags.any { it.contains("GHOST_A") }, diags.toString())
+        assertTrue(diags.any { it.contains("GHOST_B") }, diags.toString())
+    }
+
     @Test
     fun `S9改判_TRY家族死链接为折NOP`() {
         val linked = ModuleLinker.link(

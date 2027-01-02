@@ -41,31 +41,38 @@ class ExternalImportTable private constructor(
     /** 一个 Package 的外部导入序（= `externalCalls` 列表序，即哨兵下标序）。 */
     class PackageImports internal constructor(
         val packageId: String,
-        /** 按 `externalCalls` 列表序；`importIndex` 就是哨兵解码出的 extIdx（已解析段）。 */
+        /** 已解析段：按 `externalCalls` 顺序；`importIndex` 是原始槽位（extIdx），不是本列表下标。 */
         val imports: List<ResolvedImport>,
         /**
          * 未解析段（2026-11-24 S9 改判）：查不到非事件胜者 / 事件名的导入，链接器
-         * 据此合成缺名残桩；运行期不可见（同 [imports]）。
+         * 据此合成缺名残桩；运行期不可见（同 [imports]）。`importIndex` 是原始槽位（extIdx）。
          */
         val unresolved: List<UnresolvedImport>,
     ) {
         private val byKey: Map<String, ResolvedImport> =
             imports.associateBy { it.key }
 
+        /** 按 externalCalls 原始槽位（extIdx）稠密排布；已解析与未解析交错时不能用 imports 的下标。 */
+        private val entriesByIndex: Array<ImportEntry?> =
+            arrayOfNulls<ImportEntry>(imports.size + unresolved.size).also { slots ->
+                for (entry in imports) slots[entry.importIndex] = entry
+                for (entry in unresolved) slots[entry.importIndex] = entry
+            }
+
         /** 原文名（忽略大小写）→ 解析结果；未声明导入 = null。 */
         fun importOf(name: String): ResolvedImport? = byKey[name.uppercase()]
 
-        /** 链接器回填用：extIdx → 物理下标（按哨兵序）。 */
-        fun physicalIndices(): IntArray = IntArray(imports.size) { imports[it].physicalIndex }
+        /** 链接器回填用：extIdx → 物理下标（按 externalCalls 槽位序；未解析槽为 -1）。 */
+        fun physicalIndices(): IntArray = IntArray(entriesByIndex.size) { i ->
+            (entriesByIndex[i] as? ResolvedImport)?.physicalIndex ?: -1
+        }
 
         /**
-         * 哨兵解码 extIdx → 任一表条目（[CallRelocation] 用）：已解析段在前、未解析段
-         * 在后，两段合起来覆盖 `externalCalls` 全部槽位；越域 = null（病态产物）。
+         * 哨兵解码 extIdx → 任一表条目（[CallRelocation] 用）：按 externalCalls 原始槽位定位，
+         * 已解析/未解析条目均可命中；越域 = null（病态产物）。
          */
-        internal fun entryAt(extIdx: Int): ImportEntry? {
-            if (extIdx in imports.indices) return imports[extIdx]
-            return unresolved.firstOrNull { it.importIndex == extIdx }
-        }
+        internal fun entryAt(extIdx: Int): ImportEntry? =
+            if (extIdx in entriesByIndex.indices) entriesByIndex[extIdx] else null
     }
 
     /** 导入表条目共形（[ResolvedImport] / [UnresolvedImport]）：哨兵槽定位与诊断用。 */

@@ -88,6 +88,24 @@ class ExternalImportTableTest {
     }
 
     @Test
+    fun `S9改判_混合解析未解析按原始槽位定位`() {
+        val table = ExternalImportTable.resolve(
+            listOf(mod("modA", "FOO", "NOPE", "BAR", "EVENTFIRST")),
+            catalog,
+        )
+        val pkg = table.importsOf("modA")!!
+        assertEquals(listOf(0, 2), pkg.imports.map { it.importIndex })
+        assertEquals(listOf(1, 3), pkg.unresolved.map { it.importIndex })
+        // imports 是已解析压缩表：绝不能用它的列表下标当 extIdx 查 entryAt。
+        assertEquals("FOO", pkg.entryAt(0)!!.name)
+        assertEquals("NOPE", pkg.entryAt(1)!!.name)
+        assertEquals("BAR", pkg.entryAt(2)!!.name)
+        assertEquals("EVENTFIRST", pkg.entryAt(3)!!.name)
+        assertNull(pkg.entryAt(4))
+        assertEquals(listOf(0, -1, 1, -1), pkg.physicalIndices().toList())
+    }
+
+    @Test
     fun duplicateImportSlotsRejectEvenCaseInsensitively() {
         val e = assertFailsWith<ImportResolutionException> {
             ExternalImportTable.resolve(listOf(mod("modA", "FOO", "foo")), catalog)
