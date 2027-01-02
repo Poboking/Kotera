@@ -16,3 +16,7 @@ tools/erbcc-rs/data/** text eol=lf
 *.ttf filter=lfs diff=lfs merge=lfs -text
 *.otf filter=lfs diff=lfs merge=lfs -text
 *.ttc filter=lfs diff=lfs merge=lfs -text
+
+# 语料补丁资产（devtools/corpus-patches）的摘要按逐字节帧计算，且补丁正文必须保持 LF：
+# 本机 core.autocrlf=true 检出会把它们改成 CRLF，导致 ArtifactFreshnessGate 摘要对不上。
+devtools/corpus-patches/** text eol=lf
